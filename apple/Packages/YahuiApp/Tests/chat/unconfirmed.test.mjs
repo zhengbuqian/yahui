@@ -14,7 +14,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: true, stopReason: null};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const TEXT = 'Please also list the largest file.';
 const entry = x => Object.assign({commandId: 'c1', kind: 'prompt.submit', text: TEXT, receipt: 'pending', resolved: false, unseen: false}, x);
 

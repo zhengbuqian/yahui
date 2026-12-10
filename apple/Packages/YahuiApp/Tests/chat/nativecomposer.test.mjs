@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: true, stopReason: null};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const TEXT = 'Please also list the largest file.';
 const META = {agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'm', home: '/h', markHtml: '', nativeComposer: true};
 const live = (state, extra) => Object.assign({activity: {state}, requests: [], queue: [], schedules: [], settings: [], tasks: []}, extra || {});
@@ -201,7 +201,7 @@ for (const engine of ['chromium', 'webkit']) {
       let s = await t.state();
       assert.deepEqual([s.asking, s.editable, s.send.enabled], [true, false, false]);
       assert.equal(s.placeholder, 'Answer the request above first');
-      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'readonly', reason: 'View only on this device', canSend: false, canStop: false}));
+      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'readonly', reason: 'View only on this device', canSend: false}));
       s = await t.state();
       assert.deepEqual([s.mode, s.reason, s.editable, s.chips, s.context, s.links, s.status], ['readonly', 'View only on this device', false, [], null, [], null]);
       assert.deepEqual(t.errors, []);
@@ -448,7 +448,8 @@ for (const engine of ['chromium', 'webkit']) {
       assert.equal(t.state().tasks.running, 1);
       await t.page.evaluate(() => yahuiChat.setMeta({provider: 'codex', dismissedTasks: ['bg-0']}));
       await t.frame(); await t.frame();
-      assert.deepEqual(t.state().tasks.rows.map(r => r.id), ['bg-1', 'sa-1', 'sa-0']);
+      // In the strip's order: the running one, then the finished ones (bg-1 has finished).
+      assert.deepEqual(t.state().tasks.rows.map(r => r.id), ['sa-1', 'bg-1', 'sa-0']);
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });

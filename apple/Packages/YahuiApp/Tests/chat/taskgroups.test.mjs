@@ -4,8 +4,11 @@
 // live), waiting on background work (`waiting_background`: not counted, listed after the running
 // ones, launch row not live, never dismissed) and finished. The work strip's groups and count, the
 // launch rows, the task notice, the empty sub-agent view, the state words, and a dismissal that
-// names the end it dismissed (a resumed sub-agent that ends again is shown again). Constructed
-// protocol data through projection.js and render.js, in node; the page: taskgroups-page.test.mjs.
+// names the end it dismissed (a resumed sub-agent that ends again is shown again). Nesting: a task
+// beneath its listed parent, in the parent's group, unless the parent has finished and the task has
+// not (then at the top level by its own state); counted by its own state; a finished task dismissed by
+// hand takes the rows drawn beneath it. Constructed protocol data through projection.js and
+// render.js, in node; the page: taskgroups-page.test.mjs, dismiss.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -145,6 +148,85 @@ test('the task notice: an interim report and an unknown state are said after the
 test('a sub-agent with nothing recorded: working while it runs; waiting on background work or finished: nothing was recorded', () => {
   for (const s of ['pending', 'running', 'waiting', 'unknown', 'a_new_word']) assert.match(R.subagentEmpty(s), /Working…/, s);
   for (const s of ['waiting_background', 'completed', 'interrupted', null, undefined]) assert.match(R.subagentEmpty(s), /Nothing was recorded for this sub-agent/, String(s));
+});
+
+// Nesting (03.03 §7.1): a task whose `parent_task_id` names a listed task is drawn directly beneath it, indented, in
+// the parent's group, unless the parent has finished and the task has not: such a task, and a task whose parent is
+// not listed, at the top level by its own state (nothing that runs or waits is in the finished group). The count
+// goes by each task's own state. The strip's `list`: [{task, depth}] in the order drawn.
+const drawn = w => w.list.map(x => [x.task.id, x.depth]);
+
+test('nesting: a child beneath its listed parent, in its group; a child that runs under a finished parent at the top level; children in their order', () => {
+  const tasks = [
+    task('a1', 'waiting_background'),
+    task('d', 'completed'),
+    {id: 'sh', kind: 'background_shell', state: 'running', title: 'npm test', parent_task_id: 'a1', started_at: '2026-01-01T09:01:00Z'},
+    task('u', 'unknown'),
+    {id: 'sh2', kind: 'background_shell', state: 'completed', title: 'make', parent_task_id: 'a1'},
+    {id: 'sh3', kind: 'background_shell', state: 'running', title: 'tail -f log', parent_task_id: 'd'},
+  ];
+  const w = work(project(convo(tasks)));
+  // sh runs under a1, which waits: drawn beneath it, in the waiting group; sh2 finished under a1: beneath it too.
+  // sh3 runs under d, which finished: at the top level with the running ones, never in the finished group.
+  assert.deepEqual(drawn(w), [['u', 0], ['sh3', 0], ['a1', 0], ['sh', 1], ['sh2', 1], ['d', 0]]);
+  for (let i = 0; i < w.list.length; i++) {
+    const x = w.list[i];
+    if (!P.taskDone(x.task)) continue;
+    for (let j = i + 1; j < w.list.length && w.list[j].depth > x.depth; j++) assert.ok(P.taskDone(w.list[j].task), `${w.list[j].task.id} beneath finished ${x.task.id}`);
+  }
+  assert.equal(w.running, 3, 'sh, u and sh3 run, wherever they are drawn');
+  assert.deepEqual(w.groups.running.map(t => t.id), ['sh', 'u', 'sh3'], 'the groups count by each task\'s own state');
+  assert.equal(w.first.id, 'sh', 'the first running one in the source order');
+  assert.deepEqual(w.tasks.map(t => t.id), ['a1', 'd', 'sh', 'u', 'sh2', 'sh3'], 'tasks: the source order');
+});
+
+test('nesting: a parent not listed (never there, or dismissed): the child at the top level by its own state', () => {
+  const orphan = {id: 'sh', kind: 'background_shell', state: 'running', title: 'npm test', parent_task_id: 'gone'};
+  let w = work(project(convo([task('d', 'completed'), orphan])));
+  assert.deepEqual(drawn(w), [['sh', 0], ['d', 0]]);
+  // The parent finished and was dismissed: its running shell at the top level, with the running ones.
+  const parent = task('p', 'completed', {started_at: '2026-01-01T09:00:00Z'});
+  const kid = {id: 'k', kind: 'background_shell', state: 'running', title: 'serve', parent_task_id: 'p'};
+  w = work(project(convo([task('w', 'waiting_background'), parent, kid]), {dismissedTasks: [P.taskKey(parent)]}));
+  assert.deepEqual(drawn(w), [['k', 0], ['w', 0]]);
+  assert.equal(w.running, 1);
+});
+
+test('nesting: a child of a child one level deeper, unless it runs under a finished one; parents naming each other are each drawn once', () => {
+  const tasks = [
+    task('a', 'running'),
+    task('b', 'completed', {parent_task_id: 'a'}),
+    {id: 'c', kind: 'background_shell', state: 'running', title: 'c', parent_task_id: 'b'},
+    {id: 'e', kind: 'background_shell', state: 'failed', title: 'e', parent_task_id: 'b'},
+    task('x', 'running', {parent_task_id: 'y'}),
+    task('y', 'running', {parent_task_id: 'x'}),
+  ];
+  const w = work(project(convo(tasks)));
+  // b finished beneath a, which runs; e finished beneath b; c runs under b, which finished: at the top level.
+  assert.deepEqual(drawn(w), [['a', 0], ['b', 1], ['e', 2], ['c', 0], ['x', 0], ['y', 1]]);
+  assert.equal(w.running, 4);
+});
+
+test('dismissing a finished task by hand takes exactly the rows drawn beneath it; a task that runs under it is at the top level and stays', () => {
+  const S = '2026-01-01T09:00:00Z';
+  const tasks = [
+    task('p', 'completed', {started_at: S}),
+    {id: 'k1', kind: 'background_shell', state: 'completed', title: 'make', parent_task_id: 'p', started_at: S},
+    {id: 'k2', kind: 'background_shell', state: 'running', title: 'serve', parent_task_id: 'p'},
+    {id: 'k3', kind: 'background_shell', state: 'interrupted', title: 'tail', parent_task_id: 'k2'},
+    {id: 'k4', kind: 'background_shell', state: 'failed', title: 'lint', parent_task_id: 'k1'},
+    task('o', 'completed'),
+  ];
+  let w = work(project(convo(tasks)));
+  assert.deepEqual(drawn(w), [['k2', 0], ['k3', 1], ['p', 0], ['k1', 1], ['k4', 2], ['o', 0]]);
+  const keys = P.dismissWith(w.list, [P.taskKey(tasks[0])]);
+  assert.deepEqual(keys, [P.taskKey(tasks[0]), P.taskKey(tasks[1]), P.taskKey(tasks[4])], 'p, and k1 and k4 drawn beneath it; not k3, beneath k2');
+  w = work(project(convo(tasks), {dismissedTasks: keys}));
+  assert.deepEqual(drawn(w), [['k2', 0], ['k3', 1], ['o', 0]]);
+  // A finished task beneath a running one dismissed: only it and what is drawn beneath it.
+  assert.deepEqual(P.dismissWith(w.list, [P.taskKey(tasks[3])]), [P.taskKey(tasks[3])]);
+  // A key of no listed task (a goal's) passes as it is.
+  assert.deepEqual(P.dismissWith(w.list, ['goal:met::1']), ['goal:met::1']);
 });
 
 test('dismissed: finished tasks by the end they dismissed; one waiting on background work never; a resumed one that ends again is shown', () => {

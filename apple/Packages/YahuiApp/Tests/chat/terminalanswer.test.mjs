@@ -28,7 +28,7 @@ for (const engine of ['chromium', 'webkit']) {
       c.agentName = 'Example Agent';
       c.capabilities = {available: ['prompt.submit', 'agent.interrupt'], unavailable: {}};
       await load(t.page, c);
-      await t.page.evaluate(cmds => { yahuiChat.setComposer({mode: 'send', canSend: true, canStop: true}); yahuiChat.commands(cmds); }, commands);
+      await t.page.evaluate(cmds => { yahuiChat.setComposer({mode: 'send', canSend: true}); yahuiChat.commands(cmds); }, commands);
       await t.frame();
       const warn = async () => {
         const el = await t.page.$('#cmdmenu .cmdwarn');

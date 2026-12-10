@@ -31,7 +31,7 @@ async function setUp(engine, width, info, {phone = false} = {}) {
     }));
   }
   await load(t.page, {items: [], turns: [], info, capabilities: {available: ['prompt.submit'], unavailable: {}}});
-  await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, canStop: false, sendReason: null, stopReason: ''}));
+  await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, sendReason: null}));
   await t.frame();
   return t;
 }

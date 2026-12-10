@@ -29,7 +29,7 @@ async function setUp(provider = 'claude', media) {
   const c = statesConversation();
   c.provider = provider; c.agentName = provider;
   await load(t.page, c);
-  await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, canStop: true}));
+  await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true}));
   await t.frame();
   // Open the fold that holds a tool in every state.
   await t.page.evaluate(() => { const k = JSON.parse(yahuiChat.rowKeys('fold')).find(k => k.includes('tool-preparing')); yahuiChat.act('fold', k); });

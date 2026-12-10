@@ -14,7 +14,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: true, stopReason: null};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const TEXT = 'Please also list the largest file.';
 const OTHER = 'Then summarise the result in one line.';
 const live = queue => ({activity: {state: 'working'}, requests: [], queue, schedules: [], settings: [], tasks: []});

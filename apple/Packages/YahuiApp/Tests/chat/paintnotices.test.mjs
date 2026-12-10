@@ -2,15 +2,16 @@
 // Latency traces (protocol/latency-traces.md): with the host's switch on (yahuiChat.setLatencyTracing(true))
 // the page posts `painted {what, …}` once the frame showing what a traced action waits for is drawn: the
 // conversation after a load (`pane.open`), a send's record in the place of its outbox entry (`message.send`,
-// its command), a request card gone (`request.answer`, its request), after Stop the agent no longer working
-// (`agent.stop`), the older messages asked for (`history.older`, how many; 0 when none came). One per case;
+// its command), a request card gone (`request.answer`, its request), after Stop the button no longer Stop
+// (`agent.stop`: `agent.interrupt` no longer available, whatever the activity says), the older messages asked
+// for (`history.older`, how many; 0 when none came). One per case;
 // off (the default), none. Constructed protocol data only. Chromium and WebKit.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
 const TEXT = 'Please also list the largest file.';
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: true, stopReason: null};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const live = (state, requests) => ({activity: {state}, requests: requests || [], queue: [], schedules: [], settings: [], tasks: []});
 const entry = x => Object.assign({commandId: 'c1', kind: 'prompt.submit', text: TEXT, receipt: 'pending', resolved: false, unseen: false}, x);
 const question = {
@@ -64,14 +65,22 @@ async function walk(t, seen) {
   await t.frame();
   await seen([{what: 'request.answer', requestId: 'rq_q'}]);
 
-  // Stop: pressed while the agent works; its end is the frame that shows it no longer working.
+  // Stop: pressed while it is offered; its end is the frame drawn once Stop is no longer offered, by the capability
+  // and fields the button goes by (03.03 §7.3), never by the activity.
   await t.ev(l => yahuiChat.apply({header: {live: l}}), live('working'));
   await t.page.click('#composer-send');
   await t.frame();
   assert.equal(t.posts('stop').length, 1);
   await seen([]);
+  // The activity says idle while `agent.interrupt` is still available: Stop is still offered, not its end.
   await t.ev(l => yahuiChat.apply({header: {live: l}}), live('idle'));
   await t.frame();
+  assert.equal(await t.page.$eval('#composer-send', b => b.classList.contains('stop')), true, 'Stop still offered');
+  await seen([]);
+  // `agent.interrupt` no longer available while the activity still says working: Send in its place, the end.
+  await t.ev(([l, c]) => yahuiChat.apply({header: {live: l, capabilities: c}}), [live('working'), {available: ['prompt.submit'], unavailable: {'agent.interrupt': 'not_working'}}]);
+  await t.frame();
+  assert.equal(await t.page.$eval('#composer-send', b => b.classList.contains('stop')), false, 'Send in its place');
   await seen(['agent.stop']);
 
   // Older messages: asked for at the top, three came; asked again, none came.

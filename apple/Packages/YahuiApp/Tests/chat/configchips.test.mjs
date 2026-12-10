@@ -39,7 +39,7 @@ async function setUp(engine, list = commands, model = 'a') {
   c.info = {settings: [{category: 'model', value: model}, {category: 'effort', value: 'low'}]};
   c.capabilities = {available: ['prompt.submit', 'setting.set'], unavailable: {}};
   await load(t.page, c);
-  await t.page.evaluate(cmds => { yahuiChat.setComposer({mode: 'send', canSend: true, canStop: false}); yahuiChat.commands(cmds); }, list);
+  await t.page.evaluate(cmds => { yahuiChat.setComposer({mode: 'send', canSend: true}); yahuiChat.commands(cmds); }, list);
   await t.frame();
   const chip = cat => t.page.evaluate(cat => { const b = document.querySelector(`#composer [data-chip="${cat}"]`); return {text: b.textContent, cls: b.className, title: b.title}; }, cat);
   const pick = async (cat, i) => {

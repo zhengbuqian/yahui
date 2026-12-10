@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, load, longConversation, skip} from './pagekit.mjs';
 
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 
 test('focusComposer puts the caret in the composer; typing with nothing focused goes there', {skip}, async () => {
   const t = await openPage();
@@ -33,7 +33,7 @@ test('focusComposer puts the caret in the composer; typing with nothing focused 
     assert.equal(await ta.inputValue(), '');
     // Read only (not "send"): nothing is typed into it.
     await t.page.evaluate(() => { document.getElementById('x').remove(); document.activeElement.blur(); });
-    await t.page.evaluate(() => yahuiChat.setComposer({mode: 'readonly', canSend: false, sendReason: 'not_bound', canStop: false}));
+    await t.page.evaluate(() => yahuiChat.setComposer({mode: 'readonly', canSend: false, sendReason: 'not_bound'}));
     await t.frame();
     await t.page.keyboard.type('z');
     assert.notEqual(await ta.count() ? await ta.inputValue().catch(() => '') : '', 'z');

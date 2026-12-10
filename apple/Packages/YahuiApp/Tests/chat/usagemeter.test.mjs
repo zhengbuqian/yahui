@@ -21,7 +21,7 @@ for (const engine of ['chromium', 'webkit']) {
     try {
       await load(t.page, {items: [item], turns: [turn], info: {context: {used_tokens: 50000, window_tokens: 200000}, rate_limits: RATE_LIMITS},
         live: {activity: {state: 'idle'}, requests: [], queue: [], schedules: [], settings: [], tasks: [], limit: LIMIT}});
-      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, canStop: false}));
+      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true}));
       await t.frame();
       const seen = () => t.page.evaluate(() => {
         const box = document.getElementById('composer');

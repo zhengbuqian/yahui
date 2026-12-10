@@ -15,7 +15,7 @@ import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs'
 const TEXT = 'Also run the linter.';
 const SHAPE = 'rule(─,full) / prompt(›,bold, faint text) / rule(─,full) / status(coloured) / hints';
 const DIAG = {screen_shape: SHAPE, agent_version: '0.174.0'};
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const META = {agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'm', home: '/h', markHtml: ''};
 const UNKNOWN = {receipt: 'refused', reason: 'screen_unknown', message: "the agent's screen is not recognised; nothing was typed", commandId: 'c1'};
 const GENERIC = "Yahui can't check Codex's screen, so the text is typed into the terminal as is.";
@@ -37,7 +37,7 @@ async function setUp(engine, {native = false, readOnly = false} = {}) {
     c.capabilities = {available: ['prompt.submit'], unavailable: {}};
     c.meta = Object.assign({}, native ? {nativeComposer: true} : {}, readOnly ? {readOnly: true} : {});
     await load(t.page, c);
-    await t.page.evaluate(c => yahuiChat.setComposer(c), readOnly ? {mode: 'readonly', reason: 'View only on this device', canSend: false, sendReason: 'view_only', canStop: false} : SEND);
+    await t.page.evaluate(c => yahuiChat.setComposer(c), readOnly ? {mode: 'readonly', reason: 'View only on this device', canSend: false, sendReason: 'view_only'} : SEND);
     await t.frame();
   } catch (err) { await t.browser.close(); throw err; }
   const posts = type => t.posted.map(m => typeof m === 'string' ? JSON.parse(m) : m).filter(m => m.type === type);
@@ -151,7 +151,7 @@ for (const engine of ['chromium', 'webkit']) {
     const t = await setUp(engine);
     try {
       await t.page.fill('#composer-input', TEXT);
-      const off = {mode: 'send', canSend: false, sendReason: 'draft_present', canStop: false, stopReason: 'not_working'};
+      const off = {mode: 'send', canSend: false, sendReason: 'draft_present'};
       // Not listed in `overridable`: the sentence alone.
       await t.caps({available: [], unavailable: {'prompt.submit': 'draft_present'}}, off);
       assert.deepEqual(await t.said(), ["Codex's input box in the terminal has text you haven't sent Open terminal"]);
@@ -231,7 +231,7 @@ for (const engine of ['chromium', 'webkit']) {
       await t.set([]);
       await t.call('input', TEXT);
       await t.caps({available: [], unavailable: {'prompt.submit': 'menu_open'}, overridable: ['prompt.submit']},
-        {mode: 'send', canSend: false, sendReason: 'menu_open', canStop: false, stopReason: 'not_working'});
+        {mode: 'send', canSend: false, sendReason: 'menu_open'});
       s = await t.state();
       assert.deepEqual(s.hint.acts, [{act: 'open-terminal', label: 'Open terminal'}, {act: 'anyway', label: 'Send anyway'}]);
       assert.deepEqual(t.errors, []);

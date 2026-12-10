@@ -15,8 +15,8 @@ import {openPage, load, skip, skipWebKit} from './pagekit.mjs';
 const text = s => [{type: 'text', body: {text: s}}];
 const info = {settings: [{category: 'model', value: 'Model-Y'}, {category: 'effort', value: 'high'}], context: {used_tokens: 157000, window_tokens: 272000},
   rate_limits: [{window: '300m', used_percent: 37, resets_at: '2030-01-01T16:00:00Z', observed_at: '2030-01-01T10:00:00Z'}]};
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
-const ASKING = {mode: 'send', canSend: false, sendReason: 'request_pending', canStop: false, stopReason: 'not_working'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
+const ASKING = {mode: 'send', canSend: false, sendReason: 'request_pending'};
 const ago = s => new Date(Date.now() - s * 1000).toISOString();
 const LONG = "Yes, and don't ask again for commands that start with `python -m pip install`";
 

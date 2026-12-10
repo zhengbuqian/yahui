@@ -11,8 +11,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
-const SIGNED_OUT = {mode: 'send', canSend: false, sendReason: 'signed_out', canStop: false, stopReason: 'not_working'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
+const SIGNED_OUT = {mode: 'send', canSend: false, sendReason: 'signed_out'};
 
 for (const engine of ['chromium', 'webkit']) {
   test(`${engine}: a draft stays with the conversation it was typed for`, {skip: engine === 'webkit' ? skipWebKit : skip}, async () => {

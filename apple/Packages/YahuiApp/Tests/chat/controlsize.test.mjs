@@ -21,7 +21,7 @@ const info = (links = true) => ({settings: [{category: 'model', value: 'model-la
   context: {used_tokens: 157000, window_tokens: 272000},
   rate_limits: [{window: '300m', used_percent: 37, resets_at: '2030-01-01T16:00:00Z', observed_at: '2030-01-01T10:00:00Z'}],
   links: links ? [{kind: 'pull_request', url: 'https://example.com/review/7', label: '#1234 ' + LONG}] : []});
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 // Spinners still: a turning square's box is wider than the square.
 const STILL = {reducedMotion: 'reduce'};
 

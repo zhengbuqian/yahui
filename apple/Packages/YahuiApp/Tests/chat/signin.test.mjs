@@ -11,8 +11,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
-const SIGNED_OUT = {mode: 'send', canSend: false, sendReason: 'signed_out', canStop: false, stopReason: 'not_working'};
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const SIGNED_OUT = {mode: 'send', canSend: false, sendReason: 'signed_out'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const live = auth => Object.assign({activity: {state: 'idle', observed_at: '2026-12-03T10:00:00Z', freshness: 'live'}}, auth ? {auth} : {});
 const OUT = {state: 'signed_out', detail: 'Login expired · Please run /login'};
 const TEXT = 'Continue with the migration.';

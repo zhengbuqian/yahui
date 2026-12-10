@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 // The strip: a task's (the work strip) or, with the native box, which draws no work strip (its tasks are the
 // box's button), a plan's.
 const liveWith = (strip, native = false) => ({activity: {state: 'idle'}, requests: [], queue: [], schedules: [], settings: [],

@@ -28,7 +28,7 @@ async function setUp(o) {
   c.info = {settings: [{category: 'model', value: 'a'}, {category: 'effort', value: 'low'}]};
   c.capabilities = {available: ['prompt.submit', 'agent.interrupt', 'setting.set'], unavailable: {}};
   await load(t.page, c);
-  await t.page.evaluate(cmds => { yahuiChat.setComposer({mode: 'send', canSend: true, canStop: true}); yahuiChat.commands(cmds); }, commands);
+  await t.page.evaluate(cmds => { yahuiChat.setComposer({mode: 'send', canSend: true}); yahuiChat.commands(cmds); }, commands);
   await t.frame();
   const menu = async () => (await t.dbg()).menu;
   const openChip = async cat => { await t.page.click(`#composer [data-chip="${cat}"]`); assert.equal((await menu()).chipMenu, cat, 'the chip opens its menu'); };

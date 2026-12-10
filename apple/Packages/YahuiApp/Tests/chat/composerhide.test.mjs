@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: true, stopReason: null};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const TEXT = 'Please also list the largest file.';
 // A running task: the work strip (the live-work bar).
 const TASKS = [{id: 's1', kind: 'subagent', state: 'running', title: 'helper', launched_by: 't:x'}];

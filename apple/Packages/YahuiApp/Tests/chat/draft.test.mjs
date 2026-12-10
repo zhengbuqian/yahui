@@ -22,8 +22,8 @@ const chrome = process.env.CHROME || '/usr/bin/google-chrome';
 const canRun = !!playwright && existsSync(chrome);
 
 const WORDS = "Codex's input box in the terminal has text you haven't sent";
-const draft = {mode: 'send', canSend: false, sendReason: 'draft_present', canStop: false, stopReason: 'not_working'};
-const empty = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const draft = {mode: 'send', canSend: false, sendReason: 'draft_present'};
+const empty = {mode: 'send', canSend: true, sendReason: null};
 
 async function open(browser) {
   const page = await browser.newPage({viewport: {width: 900, height: 700}});

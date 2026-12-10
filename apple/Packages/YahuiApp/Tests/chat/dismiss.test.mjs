@@ -7,7 +7,8 @@
 // conversation: through the next update, and after the page is reset (the
 // host keeps the list per conversation and gives it back in the meta). A
 // dismissal names the end it dismissed: a resumed task that ends again is
-// shown again. Sub-agents and background work share one strip (the work strip). The
+// shown again. Sub-agents and background work share one strip (the work strip). A
+// finished parent dismissed takes the finished tasks beneath it. The
 // collapsed row keeps its title whole in a narrow pane and on the phone.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -114,6 +115,32 @@ for (const engine of ['chromium', 'webkit']) {
       await t.frame();
       assert.deepEqual(await rows(), [['agent c', true, false]]);
       assert.equal(new Set(sent().flat()).size, 2, 'two ends, two dismissals: ' + JSON.stringify(sent()));
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  // Nesting (03.03 §7.1): a task that runs under a finished parent is drawn at the top level by its own state; the
+  // parent's ✕ takes exactly the rows drawn beneath it (all finished).
+  test(`${engine}: a running child of a finished parent at the top level; the parent's ✕ takes the rows beneath it`, {skip: engine === 'webkit' ? skipWebKit : skip}, async () => {
+    const t = await openPage({engine});
+    try {
+      const tasks = [task('p', 'completed'), Object.assign(bgt('k1', 'completed'), {parent_task_id: 'p'}), Object.assign(bgt('k2', 'running'), {parent_task_id: 'p'}), task('c', 'running')];
+      const rows = () => t.page.$$eval('#dock-activity .sarow', rs => rs.map(r => [r.querySelector('b').textContent, r.getBoundingClientRect().left > r.parentElement.getBoundingClientRect().left + 12]));
+      const sent = () => t.posted.map(m => typeof m === 'string' ? JSON.parse(m) : m).filter(m => m.type === 'dismissTasks').map(m => m.ids);
+      await load(t.page, {items: [], turns: [], live: live(tasks)});
+      await t.frame();
+      await t.page.click('#dock-activity .tb.work');
+      await t.frame();
+      assert.deepEqual(await rows(), [['make k2', false], ['agent c', false], ['agent p', false], ['make k1', true]],
+        'k2 runs: at the top level with the running ones; k1 finished: beneath its parent');
+      await t.page.click('.sa-x[data-target="p"]');
+      await t.frame();
+      assert.deepEqual(sent(), [['p', 'k1']], 'the parent and the row beneath it');
+      assert.deepEqual(await rows(), [['make k2', false], ['agent c', false]], 'the running child stays, at the top level');
+      // The next update: they stay dismissed.
+      await t.page.evaluate(l => yahuiChat.apply({header: {live: l}}), live(tasks));
+      await t.frame();
+      assert.deepEqual(await rows(), [['make k2', false], ['agent c', false]]);
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });
@@ -333,8 +360,10 @@ for (const engine of ['chromium', 'webkit']) {
 // ---------------------------------------------------------------------------
 // autoDismissTasks (Settings › Chat › Dismiss finished tasks automatically; off by default): a finished
 // sub-agent or background task (failed ones too, as Dismiss Completed takes them) leaves the strip by
-// itself 5 s after the page saw it finished, as its ✕ would (dismissTasks to the host); running ones
-// stay. Off, nothing leaves by itself. The page had no such setting: finished tasks stayed until dismissed.
+// itself 5 s after the page saw it finished (dismissTasks to the host); running ones stay. Each task goes by
+// its own time, never with its parent: a finished child whose parent left first is drawn at the top level
+// until its own time. Off, nothing leaves by itself. The page had no such setting: finished tasks stayed until
+// dismissed.
 
 const AUTO_MS = 5000;
 const setAuto = (page, on) => page.evaluate(on => yahuiChat.setMeta({agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'm', home: '/h', markHtml: '', autoDismissTasks: on}), on);
@@ -370,6 +399,40 @@ for (const engine of ['chromium', 'webkit']) {
       await t.frame();
       assert.deepEqual(await k.rows(), ['agent d']);
       assert.deepEqual(k.sent(), [['a', 'b', 'bg'], ['c']]);
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+}
+
+for (const engine of ['chromium', 'webkit']) {
+  test(`${engine}: autoDismissTasks: each task by its own time; a child whose parent left first is at the top level until its own`, {skip: engine === 'webkit' ? skipWebKit : skip}, async () => {
+    const t = await openPage({engine});
+    const k = kit(t);
+    try {
+      const kid = state => Object.assign(bgt('k1', state), {parent_task_id: 'p'});
+      const rows = () => t.page.$$eval('#dock-activity .sarow', rs => rs.map(r => [r.querySelector('b').textContent, r.getBoundingClientRect().left > r.parentElement.getBoundingClientRect().left + 12]));
+      await load(t.page, {items: [], turns: [], live: live([task('p', 'completed'), kid('running'), task('c', 'running')])});
+      await t.frame();
+      await t.page.click('#dock-activity .tb.work');
+      await t.frame();
+      // p finished, seen from now on; k1 runs under it: at the top level.
+      await setAuto(t.page, true);
+      await t.frame();
+      assert.deepEqual(await rows(), [['make k1', false], ['agent c', false], ['agent p', false]]);
+      // Two seconds later k1 finishes: beneath p now, seen from now on.
+      await t.page.waitForTimeout(2000);
+      await k.setLive(live([task('p', 'completed'), kid('completed'), task('c', 'running')]));
+      assert.deepEqual(await rows(), [['agent c', false], ['agent p', false], ['make k1', true]]);
+      // p's time: p alone; k1 stays, at the top level.
+      await t.page.waitForTimeout(AUTO_MS - 2000 + 600);
+      await t.frame();
+      assert.deepEqual(k.sent(), [['p']], 'p by its own time, not with k1');
+      assert.deepEqual(await rows(), [['agent c', false], ['make k1', false]]);
+      // k1's own time.
+      await t.page.waitForTimeout(2000);
+      await t.frame();
+      assert.deepEqual(k.sent(), [['p'], ['k1']]);
+      assert.deepEqual(await rows(), [['agent c', false]]);
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });

@@ -20,7 +20,7 @@ const CODES = JSON.parse(readFileSync(new URL('./request-reasons.json', import.m
 const ELSEWHERE = ['request_pending', 'signed_out'];
 const SAID_HERE = CODES.unavailable.filter(r => !ELSEWHERE.includes(r));
 const TEXT = 'Please also list the largest file.';
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const META = {agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'm', home: '/h', markHtml: ''};
 const entry = x => Object.assign({commandId: 'c1', kind: 'prompt.submit', text: TEXT, receipt: 'pending', resolved: false, unseen: false}, x);
 
@@ -45,7 +45,7 @@ async function setUp(engine, native = false) {
   const off = async r => {
     await t.page.evaluate(r => {
       yahuiChat.apply({header: {capabilities: {available: [], unavailable: {'prompt.submit': r}}}});
-      yahuiChat.setComposer({mode: 'send', canSend: false, sendReason: r, canStop: false, stopReason: 'not_working'});
+      yahuiChat.setComposer({mode: 'send', canSend: false, sendReason: r});
     }, r);
     await t.frame();
   };

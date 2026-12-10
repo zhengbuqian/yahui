@@ -9,7 +9,7 @@ const c = statesConversation();
 c.provider = provider; c.agentName = provider;
 await load(page, c);
 await page.evaluate(t => yahuiChat.setTheme(t), theme);
-await page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, canStop: true}));
+await page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true}));
 await frame();
 // Open the running fold.
 await page.evaluate(() => { const k = JSON.parse(yahuiChat.rowKeys('fold')).find(k => k.includes('tool-preparing')); yahuiChat.act('fold', k); });

@@ -858,7 +858,6 @@ div.dim:empty{position:absolute;inset:0;background:color-mix(in srgb,var(--scrim
 .sarow:hover{background:var(--neutral-hover)}
 .sarow b{font-weight:500}
 .sarow small{display:block;color:var(--secondary);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sarow.nest{margin-left:20px}
 .sarow .x{color:var(--secondary);font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid var(--neutral-border)}
 .sarow .att{width:8px;height:8px;border-radius:50%;background:var(--attention)}
 .ret{border-radius:12px;border:1px solid color-mix(in srgb,var(--agent) 30%,var(--neutral-border));background:color-mix(in srgb,var(--agent) 4%,Canvas);padding:7px 10px;font-size:12px}

@@ -97,7 +97,7 @@ for (const engine of ['chromium', 'webkit']) {
     const t = await openPage({engine});
     try {
       await load(t.page, longConversation(30));
-      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, canStop: false, stopReason: 'not_working'}));
+      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true}));
       await t.frame();
       const sendFrom = async () => {
         await t.page.evaluate(() => yahuiChat.reveal('p5'));

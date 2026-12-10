@@ -17,7 +17,7 @@ import {openPage, longConversation, skip, skipWebKit} from './pagekit.mjs';
 const META = {agentName: 'Claude Code', agentKind: 'claude', provider: 'claude', machine: 'machine-a', home: '/Users/example', markHtml: '<span class="mk"></span>'};
 const CODEX = {agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'machine-a', home: '/Users/example', markHtml: '<span class="mk"></span>'};
 const PANE = 'machine-a/pane-3', CONV = 'machine-a/conv-1';
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const L = (state, extra) => Object.assign({id: 'ln-1', agent: 'claude', state}, extra || {});
 // As the source gives them (core/yahui-protocol/tests/fixtures/agent/launch.json).
 const FOLDER = {

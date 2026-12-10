@@ -96,7 +96,7 @@ for (const engine of ['chromium', 'webkit']) {
       };
       // Every state, the fold with a tool of each state open.
       await load(t.page, conversation());
-      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, canStop: true}));
+      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true}));
       await t.frame();
       await check();
       await t.page.evaluate(() => { const k = JSON.parse(yahuiChat.rowKeys('fold')).find(k => k.includes('tool-preparing')); yahuiChat.act('fold', k); });

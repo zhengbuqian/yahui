@@ -13,7 +13,7 @@ import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs'
 const TEXT = 'Please also list the largest file.';
 const UNKNOWN = "An earlier message's result is unknown";
 const TITLE = 'Takes input again. This will not resend and does not mean it succeeded.';
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const META = {agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'm', home: '/h', markHtml: ''};
 const entry = x => Object.assign({commandId: 'c1', kind: 'prompt.submit', text: TEXT, receipt: 'pending', resolved: false, unseen: false}, x);
 
@@ -39,7 +39,7 @@ async function setUp(engine, native = false) {
   const off = async (r, gate) => {
     await t.page.evaluate(([r, gate]) => {
       yahuiChat.apply({header: {capabilities: Object.assign({available: [], unavailable: {'prompt.submit': r}}, gate ? {gate_command: gate} : {})}});
-      yahuiChat.setComposer({mode: 'send', canSend: false, sendReason: r, canStop: false, stopReason: 'not_working'});
+      yahuiChat.setComposer({mode: 'send', canSend: false, sendReason: r});
     }, [r, gate]);
     await t.frame();
   };
@@ -104,7 +104,7 @@ for (const engine of ['chromium', 'webkit']) {
       await t.page.evaluate(() => {
         yahuiChat.setMeta({agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'm', home: '/h', markHtml: '', readOnly: true});
         yahuiChat.apply({header: {capabilities: {available: [], unavailable: {'prompt.submit': 'view_only'}}}});
-        yahuiChat.setComposer({mode: 'readonly', reason: 'View only', canSend: false, sendReason: 'view_only', canStop: false});
+        yahuiChat.setComposer({mode: 'readonly', reason: 'View only', canSend: false, sendReason: 'view_only'});
       });
       await t.frame();
       assert.equal(await t.unblocks(), 0);

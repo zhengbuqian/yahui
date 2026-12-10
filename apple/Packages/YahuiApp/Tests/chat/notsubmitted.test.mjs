@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
 const TEXT = 'Please also list the largest file.';
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const META = {agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'm', home: '/h', markHtml: ''};
 const entry = x => Object.assign({commandId: 'c1', kind: 'prompt.submit', text: TEXT, receipt: 'pending', resolved: false, unseen: false}, x);
 const TYPED_LINE = "Typed, not submitted · still in Codex's input box in the terminal";
@@ -143,7 +143,7 @@ for (const engine of ['chromium', 'webkit']) {
       // Sending off for a capability reason: the hint says it, not send.why (said once).
       await t.page.evaluate(() => {
         yahuiChat.apply({header: {capabilities: {available: [], unavailable: {'prompt.submit': 'menu_open'}}}});
-        yahuiChat.setComposer({mode: 'send', canSend: false, sendReason: 'menu_open', canStop: false, stopReason: 'not_working'});
+        yahuiChat.setComposer({mode: 'send', canSend: false, sendReason: 'menu_open'});
       });
       s = await t.state();
       assert.deepEqual([s.send.enabled, s.send.why, s.hint && s.hint.text], [false, null, "A menu is open in Codex's terminal"]);
@@ -160,7 +160,7 @@ for (const engine of ['chromium', 'webkit']) {
       await t.page.evaluate(() => {
         yahuiChat.apply({header: {live: {activity: {state: 'working'}, requests: [], queue: [], schedules: [], settings: [], tasks: []},
           capabilities: {available: ['prompt.submit'], unavailable: {'agent.interrupt': 'status_unknown'}}}});
-        yahuiChat.setComposer({mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'status_unknown'});
+        yahuiChat.setComposer({mode: 'send', canSend: true, sendReason: null});
       });
       s = await t.state();
       assert.deepEqual([s.send.kind, s.send.enabled, s.send.why, s.hint && s.hint.text], ['send', false, null, "Codex's status is unknown"]);

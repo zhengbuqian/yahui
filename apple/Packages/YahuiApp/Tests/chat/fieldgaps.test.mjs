@@ -63,7 +63,7 @@ for (const engine of ['chromium', 'webkit']) {
       p = 0;
       const c = {items: [at('T1', {id: 'u1', kind: 'user_message', blocks: text('Hi')})], turns: [{id: 'T1', position: '1', revision: '1', state: 'ended', outcome: 'completed'}]};
       await load(t.page, Object.assign({info: {context: {used_tokens: 50000, window_tokens: 200000}}}, c));
-      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, canStop: false}));
+      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true}));
       await t.frame();
       const ring = () => t.page.evaluate(() => { const r = document.querySelector('#composer .mc-ctx'); return {hidden: r.hidden, title: r.title, label: r.getAttribute('aria-label')}; });
       // The words are its label and its own tooltip's (contextring.test.mjs); no system tooltip.

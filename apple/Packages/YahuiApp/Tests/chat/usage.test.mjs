@@ -128,7 +128,7 @@ for (const engine of ['chromium', 'webkit']) {
         await load(t.page, Object.assign(worked('ended', USAGE), {info: {settings: [{category: 'model', value: 'model-a'}, {category: 'effort', value: 'high'}],
           context: {used_tokens: 122000, window_tokens: 200000},
           usage: {input_tokens: 412000, output_tokens: 48000, cache_read_tokens: 3100000, total_tokens: 86000000, cost: {amount: 4.86, currency: 'USD'}}}}));
-        await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, canStop: false}));
+        await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true}));
         await t.frame();
         const a = await composerUse(t.page);
         assert.equal(a.nodes, 0, `${where}: no session usage element`);

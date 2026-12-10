@@ -42,7 +42,7 @@ async function setUp(engine, {ctx = context(), width = 800, height = 700, phone 
     const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
   }));
   await load(t.page, {items: [item], turns: [turn], provider, info: {cwd: '/w/demo', settings: [{category: 'model', value: 'opus'}], context: ctx}});
-  await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, canStop: false}));
+  await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true}));
   await t.frame();
   return t;
 }

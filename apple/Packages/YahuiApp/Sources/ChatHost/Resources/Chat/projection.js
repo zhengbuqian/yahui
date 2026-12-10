@@ -19,6 +19,8 @@
  * - A blocked hook whose `target` is an assistant message (a Stop hook that
  *   sent the agent on) makes that message interim work, never the answer.
  * - Turns before the newest compaction are dimmed.
+ * - Notices of one task drawn next to each other are one row (noticeRows); a row keeps its key while any
+ *   of its notices is held.
  * - Work still running is never folded away: a tool
  *   running in the conversation's last turn, or any call whose launched
  *   task (background command, sub-agent) still runs, is live. A turn with
@@ -30,7 +32,9 @@
  *   (its counts) and only some members beside it (live calls, the thinking
  *   step, as heads): the `work` item is part of its fold like a member, the
  *   fold's counts come from it, and the members it spans are drawn once
- *   loaded (`loadNeeds`: an open fold reads them, an open row its whole item).
+ *   loaded (`loadNeeds`: an open fold reads them, an open row its whole item;
+ *   an open "Edited N files" card the runs that hold edits, a file opened in
+ *   it the whole items of its edits).
  */
 (function (root) {
   'use strict';
@@ -108,6 +112,46 @@
     if (Object.prototype.hasOwnProperty.call(TASK_KINDS, k)) return TASK_KINDS[k];
     const w = String(k).replace(/_/g, ' ');
     return w.charAt(0).toUpperCase() + w.slice(1);
+  }
+  /**
+   * The tasks as listed (03.03 §7.1), [{task, depth}] in the order drawn: the groups in turn (running, waiting on
+   * background work, finished), each in the source's order. A task whose `parent_task_id` names a task of `tasks`
+   * is drawn directly beneath that parent (`depth` one more), in the parent's group, the children in the order
+   * they have among themselves, unless the parent has finished and the task has not: such a task, and a task
+   * whose parent is not there, at the top level by its own state, so nothing that runs or waits is drawn in the
+   * finished group (nor beneath a finished task). Tasks whose parents name each other (none of them at the top):
+   * the first by its own state at the top level, the others beneath it. Counting is not this: it goes by each
+   * task's own state (taskGroup).
+   */
+  function taskList(tasks) {
+    const byId = new Map(tasks.map(t => [t.id, t]));
+    const kids = new Map(), roots = [];
+    for (const t of tasks) {
+      const p = t.parent_task_id != null && t.parent_task_id !== t.id ? byId.get(t.parent_task_id) : null;
+      if (p && !(taskDone(p) && !taskDone(t))) { if (!kids.has(p.id)) kids.set(p.id, []); kids.get(p.id).push(t); }
+      else roots.push(t);
+    }
+    const out = [], placed = new Set();
+    const walk = (t, depth) => {
+      if (placed.has(t)) return;
+      placed.add(t);
+      out.push({ task: t, depth });
+      for (const c of kids.get(t.id) || []) walk(c, depth + 1);
+    };
+    for (const from of [roots, tasks]) for (const g of ['running', 'waiting', 'done']) for (const t of from) if (taskGroup(t) === g) walk(t, 0);
+    return out;
+  }
+  /** The keys a dismissal by hand takes (03.03 §7.1): `keys`, and with each finished task they name, the rows drawn
+   *  beneath it in `list` (the strip's, taskList), all of them finished by the nesting rule. A key of no listed
+   *  task (a goal's) passes as it is. Automatic dismissal does not use this: each task goes by its own time. */
+  function dismissWith(list, keys) {
+    const out = new Set(keys);
+    for (let i = 0; i < list.length; i++) {
+      const x = list[i];
+      if (!taskDone(x.task) || !out.has(taskKey(x.task))) continue;
+      for (let j = i + 1; j < list.length && list[j].depth > x.depth; j++) out.add(taskKey(list[j].task));
+    }
+    return [...out];
   }
   /** Tool items whose launched task still runs: launched_by → task. */
   function runningLaunches(live) {
@@ -252,10 +296,69 @@
     return true;
   }
 
+  /** Two task notices of the same task (one that names no task is of none). */
+  function sameTaskNotice(a, b) {
+    return !!a && a.kind === 'task_notice' && b.kind === 'task_notice' && !!a.task_id && a.task_id === b.task_id;
+  }
+  /**
+   * Notices of the same task drawn next to each other are one row (03.03 §3, `task_notice`): `rows` as drawn (each
+   * notice a row of its own), each run of such rows made one row drawing the latest notice (`item`), with the run in
+   * its order (`items`). Next to each other among the rows drawn: what is drawn only inside a fold, or not at all,
+   * does not separate them; any row does. A row keeps its key for as long as any of its notices is held: `keys`
+   * (the caller's, kept across calls) maps each notice to the key of the row it was last drawn in, and a run takes
+   * the first of its notices' keys no earlier run took (two rows become one: the earlier's; one becomes two: the
+   * first keeps it), else its first notice's id, else a key of its own that no notice has; a notice arriving at
+   * either end adds to the row in place (open stays open, the reading position holds). Returns `rows` itself when
+   * nothing changes.
+   */
+  function noticeRows(rows, keys) {
+    const runs = [];
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].type !== 'task_notice') continue;
+      let j = i + 1;
+      while (j < rows.length && rows[j].type === 'task_notice' && sameTaskNotice(rows[j - 1].item, rows[j].item)) j++;
+      runs.push({ from: i, to: j, notes: rows.slice(i, j).map(r => r.item), key: null });
+      i = j - 1;
+    }
+    if (!runs.length) return rows;
+    // Every key a notice of these runs had: a run that has none of its own left takes none of them.
+    const had = new Set();
+    for (const r of runs) for (const n of r.notes) { const k = keys.get(n.id); if (k != null) had.add(k); }
+    const taken = new Set();
+    let changed = false;
+    for (const r of runs) {
+      for (const n of r.notes) { const k = keys.get(n.id); if (k != null && !taken.has(k)) { r.key = k; break; } }
+      if (r.key == null) r.key = r.notes.map(n => n.id).find(id => !taken.has(id) && !had.has(id)) || null;
+      for (let k = 1; r.key == null; k++) { const c = r.notes[0].id + '#' + k; if (!taken.has(c) && !had.has(c)) r.key = c; }
+      taken.add(r.key);
+      for (const n of r.notes) keys.set(n.id, r.key);
+      if (r.to - r.from > 1 || rows[r.from].key !== r.key) changed = true;
+    }
+    if (!changed) return rows;
+    const out = [];
+    let at = 0;
+    for (const r of runs) {
+      while (at < r.from) out.push(rows[at++]);
+      out.push(r.to - r.from === 1 && rows[r.from].key === r.key ? rows[r.from] : noticeRow(r.notes, r.key, rows[r.to - 1]));
+      at = r.to;
+    }
+    while (at < rows.length) out.push(rows[at++]);
+    return out;
+  }
+  /** A run of notices as one row under `key`, drawing the latest; `last`: the row of its latest notice (its turn, dim). */
+  function noticeRow(notes, key, last) {
+    const r = { key, type: 'task_notice', ver: notes.map(n => n.id + '@' + n.revision).join(','), item: notes[notes.length - 1], items: notes,
+                final: false, work: false, turn: last.turn || null, usage: null };
+    if (last.dim) r.dim = true;
+    return r;
+  }
+
   /**
    * Rows for a conversation.
    * state: {items: sorted Item[], turns: {id: Turn}, live?, info?, agentName?,
-   *         hasMore, loadingEarlier, startedAt?, showUnrenderable?, showHooks?}
+   *         hasMore, loadingEarlier, startedAt?, showUnrenderable?, showHooks?, memo?, noticeKeys?}
+   * `noticeKeys`: the caller's Map, kept across calls for one conversation, so a row of notices keeps its key
+   * while any of its notices is held (noticeRows); without it, each call keys such a row afresh.
    * Returns {rows, dock, hidden}: `hidden` counts the items left out
    * (isUnrenderable, unless showUnrenderable; hook events, unless showHooks). A hidden item leaves nothing
    * behind: no row, no group of its own, and turns or folds it split stay one.
@@ -499,7 +602,8 @@
     // The terminal's working after an ended last turn is live work outside the last turn (the source
     // says working while its records say work runs): the work strip says it; no second, wordless "Working…".
     const out = liveOutsideLast(rows, lastTurnId) ? rows.filter(r => !(r.type === 'working' && r.after)) : rows;
-    return { rows: out, dock: d, hidden };
+    // Notices of one task next to each other as drawn: one row (what separates them is only what is drawn between).
+    return { rows: noticeRows(out, state.noticeKeys || new Map()), dock: d, hidden };
   }
 
   /** A fold outside the last turn lists live work. Outside the last turn a call is live only while
@@ -568,6 +672,8 @@
       : it.kind === 'tool_call' ? 'fold'
       : it.kind;
     if (type === 'fold') return foldRow([it], turn, RUN.has(it.state));
+    // A notice is a run of one until noticeRows joins it with the notices of its task drawn next to it.
+    if (type === 'task_notice') return noticeRow([it], it.id, { turn });
     // `usage`: the answer ends a turn without work, so no Worked line gives the turn's usage; its footer does.
     const usage = opt.usage || null;
     return { key: it.id, type, ver: it.revision + (opt.final ? 'f' : '') + (opt.work ? 'w' : '') + (usage ? 'u' + turn.revision : ''), item: it, final: !!opt.final, work: !!opt.work, turn: turn || null, usage };
@@ -576,16 +682,20 @@
   /**
    * What an ended turn changed (design P1-07), or null: the totals from `turn.summary` (the
    * core's counts) when it gives them, else summed from the edits; the files from the turn's
-   * edit tools (their diff displays), in first-touched order, each with the edits that name it
-   * (`parts`: item id and file index) for its inline diff. Nothing is made up: a summary
-   * without edits on record gives the counts and no list.
+   * edit tools held (their diff displays; a head keeps each file's path and counts), in
+   * first-touched order, each with the edits that name it (`parts`: item id and file index) for
+   * its inline diff. In the surface view the edits are members of the turn's runs (03.03 §8.1):
+   * `runs`, the runs that hold edits (`files_changed`), whose members the opened card reads as
+   * heads (loadNeeds); `items`, those runs' `work` items and the edits held. Nothing is made up:
+   * a summary without edits on record and no run to read them from gives the counts and no list.
    */
   function changesRow(items, turn) {
     const byPath = new Map();
-    const ids = [];
+    const works = [], edits = [];
     for (const it of items) {
+      if (it.kind === 'work') { if (it.files_changed) works.push(it); continue; }
       if (it.kind !== 'tool_call' || !it.display || it.display.type !== 'diff') continue;
-      ids.push(it.id + '@' + it.revision);
+      edits.push(it);
       (it.display.files || []).forEach((f, idx) => {
         let e = byPath.get(f.path);
         if (!e) byPath.set(f.path, e = { path: f.path, status: 'M', move_to: null, added: 0, removed: 0, parts: [] });
@@ -603,9 +713,15 @@
     const n = s.files_changed != null ? s.files_changed : files.length;
     if (!n) return null;
     const sum = k => files.reduce((a, f) => a + f[k], 0);
-    return { key: 'changes:' + turn.id, type: 'changes', ver: turn.revision + ':' + ids.join(','), turn, files, files_changed: n,
+    const held = works.concat(edits);
+    // A head and its whole item have the same revision: the card is drawn again when the whole one comes (its diffs).
+    const ver = turn.revision + ':' + held.map(m => m.id + '@' + m.revision + (m.head ? 'h' : '')).join(',');
+    return { key: 'changes:' + turn.id, type: 'changes', ver, turn, files, runs: works.map(w => w.id), items: held, files_changed: n,
              add: s.added_lines != null ? s.added_lines : sum('added'), del: s.removed_lines != null ? s.removed_lines : sum('removed') };
   }
+  /** What the changes card's controls name (`chg:` and the turn) and a file's in it (and its path); each is open
+   *  under `ev:` and the target (render.js changesHtml, loadNeeds). */
+  function changesTarget(row, path) { return 'chg:' + row.turn.id + (path == null ? '' : ':' + path); }
 
   // Live calls listed under a collapsed fold's summary (then "+N more running").
   const LIVE_ROWS = 3;
@@ -635,38 +751,47 @@
   }
 
   /**
-   * What the drawn folds need that is not held (surface view, 03.03 §8.1 "Opening"):
-   * - `runs`: the `work` items of open folds whose members were never read (`agent.items {runs, head: true}`);
-   * - `since`: [{run, since}] an open fold's run whose revision moved since it was read: its members again
-   *   above the newest member revision held (none held: read whole, in `runs`);
-   * - `ids`: members whose own row is open (in an open fold, or a live call under a collapsed one) and that are
-   *   held only as heads (`agent.items {ids}`).
+   * What the drawn folds and changes cards need that is not held (surface view, 03.03 §8.1 "Opening"):
+   * - `runs`: the `work` items of open folds and open changes cards (the runs with edits) whose members were
+   *   never read (`agent.items {runs, head: true}`);
+   * - `since`: [{run, since}] such a run whose revision moved since it was read: its members again above the
+   *   newest member revision held (none held: read whole, in `runs`);
+   * - `ids`: items held only as heads whose detail is open: a member's own row (in an open fold, or a live call
+   *   under a collapsed one), the edits of a file opened in a changes card (its diffs) (`agent.items {ids}`).
    * `asked` ({runs: Map work id → revision read, whole: Map item id → revision read}) is what was asked
    * before; what is returned is added to it, so each need is asked once per revision. `isOpen(key)`: the page's.
    */
   function loadNeeds(rows, isOpen, asked) {
     const out = { runs: [], since: [], ids: [] };
+    // The row's runs (its `work` items) not read at their revision.
+    const runs = r => {
+      for (const w of r.items) {
+        if (w.kind !== 'work') continue;
+        const had = asked.runs.get(w.id);
+        if (had === w.revision) continue;
+        asked.runs.set(w.id, w.revision);
+        let held = null;
+        if (had !== undefined) for (const m of r.items) if (inRun(w, m) && (held == null || cmpPos(held, m.revision) < 0)) held = m.revision;
+        if (held != null) out.since.push({ run: w.id, since: held });
+        else out.runs.push(w.id);
+      }
+    };
+    const whole = m => {
+      if (!m || !m.head || asked.whole.get(m.id) === m.revision) return;
+      asked.whole.set(m.id, m.revision);
+      out.ids.push(m.id);
+    };
     for (const r of rows) {
+      if (r.type === 'changes') {
+        if (!isOpen('ev:' + changesTarget(r))) continue;
+        runs(r);
+        for (const f of r.files) if (isOpen('ev:' + changesTarget(r, f.path))) for (const p of f.parts) whole(r.items.find(m => m.id === p.id));
+        continue;
+      }
       if (r.type !== 'fold') continue;
       const open = isOpen(r.key);
-      if (open) {
-        for (const w of r.items) {
-          if (w.kind !== 'work') continue;
-          const had = asked.runs.get(w.id);
-          if (had === w.revision) continue;
-          asked.runs.set(w.id, w.revision);
-          let held = null;
-          if (had !== undefined) for (const m of r.items) if (inRun(w, m) && (held == null || cmpPos(held, m.revision) < 0)) held = m.revision;
-          if (held != null) out.since.push({ run: w.id, since: held });
-          else out.runs.push(w.id);
-        }
-      }
-      for (const m of open ? r.items : r.live || []) {
-        const k = m.head && memberKey(m);
-        if (!k || !isOpen(k) || asked.whole.get(m.id) === m.revision) continue;
-        asked.whole.set(m.id, m.revision);
-        out.ids.push(m.id);
-      }
+      if (open) runs(r);
+      for (const m of open ? r.items : r.live || []) { const k = memberKey(m); if (k && isOpen(k)) whole(m); }
     }
     return out;
   }
@@ -736,8 +861,9 @@
    * while the task it launched runs (`launched_by`), so each task is one row, never a second one for
    * its call. `jump`: task id → {target, call}, the fold row that holds the call that launched it
    * (`launched_by`, or a launch whose `display.task_id` names the task), where that row is loaded.
-   * `groups`: the tasks by group (taskGroup), each in the source's order; `running`: how many run.
-   * `first`: the first running task, `since` its start (a resumed agent runs since its resume).
+   * `groups`: the tasks by their own group (taskGroup), each in the source's order; `running`: how many run, wherever
+   * they are drawn. `list`: the tasks as drawn (taskList: nested beneath their parents). `first`: the first running
+   * task, `since` its start (a resumed agent runs since its resume).
    */
   function workStrip(tasks, rows) {
     const foldOf = new Map();
@@ -760,7 +886,7 @@
     for (const t of tasks) groups[taskGroup(t)].push(t);
     const first = groups.running[0] || null;
     const launch = first && jump[first.id] ? foldOf.get(jump[first.id].call) : null;
-    return { key: 'work', kind: 'work', tasks, groups, running: groups.running.length, jump, first,
+    return { key: 'work', kind: 'work', tasks, groups, list: taskList(tasks), running: groups.running.length, jump, first,
              since: first ? first.started_at || (launch && launch.item.started_at) || null : null };
   }
   function stripDone(s) {
@@ -778,7 +904,7 @@
     return 'goal:' + (g.status || 'active') + ':' + (g.set_at || '') + ':' + h.toString(36);
   }
 
-  const api = { project, loadNeeds, wholeAhead, memberKey, runningLaunches, taskGroup, taskDone, taskRuns, taskWord, taskKey, taskKind, goalKey, goalDismissable, LIVE_ROWS, isUnrenderable, isHook, cmpItem, cmpPos, insertionIndex, fmtDur, foldSummary, planSummary, diffCounts, originLine, sendPlace };
+  const api = { project, loadNeeds, wholeAhead, memberKey, changesTarget, runningLaunches, taskGroup, taskDone, taskRuns, taskWord, taskKey, taskKind, taskList, dismissWith, goalKey, goalDismissable, LIVE_ROWS, isUnrenderable, isHook, cmpItem, cmpPos, insertionIndex, fmtDur, foldSummary, planSummary, diffCounts, originLine, sendPlace };
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.YahuiChatProjection = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

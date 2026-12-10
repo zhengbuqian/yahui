@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const live = {activity: {state: 'idle'}, requests: [], queue: [], schedules: [], settings: [],
   tasks: [{id: 's1', kind: 'subagent', state: 'running', title: 'helper', launched_by: 't:x'}]};
 

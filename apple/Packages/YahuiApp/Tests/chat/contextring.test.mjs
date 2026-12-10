@@ -17,7 +17,7 @@ for (const engine of ['chromium', 'webkit']) {
     const t = await openPage({engine});
     try {
       await load(t.page, {items: [item], turns: [turn], info: {context: {used_tokens: 50000, window_tokens: 200000}}});
-      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, canStop: false}));
+      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true}));
       await t.frame();
       const tip = () => t.page.evaluate(() => {
         const ring = document.querySelector('#composer .mc-ctx'), el = document.querySelector('[role="tooltip"]');

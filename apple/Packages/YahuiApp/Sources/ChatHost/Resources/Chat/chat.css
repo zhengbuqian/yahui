@@ -332,6 +332,8 @@ body:not(.sa-beside) #child .sa-panel:not(.v-body.phone *) { background: color-m
 /* Work still running under a collapsed fold's summary: the live calls as rows, never folded away. */
 .wk-live { display: flex; flex-direction: column; padding-inline-start: 16px; min-width: 0; }
 .wk-live .wk-more, .wk-b > .wk-more { min-height: 22px; display: flex; align-items: center; padding-inline-start: 19px; color: var(--secondary); font-size: 12px; }
+/* "Edited N files" reading its list or a file's diffs: Loading…, or that the read failed and Retry, in the paths' column. */
+.chg .cw { min-height: 22px; display: flex; align-items: center; gap: 4px; padding-inline-start: 28px; color: var(--secondary); font-size: 12px; }
 /* The one live step changed (a call to another, to Thinking and back): the design's roll (.wk-h .tick). */
 .wk-roll { position: relative; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
 .wk-roll > :first-child { position: absolute; top: 0; left: 0; right: 0; animation: wf-out calc(var(--ticker-hold) * 2) var(--ease-standard) 1 forwards; }
@@ -534,6 +536,9 @@ body:not(.sa-beside) #child .sa-panel:not(.v-body.phone *) { background: color-m
 .tb.work b { flex: none; }
 .tb.work > .el { flex: none; color: var(--secondary); font-variant-numeric: tabular-nums; }
 .v-body.phone .tb.work { box-sizing: border-box; min-height: max(44px, calc(44px / var(--view-scale, 1))); }
+/* A task beneath its listed parent (`parent_task_id`, chat.js cardHtml): indented one step per level. (Not the
+   design's `.nest`: that is the nested calls' column.) */
+.sarow.sa-sub { margin-left: calc(20px * var(--nest, 1)); }
 /* A task's kind under its name, and ↑ to the call that launched it (a 44 pt touch on the phone). */
 .sarow .sa-kind { color: var(--secondary); }
 .sarow .sa-go { position: relative; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: var(--secondary); cursor: pointer; }
@@ -726,6 +731,14 @@ html[data-platform="phone"] .cbd-retry { min-height: max(44px, calc(44px / var(-
 /* (A space between the head and the rest, for reading and copying; with this, the design's 8 px gap.) */
 .nl > .tx > b + span:not(:empty) { margin-left: calc(8px - .28em); }
 .nl > .t { flex: none; overflow: visible; white-space: nowrap; }
+/* Notices of one task in a row (render.js taskNoticeLine): the count and the disclosure end the latest's line;
+   opened, the earlier ones under it, from the latest's words (past its mark). */
+.nl .nt-more { position: relative; white-space: nowrap; cursor: pointer; }
+.nl .nt-more .yx-badge { padding: 0 6px; margin-right: 3px; }
+/* On the phone a 44 pt touch, its look unchanged, as the task row's ↑ (.sarow .sa-go). */
+.v-body.phone .nl .nt-more::after { content: ''; position: absolute; left: 50%; top: 50%;
+  width: max(44px, calc(44px / var(--view-scale, 1))); height: max(44px, calc(44px / var(--view-scale, 1))); transform: translate(-50%, -50%); }
+.nt-earlier { margin-left: 23px; }
 /* A status notice (render.js noticeLine): its text wraps the same way; its mark on the first line. */
 .yx-notice { line-height: 1.35; }
 .yx-notice > .mk { flex: none; align-self: flex-start; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 1.35em; }

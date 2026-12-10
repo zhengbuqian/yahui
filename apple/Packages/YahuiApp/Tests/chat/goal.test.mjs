@@ -94,7 +94,7 @@ for (const engine of ['chromium', 'webkit']) {
     try {
       const l = Object.assign(live(goal('active')), {tasks: [{id: 's1', kind: 'subagent', state: 'running', title: 'helper', launched_by: 't:x'}]});
       await load(t.page, {items: [cmd], turns: [turn], live: l});
-      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'}));
+      await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, sendReason: null}));
       for (let i = 0; i < 3; i++) await t.frame();
       const g = await t.page.evaluate(() => {
         const r = s => { const b = document.querySelector(s).getBoundingClientRect(); return {l: b.left, r: b.right, t: b.top, b: b.bottom}; };

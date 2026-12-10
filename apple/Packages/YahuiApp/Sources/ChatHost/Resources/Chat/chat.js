@@ -42,10 +42,11 @@
  *     shows its own last one (none for one never seen).
  * Work loaded on demand (the host watches the surface view, 03.03 §8.1; protocol/agent-timeline-views.md):
  *   loadItems {req, runs, head: true, since?, child?} | {req, ids, child?}  the members of an open fold's runs
- *     as heads (again `since` the newest member revision held when a run's revision moved), or the whole
- *     items of open rows held as heads, and, once an open fold's members came, the whole items of those still
+ *     or of an open "Edited N files" card's runs with edits as heads (again `since` the newest member revision
+ *     held when a run's revision moved), or the whole items of open rows held as heads (a file opened in that
+ *     card: its edits), and, once an open fold's members came, the whole items of those still
  *     heads ahead of a click (one such read at a time, only while nothing else is read); `child`: of the
- *     subagent panel's conversation. A fold not opened reads nothing. The host reads every
+ *     subagent panel's conversation. A fold or card not opened reads nothing. The host reads every
  *     page (agent.items), merges them into the held conversation and pushes what changed as any change
  *     (apply, or child.apply), then answers yahuiChat.itemsResult({req, error?}) (`error`: nothing was read).
  * Retry on a gap (the host answers it since agent.reread):
@@ -107,7 +108,7 @@
  *                                   that it is empty) or a launch
  *       'message.send' {commandId}  a send's record drawn in the place of its outbox entry
  *       'request.answer' {requestId} a request card gone because the request is no longer pending
- *       'agent.stop'                after this page's `stop`, the agent drawn no longer working
+ *       'agent.stop'                after this page's `stop`, Stop no longer offered (`agent.interrupt` not available)
  *       'history.older' {items}     after a `loadEarlier`, the older items drawn (how many; 0: none came)
  *     The host holds the traces and matches these to them; the page sees no trace ids. Off: nothing is posted.
  *
@@ -188,16 +189,24 @@
 
   // Work loaded on demand (surface view, 03.03 §8.1), per conversation drawn (the list's, the subagent
   // panel's): what was asked (projection.js loadNeeds), what is being read and what could not be.
-  // `ahead`: the open folds (their runs) whose members came, whose whole items are read ahead of a click.
+  // `ahead`: runs whose members came (read by a fold or by a changes card), whose fold's whole items are read ahead
+  // of a click once that fold is open (kept while it is closed); `aheadSet`: the items such a read is reading now.
   function WorkLoads(child) {
     this.child = child; this.asked = { runs: new Map(), whole: new Map() }; this.busySet = new Set(); this.failedSet = new Set();
-    this.ahead = [];
+    this.ahead = []; this.aheadSet = new Set();
   }
-  WorkLoads.prototype.busy = function (id) { return this.busySet.has(id); };
+  /** Being read: asked for (a fold's members, a row's or a file's whole item) or read ahead of a click. */
+  WorkLoads.prototype.busy = function (id) { return this.busySet.has(id) || this.aheadSet.has(id); };
   WorkLoads.prototype.failed = function (id) { return this.failedSet.has(id); };
   /** Opening again asks again what could not be read. */
   WorkLoads.prototype.retry = function (ids) {
     for (const id of ids) if (this.failedSet.delete(id)) { this.asked.runs.delete(id); this.asked.whole.delete(id); }
+  };
+  /** Items (ids) that nothing reads now, failed or a read that ended and left them heads: their whole items asked
+   *  again when what needs them is open (a changes card or its Retry, a file in it opened; a fold's row opened or its
+   *  Retry). Only heads are asked (projection.js loadNeeds); one being read is left to that read. */
+  WorkLoads.prototype.again = function (ids) {
+    for (const id of ids) if (!this.busy(id)) { this.failedSet.delete(id); this.asked.whole.delete(id); }
   };
   let workLoads = new WorkLoads(false);
   const loadReqs = new Map(); // req -> {wl, ids}
@@ -218,21 +227,27 @@
     return asking;
   }
   /**
-   * Whole items ahead of a click (03.03 §8.1): after an open fold's members came as heads, one `ids` read of
-   * those still heads. Low priority: one at a time, only while nothing else of this conversation is being read
-   * (members, whole items asked by a click, an earlier page), so it never holds up what the user waits for.
-   * A prefetch that fails is dropped quietly (a click asks again).
+   * Whole items ahead of a click (03.03 §8.1): once a fold's members came as heads and the fold is open, one `ids`
+   * read of those still heads. Members read while the fold is closed (by the "Edited N files" card) wait for the
+   * fold to open: the fold does not read its runs again then. Low priority: one at a time, only while nothing
+   * else of this conversation is being read (members, whole items asked by a click, an earlier page), so it never
+   * holds up what the user waits for. A prefetch that fails is dropped quietly (a click asks again).
    */
   function readAhead(wl, rows) {
     if (!wl.ahead.length || (!wl.child && loadingEarlier)) return;
     for (const q of loadReqs.values()) if (q.wl === wl) return;
-    while (wl.ahead.length) {
-      const runs = wl.ahead.shift();
-      const row = rows.find(r => r.type === 'fold' && (r.runs || []).some(id => runs.includes(id)));
+    const foldOf = new Map();
+    for (const r of rows) if (r.type === 'fold') for (const id of r.runs || []) foldOf.set(id, r);
+    for (let i = 0; i < wl.ahead.length; i++) {
+      const row = wl.ahead[i].map(id => foldOf.get(id)).find(Boolean);
+      // Its fold closed: kept until it opens. No fold holds those runs any more: dropped.
+      if (row && !ui.isOpen(row.key)) continue;
+      wl.ahead.splice(i--, 1);
       const ids = P.wholeAhead(row, k => ui.isOpen(k), wl.asked);
       if (!ids.length) continue;
       const req = 'w' + (++loadSeq);
       loadReqs.set(req, { wl, ids, ahead: true });
+      for (const id of ids) wl.aheadSet.add(id);
       post(Object.assign({ type: 'loadItems', req, ids }, wl.child ? { child: true } : {}));
       return;
     }
@@ -837,7 +852,9 @@
   function tracePaints() {
     if (paintWait.open && (loaded || (launch && !$('#launch').hidden))) { paintWait.open = false; painted('pane.open'); }
     if (!tracing) return;
-    if (paintWait.stop && !agentWorks()) { paintWait.stop = false; painted('agent.stop'); }
+    // A stop ends when Stop is no longer offered: the capability and fields the button goes by (canInterrupt), never
+    // the activity, so the trace and the button cannot disagree (03.03 §7.3).
+    if (paintWait.stop && !canInterrupt()) { paintWait.stop = false; painted('agent.stop'); }
     if (paintWait.older && !loadingEarlier) {
       const before = paintWait.older.before;
       let n = 0;
@@ -857,6 +874,9 @@
   let scheduled = false, needProject = true;
   // The projection's rows per turn group, kept across frames (projection.js `memo`); a new conversation starts it again.
   const projMemo = {};
+  // The key of the row each task notice was last drawn in (projection.js `noticeKeys`): a row of notices keeps its
+  // key, and so its open state and the reading position on it, while any of its notices is held. Per conversation.
+  const noticeKeys = new Map();
   function schedule(project) {
     if (project) needProject = true;
     if (scheduled) return;
@@ -927,7 +947,7 @@
       needProject = false;
       const t0 = performance.now();
       // A launch has no conversation yet: no rows and no dock; it is drawn on its own (renderLaunch).
-      const out = launch ? { rows: [], dock: NO_DOCK, hidden: 0 } : P.project({ memo: projMemo, items: store.items, turns: store.turns, live: store.header.live, info: store.header.info,
+      const out = launch ? { rows: [], dock: NO_DOCK, hidden: 0 } : P.project({ memo: projMemo, noticeKeys, items: store.items, turns: store.turns, live: store.header.live, info: store.header.info,
         agentName: meta.agentName, hasMore: !!store.header.has_more, loadingEarlier, showUnrenderable: !!meta.showUnrenderable, showHooks: !!meta.showHooks,
         dismissedTasks: [...(meta.dismissedTasks || []), ...dismissedHere], loaded, loadError, sent: sentNow() });
       stats.lastProjectMs = performance.now() - t0;
@@ -1084,7 +1104,7 @@
   // The dock above the composer: activity strips, banner, request cards,
   // the outbox tray and the composer (Above the composer, P0-17, P1-17).
 
-  let composer = { mode: 'disabled', reason: 'Sending is not available yet in this build', canStop: false, stopReason: '' };
+  let composer = { mode: 'disabled', reason: 'Sending is not available yet in this build' };
   // The composer as the host sets it (setComposer); `composer` is it, or the launch's while there is one (syncComposer).
   let hostComposer = composer;
   // The agent this pane's terminal is starting (`Terminal.launch`, setLaunch), null when none. `launchLeft`: a
@@ -1475,14 +1495,14 @@
     } else {
       // Every task, sub-agents and background work alike: "34 tasks · 1 running", how many run while any
       // does (the spinner alone read as all of them); then the first running one's name and how long it
-      // has run, else the tasks' names.
+      // has run, else the tasks' names in the order the card lists them.
       icon = 'k-execute';
       titleHtml = `${s.tasks.length} task${s.tasks.length === 1 ? '' : 's'}`;
       if (s.running) count = `<span class="rn">· ${s.running} running</span>`;
       // One task: its last event too (a monitor's `last_event`).
       const one = s.tasks.length === 1 ? s.tasks[0] : null;
       detail = s.first ? taskName(s.first) + (one && one.last_event ? ' · ' + one.last_event : '')
-        : one && one.last_event ? `${taskName(one)} · ${one.last_event}` : s.tasks.map(taskName).join(' · ');
+        : one && one.last_event ? `${taskName(one)} · ${one.last_event}` : s.list.map(x => taskName(x.task)).join(' · ');
       if (s.since) since = `<span class="el" data-elapsed="${e(s.since)}" data-fmt="clock"></span>`;
     }
     // Dismiss Completed / Dismiss All in place of the spacer (it takes the room the spacer took).
@@ -1512,7 +1532,8 @@
       // The agent's note on its plan (`explanation`) above the steps.
       return `<div class="yx-card dockc" data-strip="plan" role="group" aria-label="Plan"><div class="yx-kicker" data-act="strip" data-target="plan" role="button" tabindex="0" aria-expanded="true"><span class="ki k-plan" style="width:13px;height:13px"></span><b>${s.plan.kind === 'tasks' ? 'Tasks' : 'Plan'}</b> · ${s.s.done} of ${s.s.total} done<span class="yx-meter"><i style="width:${pct}%"></i></span><span class="sp"></span><span class="note">${e(upd)}</span>${stripButton(s, true)}</div>${R.planNote(s.plan.explanation)}${R.stepList(s.plan.entries)}</div>`;
     }
-    const row = t => {
+    // `depth`: how far beneath a listed parent it is drawn (indented, chat.css `.sarow.sa-sub`).
+    const row = (t, depth) => {
       const g = P.taskGroup(t);
       const mark = g === 'running' ? '<span class="yx-spin" style="width:10px;height:10px"></span>' : g === 'waiting' ? WAIT_MARK
         : `<span class="st-ic ${t.state === 'completed' ? 'st-ok' : t.state === 'failed' ? 'st-fail' : 'st-int'}" style="width:13px;height:13px" aria-hidden="true"></span>`;
@@ -1536,22 +1557,25 @@
       const go = j ? `<span class="sa-go" data-act="jump-task" data-target="${e(j.target)}" data-call="${e(j.call)}" role="button" tabindex="0" title="Show in the conversation" aria-label="Show ${e(name)} in the conversation"><i aria-hidden="true">↑</i></span>` : '';
       const acts = out || go || x ? `<span class="sa-acts">${out}${go}${x}</span>` : '';
       const subHtml = `<span class="sa-kind">${e(kind)}</span>${sub ? ' · ' + e(sub) : ''}`;
-      return `<div class="sarow" data-task="${e(t.id)}"${openable ? ` data-act="open-child" data-target="${e(t.child_conversation)}" data-title="${e(t.title || kind)}" role="button" tabindex="0"` : ''}>${mark}<span><b>${e(name)}</b><small title="${e(kind + (sub ? ' · ' + sub : ''))}">${subHtml}</small></span><span class="meta2">${e(facts)}${clock}</span>${acts}</div>`;
+      return `<div class="sarow${depth ? ' sa-sub' : ''}" data-task="${e(t.id)}"${depth ? ` style="--nest:${depth}"` : ''}${openable ? ` data-act="open-child" data-target="${e(t.child_conversation)}" data-title="${e(t.title || kind)}" role="button" tabindex="0"` : ''}>${mark}<span><b>${e(name)}</b><small title="${e(kind + (sub ? ' · ' + sub : ''))}">${subHtml}</small></span><span class="meta2">${e(facts)}${clock}</span>${acts}</div>`;
     };
     // The running ones first, then those waiting on background work, then the finished ones; each group in the
-    // source's order.
-    const rows = [...s.groups.running, ...s.groups.waiting, ...s.groups.done].map(row).join('');
+    // source's order, a task beneath its listed parent (projection.js taskList).
+    const rows = s.list.map(x => row(x.task, x.depth)).join('');
     return `<div class="yx-card dockc" data-strip="${e(s.key)}" role="group" aria-label="${e(stripLabel(s))}"><div class="yx-kicker" data-act="strip" data-target="${e(s.key)}" role="button" tabindex="0" aria-expanded="true"><span class="ki k-execute" style="width:13px;height:13px"></span><b>Work</b> · ${s.tasks.length}${s.running ? ' · ' + s.running + ' running' : ''}<span class="sp"></span>${dismissHtml(s)}${stripButton(s, true)}</div><div class="sa-list">${rows}</div></div>`;
   }
   function bannerHtml(b) {
     const e = R.esc;
     if (b.kind === 'limit') {
       const l = b.limit;
-      // The countdown to the time it ends, and whether the agent goes on by itself then (render.js limitWords).
-      const w = R.limitWords(l), until = w.until;
+      // The countdown to the time it ends, and whether the agent goes on by itself then; or the state in words, the
+      // source's message on hover (render.js limitWords). A countdown whose end changes the words draws the banner
+      // again then (`data-redraw`: tickElapsed).
+      const w = R.limitWords(l, Date.now()), until = w.until;
       // A narrow dock cuts the end first: the clock time goes before the countdown and the words.
-      const when = until ? `${w.lead} in <span class="cd" data-until="${e(until)}"></span>${w.note ? ' · ' + w.note : ''} · ${e(R.fmtTime(until))}` : e([l.message, w.note].filter(Boolean).join(' · '));
-      return `<div class="tb bad lim" role="status"${until && l.message ? ` title="${e(l.message)}"` : ''}><b>${e(l.window ? l.window + ' limit' : 'Usage limit')}</b><span class="dt">${when}</span><span class="sp"></span></div>`;
+      const when = until ? `${w.lead} in <span class="cd" data-until="${e(until)}"${w.changes ? ' data-redraw' : ''}></span>${w.note ? ' · ' + w.note : ''} · ${e(R.fmtTime(until))}`
+        : e((w.lead ? [w.lead, w.note] : [l.message, w.note]).filter(Boolean).join(' · '));
+      return `<div class="tb bad lim" role="status"${(until || w.lead) && l.message ? ` title="${e(l.message)}"` : ''}><b>${e(l.window ? l.window + ' limit' : 'Usage limit')}</b><span class="dt">${when}</span><span class="sp"></span></div>`;
     }
     if (b.kind === 'retry') {
       const r = b.retry;
@@ -2423,18 +2447,22 @@
     };
   }
   /** The work strip's tasks as the box's button and sheet draw them (null: no task, no button): how many run,
-   *  and a row per task in the source's order, each with its name, its kind (`Task.kind`, raw and in words),
+   *  and a row per task in the order the strip draws them (P.taskList: the groups in turn, each in the source's
+   *  order, a parent before the rows beneath it), each with its name, its kind (`Task.kind`, raw and in words),
    *  its state, when a running one started (the box counts its time; none for one waiting on background work),
-   *  a finished one's duration (none when not recorded), and the sub-agent conversation it opens
-   *  (`child_conversation`), if any. */
+   *  a finished one's duration (none when not recorded), the sub-agent conversation it opens
+   *  (`child_conversation`), if any, and `parent`: the id of the listed task it is drawn beneath, as the strip
+   *  decides it (P.taskList: its `parent_task_id` when that task is among the rows, unless that task has finished
+   *  and this one has not; else null), so the sheet nests as the strip does (03.03 §7.1). */
   function nativeTasks(w) {
     if (!w || !w.tasks.length) return null;
-    return { running: w.running, rows: w.tasks.map(t => {
+    // A row at depth d is drawn beneath the nearest row above it at depth d - 1: its listed parent.
+    return { running: w.running, rows: w.list.map(({ task: t, depth }) => {
       const done = P.taskDone(t);
       return { id: t.id, name: taskName(t), kind: t.kind || null, kindLabel: P.taskKind(t), state: t.state || null, done,
         since: taskSince(t),
         duration: done && t.duration_ms != null ? P.fmtDur(t.duration_ms) : null,
-        child: t.child_conversation || null };
+        child: t.child_conversation || null, parent: depth ? t.parent_task_id : null };
     }) };
   }
   function closeNativeCtx() {
@@ -2849,7 +2877,8 @@
     // it next to the box, as the tray's line); `why` is the button's tooltip.
     let disabled, why, off = null, up = false;
     if (c.mode !== 'send') { disabled = true; why = c.reason; }
-    else if (stopping) { disabled = false; why = halting ? 'Stopping…' : 'Interrupt (esc)'; }
+    // No key: Esc in the page closes what is open, it sends no interrupt (03.03 §7.3).
+    else if (stopping) { disabled = false; why = halting ? 'Stopping…' : 'Interrupt'; }
     else if (locked()) { disabled = true; why = busy ? 'Sending…' : 'Its result is not known yet'; }
     else if (dialogOpen()) { disabled = true; why = reasonText('request_pending'); }
     else if (holdsForLaunch()) {
@@ -3103,8 +3132,8 @@
   }
   /** The composer while there is a launch: messages are taken (and wait) unless the terminal is needed. */
   function launchComposer() {
-    if (meta.readOnly) return { mode: 'readonly', reason: reasonText('view_only'), canSend: false, canStop: false, stopReason: 'not_working' };
-    return { mode: 'send', canSend: false, sendReason: 'not_ready', canStop: false, stopReason: 'not_working' };
+    if (meta.readOnly) return { mode: 'readonly', reason: reasonText('view_only'), canSend: false };
+    return { mode: 'send', canSend: false, sendReason: 'not_ready' };
   }
   function syncComposer() { composer = launch ? launchComposer() : hostComposer; }
   /** Send; `force`: Send anyway, confirmed (03.03 §9): the same message with `force`, also while Send is off
@@ -3619,7 +3648,10 @@
     }
     for (const el of root.querySelectorAll('[data-until]')) {
       const t = Date.parse(el.dataset.until);
-      if (!isNaN(t)) el.textContent = R.fmtClock(Math.max(0, t - now));
+      if (isNaN(t)) continue;
+      el.textContent = R.fmtClock(Math.max(0, t - now));
+      // A countdown whose end changes what the dock says (the limit banner's "about to continue"): drawn again.
+      if (t <= now && el.dataset.redraw != null) { lastDock = null; schedule(true); }
     }
   }
   // Message times say the time alone for today's messages and add the date for older ones; a row
@@ -3704,7 +3736,9 @@
   }
 
   // Finished tasks (sub-agents, background tasks) dismissed here, until the host's list (meta.dismissedTasks,
-  // kept per conversation) carries them: then they stay dismissed everywhere. Each by P.taskKey (that end).
+  // kept per conversation) carries them: then they stay dismissed everywhere. Each by P.taskKey (that end). Exactly
+  // the ids given: a task dismissed by hand brings the rows drawn beneath it (`dismiss-task`, P.dismissWith);
+  // automatic dismissal gives each task at its own time.
   const dismissedHere = new Set();
   function dismissTasks(ids) {
     ids = ids.filter(Boolean);
@@ -3716,7 +3750,8 @@
   }
   // Settings › Chat › Dismiss finished tasks automatically (meta.autoDismissTasks): a finished task
   // (sub-agent, background task; failed and interrupted ones too, as Dismiss Completed takes them)
-  // is dismissed AUTO_DISMISS_MS after the page first saw it finished, so the end is still seen.
+  // is dismissed AUTO_DISMISS_MS after the page first saw it finished, so the end is still seen: each task by its
+  // own time, never with its parent (a task whose parent went first is drawn at the top level until then).
   const AUTO_DISMISS_MS = 5000;
   const doneSeen = new Map();   // task's end (P.taskKey) → when this page first saw it
   let autoDismissTimer = null;
@@ -4286,13 +4321,19 @@
     return st && st.whole ? st.text : null;
   }
 
-  /** A fold (`key`) or a row (`item`) opened: what it needs is asked now (what could not be read before, again).
-   *  The subagent panel asks when it is drawn again. */
+  /** A fold or a changes card (`key`) or a row (`item`) opened, or a changes card's or a row's Retry: what it needs
+   *  is asked now (what could not be read before, again: a fold's runs; a card's runs, and its edits still heads that
+   *  nothing reads; a row's whole item that nothing reads), then what an open fold reads ahead (members a changes
+   *  card read while it was closed). The subagent panel asks when it is drawn again. */
   function openWork(key, inChild, item) {
     const wl = inChild ? child.loads : workLoads;
-    if (key) { const r = (inChild ? child.rows || [] : list.rows).find(x => x.key === key); wl.retry(r ? r.runs || [] : []); }
-    if (item) wl.retry([item]);
-    if (!inChild) askWork(wl, list.rows);
+    if (key) {
+      const r = (inChild ? child.rows || [] : list.rows).find(x => x.key === key);
+      wl.retry(!r ? [] : r.type === 'changes' ? r.items.map(m => m.id) : r.runs || []);
+      if (r && r.type === 'changes') wl.again(r.items.filter(m => m.head).map(m => m.id));
+    }
+    if (item) { wl.retry([item]); wl.again([item]); }
+    if (!inChild) { askWork(wl, list.rows); readAhead(wl, list.rows); }
   }
 
   function act(kind, target, el) {
@@ -4313,7 +4354,12 @@
       case 'tool': ui.toggle('tool:' + target); openWork(null, inChild, target); redraw(); break;
       case 'peer': ui.toggle('peer:' + target); openWork(null, inChild, target); redraw(); break;
       case 'think': ui.toggle('think:' + target); openWork(null, inChild, target); redraw(); break;
+      // An opened row's whole item that could not be loaded (render.js headWait): asked again.
+      case 'head-retry': openWork(null, inChild, target); redraw(); break;
       case 'ev': ui.toggle('ev:' + target); redraw(); break;
+      // "Edited N files" or a file in it opened or closed (read on opening: 03.03 §8.1), or its Retry.
+      case 'chg': ui.toggle('ev:' + target); openWork(rowKey, inChild); redraw(); break;
+      case 'chg-retry': openWork(rowKey, inChild); redraw(); break;
       case 'paste': ui.toggle('paste:' + target); redraw(); break;
       case 'long': ui.toggle('long:' + target); redraw(); break;
       case 'sup': ui.toggle('sup:' + target); redraw(); break;
@@ -4333,7 +4379,8 @@
         break;
       }
       // One finished task (its end, P.taskKey); Dismiss Completed / Dismiss All: the strip's finished tasks (the others stay).
-      case 'dismiss-task': dismissTasks([target]); break;
+      // With the rows drawn beneath it in the strip as last projected (native.work: the strip the ✕ is in).
+      case 'dismiss-task': dismissTasks(P.dismissWith(native.work ? native.work.list : [], [target])); break;
       // A goal no longer pursued: dismissed with the conversation's finished tasks.
       case 'dismiss-goal': dismissTasks([target]); break;
       case 'dismiss-tasks':
@@ -4525,7 +4572,7 @@
   // ----------------------------------------------------------------
   // A subagent's conversation: a read-only panel from the right (Subagents).
 
-  const child = { open: false, store: new Store(), title: '', loads: new WorkLoads(true) };
+  const child = { open: false, store: new Store(), title: '', loads: new WorkLoads(true), noticeKeys: new Map() };
   // The iPhone: a sub-agent opens in the app's native sheet, not in the page;
   // the page says which, with its task's state, and keeps that state current while it is shown.
   let sheetChild = null;
@@ -4544,7 +4591,7 @@
       post({ type: 'openChild', conversationId: id, title: title || 'Subagent', sheet: true, state: sheetChild.state });
       return;
     }
-    child.open = true; child.store = new Store(); child.loads = new WorkLoads(true); child.title = title || 'Subagent'; child.id = id; child.loaded = false; child.error = null;
+    child.open = true; child.store = new Store(); child.loads = new WorkLoads(true); child.noticeKeys = new Map(); child.title = title || 'Subagent'; child.id = id; child.loaded = false; child.error = null;
     renderChild();
     post({ type: 'openChild', conversationId: id });
   }
@@ -4599,7 +4646,7 @@
     layoutChildBeside();
     if (!child.open) return;
     const e = R.esc;
-    const out = P.project({ items: child.store.items, turns: child.store.turns, live: null, info: child.store.header.info, agentName: meta.agentName, hasMore: false, showUnrenderable: !!meta.showUnrenderable, showHooks: !!meta.showHooks });
+    const out = P.project({ noticeKeys: child.noticeKeys, items: child.store.items, turns: child.store.turns, live: null, info: child.store.header.info, agentName: meta.agentName, hasMore: false, showUnrenderable: !!meta.showUnrenderable, showHooks: !!meta.showHooks });
     child.rows = out.rows;
     askWork(child.loads, out.rows);
     readAhead(child.loads, out.rows);
@@ -4805,7 +4852,7 @@
       // Sends in the transcript are placed again against the new record; a prompt on its way whose text
       // is the draft is the composer's own again (the page made again while it was on its way).
       handoff.clear(); sentAfter.clear(); sentDrawn = new Map(); adoptOwn = !own;
-      store.clear(); projMemo.prev = null; ui.open.clear(); ui.moreBy.clear(); gapRetries.clear(); workLoads = new WorkLoads(false); loadReqs.clear(); contents.clear(); contentRows.clear(); pending.clear(); dismissedHere.clear();
+      store.clear(); projMemo.prev = null; noticeKeys.clear(); ui.open.clear(); ui.moreBy.clear(); gapRetries.clear(); workLoads = new WorkLoads(false); loadReqs.clear(); contents.clear(); contentRows.clear(); pending.clear(); dismissedHere.clear();
       doneSeen.clear(); clearTimeout(autoDismissTimer); autoDismissTimer = null;
       list.h.clear(); list.markDirty(0); for (const d of list.dom.values()) d.el.remove(); list.dom.clear();
       list.following = true; list.newCount = 0; loadingEarlier = false; lastDock = null;
@@ -4869,9 +4916,11 @@
       if (!q) return;
       loadReqs.delete(r.req);
       if (q.ahead) {
-        // Read ahead: nothing was shown loading; failed, a click asks again.
+        // Read ahead: nothing was shown loading in its fold; failed, a click asks again. A changes card's file that
+        // waited on it is drawn again (it said Loading… for it).
+        for (const id of q.ids) q.wl.aheadSet.delete(id);
         if (r.error) for (const id of q.ids) q.wl.asked.whole.delete(id);
-        if (q.wl.child) { if (child.open && child.loads === q.wl) renderChild(); } else if (q.wl === workLoads) schedule(true);
+        if (q.wl.child) { if (child.open && child.loads === q.wl) renderChild(); } else if (q.wl === workLoads) { invalidateHolding(q.ids); schedule(true); }
         return;
       }
       for (const id of q.ids) { q.wl.busySet.delete(id); if (r.error) q.wl.failedSet.add(id); }
@@ -5184,7 +5233,7 @@
           chipMenu: cmd.chipMenu, warning: ($('#cmdmenu .cmdwarn') || {}).dataset ? ($('#cmdmenu .cmdwarn') || { dataset: {} }).dataset.kind || null : null,
           commands: cmd.list ? (cmd.list.commands || []).length : null, busy: cmd.busy ? cmd.busy.value : null, unconfirmed: cmd.unconfirmed ? cmd.unconfirmed.value : null, note: cmd.note ? cmd.note.text : null }; })(),
         chips: [...document.querySelectorAll('#composer [data-chip]')].map(b => ({ cat: b.dataset.chip, label: b.textContent, enabled: !b.disabled, busy: b.classList.contains('pend') })), focus: document.activeElement ? (document.activeElement.dataset.fk || document.activeElement.id || document.activeElement.tagName) : null,
-        composer: { mode: composer.mode, reason: composer.reason, canSend: !!composer.canSend, sendReason: composer.sendReason || null, canStop: !!composer.canStop, draftLength: draft.length,
+        composer: { mode: composer.mode, reason: composer.reason, canSend: !!composer.canSend, sendReason: composer.sendReason || null, draftLength: draft.length,
           inputDisabled: !!($('#composer-input') || {}).disabled, placeholder: ($('#composer-input') || {}).placeholder || null, sendDisabled: !!($('#composer-send') || {}).disabled, stopMode: sendIsStop(), outbox: outbox.map(o => o.receipt), receipt: receipt && receipt.reason },
         viewer: viewer ? { lines: viewer.lines.length, done: viewer.done } : null,
         child: child.open ? { items: child.store.items.length } : null,

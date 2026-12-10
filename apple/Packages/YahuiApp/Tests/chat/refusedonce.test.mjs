@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
-const SEND = {mode: 'send', canSend: true, sendReason: null, canStop: true, stopReason: null};
+const SEND = {mode: 'send', canSend: true, sendReason: null};
 const REFUSED = {commandId: 'c1', kind: 'prompt.submit', text: 'confirm test one', receipt: 'refused', reason: 'binding_changed', message: 'the binding changed', resolved: false, unseen: false};
 const RECEIPT = {receipt: 'refused', reason: 'binding_changed', message: 'the binding changed', commandId: 'c1'};
 

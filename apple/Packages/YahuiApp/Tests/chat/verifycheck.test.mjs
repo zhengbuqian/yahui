@@ -18,8 +18,8 @@ import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs'
 const here = dirname(fileURLToPath(import.meta.url));
 const F = JSON.parse(readFileSync(resolve(here, '../../../../../core/yahui-protocol/tests/fixtures/agent/intents.json'), 'utf8'));
 const CAPS = F.capabilities_session_check;
-const UNCLEAR = {mode: 'send', canSend: false, sendReason: 'session_unclear', canStop: false, stopReason: 'not_working'};
-const CLEAR = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const UNCLEAR = {mode: 'send', canSend: false, sendReason: 'session_unclear'};
+const CLEAR = {mode: 'send', canSend: true, sendReason: null};
 const META = {agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'm', home: '/h', markHtml: ''};
 const WORDS = {
   panel_not_seen: "Codex didn't show which session it's in. Look at the terminal: the command may be in its input box",

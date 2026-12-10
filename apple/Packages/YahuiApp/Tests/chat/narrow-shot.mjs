@@ -11,7 +11,7 @@ for (const width of [240, 300, 420]) {
   c.info = {settings: [{category: 'model', value: 'claude-opus-5-5'}, {category: 'effort', value: 'high'}], context: {used_tokens: 50000, window_tokens: 200000}};
   c.capabilities = {available: ['prompt.submit', 'setting.set'], unavailable: {}};
   await load(t.page, c);
-  await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'}));
+  await t.page.evaluate(() => yahuiChat.setComposer({mode: 'send', canSend: true, sendReason: null}));
   await t.page.evaluate(p => yahuiChat.setAttachments({policy: {maxBytes: 2e7, maxCount: 10}, chips: [
     {id: 'a1', name: 'Screen Shot 2026-12-01 at 10.00.00.png', size: 4e6, sent: 1e6, state: 'uploading', thumb: p},
     {id: 'a2', name: 'notes.md', size: 2048, sent: 2048, state: 'ready'},

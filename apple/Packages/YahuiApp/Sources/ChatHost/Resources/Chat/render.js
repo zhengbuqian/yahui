@@ -70,19 +70,26 @@
     if (isNaN(d)) return '';
     return d.toLocaleString('en-US', { month: 'short', day: 'numeric' }) + ', ' + fmtTime(iso);
   }
-  /** A usage limit's banner words (`live.limit`): `until`, the time it counts down to; `lead`, what happens then;
-   *  `note`, whether the agent goes on by itself (`auto_continue`). scheduled: "continues automatically", counting
-   *  down to `continues_at` when the agent names it, else to the reset; unknown (or a word this page does not know):
-   *  the reset only, nothing said about continuing; cancelled, or absent (the agent never goes on by itself): "won't
-   *  continue automatically". With no time at all, only an explicit scheduled or cancelled is said. */
-  function limitWords(l) {
+  /** A usage limit's banner words (`live.limit`) at `now` (ms): `until`, the time it counts down to; `lead`, what
+   *  happens then, or with no countdown the state itself (the source's message then on hover); `note`, whether the
+   *  agent goes on by itself (`auto_continue`); `changes`: the words change when the countdown ends (the banner is
+   *  drawn again then). scheduled: "continues automatically", counting down to `continues_at` when the agent names
+   *  it, else to the reset; once `continues_at` has passed, "about to continue". awaiting_user: the limit has reset
+   *  and the agent waits for the user. unknown (or a word this page does not know): the reset only, nothing said
+   *  about continuing. cancelled, or absent (the agent never goes on by itself): "won't continue automatically".
+   *  With no time at all, only an explicit scheduled or cancelled is said. */
+  function limitWords(l, now = Date.now()) {
     const ac = l.auto_continue;
+    if (ac === 'awaiting_user') return { until: null, lead: 'has reset', note: 'waiting for you to continue', changes: false };
     const at = ac === 'scheduled' && l.continues_at ? l.continues_at : null;
+    // When a scheduled limit goes on: the time the agent names, else the reset.
+    const goes = ac === 'scheduled' ? at || l.resets_at || null : null;
+    if (goes && Date.parse(goes) <= now) return { until: null, lead: 'about to continue', note: '', changes: false };
     const until = at || l.resets_at || null;
     let note = ac === 'scheduled' ? (at ? '' : 'continues automatically')
       : ac == null || ac === 'cancelled' ? 'won’t continue automatically' : '';
     if (!until && ac == null) note = '';
-    return { until, lead: at ? 'continues automatically' : 'resets', note };
+    return { until, lead: !until ? '' : at ? 'continues automatically' : 'resets', note, changes: !!goes };
   }
   /** A running clock or a countdown: m:ss, and h:mm:ss from an hour (a usage limit's hours read as hours). */
   function fmtClock(ms) {
@@ -628,6 +635,24 @@
     if (!task || !task.child_conversation) return '';
     return `<a class="lnk sa-open" data-act="open-child" data-target="${esc(task.child_conversation)}" data-title="${esc(title || task.title || 'Subagent')}" title="Open the subagent's transcript (read-only)">Open</a>`;
   }
+  /** One task notice's line. `fold` ({key, n, open}): the row stands for n notices of the task in a row; the line
+   *  ends with their number and the row's disclosure (`ev` on the row's key). `earlier`: one of those notices drawn
+   *  under the latest, without the Open link the latest carries. */
+  function taskNoticeLine(it, ctx, fold, earlier) {
+    const ok = it.state === 'completed', bad = it.state === 'failed';
+    const s = it.summary ? bodyText(it.summary, ctx) : null;
+    const task = taskById(ctx, it.task_id, it.launched_by);
+    // "<title> finished" and the like; any other state (a sub-agent's interim report, waiting on background
+    // work it started; a state unknown) is said after the title in the task's words.
+    const verb = { completed: 'finished', failed: 'failed', stopped: 'stopped', interrupted: 'interrupted', running: 'started', pending: 'started' }[it.state] || '';
+    const said = verb ? '' : P.taskWord(it);
+    const title = it.title || (task && task.title) || (task && task.kind === 'subagent' ? 'Subagent' : 'Background task');
+    const link = earlier ? '' : openChildLink(task, title);
+    const more = fold ? ` <a class="lnk nt-more" data-act="ev" data-target="${esc(fold.key)}" role="button" tabindex="0" aria-expanded="${fold.open}" aria-label="${fold.n} notices"><span class="yx-badge">${fold.n}</span>${dis(fold.open)}</a>` : '';
+    // Its circle draws the symbol (chat.css: ✓ ✕ ■ ▸ as masks, centred): ▸ while not finished.
+    const mark = `<span class="st-ic ${!P.taskDone(it) ? 'st-int st-run' : ok ? 'st-ok' : bad ? 'st-fail' : 'st-int'}" aria-hidden="true"></span>`;
+    return `<div class="nl" role="note"><span class="ic">${mark}</span><span class="tx"><b>${esc(verb ? title + ' ' + verb : title)}</b> <span>${said ? '· ' + esc(said) + ' ' : ''}${s ? '· ' + esc(firstLine(s)) : ''}${it.duration_ms != null ? ' · ' + P.fmtDur(it.duration_ms) : ''}${link ? ' ' + link : ''}${more}</span></span><span class="t">${esc(fmtTime(it.created_at))}</span></div>`;
+  }
   /** The row's state from the task once its launch call has returned (a sub-agent that runs on after it): live
    *  (the spinner) only while the task runs (03.03 §7.1), its state in words (projection.js taskWord). A finished
    *  task with no `duration_ms` says no time. */
@@ -1162,11 +1187,12 @@
     const xs = toolImages(t).slice(0, n || undefined);
     return xs.length ? `<div class="yx-thumbs timgs">${xs.map((x, i) => thumbHtml(x.b, ctx, t.id + ':timg' + i, x.name)).join('')}</div>` : '';
   }
-  /** What an opened row held only as its head (surface view, 03.03 §8.1) says until its whole item comes:
-   *  loading, or that it could not be read (opening the row again asks again). */
+  /** What an opened row held only as its head (surface view, 03.03 §8.1) says until its whole item comes, by the
+   *  loader's state for it: Loading… while it is being read; failed, or not being read at all (a read that ended and
+   *  left it a head), that it could not be loaded, with Retry (`head-retry`: asks again; so does opening it again). */
   function headWait(it, ctx) {
-    const failed = ctx.loads && ctx.loads.failed(it.id);
-    return `<div class="sec"><div class="more">${failed ? "Couldn't load the details" : 'Loading…'}</div></div>`;
+    if (!ctx.loads || ctx.loads.busy(it.id)) return '<div class="sec"><div class="more" role="status">Loading…</div></div>';
+    return `<div class="sec"><div class="more">Couldn't load the details · <a class="lnk" data-act="head-retry" data-target="${esc(it.id)}" role="button" tabindex="0">Retry</a></div></div>`;
   }
 
   /** A tool row with its detail when open. Collapsed, an image read (a read row whose media is an
@@ -1420,18 +1446,13 @@
       }
       case 'peer_message': return `<div class="wk-b">${peerRow(it, ctx)}</div>`;
       case 'task_notice': {
-        const ok = it.state === 'completed', bad = it.state === 'failed';
-        const s = it.summary ? bodyText(it.summary, ctx) : null;
-        const task = taskById(ctx, it.task_id, it.launched_by);
-        // "<title> finished" and the like; any other state (a sub-agent's interim report, waiting on background
-        // work it started; a state unknown) is said after the title in the task's words.
-        const verb = { completed: 'finished', failed: 'failed', stopped: 'stopped', interrupted: 'interrupted', running: 'started', pending: 'started' }[it.state] || '';
-        const said = verb ? '' : P.taskWord(it);
-        const title = it.title || (task && task.title) || (task && task.kind === 'subagent' ? 'Subagent' : 'Background task');
-        const link = openChildLink(task, title);
-        // Its circle draws the symbol (chat.css: ✓ ✕ ■ ▸ as masks, centred): ▸ while not finished.
-        const mark = `<span class="st-ic ${!P.taskDone(it) ? 'st-int st-run' : ok ? 'st-ok' : bad ? 'st-fail' : 'st-int'}" aria-hidden="true"></span>`;
-        return `<div class="nl" role="note"><span class="ic">${mark}</span><span class="tx"><b>${esc(verb ? title + ' ' + verb : title)}</b> <span>${said ? '· ' + esc(said) + ' ' : ''}${s ? '· ' + esc(firstLine(s)) : ''}${it.duration_ms != null ? ' · ' + P.fmtDur(it.duration_ms) : ''}${link ? ' ' + link : ''}</span></span><span class="t">${esc(fmtTime(it.created_at))}</span></div>`;
+        // Notices of one task drawn next to each other (projection.js noticeRows): the latest, how many there are and
+        // the row's disclosure (on the row's key, which it keeps while any of its notices is held); opened, the
+        // earlier ones in their order under it.
+        const run = row.items && row.items.length > 1 ? row.items : null;
+        const opened = !!run && ctx.ui.isOpen('ev:' + row.key);
+        const head = taskNoticeLine(it, ctx, run ? { key: row.key, n: run.length, open: opened } : null);
+        return opened ? head + `<div class="nt-earlier">${run.slice(0, -1).map(n => taskNoticeLine(n, ctx, null, true)).join('')}</div>` : head;
       }
       case 'request_record': {
         const words = { allowed: 'Allowed', denied: 'Denied', answered: 'Answered', skipped: 'Skipped', declined: 'Declined', cancelled: 'Cancelled', replaced: 'Replaced', timed_out: 'Timed out', auto_selected: 'Chosen automatically', answered_with_message: 'Answered with a message', completed: 'Completed', expired: 'Expired' };
@@ -1539,35 +1560,54 @@
     return `<div class="wk live"><div class="wk-h" role="status"><span class="lead"><span class="spin" aria-hidden="true"></span></span><span class="tick"><span class="still" title="${esc(row.label)}">${esc(row.label)}</span></span><span class="meta">${row.since ? `<span data-elapsed="${esc(row.since)}" data-fmt="clock"></span>` : ''}</span></div></div>`;
   }
 
-  /** What a turn changed (design P1-07): "Edited N files +A −R" under the answer; open, the
-   * files (status, path, +/−); a file open, its edits' diffs inline and, with the file viewer,
-   * Open in Diff (the host's Changes view at that file). */
+  /** What a turn changed (design P1-07): "Edited N files +A −R" under the answer (the turn's summary,
+   * drawn without reading anything); open, the files (status, path, +/−); a file open, its edits'
+   * diffs inline and, with the file viewer, Open in Diff (the host's Changes view at that file). In
+   * the surface view the list comes from the turn's runs with edits, read as heads when the card
+   * opens, and a file's diffs from its edits' whole items, read when it opens (03.03 §8.1): until
+   * then the card says Loading… under what it holds, or that the read failed, with Retry. */
   function changesHtml(row, ctx) {
-    const k = 'chg:' + row.turn.id;
+    const k = P.changesTarget(row);
     const open = ctx.ui.isOpen('ev:' + k);
-    const can = row.files.length > 0;
+    const runs = row.runs || [];
+    // Openable with files to list or runs to read them from.
+    const can = row.files.length > 0 || runs.length > 0;
     const n = row.files_changed;
     const label = 'Edited ' + (n === 1 ? '1 file' : fmtNum(n) + ' files');
-    let h = `<div class="chg" role="group" aria-label="${esc(label)}"><div class="hd"${can ? ` data-act="ev" data-target="${esc(k)}" role="button" tabindex="0" aria-expanded="${open}"` : ''}>` +
+    let h = `<div class="chg" role="group" aria-label="${esc(label)}"><div class="hd"${can ? ` data-act="chg" data-target="${esc(k)}" role="button" tabindex="0" aria-expanded="${open}"` : ''}>` +
       `<span class="ki k-edit"></span><b>${esc(label)}</b><span><span class="yx-add">+${fmtNum(row.add || 0)}</span> <span class="yx-del">−${fmtNum(row.del || 0)}</span></span><span class="sp"></span>${can ? dis(open) : ''}</div>`;
     if (open && can) {
       h += '<div class="ls">' + row.files.map(f => {
-        const fk = k + ':' + f.path;
+        const fk = P.changesTarget(row, f.path);
         const fo = ctx.ui.isOpen('ev:' + fk);
         const name = esc(rel(f.path, ctx.cwd)) + (f.status === 'R' && f.move_to ? ' → ' + esc(rel(f.move_to, ctx.cwd)) : '');
-        let x = `<div class="f${fo ? ' on' : ''}" data-act="ev" data-target="${esc(fk)}" role="button" tabindex="0" aria-expanded="${fo}"><span class="st2 ${f.status}">${f.status}</span><span class="d">${name}</span><span class="n"></span><span><span class="yx-add">+${fmtNum(f.added)}</span> <span class="yx-del">−${fmtNum(f.removed)}</span></span></div>`;
+        let x = `<div class="f${fo ? ' on' : ''}" data-act="chg" data-target="${esc(fk)}" role="button" tabindex="0" aria-expanded="${fo}"><span class="st2 ${f.status}">${f.status}</span><span class="d">${name}</span><span class="n"></span><span><span class="yx-add">+${fmtNum(f.added)}</span> <span class="yx-del">−${fmtNum(f.removed)}</span></span></div>`;
         if (fo) {
+          const heads = [];
           x += f.parts.map(p => {
             const it = ctx.item(p.id);
+            if (it && it.head) { heads.push(it.id); return ''; }
             const fd = it && it.display && (it.display.files || [])[p.idx];
             return fd ? diffHtml(fd, ctx, p.id + ':diff' + p.idx) : '';
           }).join('');
+          // Edits held as heads: their diffs come with their whole items. Loading… only while one is being read; one
+          // that failed, or that nothing reads (a read that ended and left it a head), could not be loaded: Retry.
+          if (heads.length) {
+            const busy = !!ctx.loads && heads.some(id => ctx.loads.busy(id));
+            x += changesWait(row, ctx, (!!ctx.loads && heads.some(id => ctx.loads.failed(id))) || !busy, busy, 'the diff');
+          }
           if (ctx.fileViewer) x += `<div class="acts2"><a class="lnk" data-act="chg-open" data-target="${esc(f.path)}" role="button" tabindex="0">Open in Diff</a></div>`;
         }
         return x;
-      }).join('') + '</div>';
+      }).join('') + (ctx.loads ? changesWait(row, ctx, runs.some(id => ctx.loads.failed(id)), runs.some(id => ctx.loads.busy(id)), 'the files') : '') + '</div>';
     }
     return h + '</div>';
+  }
+  /** A read of the changes card's: failed (or nothing on its way for what is still missing), said with Retry (asks
+   *  again what is not held and not being read); on its way, Loading…. */
+  function changesWait(row, ctx, failed, busy, what) {
+    if (failed) return `<div class="cw">Couldn't load ${what} · <a class="lnk" data-act="chg-retry" data-target="${esc(row.key)}" role="button" tabindex="0">Retry</a></div>`;
+    return busy ? '<div class="cw" role="status">Loading…</div>' : '';
   }
 
   /**

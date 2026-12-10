@@ -7,7 +7,9 @@
 // open and its run's revision moves, it posts the run again `since` the newest member revision held.
 // Once an opened fold's members came, the whole items of those still heads are read ahead of a click: one
 // `ids` read, after the heads and after any row clicked meanwhile; a closed fold reads none.
-// A read that fails says so, and opening again asks again. Folds drawn, scrolled through and redrawn ask
+// A read that fails says so, and opening again asks again. A row whose read ended and left it a head (failed, or
+// answered without its whole item) says it could not be loaded, with Retry, never Loading… for a read not on its way;
+// opened after a read ahead that left it a head, it is asked again. Folds drawn, scrolled through and redrawn ask
 // for nothing until one is opened (users mostly never open them). CONSTRUCTED protocol data, Chromium and WebKit.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -184,6 +186,47 @@ for (const engine of ['chromium', 'webkit']) {
       await t.page.click('#rows .wk-h'); await t.frame();
       assert.deepEqual(loads(t), [{type: 'loadItems', runs: ['w:i2'], head: true}, {type: 'loadItems', runs: ['w:i2'], head: true}]);
       assert.match(await t.page.locator('#rows .wk').innerText(), /Loading…/);
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  test(`${engine}: a row whose read ended and left it a head offers Retry, not Loading… for ever; one left a head by the read ahead is asked again when opened`, {skip: engine === 'webkit' ? skipWebKit : skip}, async () => {
+    const t = await openPage({engine});
+    try {
+      const c = conversation();
+      c.items.push(...heads());
+      await load(t.page, c);
+      await t.frame();
+      await t.page.click('#rows .wk-h');
+      await t.frame();
+      // The members came; the read ahead of i2, i3, i4 is answered without their whole items (nothing pushed).
+      await t.page.evaluate(req => yahuiChat.itemsResult({req}), lastReq(t));
+      await t.frame();
+      assert.deepEqual(loads(t).at(-1), {type: 'loadItems', ids: ['i2', 'i3', 'i4']});
+      await t.page.evaluate(req => yahuiChat.itemsResult({req}), lastReq(t));
+      await t.frame();
+      t.posted.length = 0;
+      // Opened, i4 is asked again, and says Loading… while that read is on its way.
+      await t.page.click('#rows .wk-r[data-target="i4"]');
+      await t.frame();
+      assert.deepEqual(loads(t), [{type: 'loadItems', ids: ['i4']}]);
+      const row = t.page.locator('#rows .wk-b');
+      assert.match(await row.innerText(), /Loading…/);
+      // That read too ends without it: the row says so, with Retry.
+      await t.page.evaluate(req => yahuiChat.itemsResult({req}), lastReq(t));
+      await t.frame();
+      assert.match(await row.innerText(), /Couldn't load the details · Retry/);
+      assert.doesNotMatch(await row.innerText(), /Loading…/);
+      // Retry asks again; the whole item comes and its details are drawn.
+      await t.page.click('#rows [data-act="head-retry"][data-target="i4"]');
+      await t.frame();
+      assert.deepEqual(loads(t).slice(1), [{type: 'loadItems', ids: ['i4']}]);
+      assert.match(await row.innerText(), /Loading…/);
+      await t.page.evaluate(i => yahuiChat.apply({upserts: [JSON.stringify(i)]}), whole(heads()[2], 'ok  example.com/cache  0.41s'));
+      await t.page.evaluate(req => yahuiChat.itemsResult({req}), lastReq(t));
+      await t.frame();
+      assert.equal(await t.page.locator('#rows .yx-tterm').count(), 1);
+      assert.doesNotMatch(await row.innerText(), /Loading…|Couldn't load/);
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });
