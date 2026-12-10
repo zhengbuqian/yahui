@@ -6,7 +6,6 @@ use std::collections::{BTreeSet, HashMap};
 
 use herdr_client::wire::api::schema::{
     AgentStatus, LayoutNode, PaneInfo, PaneLayoutSnapshot, SessionSnapshot, SplitDirection,
-    WorkspaceInfo,
 };
 use serde_json::{json, Map, Value};
 use yahui_protocol::catalog::{
@@ -256,33 +255,6 @@ pub fn zoomed_pane(
         .cloned()
 }
 
-/// The name Herdr's own client shows for a workspace: a
-/// linked worktree nested under its repository's main workspace, with an
-/// automatic label, is shown as its branch without a `worktree/` prefix
-/// (upstream `client/shell/sidebar.rs` `workspace_rows`); any other
-/// workspace by its label. Herdr's automatic label is the checkout's folder
-/// name, which its `worktree.create` lower-cases (`worktree.rs`
-/// `branch_to_path_slug`). Herdr's API does not say whether a label was set
-/// by hand: a label equal to the checkout's folder name counts as automatic
-/// (inferred).
-fn shown_label(snap: &SessionSnapshot, w: &WorkspaceInfo, branch: Option<&str>) -> String {
-    let shown = w.worktree.as_ref().filter(|wt| {
-        wt.is_linked_worktree
-            && snap.workspaces.iter().any(|m| {
-                m.worktree
-                    .as_ref()
-                    .is_some_and(|t| !t.is_linked_worktree && t.repo_key == wt.repo_key)
-            })
-            && std::path::Path::new(&wt.checkout_path)
-                .file_name()
-                .is_some_and(|f| f.to_str() == Some(w.label.as_str()))
-    });
-    match (shown, branch) {
-        (Some(_), Some(b)) => b.strip_prefix("worktree/").unwrap_or(b).to_owned(),
-        _ => w.label.clone(),
-    }
-}
-
 /// A workspace's directory as Herdr determines it: the `cwd`
 /// Herdr reports for the root pane of its first tab, the directory its
 /// automatic label and Git identity follow (upstream `workspace.rs`
@@ -327,11 +299,10 @@ pub fn map_snapshot(
             .worktree
             .as_ref()
             .and_then(|wt| inputs.branches.get(&wt.checkout_path).cloned().flatten());
-        let label = shown_label(snap, w, branch.as_deref());
         out.workspaces.push(Workspace {
             id: w.workspace_id.clone().into(),
             runtime_id: "".into(),
-            label,
+            label: w.label.clone(),
             order: order as i64,
             active_tab_id: tab_ids
                 .contains(w.active_tab_id.as_str())

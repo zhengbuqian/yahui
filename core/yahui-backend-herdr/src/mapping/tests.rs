@@ -204,13 +204,8 @@ fn maps_workspaces_tabs_layouts_panes_and_terminals() {
     assert!(matches!(te.chat_binding, yahui_protocol::agent::ChatBinding::Unavailable { .. }));
 }
 
-/// A worktree Herdr created for branch `Feature-X` of repo `MyRepo` lives in
-/// the lower-cased folder `feature-x`, which is its automatic label. Herdr's
-/// client shows it nested under the main workspace as the branch (without
-/// `worktree/`), so the mapped label is the branch; a label set by hand, or a
-/// worktree without its main workspace open, keeps Herdr's label.
 #[test]
-fn nested_worktree_with_an_automatic_label_is_named_after_its_branch() {
+fn linked_worktrees_keep_herdr_labels_and_report_branches_separately() {
     let wt = |path: &str, linked: bool| {
         json!({"repo_key": "/src/MyRepo/.git", "repo_name": "MyRepo", "repo_root": "/src/MyRepo",
                "checkout_path": path, "is_linked_worktree": linked})
@@ -226,23 +221,23 @@ fn nested_worktree_with_an_automatic_label_is_named_after_its_branch() {
         .unwrap()
     };
     let main = ws("w1", "MyRepo", wt("/src/MyRepo", false));
-    let auto = ws("w2", "feature-x", wt("/wt/MyRepo/feature-x", true));
+    let same_as_folder = ws("w2", "feature-x", wt("/wt/MyRepo/feature-x", true));
     let generated = ws("w3", "worktree-calm-river-0a1b", wt("/wt/MyRepo/worktree-calm-river-0a1b", true));
     let named = ws("w4", "review", wt("/wt/MyRepo/fix", true));
     let mut i = MapInputs::default();
     i.branches.insert("/wt/MyRepo/feature-x".into(), Some("Feature-X".into()));
     i.branches.insert("/wt/MyRepo/worktree-calm-river-0a1b".into(), Some("worktree/calm-river-0a1b".into()));
     i.branches.insert("/wt/MyRepo/fix".into(), Some("Fix".into()));
-    let labels = |s: SessionSnapshot| -> Vec<String> {
-        map_snapshot(&s, &i).unwrap().workspaces.into_iter().map(|w| w.label).collect()
-    };
+    let s = snap(vec![main, same_as_folder, generated, named]);
+    let workspaces = map_snapshot(&s, &i).unwrap().workspaces;
+    let labels: Vec<&str> = workspaces.iter().map(|w| w.label.as_str()).collect();
+    assert_eq!(labels, ["MyRepo", "feature-x", "worktree-calm-river-0a1b", "review"]);
+    assert_eq!(workspaces[2].branch.as_deref(), Some("worktree/calm-river-0a1b"));
 
-    assert_eq!(
-        labels(snap(vec![main, auto.clone(), generated, named])),
-        ["MyRepo", "Feature-X", "calm-river-0a1b", "review"]
-    );
-    // Not nested (no main workspace of the repository open): Herdr's label.
-    assert_eq!(labels(snap(vec![auto])), ["feature-x"]);
+    i.branches.insert("/wt/MyRepo/feature-x".into(), Some("review/feature-x".into()));
+    let workspaces = map_snapshot(&s, &i).unwrap().workspaces;
+    assert_eq!(workspaces[1].label, "feature-x");
+    assert_eq!(workspaces[1].branch.as_deref(), Some("review/feature-x"));
 }
 
 #[test]
