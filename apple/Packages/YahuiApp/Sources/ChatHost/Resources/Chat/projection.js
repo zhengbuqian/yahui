@@ -812,6 +812,31 @@
     return ids;
   }
 
+  /**
+   * What was read counts as read only while it is held (03.03 §8.3 "Read counts while held"). Called before a change
+   * from the host is applied: what the change takes away leaves `asked` (loadNeeds), so the open fold, card or row
+   * that needs it reads it again. An item `removed` (a new snapshot holds only what its view carries) is no longer
+   * read whole, and a removed member's run is no longer read; an item among `upserts` that comes as its head is no
+   * longer read whole. `held`: the items held before the change, by id; `busy(id)`: a read on its way, left to answer.
+   */
+  function forgetUnheld(asked, held, removed, upserts, busy) {
+    const gone = new Map(); // turn id → its members removed
+    for (const id of removed) {
+      const it = held.get(id);
+      if (!it) continue;
+      if (!busy(id)) { asked.whole.delete(id); asked.runs.delete(id); }
+      if (it.kind === 'work') continue;
+      if (!gone.has(it.turn_id)) gone.set(it.turn_id, []);
+      gone.get(it.turn_id).push(it);
+    }
+    for (const u of upserts) if (u.head && !busy(u.id)) asked.whole.delete(u.id);
+    if (!gone.size) return;
+    for (const id of [...asked.runs.keys()]) {
+      const w = held.get(id);
+      if (w && !busy(id) && (gone.get(w.turn_id) || []).some(m => inRun(w, m))) asked.runs.delete(id);
+    }
+  }
+
   // ---------------------------------------------------------------
   // The dock above the composer (Above the composer, Plan and todo,
   // Tasks (sub-agents and background work), Limit banner, request cards, queue).
@@ -904,7 +929,7 @@
     return 'goal:' + (g.status || 'active') + ':' + (g.set_at || '') + ':' + h.toString(36);
   }
 
-  const api = { project, loadNeeds, wholeAhead, memberKey, changesTarget, runningLaunches, taskGroup, taskDone, taskRuns, taskWord, taskKey, taskKind, taskList, dismissWith, goalKey, goalDismissable, LIVE_ROWS, isUnrenderable, isHook, cmpItem, cmpPos, insertionIndex, fmtDur, foldSummary, planSummary, diffCounts, originLine, sendPlace };
+  const api = { project, loadNeeds, wholeAhead, forgetUnheld, memberKey, changesTarget, runningLaunches, taskGroup, taskDone, taskRuns, taskWord, taskKey, taskKind, taskList, dismissWith, goalKey, goalDismissable, LIVE_ROWS, isUnrenderable, isHook, cmpItem, cmpPos, insertionIndex, fmtDur, foldSummary, planSummary, diffCounts, originLine, sendPlace };
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.YahuiChatProjection = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

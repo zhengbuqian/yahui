@@ -308,3 +308,35 @@ test('loadNeeds: an open fold reads its runs once, again since the newest held w
   const w9 = work('w:i9', 900, 900, {revision: '9', tool_calls: 1});
   assert.deepEqual(P.loadNeeds([fold([w9, liveHead], [liveHead])], isOpen, asked), {runs: [], since: [], ids: ['i9']});
 });
+
+test('forgetUnheld: what a change takes away is read again when open (a removed member and its run, an item back as its head); a read on its way is left', () => {
+  const open = new Set(['fold:w:i2', 'tool:i4']);
+  const isOpen = k => open.has(k);
+  const fold = items => ({key: 'fold:w:i2', type: 'fold', items, runs: items.filter(m => m.kind === 'work').map(m => m.id), live: []});
+  const w = work('w:i2', 200, 400, {revision: '4', tool_calls: 2});
+  const w9 = work('w:i9', 900, 900, {revision: '9', tool_calls: 1, turn_id: 't2'});
+  const i2 = head('i2', 200, {revision: '2'}), i4 = head('i4', 400, {revision: '4'}), i9 = head('i9', 900, {revision: '9', turn_id: 't2'});
+  const asked = {runs: new Map(), whole: new Map()};
+  assert.deepEqual(P.loadNeeds([fold([w])], isOpen, asked).runs, ['w:i2']);
+  assert.deepEqual(P.loadNeeds([fold([w, i2, i4])], isOpen, asked).ids, ['i4']);
+  asked.runs.set('w:i9', '9'); asked.whole.set('i9', '9');
+  const whole4 = Object.assign({}, i4, {head: undefined});
+  const held = new Map([w, i2, whole4, w9, i9].map(i => [i.id, i]));
+  assert.deepEqual(P.loadNeeds([fold([w, i2, whole4])], isOpen, asked), {runs: [], since: [], ids: []}, 'held: nothing again');
+  // A new snapshot of the same run (same revision) without its members: the run and the whole item read are forgotten,
+  // nothing of another turn's run.
+  P.forgetUnheld(asked, held, ['i2', 'i4'], [], () => false);
+  assert.deepEqual([...asked.runs], [['w:i9', '9']]);
+  assert.deepEqual([...asked.whole], [['i9', '9']]);
+  assert.deepEqual(P.loadNeeds([fold([w])], isOpen, asked), {runs: ['w:i2'], since: [], ids: []}, 'the open fold reads its run again');
+  assert.deepEqual(P.loadNeeds([fold([w, i2, i4])], isOpen, asked).ids, ['i4'], 'and the open row its whole item');
+  // Held whole, then pushed as its head at the same revision: read again when open.
+  asked.whole.set('i9', '9');
+  P.forgetUnheld(asked, held, [], [i9], () => false);
+  assert.equal(asked.whole.has('i9'), false);
+  assert.ok(asked.runs.has('w:i9'), 'its run still read');
+  // A read on its way is left to answer.
+  asked.whole.set('i9', '9');
+  P.forgetUnheld(asked, held, ['i9'], [i9], id => id === 'i9' || id === 'w:i9');
+  assert.deepEqual([asked.whole.get('i9'), asked.runs.get('w:i9')], ['9', '9']);
+});

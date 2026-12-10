@@ -289,7 +289,7 @@
     "Item.revision": {"use": "control", "note": "Row versioning."},
     "Item.turn_id": {"use": "control", "note": "Grouping into turns."},
     "Item.created_at": {"use": "shown", "note": "Message times."},
-    "Item.head": {"use": "control", "note": "A work item without its bodies (surface view, 03.03 §8.1): an opened row whose item is a head says Loading… and asks for the whole item (loadItems ids); a fold's rows are drawn again when it comes (projection.js loadNeeds; worksurface.test.mjs)."},
+    "Item.head": {"use": "control", "note": "A work item without its bodies (surface view, 03.03 §8.1): an opened row whose item is a head says Loading… and asks for the whole item (loadItems ids); a fold's rows are drawn again when it comes (projection.js loadNeeds; worksurface.test.mjs). An item held whole that comes again as its head is read again when its row is open (03.03 §8.3; projection.js forgetUnheld)."},
     "ItemBody.kind": {"use": "control", "note": "Selects the row type."},
     "UserMessage.blocks": {"use": "shown", "note": "Prompt content."},
     "UserMessage.delivery": {"use": "shown", "note": "Steer / Queued tag."},

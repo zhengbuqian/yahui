@@ -49,6 +49,8 @@
  *     subagent panel's conversation. A fold or card not opened reads nothing. The host reads every
  *     page (agent.items), merges them into the held conversation and pushes what changed as any change
  *     (apply, or child.apply), then answers yahuiChat.itemsResult({req, error?}) (`error`: nothing was read).
+ *     What was read counts only while it is held: an item the host removes (a new snapshot left it out) or
+ *     pushes again as its head is asked again when what needs it is open.
  * Retry on a gap (the host answers it since agent.reread):
  *   retryGap {id}  posted by Retry on a `gap` item the source marks retryable, offered only while the
  *     capabilities list `agent.reread` (03.03 §8): the source reads the record again. The host answers
@@ -168,14 +170,18 @@
     this.items.splice(this.indexOf(old), 1);
     this.byId.delete(id);
   };
-  Store.prototype.apply = function (p) {
+  /** `loads`: the conversation's work loaded on demand (WorkLoads), which forgets what the change takes away. */
+  Store.prototype.apply = function (p, loads) {
     if (p.header) {
       const h = p.header;
       for (const k of Object.keys(h)) this.header[k] = h[k];
       if (h.turns) { this.turns = {}; for (const t of h.turns) this.turns[t.id] = t; }
     }
-    for (const id of p.removed || []) this.remove(id);
-    for (const u of p.upserts || []) this.upsert(typeof u === 'string' ? JSON.parse(u) : u);
+    const removed = p.removed || [];
+    const upserts = (p.upserts || []).map(u => typeof u === 'string' ? JSON.parse(u) : u);
+    if (loads) P.forgetUnheld(loads.asked, this.byId, removed, upserts, id => loads.busy(id));
+    for (const id of removed) this.remove(id);
+    for (const u of upserts) this.upsert(u);
   };
 
   // ----------------------------------------------------------------
@@ -4873,7 +4879,9 @@
     apply(p) {
       if (typeof p === 'string') p = JSON.parse(p);
       const askedBefore = askingTools(), rereadBefore = canReread();
-      store.apply(p);
+      // What was read and is taken away (a new snapshot left it out, or holds it as its head again) is read again
+      // when what needs it is open (03.03 §8.3 "Read counts while held").
+      store.apply(p, workLoads);
       // Retry on gaps follows the capability: their rows are drawn again when it comes or goes.
       if (canReread() !== rereadBefore) for (const it of store.items) if (it.kind === 'gap') list.invalidate(it.id);
       // Loaded once there is something to show, or the source has read the record (`index_state` not
@@ -5194,7 +5202,7 @@
     child: {
       apply(p) {
         if (typeof p === 'string') p = JSON.parse(p);
-        child.store.apply(p);
+        child.store.apply(p, child.loads);
         if (p.header && !child.loaded && (child.store.items.length || child.store.header.index_state !== 'building')) { child.loaded = true; child.error = null; }
         if (!child.loaded && !child.buildingTimer) child.buildingTimer = setTimeout(() => { child.buildingTimer = null; if (child.open && !child.loaded) { child.loaded = true; renderChild(); } }, BUILDING_MAX_MS);
         renderChild();
