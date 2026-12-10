@@ -18,11 +18,15 @@ fn live(st: &CatalogState) -> bool {
     st.runtimes().any(|r| r.freshness == Freshness::Live)
 }
 
-/// Every command kind, plus terminal views and agent input.
+/// Every command kind, plus terminal views, agent input, the draft guard of
+/// herdr-core's input and starting agents.
 fn full_capabilities() -> Vec<String> {
+    use yahui_source::backend as b;
     let mut c = hc_backend::capabilities(&hc_backend::document::DocKind::Missing);
-    c.push(yahui_source::backend::TERMINAL_VIEW_CAPABILITY.into());
-    c.push(yahui_source::backend::AGENT_INPUT_CAPABILITY.into());
+    c.push(b::TERMINAL_VIEW_CAPABILITY.into());
+    c.push(b::AGENT_INPUT_CAPABILITY.into());
+    c.push(b::AGENT_DRAFT_GUARD_CAPABILITY.into());
+    c.extend(b::LAUNCH_CAPABILITIES.iter().map(|k| (*k).to_owned()));
     c
 }
 
