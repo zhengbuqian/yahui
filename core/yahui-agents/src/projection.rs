@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use yahui_protocol::agent::{
-    AuthState, Body, ContentId, Goal, Item, ItemBody, ItemId, LimitState, MediaBlock, Plan, QueueEntry, RetryState, Schedule,
+    AuthState, AutoContinue, Body, ContentId, Goal, Item, ItemBody, ItemId, LimitState, MediaBlock, Plan, QueueEntry, RetryState, Schedule,
     SessionInfo, Task, TaskKind, TaskState, ToolCall, ToolDisplay, ToolState, Turn, TurnId, TurnOrigin, TurnOriginKind,
     TurnState, TurnSummary, Unsupported, PREVIEW_MAX_BYTES,
 };
@@ -67,11 +67,28 @@ pub struct Facts {
     pub plan: Option<Plan>,
     /// Tasks by id, in launch order of their key.
     pub tasks: BTreeMap<String, Task>,
+    /// The tasks the record ends without listing them, by id: their final
+    /// state and its time. Work whose start is in another conversation's
+    /// record (a sub-agent's background shell, which starts in the
+    /// sub-agent's own record while the parent's records its end too), or
+    /// whose end was read before its start (a shell that ended before its
+    /// launch result was written). Whoever lists such a task takes it as
+    /// ended (03.03 §7.1).
+    pub unlisted_ends: BTreeMap<String, (TaskState, Option<String>)>,
     pub queue: Vec<QueueEntry>,
     pub goal: Option<Goal>,
     pub compacting: bool,
     pub retry: Option<RetryState>,
     pub limit: Option<LimitState>,
+    /// When the record set the limit's wait (`scheduled` or
+    /// `awaiting_user`; Unix ms): the time of the record that said so. Not
+    /// on the wire: a wait set before the bound process started is not
+    /// that process's ([`Facts::live_limit`]).
+    pub limit_wait_at: Option<i64>,
+    /// The limit's `resets_at` has passed by this machine's clock: kept by
+    /// the adapter's settle step, which runs on every poll, so a limit whose
+    /// wait is dropped ends at its reset ([`Facts::live_limit`]).
+    pub limit_reset_passed: bool,
     /// The agent needs a sign-in: its last turn failed on an auth error
     /// and nothing since shows it signed in (03.03 §7).
     pub auth: Option<AuthState>,
@@ -79,6 +96,26 @@ pub struct Facts {
     pub schedules: Vec<Schedule>,
     /// The agent's version as its record states it (Codex `cli_version`).
     pub agent_version: Option<String>,
+}
+
+impl Facts {
+    /// The usage limit as the process that started at `process_start`
+    /// (Unix ms; `None`: not known) holds it. A wait (`scheduled`,
+    /// `awaiting_user`) set before that process started was its
+    /// predecessor's and does not outlive it: the limit is then one with no
+    /// wait state (`unknown`, no `continues_at`), over at its reset.
+    pub fn live_limit(&self, process_start: Option<i64>) -> Option<LimitState> {
+        let l = self.limit.as_ref()?;
+        let waits = matches!(l.auto_continue, Some(AutoContinue::Scheduled | AutoContinue::AwaitingUser));
+        let before = self.limit_wait_at.zip(process_start).is_some_and(|(at, start)| at < start);
+        if !(waits && before) {
+            return Some(l.clone());
+        }
+        if self.limit_reset_passed {
+            return None;
+        }
+        Some(LimitState { auto_continue: Some(AutoContinue::Indeterminate), continues_at: None, ..l.clone() })
+    }
 }
 
 /// What changed since the last drain.

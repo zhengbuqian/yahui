@@ -272,6 +272,164 @@ fn a_held_prompt_stays_held_while_a_notification_goes_first() {
     assert_eq!(task(&f, "t:toolu_bg").state, TaskState::Completed);
 }
 
+/// A turn that starts a background agent (`toolu_agent`, agent `ag-71`),
+/// then a turn that starts a background command (`toolu_bg`, task
+/// `bash_9`); both run.
+fn launched_both() -> Vec<Value> {
+    let mut recs = launched_agent();
+    recs.extend([
+        prompt("u5", Some("d1"), "and build the docs in the background"),
+        cc("a5", Some("u5"), json!({"type":"assistant","message":{"id":"m5","model":"x","role":"assistant","stop_reason":"tool_use",
+            "content":[{"type":"tool_use","id":"toolu_bg","name":"Bash","input":{"command":"make docs","run_in_background":true}}]}})),
+        cc("r5", Some("a5"), json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_bg","content":"Command running in background with ID: bash_9","is_error":false}]},
+            "toolUseResult":{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"bash_9"}})),
+        answer("a6", "r5", "m6", "The docs build."),
+    ]);
+    recs
+}
+
+/// Every `<task-notification>` block of one record is applied, in order,
+/// whichever carries them: each task named ends, and a record shown as a
+/// row has one task notice per block. Before: only the first block was
+/// read, and the agent ran on.
+#[test]
+fn every_notification_block_of_a_record_is_applied() {
+    let both = format!("{}\n{}", command_done("bash_9", "toolu_bg", "completed"), agent_done("ag-71", Some("toolu_agent")));
+    let variants = [
+        ("queued", queue("enqueue", Some(&both), json!({}))),
+        ("delivered", delivered("n1", "a6", &both)),
+        ("queued_command", cc("n1", Some("a6"), json!({"type":"attachment","attachment":{"type":"queued_command","commandMode":"task-notification","prompt": both,"delivery_id":"dl-1","source_uuid":"su-1"}}))),
+    ];
+    for (name, rec) in variants {
+        let mut recs = launched_both();
+        recs.push(rec);
+        let (_dir, _path, f) = read(&recs);
+        assert_eq!(task(&f, "t:toolu_bg").state, TaskState::Completed, "{name}");
+        assert_eq!(task(&f, "t:toolu_agent").state, TaskState::Completed, "{name}");
+        assert!(!tasks_run(&f), "{name}");
+        let n: Vec<(String, TaskState)> = notices(&f).into_iter().map(|n| (n.task_id.as_str().to_owned(), n.state)).collect();
+        let rows = if name == "queued" { vec![] } else { vec![("bash_9".to_owned(), TaskState::Completed), ("ag-71".to_owned(), TaskState::Completed)] };
+        assert_eq!(n, rows, "{name}");
+        assert!(user_texts(&f).iter().all(|t| !t.contains("<task-notification>")), "{name}: {:?}", user_texts(&f));
+        assert!(f.stats().balanced(), "{name}: {:?}", f.stats());
+    }
+}
+
+/// A `queued_command` marked `isMeta` that carries a notification ends the
+/// task it names; being hidden, it is no row. Before: it was hidden before
+/// it was read, and the command ran on.
+#[test]
+fn a_hidden_queued_notification_still_ends_its_task() {
+    let block = command_done("bash_9", "toolu_bg", "completed");
+    let mut recs = launched_command();
+    recs.push(cc("q1", Some("a2"), json!({"type":"attachment","attachment":{"type":"queued_command","commandMode":"task-notification","isMeta":true,
+        "origin":{"kind":"task-notification"},"prompt": block}})));
+    let (_dir, _path, f) = read(&recs);
+    let t = task(&f, "t:toolu_bg");
+    assert_eq!((t.state, t.ended_at.as_deref()), (TaskState::Completed, Some(AT)));
+    assert!(notices(&f).is_empty(), "no row: {:?}", notices(&f));
+    assert!(user_texts(&f).iter().all(|t| !t.contains("<task-notification>")), "{:?}", user_texts(&f));
+    assert!(f.stats().balanced(), "{:?}", f.stats());
+}
+
+/// Text between two blocks (words of Claude Code's own before the next
+/// block) keeps them apart: each block applies to its task and is a task
+/// notice of its own, whichever carries them. A result that quotes a whole
+/// block stays inside its own block: the task it names is not ended and
+/// gets no notice. Before: the text between joined both blocks into the
+/// first, and the agent ran on.
+#[test]
+fn text_between_two_blocks_keeps_them_apart() {
+    let quoted = command_done("bash_quoted", "toolu_quoted", "failed");
+    let agent = agent_done("ag-71", Some("toolu_agent")).replace("The parser is fine.", &format!("It quotes a notice:\n{quoted}\nand ends."));
+    let both = format!("{}\nA background task you started has finished.\n\n{agent}", command_done("bash_9", "toolu_bg", "completed"));
+    let variants = [("queued", queue("enqueue", Some(&both), json!({}))), ("delivered", delivered("n1", "a6", &both))];
+    for (name, rec) in variants {
+        let mut recs = launched_both();
+        recs.push(rec);
+        let (_dir, _path, f) = read(&recs);
+        assert_eq!(task(&f, "t:toolu_bg").state, TaskState::Completed, "{name}");
+        assert_eq!(task(&f, "t:toolu_agent").state, TaskState::Completed, "{name}");
+        assert!(!tasks_run(&f), "{name}");
+        assert!(f.projection().facts().unlisted_ends.is_empty(), "{name}: the quoted notice ends nothing: {:?}", f.projection().facts().unlisted_ends);
+        let n: Vec<(String, TaskState)> = notices(&f).into_iter().map(|n| (n.task_id.as_str().to_owned(), n.state)).collect();
+        let rows = if name == "queued" { vec![] } else { vec![("bash_9".to_owned(), TaskState::Completed), ("ag-71".to_owned(), TaskState::Completed)] };
+        assert_eq!(n, rows, "{name}");
+    }
+}
+
+/// The task notices of a record with many blocks keep the blocks' order
+/// (the tenth after the second).
+#[test]
+fn the_notices_of_many_blocks_keep_their_order() {
+    let blocks: Vec<String> = (0..12).map(|i| command_done(&format!("bash_{i}"), &format!("toolu_{i}"), "completed")).collect();
+    let mut recs = launched_command();
+    recs.push(delivered("n1", "a2", &blocks.join("\n")));
+    let (_dir, _path, f) = read(&recs);
+    let ids: Vec<String> = notices(&f).into_iter().map(|n| n.task_id.as_str().to_owned()).collect();
+    assert_eq!(ids, (0..12).map(|i| format!("bash_{i}")).collect::<Vec<_>>());
+}
+
+/// The end a notification recorded for a sub-agent run in the foreground
+/// stands when its call's result comes after it: the result does not move
+/// the task's state or its end. Before: the result overwrote the recorded
+/// end with its own state and time.
+#[test]
+fn a_call_result_after_a_recorded_end_keeps_that_end() {
+    let killed = "<task-notification>\n<task-id>ag-72</task-id>\n<tool-use-id>toolu_fg</tool-use-id>\n<status>killed</status>\n<summary>Agent \"Survey the parser\" was stopped</summary>\n</task-notification>";
+    let recs = vec![
+        prompt("u1", None, "survey the parser"),
+        cc("a1", Some("u1"), json!({"type":"assistant","message":{"id":"m1","model":"x","role":"assistant","stop_reason":"tool_use",
+            "content":[{"type":"tool_use","id":"toolu_fg","name":"Agent","input":{"description":"Survey the parser","prompt":"look","subagent_type":"Explore"}}]}})),
+        queue("enqueue", Some(killed), json!({})),
+        cc("r1", Some("a1"), json!({"type":"user","timestamp":"2026-01-01T00:09:00.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fg","content":"Invented: the agent ended with an error.","is_error":true}]}})),
+    ];
+    let (_dir, _path, f) = read(&recs);
+    let t = task(&f, "t:toolu_fg");
+    assert_eq!((t.state, t.ended_at.as_deref()), (TaskState::Stopped, Some(LATER)));
+}
+
+/// A status word the reader does not know changes nothing: a running task
+/// runs on with no end, and a finished one keeps its end and its run (no new
+/// run), by a notification or a `task_status`; a sub-agent's launch result
+/// with such a word leaves its task running with no end. Before: the word
+/// became the task's state, so a finished task ran again from its launch's
+/// start, and the launch result gave a running task an end time.
+#[test]
+fn a_status_word_not_known_changes_nothing() {
+    let unknown = command_done("bash_9", "toolu_bg", "deferred");
+    let mut recs = launched_command();
+    recs.push(delivered("n1", "a2", &unknown));
+    let (_dir, path, mut f) = read(&recs);
+    let t = task(&f, "t:toolu_bg");
+    assert_eq!((t.state, t.started_at.as_deref(), t.ended_at), (TaskState::Running, Some(AT), None), "no end");
+
+    append(&path, &[queue("enqueue", Some(&command_done("bash_9", "toolu_bg", "completed")), json!({}))]);
+    f.poll().unwrap();
+    let ended = (TaskState::Completed, Some(AT.to_owned()), Some(LATER.to_owned()));
+    let run = |f: &Follower| {
+        let t = task(f, "t:toolu_bg");
+        (t.state, t.started_at, t.ended_at)
+    };
+    assert_eq!(run(&f), ended);
+    let status = cc("s1", Some("n1"), json!({"type":"attachment","attachment":{"type":"task_status","taskId":"bash_9","taskType":"local_bash","status":"deferred","description":"make docs"}}));
+    append(&path, &[delivered("n2", "n1", &unknown), status]);
+    f.poll().unwrap();
+    assert_eq!(run(&f), ended, "the end and its run stay");
+
+    // A sub-agent run in the foreground whose result names such a status.
+    let recs = vec![
+        prompt("u1", None, "survey the parser"),
+        cc("a1", Some("u1"), json!({"type":"assistant","message":{"id":"m1","model":"x","role":"assistant","stop_reason":"tool_use",
+            "content":[{"type":"tool_use","id":"toolu_fg","name":"Agent","input":{"description":"Survey the parser","prompt":"look","subagent_type":"Explore"}}]}})),
+        cc("r1", Some("a1"), json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fg","content":"Invented: handed over.","is_error":false}]},
+            "toolUseResult":{"status":"deferred","agentId":"ag-72","description":"Survey the parser","prompt":"look"}})),
+    ];
+    let (_dir, _path, f) = read(&recs);
+    let t = task(&f, "t:toolu_fg");
+    assert_eq!((t.state, t.ended_at), (TaskState::Running, None));
+}
+
 #[test]
 fn a_monitor_event_ends_nothing() {
     // An event carries no status: the task it names runs on.

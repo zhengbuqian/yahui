@@ -76,6 +76,9 @@ const BOOKKEEPING_TYPES: &[&str] = &[
     "api-request-shape",
     "bridge-session",
     "agent-setting",
+    // The session moved into a background job (2.1.337): names the job's
+    // own session.
+    "continued-in",
 ];
 
 /// A local command's output was written: the command ran in Claude Code
@@ -178,20 +181,60 @@ struct Notification {
     summary: Option<String>,
 }
 
-/// The block's fields, if `text` is one. Tags are read before `<result>`:
-/// what the agent handed back may quote any tag.
-fn notification(text: &str) -> Option<Notification> {
-    let t = text.trim_start();
-    if !t.starts_with("<task-notification>") {
-        return None;
-    }
-    let head = t.split("<result>").next().unwrap_or(t);
-    Some(Notification {
+const NOTIFICATION_OPEN: &str = "<task-notification>";
+const NOTIFICATION_CLOSE: &str = "</task-notification>";
+
+/// Whether `text` is Claude Code's notifications: it begins with a block.
+fn is_notification(text: &str) -> bool {
+    text.trim_start().starts_with(NOTIFICATION_OPEN)
+}
+
+/// The fields of one block (`block`: its text). Tags are read before
+/// `<result>`: what the agent handed back may quote any tag.
+fn parse_block(block: &str) -> Notification {
+    let head = block.split("<result>").next().unwrap_or(block);
+    Notification {
         task: tag(head, "task-id").unwrap_or_default().to_owned(),
         call: tag(head, "tool-use-id").filter(|c| !c.is_empty()).map(str::to_owned),
         state: notice_state(head),
         summary: tag(head, "summary").map(str::to_owned),
-    })
+    }
+}
+
+/// Every `<task-notification>` block of `text`, in order, each with its
+/// fields (one record may carry several, with or without text between
+/// them). A block ends at the closing tag that matches its opening one, so
+/// a result that quotes whole blocks stays inside its block; one that never
+/// closes runs to the end of the text.
+fn notifications(text: &str) -> Vec<(&str, Notification)> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(NOTIFICATION_OPEN) {
+        let body = &rest[at..];
+        let mut end = body.len();
+        let (mut depth, mut from) = (0usize, 0);
+        loop {
+            let open = body[from..].find(NOTIFICATION_OPEN).map(|i| from + i);
+            let Some(close) = body[from..].find(NOTIFICATION_CLOSE).map(|i| from + i) else { break };
+            match open.filter(|o| *o < close) {
+                Some(o) => {
+                    depth += 1;
+                    from = o + NOTIFICATION_OPEN.len();
+                }
+                None => {
+                    depth -= 1;
+                    from = close + NOTIFICATION_CLOSE.len();
+                    if depth == 0 {
+                        end = from;
+                        break;
+                    }
+                }
+            }
+        }
+        out.push((&body[..end], parse_block(&body[..end])));
+        rest = &body[end..];
+    }
+    out
 }
 
 /// The state a notification's tags give (`head`: its text before
@@ -540,11 +583,75 @@ fn task_state(s: &str) -> TaskState {
     }
 }
 
-/// Claude Code's note that it will go on by itself after a usage limit
-/// (observed: an `informational` record whose content starts with these
-/// words, then the time).
-fn is_auto_continue_note(text: &str) -> bool {
-    text.trim_start().starts_with("Usage limit reached · set to continue automatically at")
+/// Whether a record's status word names a state the reader knows. A word it
+/// does not know (and `unknown`) changes no task: it keeps the state it had
+/// (03.04 R19, inferred); a task notice still shows the word.
+fn known(s: &TaskState) -> bool {
+    s.is_known() && *s != TaskState::Indeterminate
+}
+
+/// What Claude Code says of its wait after a usage limit, and the state
+/// each saying puts the limit in: the fixed words its notes (`system` /
+/// `informational`) and the output record of its limit menu
+/// (`/rate-limit-options`, `Claude::command_output`) start with, up to
+/// their variable part ("at 4:30pm", "shortly", "when your usage limit
+/// resets"). A text counts only when it starts with them.
+/// Read from the CLI's own code (2.1.332). The note when the limit hit,
+/// "Usage limit reached · set to continue automatically at {time}", was
+/// seen in a record (`system` / `informational`); the others were not:
+/// inferred (03.04 R30). Its notes "Usage limit reset · Continuing automatically"
+/// and "Usage limit available again · continuing now" are not here: they
+/// change nothing, and the wait stays `scheduled` until its continuation
+/// prompt starts the turn (`limit_reset`).
+static WAIT_WORDS: [(&str, AutoContinue); 9] = [
+    // Set when the limit hit (again), or from the menu.
+    ("Usage limit reached · set to continue automatically", AutoContinue::Scheduled),
+    ("Usage limit reached again · set to continue automatically", AutoContinue::Scheduled),
+    ("Claude Code will continue automatically", AutoContinue::Scheduled),
+    // Esc on the wait, or "Don’t continue automatically" in the menu.
+    ("Automatic continue cancelled · /rate-limit-options to wait again", AutoContinue::Cancelled),
+    ("Automatic continue cancelled. Your session will wait for you instead; /rate-limit-options can arm it again.", AutoContinue::Cancelled),
+    // It stopped waiting by itself.
+    ("Automatic continue was turned off · this task will not resume on its own", AutoContinue::Cancelled),
+    ("Automatic continue stopped · your login changed or ended · send a prompt to continue", AutoContinue::Cancelled),
+    ("Automatic continue stopped after repeated usage limit hits · This task will not resume on its own (/rate-limit-options to try again)", AutoContinue::Cancelled),
+    // The reset passed while the machine slept: it waits for Enter.
+    ("Usage limit has reset · Press enter to continue", AutoContinue::AwaitingUser),
+];
+
+/// Whether command `name` (with or without its slash) is the limit menu.
+fn is_limit_menu(name: &str) -> bool {
+    name.trim_start_matches('/') == "rate-limit-options"
+}
+
+/// While a usage limit holds, the state Claude Code's note or menu output
+/// `text` (written at `ts`) puts its wait in (`WAIT_WORDS`), now set:
+/// `scheduled` continues at the clock time the text names, if any (the
+/// next time this machine's clock reads it after `ts`); any other state has
+/// no continue time. `awaiting_user` says the limit has reset: a reset time
+/// later than `ts` (a clock time read as the next day) becomes `ts`. A
+/// wait for the agent or the user keeps `ts` (`Facts::limit_wait_at`).
+fn say_of_wait(p: &mut Projection, text: &str, ts: Option<&str>) -> Option<AutoContinue> {
+    p.facts().limit.as_ref()?;
+    let t = text.trim_start();
+    let state = WAIT_WORDS.iter().find(|(w, _)| t.starts_with(w)).map(|(_, s)| s.clone())?;
+    let continues_at = (state == AutoContinue::Scheduled)
+        .then(|| crate::agents::clock_time_in(t).zip(ts).and_then(|((h, m), at)| crate::agents::next_local_clock(at, h, m)))
+        .flatten();
+    let at = ts.and_then(crate::agents::unix_ms_from_rfc3339);
+    let waits = matches!(state, AutoContinue::Scheduled | AutoContinue::AwaitingUser);
+    p.set_facts(|f| {
+        if let Some(l) = &mut f.limit {
+            let later = l.resets_at.as_deref().and_then(crate::agents::unix_ms_from_rfc3339).zip(at).is_some_and(|(r, at)| r > at);
+            if state == AutoContinue::AwaitingUser && later {
+                l.resets_at = ts.map(str::to_owned);
+            }
+            l.auto_continue = Some(state.clone());
+            l.continues_at = continues_at;
+        }
+        f.limit_wait_at = at.filter(|_| waits);
+    });
+    Some(state)
 }
 
 fn error_category(code: &str) -> ErrorCategory {
@@ -855,24 +962,39 @@ impl Claude {
     }
 
     /// The task a notification names (`task_key`). Sets the state its
-    /// `<status>` gives, if any (an event leaves it running); the first
-    /// record of an end keeps its time (the notification comes up to three
-    /// times: queued, then taken into a turn or delivered as one). `block`:
-    /// the notification's text (none for a `task_status`); a block that
-    /// already ended its task is not counted again, so a copy of an earlier
-    /// end does not end an agent resumed since. An interim report
-    /// (`waiting_background`) is counted once the same way and never takes
-    /// a final state back (a late copy of it after the final report). Each
-    /// new one keeps its time on the agent's child (`Child::interim_at`),
-    /// also when the task already waits: the agent may have run again by
-    /// itself since the report before (only its own record shows that), and
-    /// it waits again from this one. Returns whether the task changed and
-    /// the call that launched it.
+    /// `<status>` gives (`set_state`), if any and known (an event, or a
+    /// word the reader does not know, changes nothing); the first record of
+    /// an end keeps its time (the notification comes up to three times:
+    /// queued, then taken into a turn or delivered as one). `block`: the
+    /// block's text (none for a `task_status`); a block that already ended
+    /// its task is not counted again, so a copy of an earlier end does not
+    /// end an agent resumed since. An interim report (`waiting_background`)
+    /// is counted once the same way and never takes a final state back (a
+    /// late copy of it after the final report). Each new one keeps its time
+    /// on the agent's child (`Child::interim_at`), also when the task
+    /// already waits: the agent may have run again by itself since the
+    /// report before (only its own record shows that), and it waits again
+    /// from this one. A final word for a task this record does not list (a
+    /// sub-agent's shell: it starts in the sub-agent's own record; a shell
+    /// whose launch result comes later) is kept with its time by the task's
+    /// id (`Facts::unlisted_ends`). Returns whether the task
+    /// changed and the call that launched it.
     fn end_task(&mut self, p: &mut Projection, n: &Notification, block: Option<&str>, ts: Option<&str>) -> (bool, Option<ItemId>) {
         let f = p.facts();
-        let Some(key) = self.task_key(f, n.call.as_deref(), &n.task) else { return (false, None) };
+        let Some(key) = self.task_key(f, n.call.as_deref(), &n.task) else {
+            let end = n.state.clone().filter(|s| known(s) && s.is_final()).filter(|_| !n.task.is_empty());
+            let Some(s) = end.filter(|_| !f.unlisted_ends.contains_key(&n.task)) else {
+                return (false, None);
+            };
+            let id = n.task.clone();
+            let at = ts.map(str::to_owned);
+            p.set_facts(|f| {
+                f.unlisted_ends.insert(id, (s, at));
+            });
+            return (true, None);
+        };
         let launched = f.tasks.get(&key).and_then(|t| t.launched_by.clone());
-        let Some(s) = n.state.clone() else { return (false, launched) };
+        let Some(s) = n.state.clone().filter(known) else { return (false, launched) };
         let interim = s == TaskState::WaitingBackground;
         if interim && f.tasks.get(&key).is_some_and(|t| t.state.is_final()) {
             return (false, launched);
@@ -888,19 +1010,59 @@ impl Claude {
             Some(at) => self.child_of(&key).is_some_and(|c| c.interim_at.replace(at) != Some(at)),
             None => false,
         };
-        if f.tasks.get(&key).is_some_and(|t| t.state == s) {
-            return (reported, launched);
+        let changed = self.set_state(p, &key, s, ts);
+        (changed || reported, launched)
+    }
+
+    /// Applies every notification block of `text`, in order, to the task it
+    /// names (`end_task`). Whether a task changed.
+    fn apply_notifications(&mut self, p: &mut Projection, text: &str, ts: Option<&str>) -> bool {
+        let mut changed = false;
+        for (block, n) in notifications(text) {
+            changed |= self.end_task(p, &n, Some(block), ts).0;
         }
-        if !s.is_final() {
-            self.keep_end(f, &key);
+        changed
+    }
+
+    /// Task `key` is in state `s` as a record at `at` says: a final state
+    /// ends it then; any other only changes its state. The one setter for
+    /// every record that ends a task or says its state (notifications,
+    /// `task_status`, the launch call's result, `TaskStop`). The first
+    /// recorded end of a run stands: nothing changes a task that has ended
+    /// (Claude Code writes `stopped` on resume for work that had `killed`
+    /// at exit, or that finished in a background job; a late copy of an end
+    /// may come after a word that it runs). Only a resume starts a new run
+    /// (`run_again`). Whether it changed.
+    fn set_state(&mut self, p: &mut Projection, key: &str, s: TaskState, at: Option<&str>) -> bool {
+        let Some(was) = p.facts().tasks.get(key).map(|t| t.state.clone()) else { return false };
+        if was == s || was.is_final() {
+            return false;
         }
         p.set_facts(|f| {
-            if let Some(t) = f.tasks.get_mut(&key) {
-                t.ended_at = if s.is_final() { ts.map(str::to_owned) } else { None };
+            if let Some(t) = f.tasks.get_mut(key) {
+                t.ended_at = if s.is_final() { at.map(str::to_owned) } else { None };
                 t.state = s;
             }
         });
-        (true, launched)
+        true
+    }
+
+    /// Task `key` runs again (`state`, not final) from a record at `at`: a
+    /// new run, so its state and its `started_at` move together. Its
+    /// `started_at` is `at` and its end (`ended_at`, `duration_ms`) goes;
+    /// an end it had is kept on its agent's child as the end before this
+    /// run (`keep_end`). The one path for a resume: no other record takes a
+    /// task that has ended back to a state that is not final (`set_state`).
+    fn run_again(&mut self, p: &mut Projection, key: &str, state: TaskState, at: Option<&str>) {
+        self.keep_end(p.facts(), key);
+        p.set_facts(|f| {
+            if let Some(t) = f.tasks.get_mut(key) {
+                t.state = state;
+                t.started_at = at.map(str::to_owned);
+                t.ended_at = None;
+                t.duration_ms = None;
+            }
+        });
     }
 
     /// Before task `key` runs again: if it had ended, its end is kept on
@@ -918,6 +1080,24 @@ impl Claude {
     /// The child whose agent's task is `key`.
     fn child_of(&mut self, key: &str) -> Option<&mut Child> {
         self.children.values_mut().find(|c| c.task_id.as_ref().is_some_and(|t| t.as_str() == key))
+    }
+
+    /// Whether `text` is the output record of the last command: the whole
+    /// text is the output (it starts with `<local-command-stdout>` or
+    /// `<bash-stdout>`), and that command has no output yet. `Some(menu)`:
+    /// it is, and the command is the limit menu (`/rate-limit-options`),
+    /// whose words set the wait (`say_of_wait`). A prompt the user typed or
+    /// pasted is never a command's output, whatever it holds.
+    fn command_output(&self, p: &Projection, text: &str) -> Option<bool> {
+        let t = text.trim_start();
+        if !t.starts_with("<local-command-stdout>") && !t.starts_with("<bash-stdout>") {
+            return None;
+        }
+        let last = self.last_command.as_ref().and_then(|id| p.item(id))?;
+        match &last.body {
+            ItemBody::Command(c) if c.output.is_none() => Some(is_limit_menu(&c.name) && t.starts_with("<local-command-stdout>")),
+            _ => None,
+        }
     }
 
     /// Whether Claude Code queues what the user types now: a turn runs, or
@@ -1168,17 +1348,21 @@ impl Claude {
         }
     }
 
-    /// Time passes: a usage limit whose reset (and continue) time has passed is over.
+    /// Time passes: a usage limit whose reset time has passed is over,
+    /// unless its wait is for the agent or the user: `scheduled` (past its
+    /// continue time it is about to continue, until its continuation prompt
+    /// or another word of Claude Code's) or `awaiting_user` (after the
+    /// reset by its nature, until the user goes on). Such a limit keeps
+    /// whether its reset has passed (`Facts::limit_reset_passed`): its wait
+    /// may not be the bound process's.
     fn sync_limit(p: &mut Projection) {
-        let at = |s: &Option<String>| s.as_deref().and_then(crate::agents::unix_ms_from_rfc3339);
-        let over = p
-            .facts()
-            .limit
-            .as_ref()
-            .and_then(|l| at(&l.resets_at).max(at(&l.continues_at)))
-            .is_some_and(|t| t <= crate::codex::clock::unix_ms());
-        if over {
+        let Some(l) = p.facts().limit.as_ref() else { return };
+        let passed = l.resets_at.as_deref().and_then(crate::agents::unix_ms_from_rfc3339).is_some_and(|t| t <= crate::codex::clock::unix_ms());
+        let waits = matches!(l.auto_continue, Some(AutoContinue::Scheduled | AutoContinue::AwaitingUser));
+        if passed && !waits {
             p.set_facts(|f| f.limit = None);
+        } else if passed != p.facts().limit_reset_passed {
+            p.set_facts(|f| f.limit_reset_passed = passed);
         }
     }
 
@@ -1360,7 +1544,9 @@ impl Claude {
         // backgrounded by the user): the call returned at once with its
         // `backgroundTaskId` and the command runs on; its end comes as a
         // `<task-notification>` (or a `task_status` attachment) naming it,
-        // or as a `TaskStop` result. Until then it is a running task.
+        // or as a `TaskStop` result. Until then it is a running task. An end
+        // read before this result (a command that ended before it was
+        // written: kept in `unlisted_ends`) is its end, and it is listed now.
         let bg = p.item(&item).and_then(|it| match &it.body {
             ItemBody::ToolCall(tc) => match &tc.display {
                 Some(ToolDisplay::Shell { task_id: Some(t), command, .. }) if tc.state == ToolState::Succeeded => Some((t.clone(), first_line(command))),
@@ -1368,12 +1554,13 @@ impl Claude {
             },
             _ => None,
         });
-        if let Some((task_id, title)) = bg {
+        if let Some((task_id, title)) = bg.filter(|_| !p.facts().tasks.contains_key(id)) {
             p.set_facts(|f| {
-                f.tasks.entry(id.to_owned()).or_insert(Task {
+                let (state, ended_at) = f.unlisted_ends.remove(task_id.as_str()).unwrap_or((TaskState::Running, None));
+                f.tasks.insert(id.to_owned(), Task {
                     id: task_id,
                     kind: TaskKind::BackgroundShell,
-                    state: TaskState::Running,
+                    state,
                     title,
                     agent: None,
                     model: None,
@@ -1382,7 +1569,7 @@ impl Claude {
                     child_conversation: None,
                     background: Some(true),
                     started_at: ts.map(str::to_owned),
-                    ended_at: None,
+                    ended_at,
                     duration_ms: None,
                     progress: None,
                     summary: None,
@@ -1401,26 +1588,20 @@ impl Claude {
                 interim_at: None,
                 ended_at: None,
             });
-            p.set_facts(|f| {
-                if let Some(task) = f.tasks.get_mut(id) {
-                    if let Some(s) = state {
-                        task.state = s;
-                        task.ended_at = ts.map(str::to_owned);
-                    }
-                    if background {
+            if let Some(s) = state {
+                self.set_state(p, id, s, ts);
+            }
+            if background {
+                p.set_facts(|f| {
+                    if let Some(task) = f.tasks.get_mut(id) {
                         task.background = Some(true);
                         task.kind = TaskKind::BackgroundAgent;
                     }
-                }
-            });
+                });
+            }
         } else if matches!(name.as_deref(), Some("Agent" | "Task")) {
             let st = if interrupted { TaskState::Interrupted } else if is_error { TaskState::Failed } else { TaskState::Completed };
-            p.set_facts(|f| {
-                if let Some(task) = f.tasks.get_mut(id) {
-                    task.state = st;
-                    task.ended_at = ts.map(str::to_owned);
-                }
-            });
+            self.set_state(p, id, st, ts);
         }
         if let Some(n @ ("TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList")) = name.as_deref() {
             let input = self.task_inputs.remove(id).unwrap_or(Value::Null);
@@ -1444,13 +1625,7 @@ impl Claude {
         // its end.
         if name.as_deref() == Some("TaskStop") && !is_error && !denied && !interrupted {
             if let Some(key) = tur.get("task_id").and_then(Value::as_str).and_then(|t| self.task_key(p.facts(), None, t)) {
-                let at = ts.map(str::to_owned);
-                p.set_facts(|f| {
-                    if let Some(t) = f.tasks.get_mut(&key).filter(|t| !t.state.is_final()) {
-                        t.state = TaskState::Stopped;
-                        t.ended_at = at;
-                    }
-                });
+                self.set_state(p, &key, TaskState::Stopped, ts);
             }
         }
         // `SendMessage` to an agent that had ended (or whose turn ended
@@ -1464,16 +1639,7 @@ impl Claude {
         if name.as_deref() == Some("SendMessage") && !is_error && !denied && !interrupted {
             let agent = tur.get("resumedAgentId").or_else(|| tur.get("revivedAgentId")).and_then(Value::as_str).filter(|a| !a.is_empty());
             if let Some(key) = agent.and_then(|a| self.task_key(p.facts(), None, a)) {
-                self.keep_end(p.facts(), &key);
-                let at = ts.map(str::to_owned);
-                p.set_facts(|f| {
-                    if let Some(t) = f.tasks.get_mut(&key) {
-                        t.state = TaskState::Running;
-                        t.started_at = at;
-                        t.ended_at = None;
-                        t.duration_ms = None;
-                    }
-                });
+                self.run_again(p, &key, TaskState::Running, ts);
             }
         }
         true
@@ -1540,7 +1706,7 @@ impl Claude {
             Some([b]) => b.get("text").and_then(Value::as_str),
             _ => None,
         });
-        let notice = origin.is_none() && lead.is_some_and(|t| notification(t).is_some());
+        let notice = origin.is_none() && lead.is_some_and(is_notification);
         let teammates = origin.is_none() && plain_text(content).as_deref().and_then(teammate_messages).is_some();
         match origin {
             Some("peer") => return self.peer(p, rec, meta, "", "/message/content", true),
@@ -1574,17 +1740,25 @@ impl Claude {
         if text.contains("<local-command-caveat>") && !text.contains("<command-name>") {
             return Outcome::Hidden("model_context");
         }
-        if let Some(out) = tag(text, "local-command-stdout") {
-            // A model or effort set in Claude Code's pickers: written at once,
-            // before any turn (the next assistant record states it again).
-            for (c, v) in switched(out) {
-                if c == SettingCategory::Model {
-                    self.window(p, Some(&v), None);
+        // The output record of the command just echoed is its output; any
+        // other record is a prompt, whatever it holds (`command_output`).
+        if let Some(menu) = self.command_output(p, text) {
+            if let Some(out) = tag(text, "local-command-stdout") {
+                // A model or effort set in Claude Code's pickers: written at
+                // once, before any turn (the next assistant record states it
+                // again).
+                for (c, v) in switched(out) {
+                    if c == SettingCategory::Model {
+                        self.window(p, Some(&v), None);
+                    }
+                    Self::switched_setting(p, c, &v, ts);
                 }
-                Self::switched_setting(p, c, &v, ts);
+                // What the limit menu says of the wait.
+                if menu {
+                    say_of_wait(p, out, ts);
+                }
             }
-        }
-        if let Some(out) = tag(text, "local-command-stdout").or_else(|| tag(text, "bash-stdout")) {
+            let out = tag(text, "local-command-stdout").or_else(|| tag(text, "bash-stdout")).unwrap_or_default();
             let err = tag(text, "bash-stderr").unwrap_or_default();
             let joined = if err.is_empty() { out.to_owned() } else { format!("{out}\n{err}") };
             if let Some(id) = self.last_command.clone() {
@@ -1594,9 +1768,9 @@ impl Claude {
                         c.output = Some(body);
                     }
                 });
-                end_local_command(p, ts);
-                return Outcome::Merged;
             }
+            end_local_command(p, ts);
+            return Outcome::Merged;
         }
         if let Some(name) = tag(text, "command-name") {
             login_seen(p, name);
@@ -1742,10 +1916,13 @@ impl Claude {
 
     /// The prompt Claude Code writes itself to go on once a usage limit
     /// resets (a meta record, `origin.kind: "auto-continuation"`): no
-    /// message of the user's. It starts a turn that says so.
+    /// message of the user's. It starts a turn that says so, and the wait
+    /// is over (if the request meets the limit again, its error sets a new
+    /// one).
     fn limit_reset(&mut self, p: &mut Projection, rec: &Rec) -> Outcome {
         let text = String::from_utf8_lossy(&crate::content::render(rec.get("/message/content"), Render::Prompt)).into_owned();
         self.internal_delivered(p, &text);
+        p.set_facts(|f| f.limit = None);
         if p.current_turn().is_none_or(|t| t.state != TurnState::Running) {
             let uuid = rec.str("/uuid").unwrap_or_default();
             p.begin_turn(format!("turn:{uuid}"), rec.pos(), rec.str("/timestamp"), TurnOriginKind::LimitReset, None);
@@ -1753,47 +1930,56 @@ impl Claude {
         Outcome::Mapped
     }
 
+    /// A record of Claude Code's notifications: every block applies to its
+    /// task, in order (`end_task`), each a task notice of its own (the
+    /// first `n:<uuid>`, the next `n:<uuid>:<i>`). `meta`: it starts no
+    /// turn of its own. A delivered notice opens a turn only when Claude
+    /// Code runs one for it: one it writes only into the transcript
+    /// (`queueTranscriptOnly`, 2.1.337: the `stopped` notices on resume)
+    /// opens none.
     fn task_notification(&mut self, p: &mut Projection, rec: &Rec, pointer: &str, meta: bool) -> Outcome {
         let ts = rec.str("/timestamp");
         let uuid = rec.str("/uuid").unwrap_or_default();
         let text = String::from_utf8_lossy(&crate::content::render(rec.get(pointer), Render::Text)).into_owned();
-        // The origin may say so of text that is not the block: its tags,
-        // if any, are still read.
-        let n = notification(&text).unwrap_or_else(|| Notification {
-            task: tag(&text, "task-id").unwrap_or_default().to_owned(),
-            call: tag(&text, "tool-use-id").map(str::to_owned),
-            state: notice_state(&text),
-            summary: tag(&text, "summary").map(str::to_owned),
-        });
+        // The origin may say so of text that holds no block: its tags, if
+        // any, are still read.
+        let mut blocks = notifications(&text);
+        if blocks.is_empty() {
+            blocks.push((text.as_str(), parse_block(&text)));
+        }
         self.forget_private(&text);
         if !meta {
             self.delivered(p, &text, true);
         }
-        let id = ItemId::from(format!("n:{uuid}"));
+        let first = ItemId::from(format!("n:{uuid}"));
         let pos = rec.pos();
-        if !meta && p.current_turn().is_none_or(|t| t.state != TurnState::Running) {
-            p.begin_turn(format!("turn:{uuid}"), pos, ts, TurnOriginKind::BackgroundTask, Some(id.as_str()));
-            let task = n.task.clone();
+        let turn = !meta && rec.get("/queueTranscriptOnly").as_bool() != Some(true);
+        if turn && p.current_turn().is_none_or(|t| t.state != TurnState::Running) {
+            p.begin_turn(format!("turn:{uuid}"), pos, ts, TurnOriginKind::BackgroundTask, Some(first.as_str()));
+            let task = blocks[0].1.task.clone();
             p.with_turn(|t| {
                 if let Some(o) = &mut t.origin {
                     o.task_id = (!task.is_empty()).then(|| TaskId::from(task.as_str()));
                 }
             });
         }
-        let (_, found) = self.end_task(p, &n, Some(&text), ts);
-        p.upsert(
-            id,
-            pos,
-            ts,
-            ItemBody::TaskNotice(TaskNotice {
-                task_id: TaskId::from(n.task),
-                state: n.state.unwrap_or(TaskState::Indeterminate),
-                title: None,
-                launched_by: n.call.as_deref().map(tool_item).or(found),
-                duration_ms: None,
-                summary: n.summary.as_deref().map(crate::content::bounded),
-            }),
-        );
+        for (i, (block, n)) in blocks.into_iter().enumerate() {
+            let (_, found) = self.end_task(p, &n, Some(block), ts);
+            let (id, pos) = if i == 0 { (first.clone(), pos) } else { (ItemId::from(format!("n:{uuid}:{i}")), rec.pos()) };
+            p.upsert(
+                id,
+                pos,
+                ts,
+                ItemBody::TaskNotice(TaskNotice {
+                    task_id: TaskId::from(n.task),
+                    state: n.state.unwrap_or(TaskState::Indeterminate),
+                    title: None,
+                    launched_by: n.call.as_deref().map(tool_item).or(found),
+                    duration_ms: None,
+                    summary: n.summary.as_deref().map(crate::content::bounded),
+                }),
+            );
+        }
         Outcome::Mapped
     }
 
@@ -1871,20 +2057,32 @@ impl Claude {
                 .str("/error")
                 .or_else(|| rec.str("/apiErrorType"))
                 .map(str::to_owned);
-            // A usage limit (shape inferred): the synthetic error carries
-            // `quotaLimits` (fields not described, so not read) or says "Usage limit
-            // reached…"; its text is the limit's message. The reset time is the
-            // clock time its words name, on this machine's clock (inferred).
-            let usage_limit = !rec.get("/quotaLimits").is_null()
+            // A usage limit: the synthetic error says the limit was reached
+            // (observed: `apiError: usage_limit_reached`, beside `error:
+            // rate_limit` and `quotaLimits {status, resetsAt, rateLimitType,
+            // …}`; quota data alone is no such mark), or (inferred) says "Usage
+            // limit reached…" or has a usage-limit code. Its text is the
+            // limit's message, and the turn failed on the usage limit. The reset
+            // time is `resetsAt` (epoch seconds), else the clock time its words
+            // name, on this machine's clock (inferred). The window
+            // (`rateLimitType`) is not read.
+            let usage_limit = rec.str("/apiError") == Some("usage_limit_reached")
                 || code.as_deref().map(error_category) == Some(ErrorCategory::UsageLimit)
                 || text.trim_start().starts_with("Usage limit reached");
             let mut resets_at = None;
             if usage_limit {
                 let message = text.trim().to_owned();
-                resets_at = crate::agents::clock_time_in(&message).zip(ts).and_then(|((h, m), at)| crate::agents::next_local_clock(at, h, m));
+                resets_at = rec
+                    .get("/quotaLimits/resetsAt")
+                    .as_i64()
+                    .or_else(|| rec.get("/apiErrorParams/rate_limit_info/resetsAt").as_i64())
+                    .map(crate::agents::rfc3339_from_unix)
+                    .or_else(|| crate::agents::clock_time_in(&message).zip(ts).and_then(|((h, m), at)| crate::agents::next_local_clock(at, h, m)));
                 let resets = resets_at.clone();
                 p.set_facts(|f| {
-                    f.limit = Some(LimitState { window: None, resets_at: resets, continues_at: None, auto_continue: Some(AutoContinue::Indeterminate), message: Some(message), limit_type: None })
+                    f.limit = Some(LimitState { window: None, resets_at: resets, continues_at: None, auto_continue: Some(AutoContinue::Indeterminate), message: Some(message), limit_type: None });
+                    f.limit_wait_at = None;
+                    f.limit_reset_passed = false;
                 });
                 self.limit_notice = Some(ItemId::from(format!("e:{uuid}")));
             }
@@ -1914,7 +2112,7 @@ impl Claude {
                 t.outcome = Some(TurnOutcome::Failed);
                 t.ended_at = ts.map(str::to_owned);
                 t.error = Some(TurnError {
-                    category: code.as_deref().map(error_category).unwrap_or(ErrorCategory::Indeterminate),
+                    category: if usage_limit { ErrorCategory::UsageLimit } else { code.as_deref().map(error_category).unwrap_or(ErrorCategory::Indeterminate) },
                     code: code.clone(),
                     message: Some(crate::content::bounded(&text)),
                     retryable: None,
@@ -2259,19 +2457,12 @@ impl Claude {
             }
             "informational" | "bridge_status" => {
                 let text = rec.str("/content").unwrap_or_default().to_owned();
-                // While a usage limit holds, Claude Code's note "Usage limit reached · set to
-                // continue automatically at …" (observed, `informational`) says it will go on
-                // by itself: the limit is `scheduled`, continuing at the clock time the note
-                // names, and the note takes the place of the limit's error notice (one item for
-                // the one event). Any other note, with or without a time, is only a notice.
-                if p.facts().limit.is_some() && is_auto_continue_note(&text) {
-                    let continues_at = crate::agents::clock_time_in(&text).zip(ts).and_then(|((h, m), at)| crate::agents::next_local_clock(at, h, m));
-                    p.set_facts(|f| {
-                        if let Some(l) = &mut f.limit {
-                            l.auto_continue = Some(AutoContinue::Scheduled);
-                            l.continues_at = continues_at;
-                        }
-                    });
+                // While a usage limit holds, a note (`informational`) about its wait
+                // (`WAIT_WORDS`) sets the wait's state. The note that sets it to go on by
+                // itself takes the place of the limit's error notice (one item for the one
+                // event); any other note, with or without a time, is a notice of its own.
+                let informational = rec.str("/subtype") == Some("informational");
+                if informational && say_of_wait(p, &text, ts) == Some(AutoContinue::Scheduled) {
                     let note = Notice { text, level: level(rec), source_label: None, attempt: None, max_attempts: None, resets_at: None, ephemeral: None };
                     if let Some(id) = self.limit_notice.clone() {
                         if p.update(&id, |b| *b = ItemBody::Notice(note.clone())) {
@@ -2303,8 +2494,21 @@ impl Claude {
                 // records: the command (`<command-name>`, args), then its
                 // output (`<local-command-stdout>`), merged into it.
                 if !content.contains("<command-name>") {
-                    for (c, v) in tag(content, "local-command-stdout").map(switched).unwrap_or_default() {
-                        Self::switched_setting(p, c, &v, ts);
+                    if let Some(out) = tag(content, "local-command-stdout") {
+                        // What a picker set, and what the limit menu says of the wait.
+                        for (c, v) in switched(out) {
+                            Self::switched_setting(p, c, &v, ts);
+                        }
+                        // What the limit menu says of the wait, in its own output
+                        // only (the command the record names, else the one just
+                        // echoed).
+                        let menu = match rec.str("/commandRun/command") {
+                            Some(n) => is_limit_menu(n) && content.trim_start().starts_with("<local-command-stdout>"),
+                            None => self.command_output(p, content) == Some(true),
+                        };
+                        if menu {
+                            say_of_wait(p, out, ts);
+                        }
                     }
                     if let (Some(out), Some(id)) = (tag(content, "local-command-stdout").or_else(|| tag(content, "local-command-stderr")), self.last_command.clone()) {
                         let body = p.body_text(rec, "/content", Render::Text, out, None);
@@ -2451,13 +2655,23 @@ impl Claude {
         }
         match kind {
             "queued_command" => {
-                if rec.get("/attachment/isMeta").as_bool() == Some(true) {
-                    return Outcome::Hidden("model_context");
-                }
                 // Measured: `commandMode` and `origin.kind` both say
                 // `task-notification`; either, or the block itself, will do.
                 let notice = rec.str("/attachment/commandMode") == Some("task-notification")
-                    || (rec.get("/attachment/origin").is_null() && rec.str("/attachment/prompt").is_some_and(|t| notification(t).is_some()));
+                    || rec.str("/attachment/origin/kind") == Some("task-notification")
+                    || (rec.get("/attachment/origin").is_null() && rec.str("/attachment/prompt").is_some_and(is_notification));
+                if rec.get("/attachment/isMeta").as_bool() == Some(true) {
+                    // No row. Hiding concerns only the row: the ends its
+                    // notifications say still apply.
+                    if notice {
+                        let text = String::from_utf8_lossy(&crate::content::render(rec.get("/attachment/prompt"), Render::Text)).into_owned();
+                        self.forget_private(&text);
+                        if self.apply_notifications(p, &text, ts) {
+                            return Outcome::Mapped;
+                        }
+                    }
+                    return Outcome::Hidden("model_context");
+                }
                 let teammates = rec.get("/attachment/origin").is_null() && rec.str("/attachment/prompt").and_then(teammate_messages).is_some();
                 match rec.str("/attachment/origin/kind") {
                     Some("task-notification") => return self.task_notification(p, rec, "/attachment/prompt", true),
@@ -2617,8 +2831,8 @@ impl Claude {
         // record: some are removed without a delivery record). Another
         // agent's message is queued the same way and is no message of the
         // user's either.
-        let notice = notification(&text);
-        let own = notice.is_some() || from_agent(&text);
+        let notice = is_notification(&text);
+        let own = notice || from_agent(&text);
         match op {
             "enqueue" => {
                 if text.is_empty() {
@@ -2644,10 +2858,8 @@ impl Claude {
                     if !own {
                         self.last_enqueue = Some(text.trim().to_owned());
                     }
-                    if let Some(n) = &notice {
-                        if self.end_task(p, n, Some(&text), rec.str("/timestamp")).0 {
-                            return Outcome::Mapped;
-                        }
+                    if notice && self.apply_notifications(p, &text, rec.str("/timestamp")) {
+                        return Outcome::Mapped;
                     }
                     return Outcome::Hidden("queue_bookkeeping");
                 }
@@ -2911,10 +3123,12 @@ fn enrich(t: &mut ToolCall, tur: &Value, name: Option<&str>, child: &mut Option<
         }
         (Some("Agent" | "Task"), _) => {
             if let Some(agent) = s("agentId") {
+                // A word the reader does not know leaves the task as its
+                // call made it: running.
                 let state = match s("status") {
                     Some("completed") => Some(TaskState::Completed),
                     Some("async_launched") | Some("remote_launched") => None,
-                    Some(other) => Some(task_state(other)),
+                    Some(other) => Some(task_state(other)).filter(known),
                     None => Some(TaskState::Completed),
                 };
                 let background = matches!(s("status"), Some("async_launched" | "remote_launched"));

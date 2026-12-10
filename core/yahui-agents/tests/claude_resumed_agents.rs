@@ -276,6 +276,61 @@ fn an_earlier_end_delivered_after_the_resume_leaves_it_running() {
     assert_eq!(state(&f), (TaskState::Completed, Some(RESUMED_AT.into()), Some(DONE_AT.into())));
 }
 
+/// The agent's `task_status` attachment at `ts` with status `word`.
+fn status(uuid: &str, parent: &str, ts: &str, word: &str) -> Value {
+    cc(uuid, Some(parent), ts, json!({"type":"attachment","attachment":{"type":"task_status","taskId":"ag-71","taskType":"local_agent",
+        "status": word,"description":"Check the parser","deltaSummary":"Invented summary.","outputFilePath":"/tmp/example/ag-71.output","canContinueAgent":true}}))
+}
+
+/// After a task's end only a resume starts a new run. A record whose word
+/// is not final (a `task_status`, a notification) changes nothing then,
+/// like a second final word, so no run begins that the end's late copies
+/// cannot end. Both directions after a resume: a late copy of the end
+/// before it does not end the new run, and the run's own end does. A
+/// record with such a word while the task runs leaves its run as it is.
+/// Before: such a word started a new run from its time, the copy of the
+/// end that came after it was taken for one already seen, and the task
+/// stayed running until the process changed.
+#[test]
+fn only_a_resume_starts_a_new_run_after_an_end() {
+    const STILL: &str = "2026-01-01T00:10:00.000Z";
+    const STALE: &str = "2026-01-01T00:30:00.000Z";
+    let ms = |s: &str| yahui_agents::agents::unix_ms_from_rfc3339(s).unwrap();
+    let run = |f: &Follower| {
+        let t = task(f);
+        (t.state, t.started_at, t.ended_at, t.duration_ms)
+    };
+    let end_before = |f: &Follower| f.children().first().and_then(|c| c.ended_at);
+    let mut recs = launched();
+    recs.push(status("s0", "a2", STILL, "running"));
+    let (_dir, path, mut f) = read(&recs);
+    assert_eq!(run(&f), (TaskState::Running, Some(AT.into()), None, None), "a running task keeps its run");
+
+    let ended = (TaskState::Failed, Some(AT.into()), Some(FAILED_AT.into()), None);
+    append(&path, &failed("a2"));
+    f.poll().unwrap();
+    assert_eq!(run(&f), ended);
+    // Words that are not final after the end, then a copy of the end.
+    let block = note(Some("toolu_agent"), "failed", "Agent terminated early: an invented API error.");
+    append(&path, &[status("s1", "af", STALE, "running"), queue("enqueue", STALE, Some(&note(None, "running", "Checking the lexer too.")))]);
+    append(&path, &[cc("q1", Some("s1"), STALE, json!({"type":"attachment","attachment":{"type":"queued_command","commandMode":"task-notification","prompt": block}}))]);
+    f.poll().unwrap();
+    assert_eq!(run(&f), ended, "no new run: the end stands");
+    assert_eq!(end_before(&f), None, "never resumed");
+
+    // A resume starts the new run; a late copy of the end before it does
+    // not end it; its own end does.
+    append(&path, &send(4, "af", RESUMED_AT, "toolu_send", true));
+    append(&path, &[queue("enqueue", RESUMED_AT, Some(&block))]);
+    f.poll().unwrap();
+    assert_eq!(run(&f), (TaskState::Running, Some(RESUMED_AT.into()), None, None), "a late copy of the end before the resume");
+    assert_eq!(end_before(&f), Some(ms(FAILED_AT)));
+    let done = note(None, "completed", "The parser is fine.");
+    append(&path, &[queue("enqueue", DONE_AT, Some(&done))]);
+    f.poll().unwrap();
+    assert_eq!(run(&f), (TaskState::Completed, Some(RESUMED_AT.into()), Some(DONE_AT.into()), None));
+}
+
 /// Whether a task of the record runs (the running group of 03.03 §7.1).
 fn tasks_run(f: &yahui_agents::Follower) -> bool {
     f.projection().facts().tasks.values().any(|t| t.state.is_running())

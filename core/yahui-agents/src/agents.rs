@@ -64,6 +64,12 @@ pub struct AgentDef {
     /// it ended with the process before it, 03.03 §7.1). `None`: the agent
     /// writes no such record.
     pub process_record: Option<ProcessRecordReader>,
+    /// A sub-agent's own records carry what its parent's records do not
+    /// (Claude Code: the background shells a sub-agent starts, and whether
+    /// it went on after an interim report), so the source reads them while
+    /// its task is unfinished (03.03 §7.1). `false`: a child's records are
+    /// read only while its own conversation is watched.
+    pub child_records: bool,
     /// How Yahui starts it in a shell and reads its startup screens
     /// (`agent.launch`); `None`: Yahui does not start it.
     pub launch: Option<&'static crate::launch::LaunchDef>,
@@ -123,6 +129,9 @@ pub static AGENTS: &[AgentDef] = &[
         switch: Some(&crate::commands::CLAUDE_SWITCH),
         integration: Some("herdr integration install claude"),
         process_record: Some(claude_process),
+        // A sub-agent's background shells, and whether it went on after an
+        // interim report, are only in its own file.
+        child_records: true,
         launch: Some(&crate::launch::CLAUDE),
         session_check: None,
     },
@@ -142,6 +151,7 @@ pub static AGENTS: &[AgentDef] = &[
         switch: Some(&crate::commands::CODEX_SWITCH),
         integration: Some("herdr integration install codex"),
         process_record: None,
+        child_records: false,
         launch: Some(&crate::launch::CODEX),
         session_check: Some(&CODEX_SESSION_CHECK),
     },
@@ -161,6 +171,7 @@ pub static AGENTS: &[AgentDef] = &[
         switch: Some(&crate::commands::PI_SWITCH),
         integration: Some("herdr integration install pi"),
         process_record: None,
+        child_records: false,
         launch: Some(&crate::launch::PI),
         session_check: None,
     },
@@ -181,6 +192,7 @@ pub static AGENTS: &[AgentDef] = &[
         switch: Some(&crate::commands::OMP_SWITCH),
         integration: Some("herdr integration install omp"),
         process_record: None,
+        child_records: false,
         launch: Some(&crate::launch::OMP),
         session_check: None,
     },
@@ -203,6 +215,7 @@ pub static AGENTS: &[AgentDef] = &[
         switch: None,
         integration: Some("herdr integration install opencode"),
         process_record: None,
+        child_records: false,
         launch: Some(&crate::launch::OPENCODE),
         session_check: None,
     },
@@ -225,6 +238,7 @@ pub static AGENTS: &[AgentDef] = &[
         switch: Some(&crate::commands::AGY_SWITCH),
         integration: Some("herdr integration install antigravity-cli"),
         process_record: None,
+        child_records: false,
         launch: Some(&crate::launch::AGY),
         session_check: None,
     },
@@ -511,10 +525,12 @@ pub type ProcessRecordReader = fn(&ProcessKey, &Env) -> Option<ProcessRecord>;
 /// the main session or a sub-agent runs a turn, `waiting` while a dialog
 /// asks, 2.1.332; `shell` while nothing runs a turn and a background shell
 /// is alive, the main session's or a sub-agent's, and `idle` while neither,
-/// 2.1.337; other values are not known: no status), `statusUpdatedAt`
-/// (Unix ms, written when `status` changes) and `startedAt` (Unix ms).
+/// 2.1.337; other values are not known: no status; none yet for a new
+/// process's first 60–110 ms, 2.1.337: no status), `statusUpdatedAt`
+/// (Unix ms, new with every `status` written) and `startedAt` (Unix ms).
 /// `idle` is taken to say no background shell has run since
-/// `statusUpdatedAt` (inferred).
+/// `statusUpdatedAt` (inferred; one `idle` of 101 ms with a shell alive was
+/// seen, at a background job's process start, too short for two reads).
 fn claude_process(p: &ProcessKey, env: &Env) -> Option<ProcessRecord> {
     let v = binding::read_small_json(&env.claude().join("sessions").join(format!("{}.json", p.pid)), 64 * 1024)?;
     let start = v.get("procStart").and_then(Value::as_str).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))?;
@@ -1127,6 +1143,27 @@ mod tests {
         // Another process's record (the pid reused): nothing.
         write(serde_json::json!({"pid": 4242, "sessionId": "s1", "procStart": "Tue Jan  6 10:00:00 2026", "status": "busy", "startedAt": 1767693600000_i64}));
         assert_eq!(claude_process(&p, &env), None);
+    }
+
+    /// For its first 60–110 ms Claude Code's record of a new process has no
+    /// `status` (and no `statusUpdatedAt`, observed 2.1.337): no status yet,
+    /// neither an unmapped value nor `idle`, and nothing said about shells,
+    /// also when a time is there without a status.
+    #[test]
+    fn claude_process_record_without_a_status_says_nothing_yet() {
+        let t = tempfile::tempdir().unwrap();
+        let env = Env::from_home(t.path());
+        let dir = env.claude().join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = ProcessKey { pid: 4242, start: "Mon Jan 5 10:00:00 2026".into() };
+        let mut rec = serde_json::json!({"pid": 4242, "sessionId": "s1", "cwd": "/w", "startedAt": 1767607200000_i64,
+            "procStart": "Mon Jan  5 10:00:00 2026", "version": "2.1.0", "kind": "interactive", "entrypoint": "cli"});
+        let starting = ProcessRecord { status: None, started_at: Some(1767607200000), no_shell_since: None };
+        std::fs::write(dir.join("4242.json"), rec.to_string()).unwrap();
+        assert_eq!(claude_process(&p, &env), Some(starting.clone()));
+        rec["statusUpdatedAt"] = 1767607200100_i64.into();
+        std::fs::write(dir.join("4242.json"), rec.to_string()).unwrap();
+        assert_eq!(claude_process(&p, &env), Some(starting));
     }
 
     /// `idle` written at `statusUpdatedAt` says no background shell runs
