@@ -7,24 +7,64 @@ import SwiftUI
 // with the AppModel reporting removed.
 
 /// The window's backdrop behind the pane plates: the behind-window material of
-/// the detail column. The side panels are the split view's glass over the desktop.
-struct BehindWindowBackdrop: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
+/// the detail column (the side panels are the split view's glass over the
+/// desktop), or with the Opaque pane background `native-backdrop` and no
+/// material. The same views for every option: a switch restyles them.
+struct BehindWindowBackdrop: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.paneBackground) private var paneBackground
+
+    var body: some View {
+        BehindWindowMaterial(attached: paneBackground.behindWindowBlur)
+            .background(theme.color(.nativeBackdrop).opacity(paneBackground.behindWindowBlur ? 0 : 1))
+    }
+}
+
+/// The behind-window material, in the window only while `attached`: the
+/// container keeps its place and takes the material out (nothing is blurred
+/// behind the window then) or puts it back.
+struct BehindWindowMaterial: NSViewRepresentable {
+    let attached: Bool
+
+    func makeNSView(context: Context) -> BehindWindowMaterialView { BehindWindowMaterialView() }
+
+    func updateNSView(_ view: BehindWindowMaterialView, context: Context) {
+        view.attached = attached
+    }
+}
+
+final class BehindWindowMaterialView: NSView {
+    private let material: NSVisualEffectView = {
         let view = NSVisualEffectView()
         view.material = .underWindowBackground
         view.blendingMode = .behindWindow
         view.state = .active
+        view.autoresizingMask = [.width, .height]
         return view
-    }
+    }()
 
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+    var attached = false {
+        didSet {
+            guard attached != oldValue else { return }
+            if attached {
+                material.frame = bounds
+                addSubview(material)
+            } else {
+                material.removeFromSuperview()
+            }
+        }
+    }
 }
 
-/// A transparent window (no opaque background, transparent titlebar), and
-/// the window itself for the shell (visibility, the state dump). The window
-/// takes the shell's identifier (`Shell.windowIdentifier`).
+/// The window (its transparent titlebar; transparent or opaque as the pane
+/// background and full screen say, `applyFullScreen`), and the window itself
+/// for the shell (visibility, the state dump). The window takes the shell's
+/// identifier (`Shell.windowIdentifier`).
 struct WindowConfiguration: NSViewRepresentable {
     let shell: Shell
+    let paneBackground: PaneBackground
+    /// What an opaque window is painted with (`native-backdrop`).
+    let backdrop: NSColor
 
     func makeNSView(context: Context) -> WindowConfigurationView {
         let v = WindowConfigurationView()
@@ -34,6 +74,8 @@ struct WindowConfiguration: NSViewRepresentable {
 
     func updateNSView(_ view: WindowConfigurationView, context: Context) {
         view.shell = shell
+        view.paneBackground = paneBackground
+        view.backdrop = backdrop
         shell.openWindowAction = context.environment.openWindow
         shell.openSettingsAction = context.environment.openSettings
         view.configure()
@@ -42,6 +84,10 @@ struct WindowConfiguration: NSViewRepresentable {
 
 final class WindowConfigurationView: NSView {
     weak var shell: Shell?
+    /// What `applyFullScreen` makes the window, set from SwiftUI on every change
+    /// (`WindowConfiguration`, which then calls `configure()`).
+    var paneBackground = PaneBackground.default
+    var backdrop = NSColor.windowBackgroundColor
     private var observers: [NSObjectProtocol] = []
     /// Full screen only: watches whether the menu bar (and the titlebar with it) is revealed.
     private var revealTimer: Timer?
@@ -67,7 +113,7 @@ final class WindowConfigurationView: NSView {
             if self.parking.superview !== self { self.addSubview(self.parking) }
             self.shell?.surfaces.parking = self.parking
             if let shell = self.shell { shell.toastPanel.attach(to: window, center: shell.model.commands.toasts) }
-            Self.applyFullScreen(window, window.styleMask.contains(.fullScreen))
+            self.applyFullScreen(window, window.styleMask.contains(.fullScreen))
             window.titlebarAppearsTransparent = true
             Self.hideToolbarView(window)
             // The window moves only by its drag areas (`windowDragArea`: the tab
@@ -120,7 +166,7 @@ final class WindowConfigurationView: NSView {
             MainActor.assumeIsolated {
                 guard let self, let w = self.window else { return }
                 let on = name == NSWindow.willEnterFullScreenNotification || name == NSWindow.didEnterFullScreenNotification
-                Self.applyFullScreen(w, on)
+                self.applyFullScreen(w, on)
                 self.shell?.windowFullScreen = on
                 self.watchReveal(on && name == NSWindow.didEnterFullScreenNotification)
                 if !on { self.shell?.fullScreenTopInset = 0 }
@@ -153,11 +199,6 @@ final class WindowConfigurationView: NSView {
 }
 
 extension WindowConfigurationView {
-    /// Full screen: the window's empty toolbar would move into the full-screen titlebar that
-    /// slides down with the menu bar, drawn as an opaque dark band over the tab strip and the sidebar's top;
-    /// without a toolbar the menu bar overlays the content the standard way. And nothing is behind a
-    /// full-screen window: it paints the window background itself (windowed, it stays clear over the
-    /// behind-window material).
     /// In full screen, the height of the screen's top that the menu bar and the window's titlebar cover now:
     /// AppKit moves the titlebar (with the traffic lights) into a window of its own that slides down with
     /// the menu bar; hidden, it sits above the screen.
@@ -180,10 +221,16 @@ extension WindowConfigurationView {
         return measure()
     }
 
-    static func applyFullScreen(_ window: NSWindow, _ on: Bool) {
+    /// Full screen: the window's empty toolbar would move into the full-screen titlebar that
+    /// slides down with the menu bar, drawn as an opaque dark band over the tab strip and the sidebar's top;
+    /// without a toolbar the menu bar overlays the content the standard way. And nothing is behind a
+    /// full-screen window: it paints its background itself (`backdrop`). Windowed, the pane background
+    /// decides: clear over the behind-window material, or opaque with the Opaque option.
+    func applyFullScreen(_ window: NSWindow, _ on: Bool) {
         if let t = window.toolbar, t.isVisible == on { t.isVisible = !on }
-        window.isOpaque = on
-        window.backgroundColor = on ? .windowBackgroundColor : .clear
+        let opaque = paneBackground.opaqueWindow(fullScreen: on)
+        window.isOpaque = opaque
+        window.backgroundColor = opaque ? backdrop : .clear
     }
 
     /// The empty toolbar only sizes the titlebar: its view is hidden so that it

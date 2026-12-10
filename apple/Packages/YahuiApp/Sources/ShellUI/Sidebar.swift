@@ -1107,32 +1107,25 @@ private struct StatusPopover: View {
 /// The sidebar's panel (sidebar-glass). In the split view's column it is the column's own panel:
 /// the system draws the sidebar column as a glass panel and the content fills it, nothing of ours
 /// drawn over it (a second glass inside it showed two edges). Floating over the panes (the peek)
-/// it is our glass, which the Glass appearance setting picks: Light `.clear`, Standard
-/// `.regular`, Strong `.regular` tinted with the label colour at 12%; a 16pt rounded rectangle,
-/// inset 8pt. Either way it reaches under the titlebar so the traffic lights sit inside it, with
-/// Toggle Sidebar at the end of their row (`PanelTopStrip`).
+/// it is ours, `.sidebarPeek`: with the Liquid Glass pane background the glass the Glass
+/// appearance setting picks (Light `.clear`, Standard `.regular`, Strong `.regular` tinted with
+/// the label colour at 12%), otherwise the solid canvas whatever the Opacity (the panes' text
+/// would show through a translucent fill); a 16pt
+/// rounded rectangle with a hairline, inset 8pt. Either way it reaches under the titlebar so the
+/// traffic lights sit inside it, with Toggle Sidebar at the end of their row (`PanelTopStrip`).
 private struct SidebarGlass: ViewModifier {
     let shell: Shell
     @Binding var visibility: NavigationSplitViewVisibility
     /// Over the panes: the floating surfaces' shadow (the toasts').
     let floating: Bool
     @Environment(\.theme) private var theme
-    @Environment(\.glassAppearance) private var glassAppearance
-
-    private var glass: Glass {
-        switch glassAppearance {
-        case .light: .clear
-        case .standard: .regular
-        case .strong: .regular.tint(theme.color(.nativeText).opacity(0.12))
-        }
-    }
 
     func body(content: Content) -> some View {
         content.background {
             if floating {
                 let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.plate)
                 Color.clear
-                    .glassEffect(glass, in: shape)
+                    .yahuiSurface(.sidebarPeek, in: shape)
                     .overlay(shape.strokeBorder(theme.color(.nativeSeparator), lineWidth: DesignTokens.Layout.macSeparator))
                     .yahuiShadow(.toast)
                     .padding(.top, DesignTokens.Layout.macSidebarInset)

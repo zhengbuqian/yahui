@@ -291,8 +291,9 @@ struct FileViewerPanel: View {
         ViewerView(controller: shell.viewer)
             .clipShape(plate)
             .yahuiSurface(.plate, in: plate)
-            // Over the panes, the plate's glass let their text show through: an
-            // opaque canvas underneath keeps the viewer legible. Beside them, nothing is behind it.
+            // Over the panes, the plate (glass, or a translucent fill) let their text show
+            // through: an opaque canvas underneath keeps the viewer legible with every pane
+            // background. Beside them, nothing is behind it and the plate follows the setting.
             .background { if overlay { plate.fill(theme.color(.nativeCanvas)) } }
             .overlay(plate.strokeBorder(theme.color(.nativeSeparator), lineWidth: DesignTokens.Layout.macSeparator))
             // The plate itself (inside the overlay's inset): its frame lines up with the panes' plates.

@@ -118,16 +118,21 @@ public struct SettingsView: View {
 }
 
 /// Settings › Appearance (settings-appearance): Theme as three preview
-/// tiles; Sidebar: Glass appearance, Show agent status, Show right sidebar
-/// on launch; Chat: Show items Yahui can't display (off by default; the
-/// chat pages follow at once). The design's Transcript toggles (text size,
-/// Collapse finished work) are not built.
+/// tiles, then Pane background with, directly under it, the selected
+/// option's control (Glass appearance with Liquid Glass, Opacity with
+/// Translucent; the iPad: Glass appearance alone); Sidebar: Show agent
+/// status, Show right sidebar on launch; Chat: Show items Yahui can't display (off by
+/// default; the chat pages follow at once). Every window follows at once.
+/// The design's Transcript toggles (text size, Collapse finished work) are
+/// not built.
 private struct AppearancePage: View {
     let preferences: AppPreferences
     let appIcon: AppIconPreference
     let model: AppModel
     @AppStorage(ThemePreference.storageKey) private var theme = ThemePreference.system
     @AppStorage(GlassAppearance.storageKey) private var glass = GlassAppearance.default
+    @AppStorage(PaneBackground.storageKey) private var paneBackground = PaneBackground.Option.default
+    @AppStorage(PaneBackground.opacityStorageKey) private var paneOpacity = PaneBackground.defaultOpacity
 
     var body: some View {
         Form {
@@ -139,6 +144,25 @@ private struct AppearancePage: View {
                 }
                 .padding(DesignTokens.Layout.macThemeTilePadding)
                 .debugFrame("settings-theme")
+                ForEach(PaneBackground.settingsRows(paneBackground), id: \.self) { row in
+                    switch row {
+                    case .picker:
+                        Picker(L10n.t("settings.paneBackground"), selection: $paneBackground) {
+                            ForEach(PaneBackground.Option.allCases) { Text(L10n.t("settings.paneBackground.\($0.rawValue)")).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .debugFrame("settings-pane-background")
+                    case .glassAppearance:
+                        Picker(L10n.t("settings.glass"), selection: $glass) {
+                            ForEach(GlassAppearance.allCases) { Text($0.name).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .debugFrame("settings-glass")
+                    case .opacity:
+                        PaneOpacityRow(value: $paneOpacity)
+                            .debugFrame("settings-pane-opacity")
+                    }
+                }
             }
             #if os(macOS)
             Section {
@@ -151,11 +175,6 @@ private struct AppearancePage: View {
             }
             #endif
             Section(L10n.t("settings.sectionSidebar")) {
-                Picker(L10n.t("settings.glass"), selection: $glass) {
-                    ForEach(GlassAppearance.allCases) { Text($0.name).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .debugFrame("settings-glass")
                 Toggle(L10n.t("settings.showAgentStatus"), isOn: Binding(get: { preferences.showAgentStatus },
                                                                        set: { preferences.showAgentStatus = $0 }))
                     .debugFrame("settings-agent-status")
@@ -249,6 +268,25 @@ private struct AppearancePage: View {
         }
         .formStyle(.grouped)
         .debugFrame("settings-appearance")
+    }
+}
+
+/// Settings › Appearance › Opacity (the Translucent pane background): a slider and its value as a
+/// percentage, which takes the widest value's room so the slider keeps its length.
+private struct PaneOpacityRow: View {
+    @Binding var value: Double
+
+    var body: some View {
+        let percent = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0))
+        LabeledContent(L10n.t("settings.paneOpacity")) {
+            HStack {
+                Slider(value: $value, in: PaneBackground.opacityRange, step: 0.01)
+                Text(PaneBackground.opacityRange.upperBound, format: percent)
+                    .hidden()
+                    .overlay(alignment: .trailing) { Text(PaneBackground.opacitySetting(value), format: percent) }
+                    .monospacedDigit()
+            }
+        }
     }
 }
 

@@ -18,17 +18,22 @@ public enum ThemePreference {
     }
 }
 
-/// Resolves the stored preferences, injects the theme and the glass appearance
-/// level, and pins the window's color scheme to an explicit theme's appearance.
+/// Resolves the stored preferences, injects the theme, the glass appearance
+/// level and the pane background, and pins the window's color scheme to an
+/// explicit theme's appearance. A change of any of them reaches every window
+/// at once (each root observes the stored values).
 struct ThemeRoot: ViewModifier {
     @AppStorage(ThemePreference.storageKey) private var preference = ThemePreference.system
     @AppStorage(GlassAppearance.storageKey) private var glassAppearance = GlassAppearance.default
+    @AppStorage(PaneBackground.storageKey) private var paneBackground = PaneBackground.Option.default
+    @AppStorage(PaneBackground.opacityStorageKey) private var paneOpacity = PaneBackground.defaultOpacity
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         content
             .environment(\.theme, ThemePreference.theme(for: preference, colorScheme: colorScheme))
             .environment(\.glassAppearance, glassAppearance)
+            .environment(\.paneBackground, PaneBackground(paneBackground, opacity: paneOpacity))
             .preferredColorScheme(ThemePreference.preferredColorScheme(for: preference))
     }
 }

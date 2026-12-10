@@ -8,10 +8,11 @@ import PaneLayout
 import SwiftUI
 import TerminalSession
 
-/// The main window: a transparent window with no visible toolbar or title
-/// row; the tab capsule and the pane plates share one inset, one top line and
-/// `radius-plate`. The sidebar and the inspector are the split view's own glass
-/// panels, which their content fills; both reach the window's top.
+/// The main window: a transparent window (opaque with the Opaque pane
+/// background) with no visible toolbar or title row; the tab capsule and the
+/// pane plates share one inset, one top line and `radius-plate`. The sidebar
+/// and the inspector are the split view's own glass panels, which their
+/// content fills; both reach the window's top.
 /// Structure ported from the old app's MacWindow.
 public struct MainWindow: View {
     let shell: Shell
@@ -270,18 +271,21 @@ private struct FilesKey: Equatable {
     var ownership: FileTabsOwnership
 }
 
-/// The Mac's window around the shell: transparent, its toolbar hidden, its
-/// minimum size, the window configuration (visibility, the toast panel).
-/// The iPad's window is the system's.
+/// The Mac's window around the shell: transparent or opaque as the pane
+/// background says, its toolbar hidden, its minimum size, the window
+/// configuration (visibility, the toast panel). The iPad's window is the system's.
 private struct MacWindowChrome: ViewModifier {
     let shell: Shell
     private typealias Layout = DesignTokens.Layout
+    @Environment(\.theme) private var theme
+    @Environment(\.paneBackground) private var paneBackground
 
     func body(content: Content) -> some View {
         #if os(macOS)
         content
             .containerBackground(.clear, for: .window)
-            .background(WindowConfiguration(shell: shell))
+            .background(WindowConfiguration(shell: shell, paneBackground: paneBackground,
+                                            backdrop: NSColor(theme.color(.nativeBackdrop))))
             // An empty window toolbar: with the unified toolbar style it gives the
             // titlebar the height that centers the traffic lights on the tab row.
             // Its view is hidden (WindowConfigurationView): on macOS 26 it spans the

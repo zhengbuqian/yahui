@@ -58,6 +58,14 @@
  *   choice, Swift `GlassAppearance`) and names the `default` one; a single style
  *   applies to every level. Adding a level means adding it there and giving every
  *   per-level surface a style for it.
+ *   A surface over the window's backdrop also has `flat: {fill: <color token>, lift?: <opacity token>, solid?: true}`
+ *   (Swift `SurfaceToken.flatStyle`, `SurfaceStyle.flat`): its style with a Translucent or Opaque
+ *   pane background, `fill` at the pane background's opacity plus `lift` (at most 1), or with `solid`
+ *   at 100 % whatever that opacity (a surface floating over pane content, which would show through
+ *   it; no `lift` then), no glass.
+ *   A surface is a material at every level or at none, and a material has no `flat`: a change of
+ *   setting then never turns a glass or flat surface into a material or back, so the view it is
+ *   drawn on keeps its place (`ThemedSurface`).
  *   Lengths are px (1px = 1pt natively; web-only lengths may be em, relative to the
  *   text they space), durations s|ms, opacities numbers.
  *   Easing curves (`easing`): `cubic-bezier(x1, y1, x2, y2)` with x in 0...1; CSS gets the
@@ -163,10 +171,10 @@ export function compile(tokens) {
     check(Array.isArray(group.tokens), `${key}.tokens must be an array`);
     groups[key] = group.tokens.map((token, index) => {
       const where = `${key}.tokens[${index}] ${token?.name ?? ''}`.trim();
-      onlyKeys(token, ['name', 'value', 'usage', 'platforms'], where);
+      onlyKeys(token, key === 'surface' ? ['name', 'value', 'flat', 'usage', 'platforms'] : ['name', 'value', 'usage', 'platforms'], where);
       claim(token.name, where);
       check(typeof token.usage === 'string' && token.usage.trim(), `${where}: missing usage`);
-      return {name: token.name, value: token.value, usage: token.usage, where, ...platformsOf(token, group, where)};
+      return {name: token.name, value: token.value, flat: token.flat, usage: token.usage, where, ...platformsOf(token, group, where)};
     });
   }
   const opacities = new Map();
@@ -336,6 +344,20 @@ export function compile(tokens) {
     }
     token.styles = perLevel ? Object.fromEntries(levelIDs.map(id => [id, surfaceStyle(value[id], `${token.where} (${id})`)])) :
       {all: surfaceStyle(value, token.where)};
+    const materials = Object.values(token.styles).filter(style => style.material !== undefined).length;
+    check(materials === 0 || materials === Object.keys(token.styles).length,
+      `${token.where}: a surface is a material at every glass appearance level or at none`);
+    if (token.flat !== undefined) {
+      const where = `${token.where} flat`;
+      check(materials === 0, `${where}: a material surface has no flat style`);
+      onlyKeys(token.flat, ['fill', 'lift', 'solid'], where);
+      nativeColor(token.flat.fill, where);
+      check(token.flat.solid === undefined || token.flat.solid === true, `${where}: solid is true or absent`);
+      check(!(token.flat.solid && token.flat.lift !== undefined), `${where}: a solid flat style has no lift`);
+      const lift = token.flat.lift === undefined ? null : groups.opacity.find(t => t.name === token.flat.lift);
+      check(token.flat.lift === undefined || (lift && lift.native), `${where}: lift must name a native opacity token`);
+      token.flatStyle = {fill: token.flat.fill, solid: token.flat.solid === true, lift: lift ? lift.value : 0};
+    }
   }
 
   // Type.
@@ -517,7 +539,16 @@ function renderSwift(model) {
       ...levels.map(level => `            case .${swiftName(level.id).replace(/`/g, '')}: ${surfaceStyle(token.styles[level.id])}`),
       '            }');
   }
-  out.push('        }', '    }', '}', '');
+  out.push('        }', '    }', '',
+    '    /// The style with a Translucent or Opaque pane background (`flat`); nil: the surface keeps `style(_:)`.',
+    '    public var flatStyle: SurfaceStyle? {', '        switch self {',
+    ...surfaces.map(token => {
+      const f = token.flatStyle;
+      const opacity = f && (f.solid ? '.solid' : `.pane(lift: ${swiftNumber(f.lift)})`);
+      const style = f ? `.flat(fill: .${swiftName(f.fill)}, opacity: ${opacity})` : 'nil';
+      return `        case .${swiftName(token.name, 'surface').replace(/`/g, '')}: ${style}`;
+    }),
+    '        }', '    }', '}', '');
 
   const nativeNames = nativeColors.map(token => token.name);
   out.push('extension Theme {',

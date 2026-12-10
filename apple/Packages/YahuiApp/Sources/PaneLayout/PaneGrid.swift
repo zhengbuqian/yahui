@@ -135,7 +135,9 @@ public struct PaneGrid: View {
                     // The glass of every plate in one container, behind the
                     // content: a glass container draws its glass over whatever
                     // else it holds, so the headers and terminals are a separate
-                    // layer on top (never glass on glass).
+                    // layer on top (never glass on glass). With a flat pane
+                    // background the plates have no glass; the container stays,
+                    // so a switch restyles the same plates.
                     GlassEffectContainer(spacing: Layout.macPlateGlassSpacing) {
                         ZStack(alignment: .topLeading) {
                             ForEach(plates.panes) { plate in
@@ -470,7 +472,8 @@ struct PanePlate: View {
     }
 }
 
-/// One plate's glass: quieter glass, or the focused level and a deeper
+/// One plate's surface (`.plate`, `.plateFocused`: glass, or the canvas with a
+/// flat pane background): the quieter one, or the focused one and a deeper
 /// shadow, outlined by a 1pt hairline (the old WorkspacePlate).
 struct PlateGlass: View {
     let focused: Bool

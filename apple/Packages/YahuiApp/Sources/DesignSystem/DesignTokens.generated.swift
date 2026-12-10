@@ -744,6 +744,12 @@ public enum DesignTokens {
         public static let macOfflineRow: Double = 0.5
         /// Provider mark of a Settings › Usage row that can't be chosen (reports no limits).
         public static let macUsageMarkOff: Double = 0.45
+        /// Translucent pane background: the Opacity slider's lowest value (its highest is 1).
+        public static let paneBackgroundMin: Double = 0.5
+        /// Translucent pane background: the Opacity of a fresh install.
+        public static let paneBackgroundDefault: Double = 0.8
+        /// Flat pane background: the focused plate's fill is this much more opaque than the unfocused plates' (at most 1).
+        public static let plateFocusedLift: Double = 0.08
     }
 }
 
@@ -865,8 +871,10 @@ public enum ColorToken: String, CaseIterable, Sendable {
     case nativeSeparator = "native-separator"
     /// System accent: selection, primary buttons, toast info symbol and countdown bar, selected agent choice, recording shortcut field, selected theme tile ring.
     case nativeAccent = "native-accent"
-    /// System Canvas: labels on solid `native-text` buttons, shortcut field fill, theme tile ground.
+    /// System Canvas: labels on solid `native-text` buttons, shortcut field fill, theme tile ground, the flat fill of the large surfaces with a Translucent or Opaque pane background.
     case nativeCanvas = "native-canvas"
+    /// The Mac window's solid backdrop where nothing shows through it: behind the plates and the side columns with the Opaque pane background, and the whole window in full screen. A tone apart from the plates' `native-canvas` (light gray under white, darker than the dark canvas) so plates and the gaps between them show; the tones of the theme preview miniatures' window ground (`native-theme-tile-ground`).
+    case nativeBackdrop = "native-backdrop"
     /// Hover fill of tabs, plate controls and round buttons (`.primary` at 5.5%).
     case nativeHoverFill = "native-hover-fill"
     /// Selected row of a list inside a sheet (New Workspace machine and folder rows): `CanvasText` at 11%, the neutral selection (the sidebar's selection capsule is tinted with it: `native-row-selected-glass-tint`).
@@ -887,6 +895,8 @@ public enum ColorToken: String, CaseIterable, Sendable {
     case nativePlateFillStrong = "native-plate-fill-strong"
     /// Strong glass appearance: canvas fill inside the focused plate glass.
     case nativePlateFillStrongFocused = "native-plate-fill-strong-focused"
+    /// Strong glass appearance: tint of the sidebar peek's glass (the label colour at 12%).
+    case nativeSidebarPeekTintStrong = "native-sidebar-peek-tint-strong"
     /// Fill of the 22pt rounded tile behind a tab provider mark.
     case nativeTabTileFill = "native-tab-tile-fill"
     /// 14pt separators between unselected neighbouring tabs.
@@ -1135,10 +1145,12 @@ public enum SurfaceToken: String, CaseIterable, Sendable {
     case tabSelected = "surface-tab-selected"
     /// The sidebar's selection capsule: one Liquid Glass capsule over the selected row, tinted with the selection colour.
     case sidebarSelection = "surface-sidebar-selection"
-    /// The focused pane plate behind the workspace web view: more opaque glass than unfocused plates.
+    /// The focused pane plate behind the workspace web view: more opaque than unfocused plates.
     case plateFocused = "surface-plate-focused"
-    /// Unfocused pane plates behind the workspace web view, the sidebar glass and the inspector plate: one glass for everything that floats on the window backdrop.
+    /// Unfocused pane plates behind the workspace web view, and the file viewer's plate.
     case plate = "surface-plate"
+    /// The collapsed sidebar shown over the panes (the peek): its panel. Solid when flat: the panes' text would show through a translucent fill and run into the sidebar rows.
+    case sidebarPeek = "surface-sidebar-peek"
     /// Operation toast background (`.regularMaterial`).
     case toast = "surface-toast"
 
@@ -1160,7 +1172,27 @@ public enum SurfaceToken: String, CaseIterable, Sendable {
             case .standard: .glass(.regular, tint: nil, fill: .nativePlateFill, interactive: false)
             case .strong: .glass(.regular, tint: nil, fill: .nativePlateFillStrong, interactive: false)
             }
+        case .sidebarPeek:
+            switch appearance {
+            case .light: .glass(.clear, tint: nil, fill: nil, interactive: false)
+            case .standard: .glass(.regular, tint: nil, fill: nil, interactive: false)
+            case .strong: .glass(.regular, tint: .nativeSidebarPeekTintStrong, fill: nil, interactive: false)
+            }
         case .toast: .material(.regular)
+        }
+    }
+
+    /// The style with a Translucent or Opaque pane background (`flat`); nil: the surface keeps `style(_:)`.
+    public var flatStyle: SurfaceStyle? {
+        switch self {
+        case .tabCapsule: nil
+        case .roundButton: nil
+        case .tabSelected: nil
+        case .sidebarSelection: nil
+        case .plateFocused: .flat(fill: .nativeCanvas, opacity: .pane(lift: 0.08))
+        case .plate: .flat(fill: .nativeCanvas, opacity: .pane(lift: 0))
+        case .sidebarPeek: .flat(fill: .nativeCanvas, opacity: .solid)
+        case .toast: nil
         }
     }
 }
@@ -1233,6 +1265,7 @@ extension Theme {
             .nativeSeparator: .system(.separator),
             .nativeAccent: .system(.accent),
             .nativeCanvas: .system(.textBackground),
+            .nativeBackdrop: .hex(0xE6E6EAFF),
             .nativeHoverFill: .system(.label, opacity: 0.055),
             .nativeRowSelectedFill: .system(.label, opacity: 0.11),
             .nativeRowSelectedGlassTint: .system(.label, opacity: 0.11),
@@ -1243,6 +1276,7 @@ extension Theme {
             .nativePlateFillFocused: .system(.textBackground, opacity: 0.75),
             .nativePlateFillStrong: .system(.textBackground, opacity: 0.45),
             .nativePlateFillStrongFocused: .system(.textBackground, opacity: 0.88),
+            .nativeSidebarPeekTintStrong: .system(.label, opacity: 0.12),
             .nativeTabTileFill: .system(.label, opacity: 0.08),
             .nativeTabSeparator: .system(.label, opacity: 0.1),
             .nativeToastBorder: .system(.label, opacity: 0.14),
@@ -1333,6 +1367,7 @@ extension Theme {
             .nativeSeparator: .system(.separator),
             .nativeAccent: .system(.accent),
             .nativeCanvas: .system(.textBackground),
+            .nativeBackdrop: .hex(0x141417FF),
             .nativeHoverFill: .system(.label, opacity: 0.055),
             .nativeRowSelectedFill: .system(.label, opacity: 0.11),
             .nativeRowSelectedGlassTint: .system(.label, opacity: 0.11),
@@ -1343,6 +1378,7 @@ extension Theme {
             .nativePlateFillFocused: .system(.textBackground, opacity: 0.75),
             .nativePlateFillStrong: .system(.textBackground, opacity: 0.45),
             .nativePlateFillStrongFocused: .system(.textBackground, opacity: 0.88),
+            .nativeSidebarPeekTintStrong: .system(.label, opacity: 0.12),
             .nativeTabTileFill: .system(.label, opacity: 0.08),
             .nativeTabSeparator: .system(.label, opacity: 0.1),
             .nativeToastBorder: .system(.label, opacity: 0.14),

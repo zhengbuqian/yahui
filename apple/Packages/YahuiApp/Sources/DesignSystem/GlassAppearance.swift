@@ -10,7 +10,8 @@ private struct GlassAppearanceKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// The level per-level surface tokens resolve with; injected at window roots by `yahuiThemeRoot()`.
+    /// The level per-level surface tokens resolve with (with the Liquid Glass pane background);
+    /// injected at window roots by `yahuiThemeRoot()`.
     public var glassAppearance: GlassAppearance {
         get { self[GlassAppearanceKey.self] }
         set { self[GlassAppearanceKey.self] = newValue }
