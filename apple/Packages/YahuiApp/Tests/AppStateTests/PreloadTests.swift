@@ -10,7 +10,9 @@ import Testing
 final class PreloadFake: ConversationHandle, @unchecked Sendable {
     let name: String
     var head: ConversationHeaderValue?
+    /// Id → revision of the items held; `heads`: those held as heads.
     var stamps: [String: String] = [:]
+    var heads: Set<String> = []
     /// The `since` of each `itemChanges` call.
     var sinces: [UInt64?] = []
     var sent: [String] = []
@@ -34,10 +36,12 @@ final class PreloadFake: ConversationHandle, @unchecked Sendable {
         return await iterator?.next()
     }
     func header() -> ConversationHeaderValue? { head }
-    func itemStamps() -> [String: String] { stamps }
+    func itemStamps() -> [String: ItemStampValue] {
+        Dictionary(uniqueKeysWithValues: stamps.map { ($0.key, ItemStampValue(revision: $0.value, head: heads.contains($0.key))) })
+    }
     func itemChanges(since: UInt64?) -> ItemChangesValue {
         sinces.append(since)
-        return ItemChangesValue(token: 7, full: since == nil, stamps: stamps)
+        return ItemChangesValue(token: 7, full: since == nil, stamps: itemStamps())
     }
     func items(ids: [String]) -> [String] { ids.map { "{\"id\":\"\($0)\",\"from\":\"\(name)\"}" } }
     func loadEarlier(limit: UInt32?) async throws -> Int { 0 }
@@ -317,6 +321,25 @@ struct HandoverTests {
         let after = pushes.compactMap { if case let .apply(_, u, r) = $0 { return u.count + r.count } else { return nil } }
         #expect(after.allSatisfy { $0 == 0 }, "the same revision: nothing pushed again")
         #expect(pre.closed)
+        s.close()
+    }
+
+    /// The ordinary watch's snapshot carries whole an item the preload held as its head, at the same revision:
+    /// the view gets the whole item at the hand-over, and only that item.
+    @Test func aWholeItemInPlaceOfThePreloadsHeadIsPushedAtTheHandOver() async {
+        let pre = PreloadFake("pre", title: "preloaded")
+        pre.stamps = ["i1": "3", "i2": "3"]
+        pre.heads = ["i1"]
+        let ordinary = PreloadFake("ordinary", title: "watched")
+        ordinary.stamps = ["i1": "3", "i2": "3"]
+        let s = ChatSession(machineId: "m", conversationId: "d", handle: HandoverHandle(preload: pre, ordinary: ordinary))
+        var pushes: [ChatPush] = []
+        s.sink = { pushes.append($0) }
+        pushes = []
+        ordinary.emit(.snapshot)
+        await settle { s.header?.title == "watched" }
+        let after = pushes.compactMap { if case let .apply(_, u, _) = $0 { return u } else { return nil } }.flatMap { $0 }
+        #expect(after == [#"{"id":"i1","from":"ordinary"}"#])
         s.close()
     }
 }

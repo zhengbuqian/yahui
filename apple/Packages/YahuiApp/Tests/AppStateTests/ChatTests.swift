@@ -7,7 +7,9 @@ import Testing
 
 final class FakeConversation: ConversationHandle, @unchecked Sendable {
     var head: ConversationHeaderValue?
+    /// Id → revision of the items held; `heads`: those held as heads.
     var stamps: [String: String] = [:]
+    var heads: Set<String> = []
     var fetched: [[String]] = []
     var sent: [String] = []
     var box: [OutboxEntryValue] = []
@@ -24,7 +26,9 @@ final class FakeConversation: ConversationHandle, @unchecked Sendable {
         return await iterator?.next()
     }
     func header() -> ConversationHeaderValue? { head }
-    func itemStamps() -> [String: String] { stamps }
+    func itemStamps() -> [String: ItemStampValue] {
+        Dictionary(uniqueKeysWithValues: stamps.map { ($0.key, ItemStampValue(revision: $0.value, head: heads.contains($0.key))) })
+    }
     /// Item JSON by id (else a bare item with its stamp).
     var itemJSON: [String: String] = [:]
     func items(ids: [String]) -> [String] {
@@ -33,7 +37,9 @@ final class FakeConversation: ConversationHandle, @unchecked Sendable {
     }
     var earlierLimits: [UInt32?] = []
     func loadEarlier(limit: UInt32?) async throws -> Int { earlierLimits.append(limit); carried.append("older \(TraceScope.id ?? "-")"); return 0 }
-    /// `agent.items` reads asked ("runs w:i2 head since 11", "ids i4"), and the stamps each read adds (nil: it fails).
+    /// `agent.items` reads asked ("runs w:i2 head since 11", "ids i4"), and the revisions each read adds (nil: it
+    /// fails), merged as the client library merges: heads when `head`, and a head never in place of the whole
+    /// item of the same revision.
     var itemReads: [String] = []
     var itemsRead: [String: String]? = [:]
     func loadItems(ids: [String], runs: [String], head: Bool, since: String?) async throws -> Int {
@@ -42,7 +48,11 @@ final class FakeConversation: ConversationHandle, @unchecked Sendable {
         if let since { asked += " since " + since }
         itemReads.append(asked)
         guard let read = itemsRead else { throw ChatSendError(code: "resync_required", message: "stale generation") }
-        for (id, rev) in read { stamps[id] = rev }
+        for (id, rev) in read {
+            let wholeHeld = stamps[id] == rev && !heads.contains(id)
+            stamps[id] = rev
+            if !head { heads.remove(id) } else if !wholeHeld { heads.insert(id) }
+        }
         return read.count
     }
     func readContent(id: String, version: String, size: UInt64, offset: UInt64, maxBytes: UInt64) async throws -> ContentChunkValue {
@@ -274,6 +284,36 @@ struct ChatTests {
         #expect(failed != nil)
         #expect(fake.itemReads.last == "runs w:i2 head since 4")
         #expect(pushes.allSatisfy { if case let .apply(_, u, _) = $0 { return u.isEmpty } else { return true } })
+    }
+
+    /// The whole item read in place of its head at the same revision (03.03 §8.3) reaches the view, once: a row
+    /// opened draws its details instead of "Couldn't load the details".
+    @Test func aWholeItemReadAtItsHeadsRevisionReachesTheViewOnce() async throws {
+        let fake = FakeConversation()
+        fake.head = ConversationHeaderValue(conversationId: "c", agentKind: "claude", generation: "g1", revision: "4")
+        fake.stamps = ["w:i4": "4", "i4": "4"]
+        fake.heads = ["i4"]
+        let head = #"{"id":"i4","kind":"tool_call","revision":"4","head":true}"#
+        fake.itemJSON["i4"] = head
+        let s = ChatSession(machineId: "m", conversationId: "c", handle: fake)
+        var pushes: [ChatPush] = []
+        s.sink = { pushes.append($0) }
+        func upserts() -> [String] { pushes.compactMap { if case let .apply(_, u, _) = $0 { return u } else { return nil } }.flatMap { $0 } }
+        #expect(upserts().contains(head))
+        pushes = []
+        let whole = #"{"id":"i4","kind":"tool_call","revision":"4","input":{"command":"ls"}}"#
+        fake.itemJSON["i4"] = whole
+        fake.itemsRead = ["i4": "4"]
+        let error = await s.loadItems(ids: ["i4"], runs: [], head: false, since: nil)
+        #expect(error == nil)
+        #expect(upserts() == [whole], "the whole item, and nothing else")
+        // Nothing changed since: nothing is pushed again.
+        pushes = []
+        s.refresh()
+        #expect(upserts().isEmpty)
+        // Its run read as heads afterwards keeps it whole: nothing is pushed again either.
+        _ = await s.loadItems(ids: [], runs: ["w:i4"], head: true, since: nil)
+        #expect(upserts().isEmpty)
     }
 
     #if DEBUG

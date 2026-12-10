@@ -167,11 +167,22 @@ pub struct ConversationHeader {
     pub capabilities_json: String,
 }
 
-/// An item's identity and revision (which items changed).
+/// What a reader compares to know whether it holds an item as it is now:
+/// its identity, revision and form. Equal stamps: the same item.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ItemStamp {
     pub id: String,
     pub revision: String,
+    /// Held as its head (`"head": true`, its bodies left out, 03.03 §8.1).
+    /// The whole item read later replaces its head at the same revision
+    /// (§8.3), so the revision alone does not tell the two apart.
+    pub head: bool,
+}
+
+impl ItemStamp {
+    pub(crate) fn of(it: &yahui_protocol::agent::Item) -> Self {
+        ItemStamp { id: it.id.to_string(), revision: it.revision.to_string(), head: it.head }
+    }
 }
 
 /// The items changed since a reader's last call (`item_changes`).
@@ -189,15 +200,14 @@ pub struct ItemChanges {
 }
 
 pub(crate) fn item_changes(c: yahui_client::WatchChanges<'_>, s: &ConversationState) -> ItemChanges {
-    let stamp = |it: &yahui_protocol::agent::Item| ItemStamp { id: it.id.to_string(), revision: it.revision.to_string() };
     let token = c.token;
     match c.items {
-        None => ItemChanges { token, full: true, stamps: s.item_values().map(stamp).collect(), removed: Vec::new() },
+        None => ItemChanges { token, full: true, stamps: s.item_values().map(ItemStamp::of).collect(), removed: Vec::new() },
         Some(ids) => {
             let (mut stamps, mut removed) = (Vec::new(), Vec::new());
             for id in ids {
                 match s.item(id.as_str()) {
-                    Some(it) => stamps.push(stamp(it)),
+                    Some(it) => stamps.push(ItemStamp::of(it)),
                     None => removed.push(id.to_string()),
                 }
             }
@@ -497,20 +507,14 @@ impl ConversationWatch {
             .and_then(|w| w.with_changes(None, |c, s| self.turns.header(c.turns_version, s)))
     }
 
-    /// Every item's id and revision (unordered): a reader compares them
-    /// with what it holds and fetches the changed ones with `items`.
+    /// Every item's stamp (unordered): a reader compares them with what it
+    /// holds and fetches the changed ones with `items`.
     pub fn item_stamps(&self) -> Vec<ItemStamp> {
         self.watch
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|w| {
-                w.with_state(|s| {
-                    s.item_values()
-                        .map(|it| ItemStamp { id: it.id.to_string(), revision: it.revision.to_string() })
-                        .collect()
-                })
-            })
+            .and_then(|w| w.with_state(|s| s.item_values().map(ItemStamp::of).collect()))
             .unwrap_or_default()
     }
 
@@ -1150,6 +1154,95 @@ mod view_tests {
         }
         assert_eq!(TimelineView::from(ConversationView::Surface), TimelineView::Surface);
         assert_eq!(TimelineView::from(ConversationView::Full), TimelineView::Full);
+    }
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    //! What a reader of `item_changes` compares to decide which items to
+    //! fetch again (the app's `ChatSession.refresh`), with the protocol's
+    //! hand-written fixture `timeline_views.json`.
+    use super::*;
+    use std::collections::HashMap;
+    use yahui_protocol::agent::AgentItemsResult;
+
+    fn fixture(key: &str) -> serde_json::Value {
+        let all: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../yahui-protocol/tests/fixtures/agent/timeline_views.json"
+        )))
+        .unwrap();
+        all[key].clone()
+    }
+
+    /// The reader `ConversationWatch::item_changes` describes: it keeps the
+    /// stamp of each item it holds and fetches with `items` every item whose
+    /// stamp is not the one it holds.
+    #[derive(Default)]
+    struct Reader {
+        held: HashMap<String, ItemStamp>,
+        token: Option<u64>,
+    }
+
+    impl Reader {
+        /// The items it fetches now.
+        fn pull(&mut self, log: &yahui_client::ItemLog, s: &ConversationState) -> Vec<String> {
+            let c = item_changes(log.changes(self.token), s);
+            self.token = Some(c.token);
+            let mut fetch = Vec::new();
+            for stamp in c.stamps {
+                if self.held.get(&stamp.id) != Some(&stamp) {
+                    fetch.push(stamp.id.clone());
+                    self.held.insert(stamp.id.clone(), stamp);
+                }
+            }
+            fetch
+        }
+    }
+
+    fn head(s: &ConversationState, id: &str) -> bool {
+        let j: serde_json::Value = serde_json::from_str(&item_record(s.item(id).unwrap()).json).unwrap();
+        j["head"] == serde_json::Value::Bool(true)
+    }
+
+    /// The whole item that takes the place of its head at the same revision
+    /// (03.03 §8.3) is a change its reader sees, whether it was read on
+    /// demand (`agent.items {ids}`) or a new snapshot carries it whole: the
+    /// reader fetches it again and holds the whole item, so a row opened
+    /// draws its details instead of "Couldn't load the details".
+    #[test]
+    fn a_whole_item_in_place_of_its_head_is_fetched_again() {
+        let surface = fixture("surface_snapshot");
+        let mut st = ConversationState::from_snapshot(serde_json::from_value(surface.clone()).unwrap()).unwrap();
+        let mut log = yahui_client::ItemLog::default();
+        log.reset();
+        let mut reader = Reader::default();
+        assert!(reader.pull(&log, &st).contains(&"i4".to_owned()));
+        assert!(head(&st, "i4"));
+
+        // Read whole at the head's revision, merged and noted as
+        // `AgentWatch::load_items` does.
+        let whole: AgentItemsResult = serde_json::from_value(fixture("ids_result")).unwrap();
+        assert_eq!(whole.items[0].revision, st.item("i4").unwrap().revision);
+        st.merge_items(whole).unwrap();
+        log.touch(&"i4".to_owned().into());
+        assert!(!head(&st, "i4"));
+        assert_eq!(reader.pull(&log, &st), ["i4"], "the whole item read is fetched");
+        assert!(reader.pull(&log, &st).is_empty(), "and only once");
+
+        // A new snapshot that carries it whole where the reader holds its head.
+        let st = ConversationState::from_snapshot(serde_json::from_value(surface.clone()).unwrap()).unwrap();
+        let mut log = yahui_client::ItemLog::default();
+        log.reset();
+        let mut reader = Reader::default();
+        reader.pull(&log, &st);
+        let mut again = surface;
+        let at = again["items"].as_array().unwrap().iter().position(|i| i["id"] == "i4").unwrap();
+        again["items"][at] = fixture("ids_result")["items"][0].clone();
+        let st = ConversationState::from_snapshot(serde_json::from_value(again).unwrap()).unwrap();
+        log.reset();
+        assert!(!head(&st, "i4"));
+        assert_eq!(reader.pull(&log, &st), ["i4"], "the snapshot's whole item is fetched");
     }
 }
 

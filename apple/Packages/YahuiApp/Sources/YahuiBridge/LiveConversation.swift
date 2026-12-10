@@ -34,17 +34,17 @@ final class LiveConversation: ConversationHandle, @unchecked Sendable {
                                        infoJSON: h.infoJson, liveJSON: h.liveJson, capabilitiesJSON: h.capabilitiesJson)
     }
 
-    func itemStamps() -> [String: String] {
-        var out: [String: String] = [:]
-        for s in watch.itemStamps() { out[s.id] = s.revision }
-        return out
-    }
+    func itemStamps() -> [String: ItemStampValue] { Self.stamps(watch.itemStamps()) }
 
     func itemChanges(since: UInt64?) -> ItemChangesValue {
         let c = watch.itemChanges(since: since)
-        var stamps: [String: String] = [:]
-        for s in c.stamps { stamps[s.id] = s.revision }
-        return ItemChangesValue(token: c.token, full: c.full, stamps: stamps, removed: c.removed)
+        return ItemChangesValue(token: c.token, full: c.full, stamps: Self.stamps(c.stamps), removed: c.removed)
+    }
+
+    static func stamps(_ list: [ItemStamp]) -> [String: ItemStampValue] {
+        var out: [String: ItemStampValue] = [:]
+        for s in list { out[s.id] = ItemStampValue(revision: s.revision, head: s.head) }
+        return out
     }
 
     func items(ids: [String]) -> [String] { ids.isEmpty ? [] : watch.items(ids: ids).map(\.json) }

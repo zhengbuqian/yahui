@@ -1537,8 +1537,8 @@ public protocol ConversationWatchProtocol: AnyObject, Sendable {
     func itemChanges(since: UInt64?)  -> ItemChanges
     
     /**
-     * Every item's id and revision (unordered): a reader compares them
-     * with what it holds and fetches the changed ones with `items`.
+     * Every item's stamp (unordered): a reader compares them with what it
+     * holds and fetches the changed ones with `items`.
      */
     func itemStamps()  -> [ItemStamp]
     
@@ -1896,8 +1896,8 @@ open func itemChanges(since: UInt64?) -> ItemChanges  {
 }
     
     /**
-     * Every item's id and revision (unordered): a reader compares them
-     * with what it holds and fetches the changed ones with `items`.
+     * Every item's stamp (unordered): a reader compares them with what it
+     * holds and fetches the changed ones with `items`.
      */
 open func itemStamps() -> [ItemStamp]  {
     return try!  FfiConverterSequenceTypeItemStamp.lift(try! rustCall() {
@@ -9651,17 +9651,30 @@ public func FfiConverterTypeItemChanges_lower(_ value: ItemChanges) -> RustBuffe
 
 
 /**
- * An item's identity and revision (which items changed).
+ * What a reader compares to know whether it holds an item as it is now:
+ * its identity, revision and form. Equal stamps: the same item.
  */
 public struct ItemStamp: Equatable, Hashable {
     public var id: String
     public var revision: String
+    /**
+     * Held as its head (`"head": true`, its bodies left out, 03.03 §8.1).
+     * The whole item read later replaces its head at the same revision
+     * (§8.3), so the revision alone does not tell the two apart.
+     */
+    public var head: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, revision: String) {
+    public init(id: String, revision: String, 
+        /**
+         * Held as its head (`"head": true`, its bodies left out, 03.03 §8.1).
+         * The whole item read later replaces its head at the same revision
+         * (§8.3), so the revision alone does not tell the two apart.
+         */head: Bool) {
         self.id = id
         self.revision = revision
+        self.head = head
     }
 
     
@@ -9681,13 +9694,15 @@ public struct FfiConverterTypeItemStamp: FfiConverterRustBuffer {
         return
             try ItemStamp(
                 id: FfiConverterString.read(from: &buf), 
-                revision: FfiConverterString.read(from: &buf)
+                revision: FfiConverterString.read(from: &buf), 
+                head: FfiConverterBool.read(from: &buf)
         )
     }
 
     public static func write(_ value: ItemStamp, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.revision, into: &buf)
+        FfiConverterBool.write(value.head, into: &buf)
     }
 }
 
@@ -21509,7 +21524,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_yahui_ffi_checksum_method_conversationwatch_item_changes() != 5837) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_yahui_ffi_checksum_method_conversationwatch_item_stamps() != 8651) {
+    if (uniffi_yahui_ffi_checksum_method_conversationwatch_item_stamps() != 22520) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yahui_ffi_checksum_method_conversationwatch_items() != 46473) {

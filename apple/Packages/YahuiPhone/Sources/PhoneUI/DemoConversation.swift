@@ -67,7 +67,7 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         }
     }
 
-    func itemStamps() -> [String: String] { lock.withLock { Dictionary(uniqueKeysWithValues: order.map { ($0, "1") }) } }
+    func itemStamps() -> [String: ItemStampValue] { lock.withLock { Dictionary(uniqueKeysWithValues: order.map { ($0, ItemStampValue(revision: "1")) }) } }
     func items(ids: [String]) -> [String] { lock.withLock { ids.compactMap { items[$0] } } }
     func loadEarlier(limit: UInt32?) async throws -> Int { 0 }
     func readContent(id: String, version: String, size: UInt64, offset: UInt64, maxBytes: UInt64) async throws -> ContentChunkValue {

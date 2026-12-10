@@ -407,7 +407,7 @@ public final class HandoverHandle: ConversationHandle, @unchecked Sendable {
     }
 
     public func header() -> ConversationHeaderValue? { reads.header() }
-    public func itemStamps() -> [String: String] { reads.itemStamps() }
+    public func itemStamps() -> [String: ItemStampValue] { reads.itemStamps() }
 
     public func itemChanges(since: UInt64?) -> ItemChangesValue {
         let (to, whole) = lock.withLock { () -> (Bool, Bool) in

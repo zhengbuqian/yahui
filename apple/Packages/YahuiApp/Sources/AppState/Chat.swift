@@ -119,17 +119,27 @@ public struct ConversationHeaderValue: Equatable, Sendable {
     }
 }
 
+/// What the session compares to know whether the view holds an item as it is now (`ItemStamp`): equal stamps,
+/// the same item.
+public struct ItemStampValue: Equatable, Sendable {
+    public var revision: String
+    /// Held as its head (its bodies left out, 03.03 §8.1). The whole item read later replaces its head at the
+    /// same revision (§8.3), so the revision alone does not tell the two apart.
+    public var head: Bool
+    public init(revision: String, head: Bool = false) { self.revision = revision; self.head = head }
+}
+
 /// The items changed since a reader's token (`ConversationHandle.itemChanges`).
 public struct ItemChangesValue: Equatable, Sendable {
     /// Pass it as `since` next time (nil: the handle keeps no log; every call is full).
     public var token: UInt64?
     /// `stamps` holds every item; items held and not among them are gone.
     public var full: Bool
-    /// Id → revision of the items changed (all of them when `full`).
-    public var stamps: [String: String]
+    /// Id → stamp of the items changed (all of them when `full`).
+    public var stamps: [String: ItemStampValue]
     /// Changed items that are gone (not `full`).
     public var removed: [String]
-    public init(token: UInt64?, full: Bool, stamps: [String: String], removed: [String] = []) {
+    public init(token: UInt64?, full: Bool, stamps: [String: ItemStampValue], removed: [String] = []) {
         self.token = token; self.full = full; self.stamps = stamps; self.removed = removed
     }
 }
@@ -273,8 +283,8 @@ public protocol ConversationHandle: AnyObject, Sendable {
     /// The next change; nil once closed.
     func next() async -> ConversationSignal?
     func header() -> ConversationHeaderValue?
-    /// Every item's id → revision.
-    func itemStamps() -> [String: String]
+    /// Every item's id → stamp.
+    func itemStamps() -> [String: ItemStampValue]
     /// The items changed since `since` (a token of an earlier call; nil: every item).
     func itemChanges(since: UInt64?) -> ItemChangesValue
     /// The items with these ids as JSON (the protocol's own shape).
@@ -525,7 +535,8 @@ public enum ChatPush: Equatable, Sendable {
     var onHeader: ((String) -> Void)?
 
     private let handle: any ConversationHandle
-    private var known: [String: String] = [:]
+    /// The stamp of each item as last pushed to the view.
+    private var known: [String: ItemStampValue] = [:]
     /// Where the handle's item log stood at the last refresh (nil: ask for every item).
     private var changesToken: UInt64?
     /// The turns (JSON) the view holds: the header leaves them out while they are the same.
@@ -587,12 +598,13 @@ public enum ChatPush: Equatable, Sendable {
         }
         header = h
         onHeader?(h.capabilitiesJSON)
-        // Only the items changed since the last refresh (all of them after a new snapshot).
+        // Only the items changed since the last refresh (all of them after a new snapshot); of those, the ones the
+        // view does not hold as they are now: another revision, or the whole item where it holds the head.
         let changes = handle.itemChanges(since: changesToken)
         changesToken = changes.token
         let stamps = changes.stamps
         var changed: [String] = []
-        for (id, rev) in stamps where known[id] != rev { changed.append(id) }
+        for (id, stamp) in stamps where known[id] != stamp { changed.append(id) }
         let removed = changes.full ? known.keys.filter { stamps[$0] == nil } : changes.removed.filter { known[$0] != nil }
         for id in removed { known.removeValue(forKey: id); attached.removeValue(forKey: id) }
         let json = handle.items(ids: changed)

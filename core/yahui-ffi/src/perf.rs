@@ -142,7 +142,7 @@ fn route(n: &mut Value) -> Value {
 /// with the watch's item log (`AgentWatch`), which the bench keeps here.
 #[derive(Clone)]
 struct Reader {
-    known: std::collections::HashMap<String, String>,
+    known: std::collections::HashMap<String, fa::ItemStamp>,
     token: Option<u64>,
     /// The turns it sent last.
     turns: Option<String>,
@@ -183,9 +183,9 @@ fn pull(st: &ConversationState, r: &mut Reader) -> Pulled {
     // Swift's diff (`ChatSession.refresh`), stood in for here.
     let mut changed = Vec::new();
     for s in &changes.stamps {
-        if r.known.get(&s.id) != Some(&s.revision) {
+        if r.known.get(&s.id) != Some(s) {
             changed.push(s.id.clone());
-            r.known.insert(s.id.clone(), s.revision.clone());
+            r.known.insert(s.id.clone(), s.clone());
         }
     }
     for id in &changes.removed {
@@ -531,8 +531,8 @@ fn item_changes_agree_with_a_full_comparison() {
         let before = r.turns.clone();
         pull(&st, &mut r);
         assert_eq!(r.turns != before, k >= 4, "turns sent again after patch {k}");
-        let full: std::collections::HashMap<String, String> =
-            st.item_values().map(|i| (i.id.to_string(), i.revision.to_string())).collect();
+        let full: std::collections::HashMap<String, fa::ItemStamp> =
+            st.item_values().map(|i| (i.id.to_string(), fa::ItemStamp::of(i))).collect();
         assert_eq!(r.known, full, "after patch {k}");
         assert_eq!(r.turns_cache.header(r.log.turns_version(), &st), fa::header(&st), "the cached turns after patch {k}");
     }
