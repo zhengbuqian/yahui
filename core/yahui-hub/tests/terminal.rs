@@ -723,11 +723,10 @@ async fn a_flooded_view_does_not_delay_catalog_patches_on_the_same_connection() 
                "marker": "frame", "every_ms": 1}),
     );
     let flood = r["flood_id"].clone();
-    let outputs = |v: &mut View| {
-        v.drain()
-            .iter()
-            .filter(|e| matches!(e, ViewEvent::Output(_)))
-            .count()
+    let written = || {
+        a.call("fake.flood_status", json!({"flood_id": flood}))["written"]
+            .as_u64()
+            .unwrap()
     };
     // Frames are arriving.
     let mut before = 0;
@@ -740,9 +739,9 @@ async fn a_flooded_view_does_not_delay_catalog_patches_on_the_same_connection() 
     }
     let mut worst = Duration::ZERO;
     let mut frames_during = 0;
-    let mut rounds_with_frames = 0;
     for i in 0..10 {
         let label = format!("flooded-{i}");
+        let round_start = written();
         a.apply(
             "workspace.rename",
             json!({"workspace_id": "ws-1", "label": label}),
@@ -753,19 +752,26 @@ async fn a_flooded_view_does_not_delay_catalog_patches_on_the_same_connection() 
         })
         .await;
         worst = worst.max(started.elapsed());
-        // A drain takes what is queued at that moment; rendered frames
-        // replace each other in the queue, so a flooded view has at least
-        // one new frame waiting every round.
-        let n = outputs(&mut v);
-        frames_during += n;
-        rounds_with_frames += usize::from(n > 0);
+        // The view was flooded in this round: a frame the fake wrote after
+        // the round began reaches the client. It need not be there before
+        // the patch: frames replace each other at every hop, and how long a
+        // 32 KB frame takes from the fake through the bridge and the hub
+        // depends on this machine's load, not on the hub's write order.
+        loop {
+            match v.next_event(TIMEOUT).await.expect("a frame of this round") {
+                ViewEvent::Output(o) => {
+                    frames_during += 1;
+                    if marker(&o, "frame-").last() >= Some(&round_start) {
+                        break;
+                    }
+                }
+                ViewEvent::Closed { code, message } => panic!("closed: {code} {message}"),
+                _ => {}
+            }
+        }
     }
     eprintln!(
         "worst catalog latency {worst:?} while flooding ({frames_during} frames taken meanwhile)"
-    );
-    assert_eq!(
-        rounds_with_frames, 10,
-        "the view was not flooded in every round"
     );
     assert!(worst < Duration::from_secs(1), "{worst:?}");
     // Nobody watches any more: the flood stops.
@@ -887,8 +893,11 @@ async fn link_loss_and_hub_loss_reopen_views_without_replay() {
         .await
         .unwrap();
     short.wait_ready(t.as_str(), TIMEOUT).await.unwrap();
-    a.kill();
+    // The library counts the bound from when the view's end reaches it,
+    // which can be before `kill` returns here (this thread may run after
+    // the hub's and the library's): the bound is counted from the kill.
     let started = Instant::now();
+    a.kill();
     let e = short
         .wait_until(TIMEOUT, "the end", |_| false)
         .await
