@@ -305,26 +305,37 @@ private extension String {
 // MARK: - Row captions ("Show agent status")
 
 public enum SidebarCaption {
-    /// The caption under a row's title. Only agent rows have one in the spec
-    /// ("workspace · status", status in lower case, the status only while
-    /// Show agent status is on); workspace rows have none (their branch is in
-    /// the inspector). Other rows keep the library's subtitle.
-    public static func of(_ row: SidebarRow, showAgentStatus: Bool, need: RequestNeed? = nil) -> String? {
+    /// The line under a row's title (the Mac's and the iPad's sidebar). An agent row:
+    /// "workspace · status", status in lower case, the status only while Show agent status is on.
+    /// A workspace row: a linked worktree's branch when it differs from the title (`branch(of:)`);
+    /// other workspace rows have none. Other rows keep the library's subtitle.
+    /// `machine`: in a group's list, the member's machine, first on the line.
+    public static func of(_ row: SidebarRow, showAgentStatus: Bool, need: RequestNeed? = nil, machine: String? = nil) -> String? {
+        var parts: [String] = []
+        if let machine, !machine.isEmpty { parts.append(machine) }
         switch row.kind {
         case .workspace:
-            return nil
+            if let b = branch(of: row) { parts.append(b) }
         case .agent:
-            var parts: [String] = []
             if let s = row.subtitle, !s.isEmpty { parts.append(s) }
             if showAgentStatus, let need {
                 parts.append(need.caption)
             } else if showAgentStatus, let st = row.status {
                 parts.append(st.attention ? L10n.t("status.caption.blocked") : statusWord(st.state))
             }
-            return parts.isEmpty ? nil : parts.joined(separator: " · ")
         case .machine, .project, .home:
-            return row.subtitle.flatMap { $0.isEmpty ? nil : $0 }
+            if let s = row.subtitle, !s.isEmpty { parts.append(s) }
         }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// A linked worktree's branch (a workspace row's `subtitle`), as it is, when it differs from
+    /// the row's title, compared exactly (Herdr labels a worktree it creates with its folder name in
+    /// lower case, so `feature-x` on `Feature-X` shows it); nil for a main workspace, a worktree
+    /// titled as its branch and a workspace without one. The phone's Home rows use it too.
+    public static func branch(of row: SidebarRow) -> String? {
+        guard row.kind == .workspace, row.linkedWorktree, let b = row.subtitle, !b.isEmpty, b != row.title else { return nil }
+        return b
     }
 
     public static func statusWord(_ state: String) -> String {

@@ -8,9 +8,9 @@ import Testing
 
 @Suite("Design conformance") @MainActor
 struct ConformanceTests {
-    @Test func workspaceRowsHaveNoCaption() {
+    @Test func workspaceRowsThatAreNoWorktreeHaveNoCaption() {
         let ws = SidebarRow(id: "w", kind: .workspace, title: "ux-w1", subtitle: "ux-w1")
-        #expect(SidebarCaption.of(ws, showAgentStatus: true) == nil, "the branch caption is gone")
+        #expect(SidebarCaption.of(ws, showAgentStatus: true) == nil, "only a linked worktree shows its branch")
         let main = SidebarRow(id: "w0", kind: .workspace, title: "repo", subtitle: "main")
         #expect(SidebarCaption.of(main, showAgentStatus: true) == nil)
     }

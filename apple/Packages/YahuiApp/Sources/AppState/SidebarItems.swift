@@ -60,7 +60,8 @@ public struct SidebarItem: Identifiable, Equatable, Sendable {
     /// `.groupUnavailable`: how many members.
     public var count: Int?
 
-    /// `.runtimeHeader`, `.needsYouHeader`: the header text. A row in a group's list: its machine (line 2).
+    /// `.runtimeHeader`, `.needsYouHeader`: the header text. A row in a group's list: its machine
+    /// (first on line 2, `SidebarCaption.of`).
     public init(id: String, kind: Kind, section: Section, depth: Int, expanded: Bool? = nil, row: SidebarRow? = nil,
                 text: String? = nil, machineId: String? = nil, terminal: TerminalInfo? = nil, needs: NeedsYouEntry? = nil,
                 count: Int? = nil) {

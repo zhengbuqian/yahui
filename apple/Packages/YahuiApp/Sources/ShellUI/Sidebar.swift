@@ -367,8 +367,8 @@ private struct SidebarLine: View {
         // A group's list is not ordered by the catalog: nothing is dragged or dropped there.
         let ref = item.section == .group ? nil : workspaceRef(row)
         return indented(chevron: item.expanded, toggle: { model.sidebar.setCollapsed(row.id, !model.sidebar.isCollapsed(row.id)) }) {
-            // In a group's list, line 2 is the member's machine (`item.text`).
-            SidebarLabel(model: model, row: row, expanded: item.expanded == true, subtitle: item.text)
+            // In a group's list, line 2 starts with the member's machine (`item.text`).
+            SidebarLabel(model: model, row: row, expanded: item.expanded == true, machine: item.text)
                 .padding(.vertical, 4)
         }
         // The selected row draws no background of its own: the list's selection capsule goes under it.
@@ -719,8 +719,8 @@ private struct SidebarLabel: View {
     let row: SidebarRow
     /// Its children's lines are shown below it.
     let expanded: Bool
-    /// Line 2 when the row has no caption (a group member's machine).
-    var subtitle: String? = nil
+    /// In a group's list, the member's machine (first on line 2, `SidebarCaption.of`).
+    var machine: String? = nil
 
     @Environment(\.theme) private var theme
 
@@ -766,8 +766,11 @@ private struct SidebarLabel: View {
         return nil
     }
 
-    /// Only agent rows have a caption ("yahui · working"; Show agent status).
-    private var caption: String? { SidebarCaption.of(model.withLiveStatus(live), showAgentStatus: model.preferences.showAgentStatus, need: need) }
+    /// Line 2: an agent row's "yahui · working" (Show agent status), a linked worktree's branch,
+    /// a group member's machine (`SidebarCaption.of`).
+    private var caption: String? {
+        SidebarCaption.of(model.withLiveStatus(live), showAgentStatus: model.preferences.showAgentStatus, need: need, machine: machine)
+    }
 
     /// A pending request of the row's agent (its watched conversation), outranking Herdr's status word.
     private var need: RequestNeed? {
@@ -813,8 +816,6 @@ private struct SidebarLabel: View {
                     }
                     if let caption {
                         Text(caption).font(.yahui(.macCaption)).foregroundStyle(theme.color(.nativeSecondary)).lineLimit(1)
-                    } else if let subtitle {
-                        Text(subtitle).font(.yahui(.macCaption)).foregroundStyle(theme.color(.nativeSecondary)).lineLimit(1)
                     } else if row.kind == .machine, row.machineId.flatMap({ connection.machine($0) })?.isUpdating == true {
                         // A quiet note while Yahui's own gateway there is replaced.
                         Text(L10n.t("machines.updating")).font(.yahui(.macCaption)).foregroundStyle(theme.color(.nativeSecondary))

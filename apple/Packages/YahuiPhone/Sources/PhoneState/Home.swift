@@ -14,7 +14,8 @@ public struct HomeRow: Equatable, Sendable, Identifiable {
     public var id: String
     public var kind: Kind
     public var title: String
-    /// "3 workspaces · Claude working", "2 tabs", "Codex idle", "Shell".
+    /// "3 workspaces · Claude working", "2 tabs", "Codex idle", "Shell"; a linked worktree's
+    /// branch first when it differs from the title ("Feature-X · Codex idle").
     public var subtitle: String?
     /// `folder` (project or workspace), `branch` (linked worktree).
     public var icon: String
@@ -79,8 +80,8 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
     }
 
     /// The Groups tab: one section, the group's name as its title, its members as the Machines
-    /// tab's workspace rows with their machine as line 2, and how many members cannot be reached
-    /// as the footer.
+    /// tab's workspace rows with their machine as line 2 (then a linked worktree's branch, as the
+    /// Mac sidebar's group list), and how many members cannot be reached as the footer.
     public static func groups(model: AppModel, group: String?) -> [HomeSection] {
         guard let g = chosenGroup(model: model, group: group) else { return [] }
         var labels: [String: String] = [:]
@@ -89,7 +90,8 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
             var leaf = r
             leaf.children = []
             guard var h = row(leaf, model: model) else { return nil }
-            h.subtitle = r.machineId.flatMap { labels[$0] ?? model.connection.machine($0)?.label }
+            let machine = r.machineId.flatMap { labels[$0] ?? model.connection.machine($0)?.label }
+            h.subtitle = line([machine, SidebarCaption.branch(of: r)])
             return h
         }
         let footer = g.unavailable > 0 ? PL10n.t("home.groupUnavailable", L10n.count("workspaces", g.unavailable)) : nil
@@ -163,7 +165,7 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
             // A group opens a list, so its row stands for everything in it (collapsed).
             let attention = Self.attention(r, expanded: false, model: model)
             if kids.isEmpty, let ref {
-                return HomeRow(id: r.id, kind: .workspace(ref), title: r.title, subtitle: subtitle(workspace: ref, model: model),
+                return HomeRow(id: r.id, kind: .workspace(ref), title: r.title, subtitle: subtitle(r, workspace: ref, model: model),
                                icon: r.linkedWorktree ? "branch" : "folder", attention: attention, disabled: r.disabled, children: [],
                                remoteURL: model.projectIconRemote(r))
             }
@@ -173,7 +175,7 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
             // own line, so its own line shows its own agents only (expanded).
             if let ref {
                 children.insert(HomeRow(id: r.id + "#self", kind: .workspace(ref), title: r.title,
-                                        subtitle: subtitle(workspace: ref, model: model), icon: "folder",
+                                        subtitle: subtitle(r, workspace: ref, model: model), icon: "folder",
                                         attention: Self.attention(r, expanded: true, model: model), disabled: r.disabled, children: [],
                                         remoteURL: model.projectIconRemote(r)), at: 0)
             }
@@ -251,8 +253,20 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
         return "\(name) \(statusWord(s))"
     }
 
-    /// A workspace's line: its agents' state, else its tab count.
-    static func subtitle(workspace ref: WorkspaceRef, model: AppModel) -> String? {
+    /// A workspace's line: a linked worktree's branch when it differs from its title (the Mac
+    /// sidebar's rule, `SidebarCaption.branch(of:)`), then its agents' state, else its tab count.
+    static func subtitle(_ r: SidebarRow, workspace ref: WorkspaceRef, model: AppModel) -> String? {
+        line([SidebarCaption.branch(of: r), state(workspace: ref, model: model)])
+    }
+
+    /// The parts of a row's line 2 there are, joined as the Mac sidebar joins its captions.
+    static func line(_ parts: [String?]) -> String? {
+        let shown = parts.compactMap { $0 }.filter { !$0.isEmpty }
+        return shown.isEmpty ? nil : shown.joined(separator: " · ")
+    }
+
+    /// A workspace's agents' state, else its tab count.
+    static func state(workspace ref: WorkspaceRef, model: AppModel) -> String? {
         guard let c = model.catalog.catalog(ref.machineId) else { return nil }
         let tabs = c.tabs(of: ref.workspaceId)
         let ts = c.panes.filter { $0.workspaceId == ref.workspaceId }.compactMap(\.terminalId).compactMap { c.terminal($0) }
