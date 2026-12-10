@@ -126,28 +126,27 @@ fn task(f: &Follower, launched_by: &str) -> Task {
         .clone()
 }
 
-/// A background command is no task (Claude Code lists its sub-agents
-/// only, 03.03 §7.1): neither while it runs, nor after its end or a stop.
 #[test]
-fn a_background_command_is_no_task_and_its_stop_makes_none() {
-    let (_dir, f) = read(&launched_command());
-    assert!(f.projection().facts().tasks.is_empty(), "{:?}", f.projection().facts().tasks);
+fn a_background_command_stopped_with_task_stop_is_stopped() {
     // No notification follows the stop: the result is the end.
     let mut recs = launched_command();
     recs.extend(stopped("bash_9", "local_bash", "a2"));
     let (_dir, f) = read(&recs);
-    assert!(f.projection().facts().tasks.is_empty());
-    assert!(!f.projection().running_work(), "nothing runs");
-    // Finished on its own, then stopped.
-    let mut recs = launched_command();
-    recs.push(enqueue(LATER, &command_done("completed")));
-    recs.extend(stopped("bash_9", "local_bash", "a2"));
-    let (_dir, f) = read(&recs);
-    assert!(f.projection().facts().tasks.is_empty());
+    let t = task(&f, "t:toolu_bg");
+    assert_eq!((t.state, t.ended_at.as_deref()), (TaskState::Stopped, Some(STOP)), "the stop ends the command");
+    assert!(!tasks_run(&f), "nothing runs");
 }
 
 #[test]
 fn a_stop_after_the_end_keeps_the_end() {
+    // The command had finished on its own; a later stop changes nothing.
+    let mut recs = launched_command();
+    recs.push(enqueue(LATER, &command_done("completed")));
+    recs.extend(stopped("bash_9", "local_bash", "a2"));
+    let (_dir, f) = read(&recs);
+    let t = task(&f, "t:toolu_bg");
+    assert_eq!((t.state, t.ended_at.as_deref()), (TaskState::Completed, Some(LATER)));
+
     // An agent: its `killed` notification is queued before the stop's result.
     let mut recs = launched_agent();
     recs.push(prompt("u2", Some("a2"), STOP, "stop it"));
@@ -167,7 +166,7 @@ fn a_task_status_names_a_background_agent_by_its_agent_id() {
     let (_dir, f) = read(&recs);
     let t = task(&f, "t:toolu_agent");
     assert_eq!((t.state, t.ended_at.as_deref()), (TaskState::Completed, Some(LATER)), "the status ends the agent");
-    assert!(!f.projection().running_work());
+    assert!(!tasks_run(&f));
     let notice = f
         .projection()
         .items_in_order()
@@ -194,4 +193,9 @@ fn a_resumed_agent_ends_by_the_notification_of_its_resume() {
     let (_dir, f) = read(&recs);
     let t = task(&f, "t:toolu_agent");
     assert_eq!((t.state, t.ended_at.as_deref()), (TaskState::Failed, Some(STOP)), "the resumed agent's end is its task's");
+}
+
+/// Whether a task of the record runs (the running group of 03.03 §7.1).
+fn tasks_run(f: &yahui_agents::Follower) -> bool {
+    f.projection().facts().tasks.values().any(|t| t.state.is_running())
 }

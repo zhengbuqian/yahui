@@ -558,7 +558,7 @@ impl Pi {
             for r in details.get("results").and_then(Value::as_array).into_iter().flatten() {
                 if let Some(cid) = r.get("id").and_then(Value::as_str) {
                     let path = self.dir.join(format!("{cid}.jsonl"));
-                    self.children.entry(cid.to_owned()).or_insert(Child { key: cid.to_owned(), path, launched_by: Some(item.clone()), task_id: Some(TaskId::from(call)) });
+                    self.children.entry(cid.to_owned()).or_insert(Child { key: cid.to_owned(), path, launched_by: Some(item.clone()), task_id: Some(TaskId::from(call)), interim_at: None, ended_at: None });
                 }
             }
         }

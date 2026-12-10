@@ -78,17 +78,28 @@
   // still makes the answer it interrupted interim (its group keeps it aside, `quiet`).
   function isHook(it) { return it.kind === 'hook'; }
   const RUN = new Set(['running', 'preparing']);
-  // Task states in three groups (03.03 §7.1): finished, no follow-up (`no_follow_up`: it may have ended,
-  // nothing says so), and running (every other word, `waiting_background` and words this page does not know too).
+  // Task states in three groups (03.03 §7.1), the only place they are told apart: `done` (completed, failed,
+  // stopped, interrupted), `waiting` (`waiting_background`: a sub-agent waits on background work listed as
+  // tasks of its own; not counted, its launch row not live, never dismissed) and `running` (every other
+  // word: pending, running, waiting, unknown and words this page does not know).
   const TASK_DONE = new Set(['completed', 'failed', 'stopped', 'interrupted']);
-  /** A task that has ended. */
-  function taskDone(t) { return TASK_DONE.has(t.state); }
-  /** A sub-agent that waited on its own background work and has said nothing since: not running, not finished. */
-  function taskQuiet(t) { return t.state === 'no_follow_up'; }
+  /** A task's group: 'running', 'waiting' or 'done'. */
+  function taskGroup(t) { return TASK_DONE.has(t.state) ? 'done' : t.state === 'waiting_background' ? 'waiting' : 'running'; }
+  /** A finished task: its strip offers to dismiss it. */
+  function taskDone(t) { return taskGroup(t) === 'done'; }
   /** A running task: counted in "M running" and the tasks button; its launch row stays live. */
-  function taskRuns(t) { return !taskDone(t) && !taskQuiet(t); }
-  /** A task its strip offers to dismiss: a finished one, or one with no follow-up. */
-  function taskDismissable(t) { return !taskRuns(t); }
+  function taskRuns(t) { return taskGroup(t) === 'running'; }
+  // A task's state in words; a word this page does not know, as it is (03.03 §10).
+  const TASK_WORDS = { pending: 'Starting', running: 'Running', waiting: 'Waiting for you', waiting_background: 'Waiting on background work',
+    unknown: 'State unknown', completed: 'Finished', failed: 'Failed', stopped: 'Stopped', interrupted: 'Interrupted' };
+  function taskWord(t) {
+    const s = t && t.state;
+    if (!s) return '';
+    return Object.prototype.hasOwnProperty.call(TASK_WORDS, s) ? TASK_WORDS[s] : String(s);
+  }
+  /** A finished task as dismissed: its id, with the start of the run that ended (`started_at`) where the source
+   *  gives it, so a task that runs again (a resumed sub-agent, the same id) is shown again when it ends again. */
+  function taskKey(t) { return t.started_at ? t.id + '@' + t.started_at : t.id; }
   // A task's kind in words (`Task.kind`, as the source gives it); a word this page does not know, as it is.
   const TASK_KINDS = { subagent: 'Sub-agent', background_agent: 'Background agent', background_shell: 'Background shell', monitor: 'Monitor', workflow: 'Workflow' };
   function taskKind(t) {
@@ -300,7 +311,8 @@
     for (let i = groups.length - 1; i >= 0 && !lastTurnId; i--) lastTurnId = groups[i].turnId;
     // Live work: running calls of the last turn (a call of an older turn
     // left running is a record that never said how it ended), and every
-    // call whose launched task still runs.
+    // call whose launched task runs (taskRuns: not one that waits on
+    // background work).
     const launches = runningLaunches(live);
     const isLive = it => it.kind === 'tool_call' && (launches.has(it.id) || (RUN.has(it.state) && !!it.turn_id && it.turn_id === lastTurnId));
 
@@ -461,9 +473,10 @@
           }
         }
       }
-      // The record says the turn ended, nothing of it runs, but the terminal
-      // says the agent works (Codex background terminals, a command a stop
-      // left running, work the record does not show): still working.
+      // The record says the turn ended and nothing of it runs, but the activity
+      // says the main session works (work its record does not show yet): still
+      // working. Tasks that run on after a turn never make the activity working
+      // (03.03 §7); the work strip says them.
       if (!running && isLast && working && turn && turn.state !== 'running') {
         if (compacting) { if (!isCompactingItem(gi[gi.length - 1])) push(Object.assign(compactingRow('working:' + g.turnId, activity.since), { after: true })); }
         else push({ key: 'working:' + g.turnId, type: 'working', ver: 'a' + (activity.since || '') + (said || ''), label: said || 'Working…', writing: false, waiting: false, since: activity.since || null, after: true });
@@ -697,9 +710,9 @@
       out.strips.push({ key: 'plan', kind: 'plan', plan: live.plan, s: planSummary(live.plan) });
     }
     const tasks = live.tasks || [];
-    // Tasks the user dismissed (finished ones, ones with no follow-up) leave the strip; running ones stay.
+    // Finished tasks the user dismissed (by taskKey: that end) leave the strip; the others stay.
     const dismissed = new Set(state.dismissedTasks || []);
-    const shown = tasks.filter(t => !(taskDismissable(t) && dismissed.has(t.id)));
+    const shown = tasks.filter(t => !(taskDone(t) && dismissed.has(taskKey(t))));
     if (shown.length) out.strips.push(workStrip(shown, rows || []));
     // The front strip: running before finished, then the one changed most recently (here: list order).
     // The front strip is the last one drawn (it sits on top of the stack).
@@ -723,6 +736,7 @@
    * while the task it launched runs (`launched_by`), so each task is one row, never a second one for
    * its call. `jump`: task id → {target, call}, the fold row that holds the call that launched it
    * (`launched_by`, or a launch whose `display.task_id` names the task), where that row is loaded.
+   * `groups`: the tasks by group (taskGroup), each in the source's order; `running`: how many run.
    * `first`: the first running task, `since` its start (a resumed agent runs since its resume).
    */
   function workStrip(tasks, rows) {
@@ -742,14 +756,16 @@
       const f = (t.launched_by && foldOf.get(t.launched_by)) || byTask.get(t.id);
       if (f) jump[t.id] = { target: f.key, call: f.item.id };
     }
-    const first = tasks.find(taskRuns) || null;
+    const groups = { running: [], waiting: [], done: [] };
+    for (const t of tasks) groups[taskGroup(t)].push(t);
+    const first = groups.running[0] || null;
     const launch = first && jump[first.id] ? foldOf.get(jump[first.id].call) : null;
-    return { key: 'work', kind: 'work', tasks, running: tasks.filter(taskRuns).length, jump, first,
+    return { key: 'work', kind: 'work', tasks, groups, running: groups.running.length, jump, first,
              since: first ? first.started_at || (launch && launch.item.started_at) || null : null };
   }
   function stripDone(s) {
     if (s.kind === 'plan') return s.s.finished ? 1 : 0;
-    return s.running ? 0 : 1;
+    return s.groups.done.length === s.tasks.length ? 1 : 0;
   }
   /** A goal the agent no longer pursues (met, stopped, a word this page does not know) can be dismissed;
    * an active or paused one cannot. */
@@ -762,7 +778,7 @@
     return 'goal:' + (g.status || 'active') + ':' + (g.set_at || '') + ':' + h.toString(36);
   }
 
-  const api = { project, loadNeeds, wholeAhead, memberKey, runningLaunches, taskDone, taskQuiet, taskRuns, taskDismissable, taskKind, goalKey, goalDismissable, LIVE_ROWS, isUnrenderable, isHook, cmpItem, cmpPos, insertionIndex, fmtDur, foldSummary, planSummary, diffCounts, originLine, sendPlace };
+  const api = { project, loadNeeds, wholeAhead, memberKey, runningLaunches, taskGroup, taskDone, taskRuns, taskWord, taskKey, taskKind, goalKey, goalDismissable, LIVE_ROWS, isUnrenderable, isHook, cmpItem, cmpPos, insertionIndex, fmtDur, foldSummary, planSummary, diffCounts, originLine, sendPlace };
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.YahuiChatProjection = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

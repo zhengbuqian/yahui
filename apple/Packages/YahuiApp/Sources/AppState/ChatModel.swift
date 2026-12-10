@@ -77,21 +77,21 @@ extension AppModel {
         var t = t
         if let conv = t.chatBinding?.conversationId {
             t.request = chats.need(machineId: machineId, conversationId: conv)
-            // A watched conversation that still works (a background command after a final-looking
-            // message) is not idle, whatever the backend says.
+            // A watched conversation whose live activity says it works is not idle, whatever the backend says.
             if t.request == nil, chats.isWorking(machineId: machineId, conversationId: conv), t.status != "blocked" { t.status = "working" }
         }
         return t
     }
 
-    /// An Agents row as the sidebar shows it: its status "working" while its watched conversation says so.
+    /// An Agents row as the sidebar shows it: its status "working", with no reason word, while its watched
+    /// conversation says so.
     public func withLiveStatus(_ row: SidebarRow) -> SidebarRow {
         guard row.kind == .agent, let m = row.machineId, let tid = row.terminalId,
               let conv = catalog.conversationId(m, tid),
               chats.isWorking(machineId: m, conversationId: conv), var s = row.status, s.state == "idle", !s.attention else { return row }
         var r = row
         s.state = "working"
-        s.reason = "background_work"
+        s.reason = nil
         r.status = s
         return r
     }

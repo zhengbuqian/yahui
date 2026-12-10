@@ -41,4 +41,15 @@ struct SubagentSheetTests {
     @Test func theReasonOfAWatchError() {
         #expect(SubagentSheets.reason(ChatSendError(code: "not_found", message: "No such conversation")) == "No such conversation")
     }
+
+    /// The title bar's state chip has words for every task state of the protocol; a word this app does not
+    /// know is shown as given; no state, no chip.
+    @Test func theStateChipSaysEveryTaskState() {
+        let words: [String?] = ["pending", "running", "waiting", "waiting_background", "unknown", "completed", "failed", "stopped", "interrupted"]
+            .map { SubagentSheets.stateText($0) }
+        #expect(words == ["Starting", "Running", "Waiting for you", "Waiting on background work", "State unknown", "Done", "Failed",
+                          "Stopped", "Interrupted"])
+        #expect(SubagentSheets.stateText("paused") == "paused")
+        #expect(SubagentSheets.stateText(nil) == nil)
+    }
 }

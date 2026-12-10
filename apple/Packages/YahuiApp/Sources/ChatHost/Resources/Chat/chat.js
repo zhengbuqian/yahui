@@ -1139,14 +1139,11 @@
   // apart by): a reset of the same conversation keeps the card; another one shows its own, none if never seen.
   // In memory only, the most recent DOCK_KEEP.
   const dockOpen = { card: null }, dockByKey = new Map();
-  // The work card's fold of tasks with no follow-up: collapsed until opened, again in another conversation.
-  let quietOpen = false;
   const DOCK_KEEP = 64;
   function switchDock(from, to) {
     dockByKey.delete(from);
     if (dockOpen.card) { dockByKey.set(from, dockOpen.card); if (dockByKey.size > DOCK_KEEP) dockByKey.delete(dockByKey.keys().next().value); }
     dockOpen.card = dockByKey.get(to) || null;
-    quietOpen = false;
   }
   // The iPhone's native composer (`meta.nativeComposer`): the page keeps the
   // composer's state and logic (the draft, its own send, receipts, chips, the `/` menu, the breakdown)
@@ -1423,6 +1420,13 @@
     if (call) { const f = R.toolFacts(call, ctxFor(store)); if (f.arg || f.name || call.name) return f.arg || f.name || call.name; }
     return t.id;
   }
+  /** When a running task's current run began (`started_at`, else the start of the call that launched it); null for
+   *  a task that does not run (waiting on background work, finished): its time is not counted. */
+  function taskSince(t) {
+    if (!P.taskRuns(t)) return null;
+    const call = !t.started_at && t.launched_by ? store.byId.get(t.launched_by) : null;
+    return t.started_at || (call && call.started_at) || null;
+  }
   /** Goes to the fold that launched a task: opened (all its rows, the live ones marked), at the top of the view;
    *  the call (`call`) lights up briefly, so the eye finds it among the fold's rows. */
   function showLaunch(key, call) {
@@ -1454,10 +1458,13 @@
     if (s.kind === 'plan') return s.s.finished ? `Plan, all done, ${s.s.done} of ${s.s.total}` : s.s.now ? `Plan, step ${s.s.nowIdx + 1} of ${s.s.total}` : `Plan, ${s.s.done} of ${s.s.total} done`;
     return `${s.tasks.length} task${s.tasks.length === 1 ? '' : 's'}${s.running ? `, ${s.running} running` : ''}`;
   }
+  /** A task waiting on background work (03.03 §7.1): neither the spinner nor the ✓; the mark of its task notice. */
+  const WAIT_MARK = '<span class="st-ic st-int st-run" style="width:13px;height:13px" aria-hidden="true"></span>';
   function stripHtml(s) {
     const e = R.esc;
-    const fin = s.kind === 'plan' ? s.s.finished : !s.running;
-    const mark = fin ? '<span class="ok">✓</span>' : '<span class="yx-spin" style="width:12px;height:12px"></span>';
+    // ✓ only when every task has finished; the spinner while any runs; else (some wait on background work) their mark.
+    const fin = s.kind === 'plan' ? s.s.finished : s.groups.done.length === s.tasks.length;
+    const mark = fin ? '<span class="ok">✓</span>' : s.kind === 'plan' || s.running ? '<span class="yx-spin" style="width:12px;height:12px"></span>' : WAIT_MARK;
     let icon, title, detail, titleHtml = null, count = '', since = '';
     if (s.kind === 'plan') {
       icon = 'k-plan';
@@ -1482,12 +1489,13 @@
     const dis = dismissHtml(s);
     return `<div class="tb${s.kind === 'work' ? ' work' : ''}${fin ? ' fin' : ''}${dis ? ' can-dismiss' : ''}" data-strip="${e(s.key)}" data-act="strip" data-target="${e(s.key)}" role="button" tabindex="0" aria-expanded="false">${mark}<span class="ki ${icon}" style="width:13px;height:13px"></span><b>${titleHtml || e(title)}</b>${count}<span class="dt">${e(detail)}</span>${since}${dis || '<span class="sp"></span>'}${stripButton(s, false)}</div>`;
   }
-  /** A task strip's finished tasks and those with no follow-up dismissed at once (running ones stay;
-   *  `dismiss-tasks`): "Dismiss All" when none runs, else "Dismiss Completed"; nothing while all run. On the collapsed row
-   *  and on the open card's head. A narrow dock draws it as ✕ (chat.css), its label kept for screen readers. */
+  /** A task strip's finished tasks dismissed at once (the others stay; `dismiss-tasks`): "Dismiss All" when every
+   *  one has finished, else "Dismiss Completed"; nothing while none has. On the collapsed row and on the open
+   *  card's head. A narrow dock draws it as ✕ (chat.css), its label kept for screen readers. */
   function dismissHtml(s) {
-    if (s.kind === 'plan' || s.running === s.tasks.length) return '';
-    const label = s.running ? 'Dismiss Completed' : 'Dismiss All';
+    const done = s.kind === 'plan' ? 0 : s.groups.done.length;
+    if (!done) return '';
+    const label = done === s.tasks.length ? 'Dismiss All' : 'Dismiss Completed';
     return `<a class="lnk sa-all" data-act="dismiss-tasks" data-target="${R.esc(s.key)}" role="button" tabindex="0" title="${label}"><span class="sa-all-t">${label}</span></a>`;
   }
   /** The strip's own expand / collapse control (a round button on the phone, 44 pt to hit; the Mac's
@@ -1505,19 +1513,22 @@
       return `<div class="yx-card dockc" data-strip="plan" role="group" aria-label="Plan"><div class="yx-kicker" data-act="strip" data-target="plan" role="button" tabindex="0" aria-expanded="true"><span class="ki k-plan" style="width:13px;height:13px"></span><b>${s.plan.kind === 'tasks' ? 'Tasks' : 'Plan'}</b> · ${s.s.done} of ${s.s.total} done<span class="yx-meter"><i style="width:${pct}%"></i></span><span class="sp"></span><span class="note">${e(upd)}</span>${stripButton(s, true)}</div>${R.planNote(s.plan.explanation)}${R.stepList(s.plan.entries)}</div>`;
     }
     const row = t => {
-      const fin = P.taskDone(t), quiet = P.taskQuiet(t);
-      const mark = quiet ? '<span class="st-ic st-quiet" style="width:13px;height:13px" aria-hidden="true"></span>'
-        : !fin ? '<span class="yx-spin" style="width:10px;height:10px"></span>' : `<span class="st-ic ${t.state === 'completed' ? 'st-ok' : t.state === 'failed' ? 'st-fail' : 'st-int'}" style="width:13px;height:13px" aria-hidden="true"></span>`;
+      const g = P.taskGroup(t);
+      const mark = g === 'running' ? '<span class="yx-spin" style="width:10px;height:10px"></span>' : g === 'waiting' ? WAIT_MARK
+        : `<span class="st-ic ${t.state === 'completed' ? 'st-ok' : t.state === 'failed' ? 'st-fail' : 'st-int'}" style="width:13px;height:13px" aria-hidden="true"></span>`;
       // Under the title: its kind (`Task.kind`), then what it does now, else a monitor's last event (`last_event`),
-      // else its state or type. A sub-agent waiting on its own background work, or with no follow-up, says so.
+      // else its state (finished) or type. Waiting on background work: that state, ahead of what it did last.
       const kind = P.taskKind(t);
-      const word = quiet ? 'No further messages · may have ended' : t.state === 'waiting_background' ? 'Waiting on background work' : null;
-      const sub = [t.progress && t.progress.current ? 'now: ' + t.progress.current : word || t.last_event || (fin ? t.state : t.agent && t.agent.agent_type), t.model].filter(Boolean).join(' · ');
+      const sub = [g === 'waiting' ? P.taskWord(t) : t.progress && t.progress.current ? 'now: ' + t.progress.current : t.last_event || (g === 'done' ? P.taskWord(t) : t.agent && t.agent.agent_type), t.model].filter(Boolean).join(' · ');
       const name = taskName(t);
-      const facts = [t.progress && t.progress.tool_calls != null ? t.progress.tool_calls + ' tools' : null, t.progress && t.progress.tokens ? R.fmtTokens(t.progress.tokens) : null, t.duration_ms != null ? P.fmtDur(t.duration_ms) : null].filter(Boolean).join(' · ');
+      // How long a running one has run (it ticks: tickElapsed), how long a finished one ran (`duration_ms`; none
+      // recorded, none said).
+      const facts = [t.progress && t.progress.tool_calls != null ? t.progress.tool_calls + ' tools' : null, t.progress && t.progress.tokens ? R.fmtTokens(t.progress.tokens) : null, t.duration_ms != null && g === 'done' ? P.fmtDur(t.duration_ms) : null].filter(Boolean).join(' · ');
+      const since = taskSince(t);
+      const clock = since ? `${facts ? ' · ' : ''}<span data-elapsed="${e(since)}" data-fmt="dur"></span>` : '';
       const openable = !!t.child_conversation;
-      // A finished task, or one with no follow-up, can be dismissed (it leaves the strip for this conversation).
-      const x = fin || quiet ? `<span class="sa-x" data-act="dismiss-task" data-target="${e(t.id)}" role="button" tabindex="0" aria-label="Dismiss ${e(name)}">✕</span>` : '';
+      // A finished task can be dismissed (that end leaves the strip for this conversation: P.taskKey).
+      const x = g === 'done' ? `<span class="sa-x" data-act="dismiss-task" data-target="${e(P.taskKey(t))}" role="button" tabindex="0" aria-label="Dismiss ${e(name)}">✕</span>` : '';
       // Its output file (`output`, a background command's): read on demand into the viewer.
       const out = t.output ? `<a class="lnk sa-out" data-act="viewer" data-target="task:${e(t.id)}:out" role="button" tabindex="0" aria-label="Output of ${e(name)}">Output</a>` : '';
       // The call that launched it, where the transcript has it: ↑ goes there.
@@ -1525,13 +1536,11 @@
       const go = j ? `<span class="sa-go" data-act="jump-task" data-target="${e(j.target)}" data-call="${e(j.call)}" role="button" tabindex="0" title="Show in the conversation" aria-label="Show ${e(name)} in the conversation"><i aria-hidden="true">↑</i></span>` : '';
       const acts = out || go || x ? `<span class="sa-acts">${out}${go}${x}</span>` : '';
       const subHtml = `<span class="sa-kind">${e(kind)}</span>${sub ? ' · ' + e(sub) : ''}`;
-      return `<div class="sarow" data-task="${e(t.id)}"${openable ? ` data-act="open-child" data-target="${e(t.child_conversation)}" data-title="${e(t.title || kind)}" role="button" tabindex="0"` : ''}>${mark}<span><b>${e(name)}</b><small title="${e(kind + (sub ? ' · ' + sub : ''))}">${subHtml}</small></span><span class="meta2">${e(facts)}</span>${acts}</div>`;
+      return `<div class="sarow" data-task="${e(t.id)}"${openable ? ` data-act="open-child" data-target="${e(t.child_conversation)}" data-title="${e(t.title || kind)}" role="button" tabindex="0"` : ''}>${mark}<span><b>${e(name)}</b><small title="${e(kind + (sub ? ' · ' + sub : ''))}">${subHtml}</small></span><span class="meta2">${e(facts)}${clock}</span>${acts}</div>`;
     };
-    // The running ones first, then those with no follow-up in one fold (collapsed), then the finished ones;
-    // each group in the source's order.
-    const quiet = s.tasks.filter(P.taskQuiet);
-    const fold = quiet.length ? `<div class="sarow sa-fold" data-act="task-fold" data-target="${e(s.key)}" role="button" tabindex="0" aria-expanded="${quietOpen}"><i aria-hidden="true">${quietOpen ? '▾' : '▸'}</i><span>${quiet.length} with no further messages · may have ended</span></div>` + (quietOpen ? quiet.map(row).join('') : '') : '';
-    const rows = s.tasks.filter(P.taskRuns).map(row).join('') + fold + s.tasks.filter(P.taskDone).map(row).join('');
+    // The running ones first, then those waiting on background work, then the finished ones; each group in the
+    // source's order.
+    const rows = [...s.groups.running, ...s.groups.waiting, ...s.groups.done].map(row).join('');
     return `<div class="yx-card dockc" data-strip="${e(s.key)}" role="group" aria-label="${e(stripLabel(s))}"><div class="yx-kicker" data-act="strip" data-target="${e(s.key)}" role="button" tabindex="0" aria-expanded="true"><span class="ki k-execute" style="width:13px;height:13px"></span><b>Work</b> · ${s.tasks.length}${s.running ? ' · ' + s.running + ' running' : ''}<span class="sp"></span>${dismissHtml(s)}${stripButton(s, true)}</div><div class="sa-list">${rows}</div></div>`;
   }
   function bannerHtml(b) {
@@ -2245,10 +2254,12 @@
    *  status), a launch (its card), a message held until sign-in (its row); for the terminal's write gate
    *  (`input_busy`, `outcome_unknown`), a write of this page's own on its way or unknown (its entry, with Unblock).
    *  Whose write holds the gate: `gate_command` says it; a source that does not name it, whether this page has one.
-   *  Another device's with its result unknown: `unblock`, that command, which the line offers to let go (03.03 §7.3). */
+   *  Another device's with its result unknown: `unblock`, that command, which the line offers to let go (03.03 §7.3).
+   *  Send on: why the button is not Stop (stopHint). */
   function sendHint() {
     const c = composer;
-    if (c.mode !== 'send' || c.canSend || locked() || launch || holdsForSignIn()) return null;
+    if (c.mode !== 'send' || locked() || launch || holdsForSignIn()) return null;
+    if (c.canSend) return stopHint();
     const gated = c.sendReason === 'input_busy' || c.sendReason === 'outcome_unknown';
     const g = gated ? gateCommand() : null;
     if (gated && (g ? ownGate(g) : ownWrite())) return null;
@@ -2257,6 +2268,13 @@
     // The capabilities let it be sent anyway (`overridable` lists prompt.submit): the line offers it.
     if (h && capsAnyway()) h.anyway = true;
     return h;
+  }
+  /** While the main session works and the capabilities give `agent.interrupt` a reason (it is not in `available`),
+   *  that reason in words on the same line: the button is Send, and this says why it is not Stop. The activity
+   *  only decides whether it is said; the button goes by the capability alone (sendIsStop). */
+  function stopHint() {
+    const why = ((store.header.capabilities || {}).unavailable || {})['agent.interrupt'];
+    return why && agentWorks() ? Q.composerHint(why, meta.agentName) : null;
   }
   /** `capabilities.overridable` lists `prompt.submit`: while Send is off, a message may still be sent anyway
    *  (03.03 §7.3, §9). Never on a device that may only view (the source lists none for it either). */
@@ -2406,14 +2424,15 @@
   }
   /** The work strip's tasks as the box's button and sheet draw them (null: no task, no button): how many run,
    *  and a row per task in the source's order, each with its name, its kind (`Task.kind`, raw and in words),
-   *  its state, when a running one started (the box counts its time), a finished one's duration, and the
-   *  sub-agent conversation it opens (`child_conversation`), if any. */
+   *  its state, when a running one started (the box counts its time; none for one waiting on background work),
+   *  a finished one's duration (none when not recorded), and the sub-agent conversation it opens
+   *  (`child_conversation`), if any. */
   function nativeTasks(w) {
     if (!w || !w.tasks.length) return null;
     return { running: w.running, rows: w.tasks.map(t => {
-      const done = P.taskDone(t), runs = P.taskRuns(t), call = runs && !t.started_at && t.launched_by ? store.byId.get(t.launched_by) : null;
+      const done = P.taskDone(t);
       return { id: t.id, name: taskName(t), kind: t.kind || null, kindLabel: P.taskKind(t), state: t.state || null, done,
-        since: runs ? t.started_at || (call && call.started_at) || null : null,
+        since: taskSince(t),
         duration: done && t.duration_ms != null ? P.fmtDur(t.duration_ms) : null,
         child: t.child_conversation || null };
     }) };
@@ -3685,7 +3704,7 @@
   }
 
   // Finished tasks (sub-agents, background tasks) dismissed here, until the host's list (meta.dismissedTasks,
-  // kept per conversation) carries them: then they stay dismissed everywhere.
+  // kept per conversation) carries them: then they stay dismissed everywhere. Each by P.taskKey (that end).
   const dismissedHere = new Set();
   function dismissTasks(ids) {
     ids = ids.filter(Boolean);
@@ -3699,21 +3718,21 @@
   // (sub-agent, background task; failed and interrupted ones too, as Dismiss Completed takes them)
   // is dismissed AUTO_DISMISS_MS after the page first saw it finished, so the end is still seen.
   const AUTO_DISMISS_MS = 5000;
-  const doneSeen = new Map();   // task id → when this page first saw it finished
+  const doneSeen = new Map();   // task's end (P.taskKey) → when this page first saw it
   let autoDismissTimer = null;
   function autoDismiss() {
     clearTimeout(autoDismissTimer); autoDismissTimer = null;
     if (!meta.autoDismissTasks || launch) { doneSeen.clear(); return; }
     const gone = new Set([...(meta.dismissedTasks || []), ...dismissedHere]);
-    const done = ((store.header.live && store.header.live.tasks) || []).filter(t => P.taskDone(t) && !gone.has(t.id));
-    const ids = new Set(done.map(t => t.id));
-    for (const id of [...doneSeen.keys()]) if (!ids.has(id)) doneSeen.delete(id);
+    const done = ((store.header.live && store.header.live.tasks) || []).filter(P.taskDone).map(P.taskKey).filter(k => !gone.has(k));
+    const keys = new Set(done);
+    for (const k of [...doneSeen.keys()]) if (!keys.has(k)) doneSeen.delete(k);
     const now = Date.now(), due = [];
     let next = Infinity;
-    for (const t of done) {
-      if (!doneSeen.has(t.id)) doneSeen.set(t.id, now);
-      const at = doneSeen.get(t.id) + AUTO_DISMISS_MS;
-      if (at <= now) due.push(t.id); else next = Math.min(next, at);
+    for (const k of done) {
+      if (!doneSeen.has(k)) doneSeen.set(k, now);
+      const at = doneSeen.get(k) + AUTO_DISMISS_MS;
+      if (at <= now) due.push(k); else next = Math.min(next, at);
     }
     if (due.length) dismissTasks(due);
     if (next < Infinity) autoDismissTimer = setTimeout(autoDismiss, next - now);
@@ -4313,12 +4332,12 @@
         if (el.matches(':focus-visible')) { const f = pop.querySelector('[data-link]'); if (f) f.focus(); }
         break;
       }
-      // Dismiss Completed / Dismiss All: the strip's finished tasks and those with no follow-up (its running ones stay).
+      // One finished task (its end, P.taskKey); Dismiss Completed / Dismiss All: the strip's finished tasks (the others stay).
       case 'dismiss-task': dismissTasks([target]); break;
       // A goal no longer pursued: dismissed with the conversation's finished tasks.
       case 'dismiss-goal': dismissTasks([target]); break;
       case 'dismiss-tasks':
-        dismissTasks(((store.header.live && store.header.live.tasks) || []).filter(P.taskDismissable).map(t => t.id));
+        dismissTasks(((store.header.live && store.header.live.tasks) || []).filter(P.taskDone).map(P.taskKey));
         break;
       case 'copy-body': { const t = bodyString(findBody(target)); if (t != null) { post({ type: 'copy', text: t }); flashCopied(el); } break; }
       case 'copy-answer': {
@@ -4377,7 +4396,6 @@
       case 'close-child': closeChild(); break;
       case 'retry-child': if (child.open) { child.error = null; child.loaded = false; child.store = new Store(); renderChild(); post({ type: 'openChild', conversationId: child.id }); } break;
       case 'strip': dockOpen.card = dockOpen.card === target ? null : target; lastDock = null; schedule(true); break;
-      case 'task-fold': quietOpen = !quietOpen; lastDock = null; schedule(true); break;
       case 'check': post({ type: 'check', commandId: target }); break;
       // Let go here: drawn nowhere again (the composer's own send: its text is the user's again, not sent).
       case 'resolve': letGo.add(target); unblocked = hostComposer.sendReason === 'outcome_unknown'; gateLetGo = target; post({ type: 'resolve', commandId: target }); break;
@@ -4599,11 +4617,12 @@
     if (bd) bd.scrollTop = atEnd && old ? bd.scrollHeight : top;
     if (el.querySelector(".mmd:not([data-state])")) drawDiagrams();
   }
+  /** The sub-agent's state on the panel's head, in the task's words (P.taskWord); the spinner while it runs. */
   function childState(s) {
-    const w = { pending: 'Starting', running: 'Running', waiting: 'Waiting for you', completed: 'Finished', failed: 'Failed', interrupted: 'Interrupted', stopped: 'Stopped' }[s] || '';
+    const w = P.taskWord({ state: s });
     if (!w) return '';
-    const spin = s === 'pending' || s === 'running' ? '<span class="yx-spin" style="width:10px;height:10px"></span>' : '';
-    return `<span class="sa-state" data-state="${R.esc(s)}">${spin}${w}</span>`;
+    const spin = P.taskRuns({ state: s }) ? '<span class="yx-spin" style="width:10px;height:10px"></span>' : '';
+    return `<span class="sa-state" data-state="${R.esc(s)}">${spin}${R.esc(w)}</span>`;
   }
 
   // ----------------------------------------------------------------

@@ -628,20 +628,19 @@
     if (!task || !task.child_conversation) return '';
     return `<a class="lnk sa-open" data-act="open-child" data-target="${esc(task.child_conversation)}" data-title="${esc(title || task.title || 'Subagent')}" title="Open the subagent's transcript (read-only)">Open</a>`;
   }
-  /** The row's state from the task once its launch call has returned (a sub-agent that runs on after it). */
+  /** The row's state from the task once its launch call has returned (a sub-agent that runs on after it): live
+   *  (the spinner) only while the task runs (03.03 §7.1), its state in words (projection.js taskWord). A finished
+   *  task with no `duration_ms` says no time. */
   function taskStateEnd(task) {
-    const dur = task.duration_ms != null ? P.fmtDur(task.duration_ms) : '';
-    switch (task.state) {
-      case 'pending': case 'running': return { state: 'running', cls: '', w: 'Running', rest: '', since: task.started_at };
-      case 'waiting': return { state: 'running', cls: 'warn', w: 'Waiting for you', rest: '' };
-      case 'waiting_background': return { state: 'running', cls: '', w: 'Waiting on background work', rest: '', since: task.started_at };
-      // Not live: nothing says whether it ended.
-      case 'no_follow_up': return { state: 'unknown', cls: 'mute', w: 'No further messages · may have ended', rest: '' };
-      case 'completed': return { state: 'succeeded', cls: '', w: '', rest: dur };
-      case 'failed': return { state: 'failed', cls: 'bad', w: 'Failed', rest: dur };
-      case 'interrupted': return { state: 'interrupted', cls: 'mute', w: 'Interrupted', rest: '' };
-      case 'stopped': return { state: 'interrupted', cls: 'mute', w: 'Stopped', rest: '' };
-      default: return null;
+    const w = P.taskWord(task), dur = task.duration_ms != null ? P.fmtDur(task.duration_ms) : '';
+    switch (P.taskGroup(task)) {
+      case 'running': return task.state === 'waiting' ? { state: 'running', cls: 'warn', w, rest: '' } : { state: 'running', cls: '', w, rest: '', since: task.started_at };
+      // The call has returned and the task does not run: an ended row, its words say what it waits on.
+      case 'waiting': return { state: 'succeeded', cls: '', w, rest: '' };
+      default:
+        if (task.state === 'completed') return { state: 'succeeded', cls: '', w: '', rest: dur };
+        if (task.state === 'failed') return { state: 'failed', cls: 'bad', w, rest: dur };
+        return { state: 'interrupted', cls: 'mute', w, rest: '' };
     }
   }
 
@@ -1424,15 +1423,15 @@
         const ok = it.state === 'completed', bad = it.state === 'failed';
         const s = it.summary ? bodyText(it.summary, ctx) : null;
         const task = taskById(ctx, it.task_id, it.launched_by);
-        const running = it.state === 'running' || it.state === 'pending';
-        // A sub-agent's interim report: its own turn ended, it waits on background work it started.
-        const waits = it.state === 'waiting_background';
-        const word = ok ? 'finished' : bad ? 'failed' : it.state === 'stopped' ? 'stopped' : running ? 'started' : waits ? '' : it.state;
+        // "<title> finished" and the like; any other state (a sub-agent's interim report, waiting on background
+        // work it started; a state unknown) is said after the title in the task's words.
+        const verb = { completed: 'finished', failed: 'failed', stopped: 'stopped', interrupted: 'interrupted', running: 'started', pending: 'started' }[it.state] || '';
+        const said = verb ? '' : P.taskWord(it);
         const title = it.title || (task && task.title) || (task && task.kind === 'subagent' ? 'Subagent' : 'Background task');
         const link = openChildLink(task, title);
-        // Its circle draws the symbol (chat.css: ✓ ✕ ■ ▸ as masks, centred).
-        const mark = `<span class="st-ic ${running || waits ? 'st-int st-run' : ok ? 'st-ok' : bad ? 'st-fail' : 'st-int'}" aria-hidden="true"></span>`;
-        return `<div class="nl" role="note"><span class="ic">${mark}</span><span class="tx"><b>${esc(word ? title + ' ' + word : title)}</b> <span>${waits ? '· Waiting on background work ' : ''}${s ? '· ' + esc(firstLine(s)) : ''}${it.duration_ms != null ? ' · ' + P.fmtDur(it.duration_ms) : ''}${link ? ' ' + link : ''}</span></span><span class="t">${esc(fmtTime(it.created_at))}</span></div>`;
+        // Its circle draws the symbol (chat.css: ✓ ✕ ■ ▸ as masks, centred): ▸ while not finished.
+        const mark = `<span class="st-ic ${!P.taskDone(it) ? 'st-int st-run' : ok ? 'st-ok' : bad ? 'st-fail' : 'st-int'}" aria-hidden="true"></span>`;
+        return `<div class="nl" role="note"><span class="ic">${mark}</span><span class="tx"><b>${esc(verb ? title + ' ' + verb : title)}</b> <span>${said ? '· ' + esc(said) + ' ' : ''}${s ? '· ' + esc(firstLine(s)) : ''}${it.duration_ms != null ? ' · ' + P.fmtDur(it.duration_ms) : ''}${link ? ' ' + link : ''}</span></span><span class="t">${esc(fmtTime(it.created_at))}</span></div>`;
       }
       case 'request_record': {
         const words = { allowed: 'Allowed', denied: 'Denied', answered: 'Answered', skipped: 'Skipped', declined: 'Declined', cancelled: 'Cancelled', replaced: 'Replaced', timed_out: 'Timed out', auto_selected: 'Chosen automatically', answered_with_message: 'Answered with a message', completed: 'Completed', expired: 'Expired' };
@@ -1497,10 +1496,10 @@
     }
   }
 
-  /** A sub-agent with nothing recorded (the iPhone's sheet, the side view): working, or ended without a record. */
+  /** A sub-agent with nothing recorded (the iPhone's sheet, the side view): working while its task runs
+   *  (projection.js taskRuns), else nothing was recorded. No task (no `state`): nothing was recorded. */
   function subagentEmpty(state) {
-    const working = ['pending', 'running', 'waiting', 'waiting_background'].includes(state);
-    return working
+    return !!state && P.taskRuns({ state })
       ? `<div class="empty sa-empty" role="note"><b>Working…</b><div class="wait1" style="justify-content:center"><span class="dots"><i></i><i></i><i></i></span></div><div>Nothing recorded yet.</div></div>`
       : `<div class="empty sa-empty" role="note"><div>Nothing was recorded for this sub-agent.</div></div>`;
   }

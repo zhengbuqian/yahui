@@ -55,6 +55,7 @@ use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 use yahui_agents::agents::{self, AgentDef};
 use yahui_agents::binding::{Env, Moved, ProcessKey, Resolution};
+use yahui_agents::follower::Child;
 use yahui_agents::{Follower, Update};
 use yahui_protocol::agent::*;
 use yahui_protocol::catalog::{AgentInfo, Freshness, IdentifiedBy, StatusSource, Terminal, TerminalStatus, TranscriptState, WriteGate};
@@ -130,6 +131,29 @@ struct Bind {
     /// The status the agent wrote for its process, published while the
     /// backend reports none (or `unknown`), whoever named the agent.
     status: Option<(&'static str, String)>,
+    /// What the agent wrote about its process's work, kept for as long as
+    /// this process stays bound: the bound conversation's tasks and turn it
+    /// says ended without a record (03.03 §7.1).
+    times: ProcessTimes,
+    /// The moment since which the process said no background shell runs,
+    /// as the last read of its record showed it: taken into `times` once
+    /// the next read shows it again ([`ProcessTimes::take`]).
+    shell_seen: Option<i64>,
+}
+
+impl Bind {
+    /// Whether the backend's idle or done is corrected to `working` (03.03
+    /// §7, `activity`): the agent's own process status says it works, and
+    /// the bound conversation's record shows the main session's turn
+    /// running (`turn_runs`, [`main_turn_runs`]) begun in this process,
+    /// whose start is known. An agent that writes no process status gets no
+    /// correction, and none while its process runs another session than
+    /// the bound one. The agent's own status is `blocked` in a dialog and
+    /// `idle` with nothing running, so neither a dialog nor a turn its
+    /// record left open is ever working by this.
+    fn works_by_record(&self, turn_runs: bool) -> bool {
+        turn_runs && self.moved.is_none() && self.times.started_at.is_some() && self.status.as_ref().is_some_and(|(s, _)| *s == "working")
+    }
 }
 
 /// The proof name of a session proved from the file the agent wrote (pi,
@@ -172,10 +196,110 @@ struct Conv {
     terminal: Option<TerminalId>,
     binding: Option<BindingToken>,
     reader: Option<Arc<Mutex<Reader>>>,
+    /// Its records show the main session's turn still running
+    /// ([`main_turn_runs`]) as of its reader's last read; cleared when the
+    /// reader closes, which publishes its terminal again. One of the facts
+    /// that correct the backend's word to working ([`Bind::works_by_record`]).
+    turn_runs: bool,
     /// Its records say the agent needs a sign-in (`live.auth`) as of its
     /// reader's last read; cleared when the reader closes. Capabilities
     /// and admission both go by it.
     signed_out: bool,
+}
+
+impl Conv {
+    /// Forgets what its reader knew, as the reader closes. Whether its
+    /// terminal must be published again: a working the record derived
+    /// ends with it ([`Bind::works_by_record`]).
+    fn close_reader(&mut self) -> bool {
+        self.reader = None;
+        self.signed_out = false;
+        std::mem::take(&mut self.turn_runs) && self.terminal.is_some()
+    }
+}
+
+/// The published status of an agent terminal whose own process status and
+/// record agree that the main session works (`works`,
+/// [`Bind::works_by_record`]): working, derived, while the backend says
+/// idle or done. Stop is offered then: the turn is the agent's own work,
+/// which its stop key stops.
+fn publish_turn(s: &mut TerminalStatus, works: bool) {
+    if works && (s.state == "idle" || s.state == "done") {
+        s.state = "working".into();
+        s.reason = None;
+        s.source = StatusSource::Derived;
+    }
+}
+
+/// Whether something that began at `at` (RFC 3339) began before `then`
+/// (Unix ms: a time the bound process wrote, or the end of the agent that
+/// started it). Unknown either way: no.
+fn began_before(at: Option<&str>, then: Option<i64>) -> bool {
+    match (at.and_then(agents::unix_ms_from_rfc3339), then) {
+        (Some(at), Some(then)) => at < then,
+        _ => false,
+    }
+}
+
+/// What the bound process wrote about its own work (Unix ms, from
+/// [`agents::ProcessRecord`]), as the source keeps it for as long as the
+/// same process stays bound; a binding to another process starts with none
+/// but the start, read when the binding is made. Applied over what is
+/// published, never kept in the records' facts.
+///
+/// - `started_at`: when it started. It cannot change for one process: kept
+///   once read.
+/// - `no_shell_since`: the latest moment since which it said no background
+///   shell of it runs, taken once two reads in a row show the same moment
+///   (a word written for an instant is not taken). A later word (a shell
+///   runs, a turn runs) never takes it back, so a shell the rule ended does
+///   not come back.
+///
+/// A failed read keeps both. Only a shell begun before the moment is ended
+/// by it: one started during a turn (the process says it works then) or
+/// after that word is not. The one race: the record of a shell's end and the
+/// process's status are written by different parts of the agent, so the
+/// status may say no shell runs before the record has that shell's end;
+/// until the record's end is read, the shell shows `interrupted`, then its
+/// own end (the rule leaves a final task alone).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ProcessTimes {
+    started_at: Option<i64>,
+    no_shell_since: Option<i64>,
+}
+
+impl ProcessTimes {
+    /// Whether a task of `kind` that began at `at` (RFC 3339), with no end
+    /// in its records, ended without a record: it began before the process
+    /// started, or it is a background shell begun before the process said
+    /// none runs.
+    fn ended(&self, kind: &TaskKind, at: Option<&str>) -> bool {
+        began_before(at, self.started_at) || (*kind == TaskKind::BackgroundShell && began_before(at, self.no_shell_since))
+    }
+
+    /// Takes one read of the process's record (`None`: no record of this
+    /// process, which keeps what was taken); `seen`: the moment since which
+    /// no shell runs as the read before showed it, replaced by this read's.
+    fn take(&mut self, rec: Option<&agents::ProcessRecord>, seen: &mut Option<i64>) {
+        let Some(rec) = rec else {
+            *seen = None;
+            return;
+        };
+        self.started_at = self.started_at.or(rec.started_at);
+        if let Some(t) = rec.no_shell_since.filter(|t| *seen == Some(*t)) {
+            self.no_shell_since = self.no_shell_since.max(Some(t));
+        }
+        *seen = rec.no_shell_since;
+    }
+}
+
+/// Whether the record shows the main session's own turn running: the
+/// current turn runs, and did not begin before the bound process started
+/// (`process_start`; a turn the record never ended that began before ended
+/// with the process before it). The one definition the live state's
+/// `turn_id` and `retry` and the working correction go by.
+fn main_turn_runs(f: Option<&Follower>, process_start: Option<i64>) -> bool {
+    f.and_then(|f| f.projection().current_turn()).is_some_and(|t| t.state == TurnState::Running && !began_before(t.started_at.as_deref(), process_start))
 }
 
 /// The admission check by the agent's status for an intent that types no
@@ -233,36 +357,46 @@ struct Reader {
     header: Option<Conversation>,
     live: Option<LiveState>,
     capabilities: Capabilities,
-    /// Child key → conversation.
-    children: BTreeMap<String, (ConversationId, Option<ItemId>)>,
-    /// The sub-agents' own records, read while their tasks run.
+    /// Child keys registered as conversations.
+    children: std::collections::HashSet<String>,
+    /// The call that launched a registered child → its conversation (a
+    /// task's `child_conversation`).
+    launched: HashMap<ItemId, ConversationId>,
+    /// The sub-agents' own records, read while their agents' tasks are
+    /// unfinished.
     child_work: ChildWork,
     last_used: Instant,
 }
 
-/// How long a sub-agent that waits on its own background work may have
-/// nothing new in its own record, while its parent's record goes on, before
-/// it is `no_follow_up` (03.03 §7.1).
-const NO_FOLLOW_UP_MS: i64 = 3_600_000;
-
-/// The sub-agents' own records of a conversation, read while their tasks
-/// run (`running`, `waiting_background`, `no_follow_up`): Claude Code's
-/// parent record says when a sub-agent reported, but only its own record
-/// says whether it went on after an interim report. A child whose task
-/// is finished is not read (again until its agent is resumed).
+/// The sub-agents' own records of a conversation, and through them the
+/// background shells the sub-agents started: a sub-agent's shell starts
+/// and ends only in its own records (Claude Code: a `Bash`
+/// `run_in_background` in its transcript), and only its own records say
+/// whether it went on after an interim report. A child's records are read
+/// while its agent's task is unfinished: not final, and not ended with the
+/// process before the bound one ([`ProcessTimes::ended`]); a finished
+/// agent's records are not read again until it is resumed.
+///
+/// This is how a task ends with its owner (03.03 §7.1; only Claude Code's
+/// sub-agents own tasks): a sub-agent's shell is listed only while its
+/// records are read, so stopping or finishing the agent ends every shell
+/// it left running, and a shell its records never end that began before
+/// the agent's end before its latest resume (`Child::ended_at`, from the
+/// parent's record) ended with that run.
 #[derive(Default)]
 struct ChildWork {
-    /// Child key → its records, while its task runs.
+    /// Child key → its records, while its agent's task is unfinished.
     open: BTreeMap<String, Follower>,
 }
 
 impl ChildWork {
-    /// Reads what is new in the children of `parent` whose tasks run.
-    fn poll(&mut self, agent: &'static AgentDef, parent: &Follower) {
+    /// Reads what is new in the `children` of `parent` whose agents' tasks
+    /// are unfinished, and closes those whose agents finished.
+    fn poll(&mut self, agent: &'static AgentDef, parent: &Follower, children: &[Child], process: ProcessTimes) {
         let tasks = &parent.projection().facts().tasks;
-        for ch in parent.children() {
-            let runs = ch.task_id.as_ref().and_then(|t| tasks.get(t.as_str())).is_some_and(|t| !t.state.is_final());
-            if !runs {
+        for ch in children {
+            let unfinished = ch.task_id.as_ref().and_then(|t| tasks.get(t.as_str())).is_some_and(|t| !t.state.is_final() && !process.ended(&t.kind, t.started_at.as_deref()));
+            if !unfinished {
                 self.open.remove(&ch.key);
                 continue;
             }
@@ -284,42 +418,54 @@ impl ChildWork {
         }
     }
 
-    /// The parent's tasks as they are now (`now`: Unix ms). A sub-agent
-    /// the parent's record says is `waiting_background` (its interim
-    /// report at `facts.waiting_since`) is, by its own record: `running`
-    /// once that record has something newer than the report (it went on);
-    /// `no_follow_up` once that record and the report are an hour old and
-    /// the parent's record (`parent_at`: its latest record) went on after
-    /// them; else still `waiting_background`. `no_follow_up` has no end
-    /// (no `ended_at`, no `duration_ms`); a new record of its own makes it
-    /// run again. The caller reads again at least once a tick, so the hour
-    /// passing republishes the live state by itself.
-    fn tasks(&self, facts: &yahui_agents::projection::Facts, children: &[yahui_agents::follower::Child], parent_at: Option<i64>, now: i64) -> Vec<Task> {
-        facts
+    /// The conversation's tasks to publish (03.03 §7.1): the parent's, a
+    /// task with no end the bound process says ended ([`ProcessTimes::ended`];
+    /// for a sub-agent its current run, which a resume restarts) being
+    /// `interrupted` with no end time; then the background shells of each
+    /// sub-agent whose records are read, each owned by its agent's task
+    /// (`parent_task_id`) and listed only while unfinished: no end in its
+    /// records, not begun before its agent's end before its latest resume,
+    /// not ended by the process's rules. A shell the parent also records,
+    /// by its id, is the parent's. A sub-agent the parent's record says is
+    /// `waiting_background` runs while its own record has something written
+    /// after its latest interim report (`Child::interim_at`): it went on by
+    /// itself, and waits again from its next interim report.
+    fn tasks(&self, facts: &yahui_agents::projection::Facts, children: &[Child], process: ProcessTimes) -> Vec<Task> {
+        let mut went_on: Vec<&str> = Vec::new();
+        let mut shells: Vec<Task> = Vec::new();
+        for ch in children {
+            let (Some(f), Some(key)) = (self.open.get(&ch.key), ch.task_id.as_ref().map(|t| t.as_str())) else { continue };
+            if f.last_at().zip(ch.interim_at).is_some_and(|(last, interim)| last > interim) {
+                went_on.push(key);
+            }
+            let owner = facts.tasks.get(key).map(|t| t.id.clone());
+            let unfinished = f.projection().facts().tasks.values().filter(|s| {
+                s.kind == TaskKind::BackgroundShell && !s.state.is_final() && !began_before(s.started_at.as_deref(), ch.ended_at) && !process.ended(&s.kind, s.started_at.as_deref())
+            });
+            shells.extend(unfinished.map(|s| Task { launched_by: None, parent_task_id: owner.clone(), child_conversation: None, ..s.clone() }));
+        }
+        let mut out: Vec<Task> = facts
             .tasks
             .iter()
             .map(|(key, t)| {
                 let mut t = t.clone();
-                if t.state != TaskState::WaitingBackground {
-                    return t;
+                if t.state == TaskState::WaitingBackground && went_on.contains(&key.as_str()) {
+                    t.state = TaskState::Running;
                 }
-                let Some(since) = facts.waiting_since.get(key).and_then(|s| agents::unix_ms_from_rfc3339(s)) else { return t };
-                let own = children
-                    .iter()
-                    .find(|c| c.task_id.as_ref().is_some_and(|id| id.as_str() == key.as_str()))
-                    .and_then(|c| self.open.get(&c.key))
-                    .and_then(Follower::last_at);
-                let quiet_from = own.map_or(since, |o| o.max(since));
-                if now - quiet_from >= NO_FOLLOW_UP_MS && parent_at.is_some_and(|p| p > quiet_from) {
-                    t.state = TaskState::NoFollowUp;
+                if !t.state.is_final() && process.ended(&t.kind, t.started_at.as_deref()) {
+                    t.state = TaskState::Interrupted;
                     t.ended_at = None;
                     t.duration_ms = None;
-                } else if own.is_some_and(|o| o > since) {
-                    t.state = TaskState::Running;
                 }
                 t
             })
-            .collect()
+            .collect();
+        for s in shells {
+            if !out.iter().any(|t| t.id == s.id) {
+                out.push(s);
+            }
+        }
+        out
     }
 }
 
@@ -794,29 +940,34 @@ impl AgentService {
         out
     }
 
-    /// The status bound agents write for their own process (one small
-    /// file read per bound terminal of such an agent and tick), whether
-    /// Yahui detected the agent or the backend named it.
+    /// What bound agents write for their own process, the status and its
+    /// times ([`ProcessTimes::take`]): one small file read per bound
+    /// terminal of such an agent and binder tick (`bind_interval`), whether
+    /// Yahui detected the agent or the backend named it. Whether the
+    /// published terminal may change: its status changed, or its start
+    /// became known (the working correction needs it). The word on shells
+    /// only feeds the live state: each watched conversation's next read,
+    /// every `poll_interval`, publishes the tasks it changes.
     async fn refresh_self_status(&self, env: Option<Env>) -> bool {
         let Some(env) = env else { return false };
-        let todo: Vec<(TerminalId, ProcessKey, agents::SelfStatus)> = {
+        let todo: Vec<(TerminalId, ProcessKey, agents::ProcessRecordReader)> = {
             let inner = self.inner.lock().unwrap();
             inner
                 .bindings
                 .iter()
-                .filter_map(|(t, b)| Some((t.clone(), b.process.clone()?, b.agent.self_status?)))
+                .filter_map(|(t, b)| Some((t.clone(), b.process.clone()?, b.agent.process_record?)))
                 .collect()
         };
         if todo.is_empty() {
             return false;
         }
-        let read = tokio::task::spawn_blocking(move || todo.into_iter().map(|(t, p, f)| (t, f(&p, &env))).collect::<Vec<_>>()).await.unwrap_or_default();
+        let read = tokio::task::spawn_blocking(move || todo.into_iter().map(|(t, p, f)| (t, f(&p, &env), p)).collect::<Vec<_>>()).await.unwrap_or_default();
         let mut inner = self.inner.lock().unwrap();
         let mut changed = false;
-        for (t, st) in read {
+        for (t, rec, p) in read {
             // A value the adapter does not map: no status (the backend's
             // stands, `unknown` or none), named once per terminal and value.
-            let st = match st {
+            let st = match rec.as_ref().and_then(|r| r.status.clone()) {
                 Some(Err(word)) => {
                     if inner.unmapped_status.insert((t.clone(), word.clone())) {
                         info!(terminal = %t, value = %word, "the agent wrote a status Yahui does not map");
@@ -826,11 +977,15 @@ impl AgentService {
                 Some(Ok(s)) => Some(s),
                 None => None,
             };
-            if let Some(b) = inner.bindings.get_mut(&t) {
-                if b.status.as_ref().map(|s| s.0) != st {
-                    b.status = st.map(|s| (s, crate::time::now_rfc3339()));
-                    changed = true;
-                }
+            // Only for the process read (the terminal may be bound to
+            // another one since).
+            let Some(b) = inner.bindings.get_mut(&t).filter(|b| b.process.as_ref() == Some(&p)) else { continue };
+            let start = b.times.started_at;
+            b.times.take(rec.as_ref(), &mut b.shell_seen);
+            changed |= b.times.started_at != start;
+            if b.status.as_ref().map(|s| s.0) != st {
+                b.status = st.map(|s| (s, crate::time::now_rfc3339()));
+                changed = true;
             }
         }
         changed
@@ -881,7 +1036,20 @@ impl AgentService {
             None => {
                 inner.bindings.insert(
                     t.clone(),
-                    Bind { agent, process: None, conversation: None, token: None, reason, revision: 1, observed_at: crate::time::now_rfc3339(), moved: None, detected: false, status: None },
+                    Bind {
+                        agent,
+                        process: None,
+                        conversation: None,
+                        token: None,
+                        reason,
+                        revision: 1,
+                        observed_at: crate::time::now_rfc3339(),
+                        moved: None,
+                        detected: false,
+                        status: None,
+                        times: ProcessTimes::default(),
+                        shell_seen: None,
+                    },
                 );
                 true
             }
@@ -946,6 +1114,7 @@ impl AgentService {
                     &[t.as_str(), &process.pid.to_string(), &process.start, def.kind, &session.session_id],
                 ));
                 info!(terminal = %t, agent = def.kind, proof, "agent process bound to its session");
+                let (times, shell_seen) = self.kept_for(t, def, &process);
                 let mut inner = self.inner.lock().unwrap();
                 // A previous conversation of this terminal is no longer bound.
                 for c in inner.convs.values_mut() {
@@ -962,6 +1131,7 @@ impl AgentService {
                     terminal: None,
                     binding: None,
                     reader: None,
+                    turn_runs: false,
                     signed_out: false,
                 });
                 if session.path.is_some() {
@@ -984,26 +1154,55 @@ impl AgentService {
                         moved: None,
                         detected,
                         status: None,
+                        times,
+                        shell_seen,
                     },
                 );
                 true
             }
             Resolution::NotStarted { process } => {
-                let mut inner = self.inner.lock().unwrap();
-                if let Some(b) = inner.bindings.get(t) {
-                    if b.process.as_ref() == Some(&process) {
-                        return false;
-                    }
+                if self.inner.lock().unwrap().bindings.get(t).is_some_and(|b| b.process.as_ref() == Some(&process)) {
+                    return false;
                 }
+                let (times, shell_seen) = self.kept_for(t, def, &process);
+                let mut inner = self.inner.lock().unwrap();
                 let rev = inner.bindings.get(t).map_or(1, |b| b.revision + 1);
                 inner.bindings.insert(
                     t.clone(),
-                    Bind { agent: def, process: Some(process), conversation: None, token: None, reason: "awaiting_first_prompt", revision: rev, observed_at: crate::time::now_rfc3339(), moved: None, detected: false, status: None },
+                    Bind {
+                        agent: def,
+                        process: Some(process),
+                        conversation: None,
+                        token: None,
+                        reason: "awaiting_first_prompt",
+                        revision: rev,
+                        observed_at: crate::time::now_rfc3339(),
+                        moved: None,
+                        detected: false,
+                        status: None,
+                        times,
+                        shell_seen,
+                    },
                 );
                 true
             }
             Resolution::Unavailable(r) => self.set_unavailable(t, Some(def), r),
         }
+    }
+
+    /// What is kept about `process` for its binding to `t` ([`ProcessTimes`]
+    /// and the shell word seen): the binding's own while it is to the same
+    /// process; else a binding to another process starts with none but its
+    /// start, read from the agent's record now, so no read of its
+    /// conversation goes without it (the end rules and the working
+    /// correction need it). The word on shells comes from the binder's
+    /// reads, a tick apart ([`Self::refresh_self_status`]).
+    fn kept_for(&self, t: &TerminalId, def: &AgentDef, process: &ProcessKey) -> (ProcessTimes, Option<i64>) {
+        if let Some(b) = self.inner.lock().unwrap().bindings.get(t).filter(|b| b.process.as_ref() == Some(process)) {
+            return (b.times, b.shell_seen);
+        }
+        let started_at = def.process_record.zip(self.cfg.env.as_ref()).and_then(|(read, env)| read(process, env)).and_then(|r| r.started_at);
+        (ProcessTimes { started_at, no_shell_since: None }, None)
     }
 
     /// The chat binding of a terminal as the catalog carries it, and the
@@ -1029,6 +1228,12 @@ impl AgentService {
         // named the agent; a status the backend reports stands.
         if let Some((st, at)) = b.status.as_ref().filter(|_| t.status.as_ref().is_none_or(|s| s.state == "unknown")) {
             t.status = Some(TerminalStatus { state: (*st).to_owned(), reason: None, source: StatusSource::ProgramReported, observed_at: at.clone(), extra: Default::default() });
+        }
+        // The backend says idle or done while the agent's own status and
+        // its record agree that the main session works: working.
+        let turn_runs = b.conversation.as_ref().and_then(|c| inner.convs.get(c)).is_some_and(|c| c.turn_runs);
+        if let Some(s) = t.status.as_mut() {
+            publish_turn(s, b.works_by_record(turn_runs));
         }
         match (&b.token, &b.conversation) {
             (Some(token), Some(conv)) => {
@@ -1073,8 +1278,14 @@ impl AgentService {
 
     /// The live state of a bound conversation; `t` is its terminal as
     /// published (read without the service lock: the engine calls the
-    /// decorator under its own lock); `now`: Unix ms.
-    fn live_of(t: Option<Terminal>, r: &Reader, obs: Option<&ScreenObs>, shown: Vec<Setting>, held: Vec<QueueEntry>, now: i64) -> Option<LiveState> {
+    /// decorator under its own lock), its status already corrected where
+    /// the agent's own status and record say the main session works
+    /// ([`Self::decorate`]); `children`: the reader's children as read
+    /// now; `turn_runs`: the record shows the main session's own turn
+    /// running ([`main_turn_runs`]); `process`: what the bound process
+    /// wrote about its work.
+    #[allow(clippy::too_many_arguments)]
+    fn live_of(t: Option<Terminal>, r: &Reader, obs: Option<&ScreenObs>, shown: Vec<Setting>, held: Vec<QueueEntry>, children: &[Child], turn_runs: bool, process: ProcessTimes) -> Option<LiveState> {
         let t = t?;
         // A request exists while the screen shows its dialog (read under
         // the status the terminal has now).
@@ -1085,27 +1296,17 @@ impl AgentService {
             .map(|(d, (id, since))| screen::request_of(id.clone(), since, d, r.follower.as_ref().map(|f| f.projection())))
             .into_iter()
             .collect();
-        let facts = r.follower.as_ref().map(|f| f.projection().facts().clone()).unwrap_or_default();
-        let running = r
-            .follower
-            .as_ref()
-            .and_then(|f| f.projection().current_turn().map(|t| t.state == TurnState::Running))
-            .unwrap_or(false);
+        let none = yahui_agents::projection::Facts::default();
+        let facts = r.follower.as_ref().map_or(&none, |f| f.projection().facts());
         // The main session's state; its tasks never make it working.
         let mut activity = activity_of(&t, facts.compacting);
-        activity.turn_id = r.follower.as_ref().and_then(|f| f.projection().current_turn_id().cloned()).filter(|_| running);
-        let children = r.follower.as_ref().map(|f| f.children()).unwrap_or_default();
-        let parent_at = r.follower.as_ref().and_then(Follower::last_at);
+        activity.turn_id = r.follower.as_ref().and_then(|f| f.projection().current_turn_id().cloned()).filter(|_| turn_runs);
         let tasks = r
             .child_work
-            .tasks(&facts, &children, parent_at, now)
+            .tasks(facts, children, process)
             .into_iter()
             .map(|mut task| {
-                task.child_conversation = r
-                    .children
-                    .values()
-                    .find(|(_, by)| by.is_some() && by == &task.launched_by)
-                    .map(|(id, _)| id.clone());
+                task.child_conversation = task.launched_by.as_ref().and_then(|by| r.launched.get(by)).cloned();
                 task
             })
             .collect();
@@ -1115,15 +1316,15 @@ impl AgentService {
             // The record's queue (Claude Code), else what the screen shows
             // held (agy: `screen_held`, empty for an agent whose records
             // own the queue).
-            queue: if facts.queue.is_empty() { held } else { facts.queue },
-            plan: facts.plan,
+            queue: if facts.queue.is_empty() { held } else { facts.queue.clone() },
+            plan: facts.plan.clone(),
             tasks,
-            goal: facts.goal,
-            schedules: facts.schedules,
-            limit: facts.limit,
-            retry: if running { facts.retry } else { None },
+            goal: facts.goal.clone(),
+            schedules: facts.schedules.clone(),
+            limit: facts.limit.clone(),
+            retry: if turn_runs { facts.retry.clone() } else { None },
             settings: shown,
-            auth: facts.auth,
+            auth: facts.auth.clone(),
         })
     }
 
@@ -1324,24 +1525,25 @@ impl AgentService {
         caps
     }
 
-    /// Registers the children a reader found as conversations.
-    fn register_children(&self, parent_id: &ConversationId, agent: &'static AgentDef, session: &str, r: &mut Reader) {
-        let Some(f) = &r.follower else { return };
-        let children = f.children();
+    /// Registers the `children` a reader found as conversations.
+    fn register_children(&self, parent_id: &ConversationId, agent: &'static AgentDef, session: &str, r: &mut Reader, children: &[Child]) {
         if children.len() == r.children.len() {
             return;
         }
         let mut new = Vec::new();
         for ch in children {
-            if r.children.contains_key(&ch.key) {
+            if r.children.contains(&ch.key) {
                 continue;
             }
+            r.children.insert(ch.key.clone());
             let id = self.conversation_id(agent, session, Some(&ch.key));
-            r.children.insert(ch.key.clone(), (id.clone(), ch.launched_by.clone()));
-            new.push((id, ch, agent));
+            if let Some(by) = &ch.launched_by {
+                r.launched.entry(by.clone()).or_insert_with(|| id.clone());
+            }
+            new.push((id, ch));
         }
         let mut inner = self.inner.lock().unwrap();
-        for (id, ch, agent) in new {
+        for (id, ch) in new {
             inner.convs.entry(id).or_insert(Conv {
                 agent,
                 session_id: ch.key.clone(),
@@ -1350,6 +1552,7 @@ impl AgentService {
                 terminal: None,
                 binding: None,
                 reader: None,
+                turn_runs: false,
                 signed_out: false,
             });
         }
@@ -1401,6 +1604,7 @@ impl AgentService {
             return Ok(r);
         }
         let readers = inner.convs.values().filter(|c| c.reader.is_some()).count();
+        let mut republish = false;
         if readers >= self.cfg.max_readers {
             // Evict the least recently used reader nobody watches, else one
             // only preloads watch.
@@ -1430,8 +1634,7 @@ impl AgentService {
                         debug!(conversation = %k, "reader released for another watch");
                     }
                     if let Some(c) = inner.convs.get_mut(&k) {
-                        c.reader = None;
-                        c.signed_out = false;
+                        republish = c.close_reader();
                     }
                 }
                 None => {
@@ -1459,11 +1662,18 @@ impl AgentService {
             header: None,
             live: None,
             capabilities: Capabilities::default(),
-            children: BTreeMap::new(),
+            children: Default::default(),
+            launched: HashMap::new(),
             child_work: ChildWork::default(),
             last_used: Instant::now(),
         }));
         c.reader = Some(r.clone());
+        // Outside the service lock: the engine calls the decorator under
+        // its own lock.
+        drop(inner);
+        if republish {
+            self.engine.republish();
+        }
         Ok(r)
     }
 
@@ -1507,22 +1717,40 @@ impl AgentService {
         let snapshot = {
             let inner = self.inner.lock().unwrap();
             inner.convs.get(id).map(|c| {
+                // What the process bound to this conversation wrote about
+                // its work.
+                let times = c.terminal.as_ref().and_then(|t| inner.bindings.get(t)).filter(|b| b.conversation.as_ref() == Some(id)).map(|b| b.times).unwrap_or_default();
                 (
                     self.header(id, c, &r.follower.as_ref().map_or(format!("{}.0", r.base), |f| f.generation().to_owned())),
                     c.agent,
                     c.session_id.clone(),
+                    times,
                 )
             })
         };
-        let Some((header, agent, session)) = snapshot else { return out };
+        let Some((header, agent, session, process)) = snapshot else { return out };
+        // The children as read now, for every use below.
+        let children = r.follower.as_ref().map(Follower::children).unwrap_or_default();
         if let Some(f) = &r.follower {
-            r.child_work.poll(agent, f);
+            r.child_work.poll(agent, f, &children, process);
         }
+        // The main session's own turn still running by the record: kept for
+        // the published terminal (republished when it changes).
+        let turn_runs = main_turn_runs(r.follower.as_ref(), process.started_at);
         let signed_out = r.follower.as_ref().is_some_and(|f| f.projection().facts().auth.is_some());
-        if let Some(c) = self.inner.lock().unwrap().convs.get_mut(id) {
-            c.signed_out = signed_out;
+        let republish = match self.inner.lock().unwrap().convs.get_mut(id) {
+            Some(c) => {
+                c.signed_out = signed_out;
+                let changed = c.turn_runs != turn_runs;
+                c.turn_runs = turn_runs;
+                changed && c.terminal.is_some()
+            }
+            None => false,
+        };
+        if republish {
+            self.engine.republish();
         }
-        self.register_children(id, agent, &session, r);
+        self.register_children(id, agent, &session, r, &children);
         // The terminal and its runtime are read with the service lock
         // released (lock order: the engine calls the decorator under its
         // own lock).
@@ -1594,8 +1822,7 @@ impl AgentService {
                 "prompt.submit availability changed"
             );
         }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        let live = Self::live_of(terminal, r, obs.as_ref(), shown, held, now);
+        let live = Self::live_of(terminal, r, obs.as_ref(), shown, held, &children, turn_runs, process);
         if r.header.is_none() {
             // First advance: the snapshot carries everything.
             r.header = Some(header);
@@ -1895,10 +2122,9 @@ impl AgentService {
                 if r.watches.is_empty() {
                     if r.last_used.elapsed() > this.cfg.idle_reader {
                         drop(r);
-                        let mut inner = this.inner.lock().unwrap();
-                        if let Some(c) = inner.convs.get_mut(&id) {
-                            c.reader = None;
-                            c.signed_out = false;
+                        let republish = this.inner.lock().unwrap().convs.get_mut(&id).is_some_and(Conv::close_reader);
+                        if republish {
+                            this.engine.republish();
                         }
                     }
                     continue;
@@ -3291,6 +3517,7 @@ mod prompt_capability_tests {
             terminal: Some("term-1".into()),
             binding: Some(BindingToken::from("bt_1")),
             reader: None,
+            turn_runs: false,
             signed_out: false,
         };
         let rt = RuntimeView {
@@ -3373,6 +3600,7 @@ mod prompt_capability_tests {
             terminal: Some("term-1".into()),
             binding: Some(BindingToken::from("bt_1")),
             reader: None,
+            turn_runs: false,
             signed_out: false,
         };
         let rt = RuntimeView { runtime_id: "rt-1".into(), session: "main".into(), epoch: "e1".into(), live: true, capabilities: vec![AGENT_INPUT_CAPABILITY.into()], reverse: Default::default() };
@@ -3476,44 +3704,94 @@ mod settled_tests {
 
 #[cfg(test)]
 mod self_status_tests {
-    //! The status an agent writes for its own process, through the service
-    //! with the fake backend (no process is started: the binding is set as
-    //! the binder sets it, the record is hand-written).
+    //! What an agent writes for its own process, through the service with
+    //! the fake backend (no process is started: the binding is set as the
+    //! binder sets it, the record is hand-written): the status that stands
+    //! in for an unknown one, the times the end rules of 03.03 §7.1 go by,
+    //! and the correction of the backend's idle or done to working (03.03
+    //! §7, `activity`). Every record here is CONSTRUCTED with invented text,
+    //! ids and times.
+    use super::sub_agent_tests::{answer, append, call, files, launch, launch_at, prompt, shell};
     use super::*;
     use crate::engine::EngineConfig;
     use crate::fake::FakeBackend;
     use crate::ids::IdDeriver;
     use serde_json::json;
+    use yahui_agents::binding::SessionRef;
 
     const PID: u32 = 4242;
     const START: &str = "Mon Dec 7 09:35:50 2026";
 
-    /// A terminal the backend names Claude Code for with `status`, bound to
-    /// a process whose Claude Code record says `idle`; the published
-    /// terminal after one status refresh, and `prompt.submit` for it.
-    async fn published(status: &str, detected: bool) -> (Terminal, Result<(), UnavailableReason>) {
-        let dir = tempfile::tempdir().unwrap();
-        let sessions = dir.path().join(".claude/sessions");
+    /// When the process of the record started (Unix ms), as it says
+    /// (2026-12-07T09:35:50Z).
+    const STARTED_AT: i64 = 1_796_636_150_000;
+
+    /// When the record's status last changed (Unix ms), as it says.
+    const STATUS_AT: i64 = 1_796_636_160_000;
+
+    fn at(s: &str) -> i64 {
+        agents::unix_ms_from_rfc3339(s).unwrap()
+    }
+
+    /// Writes the Claude Code record of process `pid` (`start`: its start
+    /// as the process table says it) under `home`: `status`, changed at
+    /// `at` (Unix ms); `started`: its `startedAt`.
+    fn record_of(home: &std::path::Path, pid: u32, start: &str, status: &str, at: i64, started: Option<i64>) {
+        let sessions = home.join(".claude/sessions");
         std::fs::create_dir_all(&sessions).unwrap();
-        let rec = json!({"pid": PID, "sessionId": "0199a0a0-0000-7000-8000-00000000abcd", "cwd": "/w", "procStart": START, "kind": "interactive", "status": "idle"});
-        std::fs::write(sessions.join(format!("{PID}.json")), rec.to_string()).unwrap();
+        let mut rec = json!({"pid": pid, "sessionId": "0199a0a0-0000-7000-8000-00000000abcd", "cwd": "/w", "procStart": start, "kind": "interactive", "status": status, "statusUpdatedAt": at});
+        if let Some(s) = started {
+            rec["startedAt"] = s.into();
+        }
+        std::fs::write(sessions.join(format!("{pid}.json")), rec.to_string()).unwrap();
+    }
+
+    /// Writes the bound process's record under `home`: `status`, changed
+    /// at `at` (Unix ms).
+    fn record(home: &std::path::Path, status: &str, at: i64) {
+        record_of(home, PID, START, status, at, Some(STARTED_AT));
+    }
+
+    /// A service over the fake backend with the user's files under `home`,
+    /// its terminal named Claude Code by the backend with `status`; a
+    /// reader nobody watches closes at the next poll.
+    async fn service(home: &std::path::Path, status: &str) -> (Arc<Engine>, Arc<AgentService>, TerminalId, Env) {
+        service_with(home, status, AgentConfig::default().max_readers).await
+    }
+
+    /// [`service`] with at most `max_readers` readers.
+    async fn service_with(home: &std::path::Path, status: &str, max_readers: usize) -> (Arc<Engine>, Arc<AgentService>, TerminalId, Env) {
         let fb = Arc::new(FakeBackend::open(None).unwrap());
         let backend: Arc<dyn Backend> = fb.clone();
         let engine = Engine::new(
             Arc::new(IdDeriver::new(&[3; 32], MachineId::from("m_t"))),
             backend,
             "c_test".into(),
-            EngineConfig { min_refresh_interval: Duration::ZERO, watch_queue_bytes: 1 << 20, home: Some(dir.path().to_string_lossy().into_owned()) },
+            EngineConfig { min_refresh_interval: Duration::ZERO, watch_queue_bytes: 1 << 20, home: Some(home.to_string_lossy().into_owned()) },
         );
         // Herdr's catalog for a Claude Code it names through its session
         // hook while it does not recognise the process: status `unknown`.
         fb.control("fake.set_terminal", &json!({"session": "main", "terminal_id": "term-1", "agent": "claude", "status": status})).unwrap().unwrap();
         engine.refresh_all().await;
-        let env = Env::from_home(dir.path());
-        let svc = AgentService::new(engine.clone(), AgentConfig { env: Some(env.clone()), ..AgentConfig::default() });
+        let env = Env::from_home(home);
+        let svc = AgentService::new(engine.clone(), AgentConfig { env: Some(env.clone()), idle_reader: Duration::ZERO, max_readers, ..AgentConfig::default() });
         let id = engine.live_terminals().into_iter().find(|t| t.agent.is_some()).expect("the agent terminal").id;
+        (engine, svc, id, env)
+    }
+
+    /// [`service`] with its terminal bound (as the binder binds it) to the
+    /// process of [`record`]; with `path`, also to conversation `c_1` read
+    /// from that file.
+    async fn bound(home: &std::path::Path, status: &str, detected: bool, path: Option<PathBuf>) -> (Arc<Engine>, Arc<AgentService>, TerminalId, Env) {
+        bound_with(home, status, detected, path, AgentConfig::default().max_readers).await
+    }
+
+    /// [`bound`] with at most `max_readers` readers.
+    async fn bound_with(home: &std::path::Path, status: &str, detected: bool, path: Option<PathBuf>, max_readers: usize) -> (Arc<Engine>, Arc<AgentService>, TerminalId, Env) {
+        let (engine, svc, id, env) = service_with(home, status, max_readers).await;
         let def = agents::find("claude").unwrap();
-        svc.inner.lock().unwrap().bindings.insert(
+        let mut inner = svc.inner.lock().unwrap();
+        inner.bindings.insert(
             id.clone(),
             Bind {
                 agent: def,
@@ -3526,12 +3804,60 @@ mod self_status_tests {
                 moved: None,
                 detected,
                 status: None,
+                times: ProcessTimes::default(),
+                shell_seen: None,
             },
         );
+        if path.is_some() {
+            let c = Conv { agent: def, session_id: "s1".into(), path, parent: None, terminal: Some(id.clone()), binding: Some(BindingToken::from("b_1")), reader: None, turn_runs: false, signed_out: false };
+            inner.convs.insert(ConversationId::from("c_1"), c);
+        }
+        drop(inner);
+        (engine, svc, id, env)
+    }
+
+    /// The times the binding of `id` keeps.
+    fn times(svc: &AgentService, id: &TerminalId) -> ProcessTimes {
+        svc.inner.lock().unwrap().bindings.get(id).map(|b| b.times).unwrap_or_default()
+    }
+
+    /// The terminal's published status.
+    fn published(engine: &Engine, id: &TerminalId) -> TerminalStatus {
+        engine.terminal(id.as_str()).and_then(|t| t.status).expect("a status")
+    }
+
+    /// A new watch of `conversation`.
+    async fn watch(svc: &Arc<AgentService>, conversation: &str) -> (AgentWatchResult, Arc<WatchQueue>) {
+        let p: AgentWatchParams = serde_json::from_value(json!({"machine_id": "m_t", "conversation_id": conversation})).unwrap();
+        svc.watch(p, Arc::new(tokio::sync::Notify::new()), false).await.unwrap()
+    }
+
+    /// Reads the record and the conversation again, as the binder and the
+    /// poller do, and brings `live` up to the watch's last patch.
+    async fn tick(svc: &Arc<AgentService>, env: &Env, q: &WatchQueue, live: &mut LiveState) {
+        svc.refresh_self_status(Some(env.clone())).await;
+        svc.poll_tick().await;
+        q.activate();
+        while let (Some(e), _) = q.pop() {
+            let v: serde_json::Value = serde_json::from_str(e.data.get()).unwrap();
+            if let Some(l) = v.get("live").filter(|l| !l.is_null()) {
+                *live = serde_json::from_value(l.clone()).unwrap();
+            }
+        }
+    }
+
+    /// A terminal the backend names Claude Code for with `status`, bound to
+    /// a process whose Claude Code record says `idle`; the published
+    /// terminal after one status refresh, and `prompt.submit` for it.
+    async fn refreshed(status: &str, detected: bool) -> (Terminal, Result<(), UnavailableReason>) {
+        let dir = tempfile::tempdir().unwrap();
+        record(dir.path(), "idle", STATUS_AT);
+        let (engine, svc, id, env) = bound(dir.path(), status, detected, None).await;
         svc.refresh_self_status(Some(env)).await;
         engine.republish();
         let t = engine.terminal(id.as_str()).unwrap();
-        let c = Conv { agent: def, session_id: "s1".into(), path: None, parent: None, terminal: Some(id), binding: Some(BindingToken::from("b_1")), reader: None, signed_out: false };
+        let def = agents::find("claude").unwrap();
+        let c = Conv { agent: def, session_id: "s1".into(), path: None, parent: None, terminal: Some(id), binding: Some(BindingToken::from("b_1")), reader: None, turn_runs: false, signed_out: false };
         let rt = RuntimeView { runtime_id: "rt-1".into(), session: "main".into(), epoch: "e1".into(), live: true, capabilities: vec![AGENT_INPUT_CAPABILITY.into()], reverse: Default::default() };
         let caps = AgentService::capabilities_of(&c, Some(&t), Some(&rt), None, None, None, false, false);
         let prompt = match caps.unavailable.get(PROMPT_SUBMIT) {
@@ -3544,21 +3870,267 @@ mod self_status_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_agents_own_status_stands_in_for_an_unknown_one_whoever_named_it() {
         // Named by the backend (its session hook), not detected by Yahui.
-        let (t, prompt) = published("unknown", false).await;
+        let (t, prompt) = refreshed("unknown", false).await;
         let s = t.status.unwrap();
         assert_eq!((s.state.as_str(), s.source), ("idle", StatusSource::ProgramReported));
         assert_eq!(prompt, Ok(()));
         // Detected by Yahui: the same.
-        let (t, prompt) = published("unknown", true).await;
+        let (t, prompt) = refreshed("unknown", true).await;
         assert_eq!(t.status.unwrap().state, "idle");
         assert_eq!(prompt, Ok(()));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_status_the_backend_reports_stands() {
-        let (t, prompt) = published("blocked", false).await;
+        let (t, prompt) = refreshed("blocked", false).await;
         assert_eq!(t.status.unwrap().state, "blocked");
         assert_eq!(prompt, Err(UnavailableReason::AtTerminalPrompt));
+    }
+
+    /// The moment since which no shell runs, over a run of reads: taken at
+    /// the second read in a row that shows it, kept through words that a
+    /// turn or a shell runs and through a failed read (which breaks a run),
+    /// moved only to a later moment; the start kept once read, also when a
+    /// read has none. Before: each read replaced both.
+    #[test]
+    fn the_moment_no_shell_runs_is_taken_after_two_reads_and_kept() {
+        let rec = |status: &'static str, since: Option<i64>, started: Option<i64>| Some(agents::ProcessRecord { status: Some(Ok(status)), started_at: started, no_shell_since: since });
+        let (t0, t1, t2) = (STATUS_AT - 60_000, STATUS_AT, STATUS_AT + 60_000);
+        let steps = [
+            (rec("idle", Some(t1), Some(STARTED_AT)), None, "seen once"),
+            (rec("idle", Some(t1), Some(STARTED_AT)), Some(t1), "twice in a row"),
+            (rec("working", None, Some(STARTED_AT)), Some(t1), "a turn runs"),
+            (rec("idle", None, None), Some(t1), "a shell runs, no start written"),
+            (None, Some(t1), "a failed read"),
+            (rec("idle", Some(t2), None), Some(t1), "a later moment seen once"),
+            (None, Some(t1), "a failed read between"),
+            (rec("idle", Some(t2), None), Some(t1), "seen once again"),
+            (rec("idle", Some(t2), None), Some(t2), "twice in a row"),
+            (rec("idle", Some(t0), None), Some(t2), "an earlier moment seen once"),
+            (rec("idle", Some(t0), None), Some(t2), "an earlier moment twice"),
+        ];
+        let mut kept = ProcessTimes::default();
+        let mut seen = None;
+        for (i, (r, want, what)) in steps.into_iter().enumerate() {
+            kept.take(r.as_ref(), &mut seen);
+            assert_eq!((kept.started_at, kept.no_shell_since), (Some(STARTED_AT), want), "read {i}: {what}");
+        }
+    }
+
+    /// Through the binder's reads: the start from the first read, the
+    /// moment since which no shell runs from the second, and both kept
+    /// through a failed read (the pid now another process's). Before: the
+    /// moment was taken at the first read, and a failed read dropped both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_times_are_kept_from_the_agents_own_record_through_a_failed_read() {
+        for (status, detected) in [("unknown", false), ("blocked", false), ("idle", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            record(dir.path(), "idle", STATUS_AT);
+            let (_engine, svc, id, env) = bound(dir.path(), status, detected, None).await;
+            svc.refresh_self_status(Some(env.clone())).await;
+            assert_eq!(times(&svc, &id), ProcessTimes { started_at: Some(STARTED_AT), no_shell_since: None }, "{status}");
+            svc.refresh_self_status(Some(env.clone())).await;
+            let kept = ProcessTimes { started_at: Some(STARTED_AT), no_shell_since: Some(STATUS_AT) };
+            assert_eq!(times(&svc, &id), kept, "{status}");
+            record_of(dir.path(), PID, "Tue Dec 8 10:00:00 2026", "busy", STATUS_AT + 1, Some(STARTED_AT + 86_400_000));
+            svc.refresh_self_status(Some(env)).await;
+            assert_eq!(times(&svc, &id), kept, "{status}");
+        }
+    }
+
+    /// A binding to another process starts with no moment kept and with
+    /// its start, read as the binding is made; the same process bound again
+    /// (its session found) keeps what was kept. Before: a new binding had
+    /// no start until the binder's next read, and the same process bound
+    /// again lost what was kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_binding_to_another_process_starts_with_none_but_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        record(dir.path(), "idle", STATUS_AT);
+        let (_engine, svc, id, env) = bound(dir.path(), "idle", false, None).await;
+        svc.refresh_self_status(Some(env.clone())).await;
+        svc.refresh_self_status(Some(env.clone())).await;
+        assert_eq!(times(&svc, &id).no_shell_since, Some(STATUS_AT));
+        // The agent started again in the terminal: another process.
+        let other = ProcessKey { pid: 4343, start: "Tue Dec 8 10:00:00 2026".into() };
+        let later = STARTED_AT + 86_400_000;
+        record_of(dir.path(), other.pid, &other.start, "idle", later + 10_000, Some(later));
+        let def = agents::find("claude").unwrap();
+        assert!(svc.apply(&id, def, Resolution::NotStarted { process: other.clone() }));
+        assert_eq!(times(&svc, &id), ProcessTimes { started_at: Some(later), no_shell_since: None });
+        svc.refresh_self_status(Some(env.clone())).await;
+        svc.refresh_self_status(Some(env)).await;
+        let kept = ProcessTimes { started_at: Some(later), no_shell_since: Some(later + 10_000) };
+        assert_eq!(times(&svc, &id), kept);
+        let session = SessionRef { agent: "claude", session_id: "s2".into(), path: None };
+        assert!(svc.apply(&id, def, Resolution::Bound { process: other, session, proof: "process_record", others: Vec::new() }));
+        assert_eq!(times(&svc, &id), kept);
+    }
+
+    /// A binding the binder makes knows its process's start before the
+    /// first read of its conversation: work begun before the process
+    /// started is `interrupted` in the first snapshot, and no file of a
+    /// sub-agent the process before left unfinished is opened. Before: the
+    /// start came with the binder's next read, and the first read listed
+    /// that sub-agent running and read its file.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_binding_knows_its_process_start_before_its_first_read() {
+        let (dir, path, child) = files();
+        // A sub-agent launched in January, long before the process started.
+        append(&path, &launch());
+        append(&child, &[answer("c1", "2026-01-01T00:00:02.000Z", true, "Checking.")]);
+        record(dir.path(), "busy", STATUS_AT);
+        let (_engine, svc, id, _env) = service(dir.path(), "idle").await;
+        let def = agents::find("claude").unwrap();
+        let session = SessionRef { agent: "claude", session_id: "s1".into(), path: Some(path) };
+        assert!(svc.apply(&id, def, Resolution::Bound { process: ProcessKey { pid: PID, start: START.into() }, session, proof: "process_record", others: Vec::new() }));
+        assert_eq!(times(&svc, &id).started_at, Some(STARTED_AT));
+        let conv = svc.inner.lock().unwrap().bindings.get(&id).and_then(|b| b.conversation.clone()).expect("bound");
+        let (w, _q) = watch(&svc, conv.as_str()).await;
+        let live = w.snapshot.live.expect("live");
+        let agent = live.tasks.iter().find(|t| t.kind == TaskKind::BackgroundAgent).expect("the agent's task");
+        assert_eq!((agent.state.clone(), agent.ended_at.as_deref()), (TaskState::Interrupted, None));
+        let reader = svc.inner.lock().unwrap().convs.get(&conv).and_then(|c| c.reader.clone()).expect("its reader");
+        assert!(reader.lock().unwrap().child_work.open.is_empty(), "no sub-agent file is opened");
+    }
+
+    /// A shell the process said had ended (its `idle` read twice in a row)
+    /// stays ended when the process then says a turn or a shell runs: the
+    /// main session's is `interrupted` with no end time, the sub-agent's is
+    /// not listed; a moment read once ends nothing. For a terminal the
+    /// backend names the agent for as for one Yahui detected. Before: the
+    /// moment was the current word's, taken at the first read, and the
+    /// shells ran again at the next `busy` or `shell`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shell_the_process_said_ended_stays_ended_through_later_words() {
+        for detected in [false, true] {
+            let (dir, path, child) = files();
+            append(&path, &launch_at(["2026-12-07T09:36:00.000Z", "2026-12-07T09:36:00.500Z", "2026-12-07T09:36:00.600Z"]));
+            append(&path, &shell("p", "2026-12-07T09:36:01.000Z", false, "toolu_main", "bsh-main"));
+            append(&path, &[answer("a2", "2026-12-07T09:36:02.000Z", false, "Both run.")]);
+            append(&child, &shell("c", "2026-12-07T09:36:01.500Z", true, "toolu_shell", "bsh-1"));
+            append(&child, &[answer("c3", "2026-12-07T09:36:02.000Z", true, "Waiting on the check.")]);
+            record(dir.path(), "shell", at("2026-12-07T09:36:03.000Z"));
+            let (_engine, svc, _id, env) = bound(dir.path(), "idle", detected, Some(path)).await;
+            svc.refresh_self_status(Some(env.clone())).await;
+            let (w, q) = watch(&svc, "c_1").await;
+            let mut live = w.snapshot.live.expect("live");
+            let shells = |l: &LiveState| l.tasks.iter().filter(|t| t.kind == TaskKind::BackgroundShell).map(|t| (t.id.as_str().to_owned(), t.state.clone(), t.ended_at.clone(), t.duration_ms)).collect::<Vec<_>>();
+            let run = vec![("bsh-main".to_owned(), TaskState::Running, None, None), ("bsh-1".to_owned(), TaskState::Running, None, None)];
+            let ended = vec![("bsh-main".to_owned(), TaskState::Interrupted, None, None)];
+            assert_eq!(shells(&live), run, "detected: {detected}");
+            let reads = [("idle", "09:40:00", &run), ("idle", "09:40:00", &ended), ("busy", "09:41:00", &ended), ("shell", "09:42:00", &ended), ("idle", "09:43:00", &ended)];
+            for (n, (status, time, want)) in reads.into_iter().enumerate() {
+                record(dir.path(), status, at(&format!("2026-12-07T{time}.000Z")));
+                tick(&svc, &env, &q, &mut live).await;
+                assert_eq!(&shells(&live), want, "read {n} ({status}), detected: {detected}");
+            }
+        }
+    }
+
+    /// The backend's idle or done is corrected to working, with Stop
+    /// offered, only while the agent's own status says it works (`busy`)
+    /// and its record shows the main session's turn running, begun in the
+    /// bound process (its start known). Each missing fact leaves the
+    /// backend's word and offers no Stop: no process record; the agent
+    /// saying idle over a turn its record left open; a shell running; a
+    /// dialog (`waiting`); the process moved to another session; the turn
+    /// begun before the process started; the start not known. Before: the
+    /// record's running turn alone made it working.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_backends_word_is_corrected_only_when_the_agent_and_its_record_agree() {
+        let now = "2026-12-07T09:36:00.000Z";
+        let before = "2026-12-07T09:30:00.000Z";
+        // (case, backend, own status, turn begun, start written, moved, working)
+        let cases = [
+            ("busy over idle", "idle", Some("busy"), now, true, false, true),
+            ("busy over done", "done", Some("busy"), now, true, false, true),
+            ("no process record", "idle", None, now, true, false, false),
+            ("idle over a turn left open", "idle", Some("idle"), now, true, false, false),
+            ("a shell runs", "idle", Some("shell"), now, true, false, false),
+            ("a dialog", "done", Some("waiting"), now, true, false, false),
+            ("moved to another session", "idle", Some("busy"), now, true, true, false),
+            ("a turn of the process before", "idle", Some("busy"), before, true, false, false),
+            ("the start not known", "idle", Some("busy"), now, false, false, false),
+        ];
+        for (name, backend, own, turn_at, start, moved, working) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("s1.jsonl");
+            append(&path, &[prompt("u1", turn_at, "build it"), call("a1", turn_at, "toolu_make", "make")]);
+            if let Some(own) = own {
+                record_of(dir.path(), PID, START, own, STATUS_AT, start.then_some(STARTED_AT));
+            }
+            let (engine, svc, id, env) = bound(dir.path(), backend, false, Some(path)).await;
+            if moved {
+                svc.inner.lock().unwrap().bindings.get_mut(&id).unwrap().moved = Some(Moved::To("s2".into()));
+            }
+            svc.refresh_self_status(Some(env)).await;
+            let (w, _q) = watch(&svc, "c_1").await;
+            let s = published(&engine, &id);
+            let live = w.snapshot.live.expect("live");
+            let caps = &w.snapshot.capabilities;
+            if working {
+                assert_eq!((s.state.as_str(), s.reason.as_deref(), s.source.clone()), ("working", None, StatusSource::Derived), "{name}");
+                assert_eq!(live.activity.state, ActivityState::Working, "{name}");
+                assert!(caps.allows(AGENT_INTERRUPT), "{name}: {caps:?}");
+                assert!(admit_key_by_status(Some(s.state.as_str()), false).is_ok(), "{name}");
+            } else {
+                assert_eq!(s.state, backend, "{name}");
+                assert_ne!(s.source, StatusSource::Derived, "{name}");
+                assert_eq!(live.activity.state, ActivityState::Idle, "{name}");
+                assert!(!caps.allows(AGENT_INTERRUPT), "{name}: {caps:?}");
+                assert!(admit_key_by_status(Some(s.state.as_str()), false).is_err(), "{name}");
+            }
+        }
+    }
+
+    /// A reader that closes (nobody watches its conversation any more)
+    /// takes the working its record derived with it: the terminal is
+    /// published with the backend's word again at once, and Stop is not
+    /// admitted. Before: the derived working stayed published, and Stop
+    /// admitted, until some unrelated change.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reader_that_closes_takes_its_derived_working_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let ts = "2026-12-07T09:36:00.000Z";
+        append(&path, &[prompt("u1", ts, "build it"), call("a1", ts, "toolu_make", "make")]);
+        record(dir.path(), "busy", STATUS_AT);
+        let (engine, svc, id, env) = bound(dir.path(), "idle", false, Some(path)).await;
+        svc.refresh_self_status(Some(env)).await;
+        let (_w, q) = watch(&svc, "c_1").await;
+        assert_eq!(published(&engine, &id).state, "working");
+        q.close_with_reason("closed");
+        svc.poll_tick().await;
+        assert!(svc.inner.lock().unwrap().convs.get(&ConversationId::from("c_1")).is_some_and(|c| c.reader.is_none()), "the reader closed");
+        let s = published(&engine, &id);
+        assert_eq!((s.state.as_str(), s.source == StatusSource::Derived), ("idle", false));
+        assert!(admit_key_by_status(Some(s.state.as_str()), false).is_err());
+    }
+
+    /// The same for a reader released to make room for a watch of another
+    /// conversation (at most one reader here). Before: the derived working
+    /// stayed published.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reader_released_for_another_watch_takes_its_derived_working_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let ts = "2026-12-07T09:36:00.000Z";
+        append(&path, &[prompt("u1", ts, "build it"), call("a1", ts, "toolu_make", "make")]);
+        record(dir.path(), "busy", STATUS_AT);
+        let (engine, svc, id, env) = bound_with(dir.path(), "idle", false, Some(path.clone()), 1).await;
+        // Another conversation on the machine, bound to no terminal.
+        let def = agents::find("claude").unwrap();
+        let other = Conv { agent: def, session_id: "s2".into(), path: Some(path), parent: None, terminal: None, binding: None, reader: None, turn_runs: false, signed_out: false };
+        svc.inner.lock().unwrap().convs.insert(ConversationId::from("c_2"), other);
+        svc.refresh_self_status(Some(env)).await;
+        let (_w, q) = watch(&svc, "c_1").await;
+        assert_eq!(published(&engine, &id).state, "working");
+        q.close_with_reason("closed");
+        let _other = watch(&svc, "c_2").await;
+        assert!(svc.inner.lock().unwrap().convs.get(&ConversationId::from("c_1")).is_some_and(|c| c.reader.is_none()), "the reader was released");
+        let s = published(&engine, &id);
+        assert_eq!((s.state.as_str(), s.source == StatusSource::Derived), ("idle", false));
     }
 }
 
@@ -3577,6 +4149,7 @@ mod gate_command_tests {
             terminal: Some("term-1".into()),
             binding: Some(BindingToken::from("bt_1")),
             reader: None,
+            turn_runs: false,
             signed_out: false,
         };
         let t = Terminal {
@@ -3749,11 +4322,13 @@ mod delivery_tests {
                     moved: None,
                     detected: !named,
                     status: None,
+                    times: ProcessTimes::default(),
+                    shell_seen: None,
                 },
             );
             inner.convs.insert(
                 ConversationId::from("c_1"),
-                Conv { agent: def, session_id: "s1".into(), path: None, parent: None, terminal: Some(id.clone()), binding: Some(BindingToken::from("b_1")), reader: None, signed_out: false },
+                Conv { agent: def, session_id: "s1".into(), path: None, parent: None, terminal: Some(id.clone()), binding: Some(BindingToken::from("b_1")), reader: None, turn_runs: false, signed_out: false },
             );
         }
         engine.republish();
@@ -4180,10 +4755,13 @@ mod delivery_tests {
     /// A new watch of a conversation whose question form is already open
     /// while the backend says `done` (seen with Herdr in narrow panes): the
     /// first snapshot carries the form as an answerable request, read under
-    /// the status the terminal has (the records never change it). Before:
-    /// the screen read for the snapshot was kept under `done`, the snapshot
-    /// left it out under `working`, and the request came with the next
-    /// screen read.
+    /// the status the terminal has. The record's main turn runs (the
+    /// AskUserQuestion call has no result), and the terminal stays `done`:
+    /// the correction to working needs the agent's own status to say it
+    /// works, which it never says in a dialog (no process record is read
+    /// here). Before: the screen read for the snapshot was kept under
+    /// `done`, the snapshot left it out under `working`, and the request
+    /// came with the next screen read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_form_open_while_the_backend_says_done_is_in_the_first_snapshot() {
         let r = rig("done", true).await;
@@ -4211,8 +4789,10 @@ mod delivery_tests {
 
         let p: AgentWatchParams = serde_json::from_value(json!({"machine_id": "m_t", "conversation_id": "c_1"})).unwrap();
         let (w, _q) = r.svc.watch(p, Arc::new(tokio::sync::Notify::new()), false).await.unwrap();
-        assert_eq!(r.engine.terminal(r.id.as_str()).and_then(|t| t.status).map(|s| s.state).as_deref(), Some("done"));
+        let s = r.engine.terminal(r.id.as_str()).and_then(|t| t.status).unwrap();
+        assert_eq!((s.state.as_str(), s.source == StatusSource::Derived), ("done", false));
         let live = w.snapshot.live.expect("live");
+        assert_eq!(live.activity.state, ActivityState::Idle);
         assert_eq!(live.requests.len(), 1, "{live:?}");
         let req = &live.requests[0];
         assert_eq!((req.unavailable.clone(), req.answer_by.clone()), (None, Some(AnswerBy::Questions)), "{req:?}");
@@ -4532,17 +5112,21 @@ mod screen_queue_tests {
 mod sub_agent_tests {
     //! A Claude Code parent with a background sub-agent and background
     //! shells, read as the source reads it (03.03 §7.1): the live tasks hold
-    //! the sub-agent only; its interim report makes it `waiting_background`;
-    //! its own record quiet for an hour while the parent's goes on makes it
-    //! `no_follow_up`; a new record of its own runs it again; the final
-    //! report finishes it. The main session's activity stays idle and Stop
-    //! is not offered meanwhile. The shapes follow Claude Code 2.1.332 as
-    //! observed on a synthetic test session (structure only): the parent's
-    //! interim and final notifications carry the agent's id and
-    //! `completed`, the interim one says it is waiting on its own background
-    //! work; a sub-agent's shell starts and ends only in its own file (the
-    //! end a sidechain `isMeta` record). Every record here is CONSTRUCTED
-    //! with invented text, ids and times.
+    //! the sub-agent and the shells, the main session's (also after their
+    //! end) and the sub-agent's while unfinished (`parent_task_id` its
+    //! agent's task); each interim report makes the sub-agent
+    //! `waiting_background`, a new record of its own runs it again; the
+    //! final report finishes it, and the shells it left running end with it;
+    //! work begun before the bound process started, and a shell begun before
+    //! the process last said none runs, is `interrupted`. The main session's
+    //! activity is its own. The shapes
+    //! follow Claude Code 2.1.332 as observed on a synthetic test session
+    //! (structure only): the parent's interim and final notifications carry
+    //! the agent's id and `completed`, the interim one says it is waiting on
+    //! its own background work; a sub-agent's shell starts and ends only in
+    //! its own file (the end a sidechain `isMeta` record); `TaskStop` on an
+    //! agent records no end for its shells. Every record here is
+    //! CONSTRUCTED with invented text, ids and times.
     use super::*;
     use serde_json::{json, Value};
     use std::io::Write as _;
@@ -4572,19 +5156,25 @@ mod sub_agent_tests {
         rec(uuid, ts, sidechain, extra)
     }
 
-    fn append(path: &std::path::Path, vals: &[Value]) {
+    pub(super) fn append(path: &std::path::Path, vals: &[Value]) {
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
         for v in vals {
             writeln!(f, "{v}").unwrap();
         }
     }
 
-    fn agent_note(call: Option<&str>, summary: &str, note: &str) -> String {
-        let call = call.map(|c| format!("<tool-use-id>{c}</tool-use-id>\n")).unwrap_or_default();
-        format!("<task-notification>\n<task-id>ag-1</task-id>\n{call}<output-file>/tmp/example/ag-1.output</output-file>\n<status>completed</status>\n<summary>Agent \"Run the slow check\" {summary}</summary>\n<note>{note}</note>\n<result>Invented result.</result>\n</task-notification>")
+    /// The parent's report of agent `ag-1`; `interim`: it waits on its own
+    /// background work. Reports differ by their result, as real ones do.
+    fn agent_note(interim: bool, result: &str) -> String {
+        let (summary, note) = if interim {
+            ("is waiting on its own background work", "This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.")
+        } else {
+            ("finished", "Invented note.")
+        };
+        format!("<task-notification>\n<task-id>ag-1</task-id>\n<tool-use-id>toolu_agent</tool-use-id>\n<output-file>/tmp/example/ag-1.output</output-file>\n<status>completed</status>\n<summary>Agent \"Run the slow check\" {summary}</summary>\n<note>{note}</note>\n<result>{result}</result>\n</task-notification>")
     }
 
-    fn shell(uuid: &str, ts: &str, sidechain: bool, call: &str, task: &str) -> [Value; 2] {
+    pub(super) fn shell(uuid: &str, ts: &str, sidechain: bool, call: &str, task: &str) -> [Value; 2] {
         [
             rec(&format!("{uuid}a"), ts, sidechain, json!({"type": "assistant", "message": {"id": format!("m-{uuid}"), "model": "x", "role": "assistant", "stop_reason": "tool_use",
                 "content": [{"type": "tool_use", "id": call, "name": "Bash", "input": {"command": "sleep 600", "description": "Slow check", "run_in_background": true}}]}})),
@@ -4593,12 +5183,70 @@ mod sub_agent_tests {
         ]
     }
 
-    fn answer(uuid: &str, ts: &str, sidechain: bool, text: &str) -> Value {
+    /// The parent's `TaskStop` of agent `ag-1` at `ts`, and its result.
+    fn stop(ts: &str) -> [Value; 2] {
+        [
+            rec("a3", ts, false, json!({"type": "assistant", "message": {"id": "m3", "model": "x", "role": "assistant", "stop_reason": "tool_use",
+                "content": [{"type": "tool_use", "id": "toolu_stop", "name": "TaskStop", "input": {"task_id": "ag-1"}}]}})),
+            rec("r3", ts, false, json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_stop", "content": "Successfully stopped task"}]},
+                "toolUseResult": {"message": "Successfully stopped task", "task_id": "ag-1", "task_type": "local_agent", "command": "Run the slow check"}})),
+        ]
+    }
+
+    /// The parent's `SendMessage` at `ts` that resumes agent `ag-1`, and
+    /// its result.
+    fn resume(ts: &str) -> [Value; 2] {
+        [
+            rec("a4", ts, false, json!({"type": "assistant", "message": {"id": "m4", "model": "x", "role": "assistant", "stop_reason": "tool_use",
+                "content": [{"type": "tool_use", "id": "toolu_send", "name": "SendMessage", "input": {"to": "ag-1", "message": "Go on.", "summary": "go on", "type": "message", "recipient": "ag-1", "recipient_kind": "agent", "content": "Go on."}}]}})),
+            rec("r4", ts, false, json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_send", "content": "Resuming agent ag-1"}]},
+                "toolUseResult": {"success": true, "message": "Resuming agent ag-1", "pin": {"id": "ag-1", "name": "Run the slow check", "ref": "ag-1"}, "resumedAgentId": "ag-1", "revivedAgentId": "ag-1"}})),
+        ]
+    }
+
+    /// The end of shell `task` (call `call`) as its starter's record has it.
+    fn shell_end(uuid: &str, ts: &str, sidechain: bool, call: &str, task: &str) -> Value {
+        notified(uuid, ts, sidechain, &format!("A background task you started has finished.\n\n<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{call}</tool-use-id>\n<output-file>/tmp/example/{task}.output</output-file>\n<status>completed</status>\n<summary>Background command \"Slow check\" completed (exit code 0)</summary>\n</task-notification>"))
+    }
+
+    pub(super) fn answer(uuid: &str, ts: &str, sidechain: bool, text: &str) -> Value {
         rec(uuid, ts, sidechain, json!({"type": "assistant", "message": {"id": format!("m-{uuid}"), "model": "x", "role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}}))
     }
 
-    fn prompt(uuid: &str, ts: &str, text: &str) -> Value {
+    pub(super) fn prompt(uuid: &str, ts: &str, text: &str) -> Value {
         rec(uuid, ts, false, json!({"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}))
+    }
+
+    /// The main session's call of `command` (`Bash`, in the foreground),
+    /// with no result yet.
+    pub(super) fn call(uuid: &str, ts: &str, id: &str, command: &str) -> Value {
+        rec(uuid, ts, false, json!({"type": "assistant", "message": {"id": format!("m-{uuid}"), "model": "x", "role": "assistant", "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}}))
+    }
+
+    /// The parent's prompt and its background launch of agent `ag-1`.
+    pub(super) fn launch() -> [Value; 3] {
+        launch_at(["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:01.000Z", "2026-01-01T00:00:01.020Z"])
+    }
+
+    /// [`launch`] at the times `ts`: the prompt, the call, its result.
+    pub(super) fn launch_at(ts: [&str; 3]) -> [Value; 3] {
+        [
+            prompt("u1", ts[0], "run the slow check in a sub-agent, and the build here"),
+            rec("a1", ts[1], false, json!({"type": "assistant", "message": {"id": "m1", "model": "x", "role": "assistant", "stop_reason": "tool_use",
+                "content": [{"type": "tool_use", "id": "toolu_agent", "name": "Agent", "input": {"description": "Run the slow check", "prompt": "run it", "subagent_type": "general-purpose", "run_in_background": true}}]}})),
+            rec("r1", ts[2], false, json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_agent", "content": "Async agent launched"}]},
+                "toolUseResult": {"isAsync": true, "status": "async_launched", "agentId": "ag-1", "description": "Run the slow check", "resolvedModel": "x", "outputFile": "/tmp/example/ag-1.output"}})),
+        ]
+    }
+
+    /// The parent's file and its sub-agent's, in a new folder.
+    pub(super) fn files() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("s1.jsonl");
+        let child = dir.path().join("s1").join("subagents").join("agent-ag-1.jsonl");
+        std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+        (dir, parent, child)
     }
 
     fn terminal(state: &str) -> Terminal {
@@ -4623,9 +5271,10 @@ mod sub_agent_tests {
         }
     }
 
-    fn reader(f: Follower) -> Reader {
+    fn reader(path: &std::path::Path) -> Reader {
+        let def = agents::find("claude").unwrap();
         Reader {
-            follower: Some(f),
+            follower: Some(agents::follower(def, path, "s1", "g".into())),
             base: "g".into(),
             watches: Vec::new(),
             surface: None,
@@ -4633,87 +5282,370 @@ mod sub_agent_tests {
             header: None,
             live: None,
             capabilities: Capabilities::default(),
-            children: BTreeMap::new(),
+            children: Default::default(),
+            launched: HashMap::new(),
             child_work: ChildWork::default(),
             last_used: Instant::now(),
         }
     }
 
-    /// Reads what is new and returns the live state with the main session
-    /// idle, at `now` (Unix ms).
-    fn live(r: &mut Reader, now: i64) -> LiveState {
-        let def = agents::find("claude").unwrap();
-        let f = r.follower.as_mut().unwrap();
-        let _ = f.poll().unwrap();
-        r.child_work.poll(def, r.follower.as_ref().unwrap());
-        AgentService::live_of(Some(terminal("idle")), r, None, Vec::new(), Vec::new(), now).unwrap()
+    /// Reads what is new, as `advance` does, and returns the live state
+    /// with the backend saying idle; `process_start`: when the bound
+    /// process started (Unix ms).
+    fn live(r: &mut Reader, process_start: Option<i64>) -> LiveState {
+        live_with(r, ProcessTimes { started_at: process_start, no_shell_since: None })
     }
 
+    /// [`live`] with what the bound process wrote about its work.
+    fn live_with(r: &mut Reader, process: ProcessTimes) -> LiveState {
+        let def = agents::find("claude").unwrap();
+        let _ = r.follower.as_mut().unwrap().poll().unwrap();
+        let children = r.follower.as_ref().map(Follower::children).unwrap_or_default();
+        r.child_work.poll(def, r.follower.as_ref().unwrap(), &children, process);
+        let turn_runs = main_turn_runs(r.follower.as_ref(), process.started_at);
+        AgentService::live_of(Some(terminal("idle")), r, None, Vec::new(), Vec::new(), &children, turn_runs, process).unwrap()
+    }
+
+    /// The listed tasks: (id, state, owner's id).
+    fn tasks(l: &LiveState) -> Vec<(&str, TaskState, Option<&str>)> {
+        l.tasks.iter().map(|t| (t.id.as_str(), t.state.clone(), t.parent_task_id.as_ref().map(|p| p.as_str()))).collect()
+    }
+
+    fn agent(l: &LiveState) -> &Task {
+        l.tasks.iter().find(|t| t.kind == TaskKind::BackgroundAgent).expect("the agent's task")
+    }
+
+    fn task<'a>(l: &'a LiveState, id: &str) -> &'a Task {
+        l.tasks.iter().find(|t| t.id.as_str() == id).unwrap_or_else(|| panic!("{id}: {:?}", l.tasks))
+    }
+
+    /// The sub-agent waits after each interim report and runs again by its
+    /// own record; its shells are tasks it owns, listed until they end by
+    /// their own end record or with it, while the main session's shell
+    /// stays listed after its end. Before: the shells were not listed, and
+    /// a second interim report left the agent running (the report applied
+    /// only once).
     #[test]
-    fn a_sub_agent_waits_then_has_no_follow_up_then_runs_and_finishes_and_no_shell_is_listed() {
-        let dir = tempfile::tempdir().unwrap();
-        let parent = dir.path().join("s1.jsonl");
-        let child = dir.path().join("s1").join("subagents").join("agent-ag-1.jsonl");
-        std::fs::create_dir_all(child.parent().unwrap()).unwrap();
-        append(&parent, &[
-            prompt("u1", "2026-01-01T00:00:00.000Z", "run the slow check in a sub-agent, and the build here"),
-            rec("a1", "2026-01-01T00:00:01.000Z", false, json!({"type": "assistant", "message": {"id": "m1", "model": "x", "role": "assistant", "stop_reason": "tool_use",
-                "content": [{"type": "tool_use", "id": "toolu_agent", "name": "Agent", "input": {"description": "Run the slow check", "prompt": "run it", "subagent_type": "general-purpose", "run_in_background": true}}]}})),
-            rec("r1", "2026-01-01T00:00:01.020Z", false, json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_agent", "content": "Async agent launched"}]},
-                "toolUseResult": {"isAsync": true, "status": "async_launched", "agentId": "ag-1", "description": "Run the slow check", "resolvedModel": "x", "outputFile": "/tmp/example/ag-1.output"}})),
-        ]);
+    fn a_sub_agent_waits_after_every_interim_report_and_its_shells_are_tasks() {
+        let (_dir, parent, child) = files();
+        append(&parent, &launch());
         // The main session's own background shell, and the sub-agent's.
         append(&parent, &shell("p", "2026-01-01T00:00:02.000Z", false, "toolu_main", "bsh-main"));
         append(&parent, &[answer("a2", "2026-01-01T00:00:03.000Z", false, "Both run.")]);
         append(&child, &shell("c", "2026-01-01T00:00:02.000Z", true, "toolu_shell", "bsh-1"));
         append(&child, &[answer("c3", "2026-01-01T00:00:03.000Z", true, "Waiting on the check.")]);
 
-        let def = agents::find("claude").unwrap();
-        let mut r = reader(agents::follower(def, &parent, "s1", "g".into()));
-        let live0 = live(&mut r, at("2026-01-01T00:00:03.500Z"));
-        assert_eq!(live0.activity.state, ActivityState::Idle, "the main session is idle: {:?}", live0.activity);
-        assert_eq!(live0.activity.label, None);
-        assert_eq!(live0.tasks.iter().map(|t| (t.id.as_str(), t.state.clone())).collect::<Vec<_>>(), [("toolu_agent", TaskState::Running)], "no shell is listed");
+        let mut r = reader(&parent);
+        let l = live(&mut r, None);
+        assert_eq!(l.activity.state, ActivityState::Idle, "the main session is idle: {:?}", l.activity);
+        let id = agent(&l).id.as_str().to_owned();
+        assert_eq!(
+            tasks(&l),
+            [("toolu_agent", TaskState::Running, None), ("bsh-main", TaskState::Running, None), ("bsh-1", TaskState::Running, Some(id.as_str()))],
+            "{:?}",
+            l.tasks
+        );
+        let s = task(&l, "bsh-1");
+        assert_eq!((s.kind.clone(), s.launched_by.as_ref(), s.child_conversation.as_ref()), (TaskKind::BackgroundShell, None, None));
 
-        // The interim report.
-        append(&parent, &[notified("n1", "2026-01-01T00:00:04.000Z", false, &agent_note(Some("toolu_agent"), "is waiting on its own background work",
-            "This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim."))]);
-        let l = live(&mut r, at("2026-01-01T00:00:05.000Z"));
+        // The first interim report.
+        // The main session takes each report in a turn of its own and answers.
+        append(&parent, &[notified("n1", "2026-01-01T00:00:04.000Z", false, &agent_note(true, "First interim result.")), answer("a3", "2026-01-01T00:00:04.500Z", false, "It waits.")]);
+        let l = live(&mut r, None);
         assert_eq!(l.activity.state, ActivityState::Idle);
-        assert_eq!(l.tasks.len(), 1, "{:?}", l.tasks);
-        assert_eq!(l.tasks[0].state, TaskState::WaitingBackground);
-        assert!(l.tasks[0].state.is_running());
+        assert_eq!(agent(&l).state, TaskState::WaitingBackground);
+        assert_eq!(task(&l, "bsh-1").state, TaskState::Running, "the work it waits on runs");
 
-        // An hour later with the parent's record quiet too: still waiting.
-        let l = live(&mut r, at("2026-01-01T01:00:05.000Z"));
-        assert_eq!(l.tasks[0].state, TaskState::WaitingBackground, "the parent did not go on");
+        // A new record of its own (its shell's end): it runs again.
+        append(&child, &[shell_end("c4", "2026-01-01T00:10:00.000Z", true, "toolu_shell", "bsh-1")]);
+        let l = live(&mut r, None);
+        assert_eq!(agent(&l).state, TaskState::Running);
+        assert!(l.tasks.iter().all(|t| t.id.as_str() != "bsh-1"), "an ended sub-agent shell is not listed: {:?}", l.tasks);
 
-        // The parent went on; the sub-agent's record stays quiet: under the
-        // hour still waiting, from the hour on no follow-up.
-        append(&parent, &[prompt("u2", "2026-01-01T00:30:00.000Z", "and the docs"), answer("a3", "2026-01-01T00:30:05.000Z", false, "Done.")]);
-        let l = live(&mut r, at("2026-01-01T01:00:03.999Z"));
-        assert_eq!(l.tasks[0].state, TaskState::WaitingBackground);
-        let l = live(&mut r, at("2026-01-01T01:00:04.000Z"));
-        let t = &l.tasks[0];
-        assert_eq!(t.state, TaskState::NoFollowUp);
-        assert_eq!((t.ended_at.as_ref(), t.duration_ms), (None, None));
-        assert!(!t.state.is_running() && !t.state.is_final());
-        assert_eq!(l.activity.state, ActivityState::Idle);
+        // It starts another shell and reports again: it waits again.
+        append(&child, &shell("c5", "2026-01-01T00:10:01.000Z", true, "toolu_shell2", "bsh-2"));
+        append(&child, &[answer("c6", "2026-01-01T00:10:02.000Z", true, "Waiting on the second check.")]);
+        append(&parent, &[notified("n2", "2026-01-01T00:10:05.000Z", false, &agent_note(true, "Second interim result.")), answer("a4", "2026-01-01T00:10:05.500Z", false, "It waits again.")]);
+        let l = live(&mut r, None);
+        assert_eq!(agent(&l).state, TaskState::WaitingBackground, "{:?}", l.tasks);
+        assert_eq!(task(&l, "bsh-2").state, TaskState::Running);
 
-        // A new record of its own (its shell's end, then its turn): running.
-        append(&child, &[notified("c4", "2026-01-01T01:10:00.000Z", true, "A background task you started has finished.\n\n<task-notification>\n<task-id>bsh-1</task-id>\n<tool-use-id>toolu_shell</tool-use-id>\n<output-file>/tmp/example/bsh-1.output</output-file>\n<status>completed</status>\n<summary>Background command \"Slow check\" completed (exit code 0)</summary>\n</task-notification>")]);
-        let l = live(&mut r, at("2026-01-01T01:10:01.000Z"));
-        assert_eq!(l.tasks[0].state, TaskState::Running);
-        assert_eq!(l.tasks.len(), 1, "{:?}", l.tasks);
+        // The final report: the shell it left running ends with it.
+        append(&parent, &[notified("n3", "2026-01-01T00:20:00.000Z", false, &agent_note(false, "Final result.")), answer("a5", "2026-01-01T00:20:00.500Z", false, "It is done.")]);
+        let l = live(&mut r, None);
+        let a = agent(&l);
+        assert_eq!((a.state.clone(), a.ended_at.as_deref()), (TaskState::Completed, Some("2026-01-01T00:20:00.000Z")));
+        assert_eq!(tasks(&l), [("toolu_agent", TaskState::Completed, None), ("bsh-main", TaskState::Running, None)], "{:?}", l.tasks);
+        // Its records are no longer read: nothing changes.
+        assert!(r.child_work.open.is_empty());
+        assert_eq!(tasks(&live(&mut r, None)), tasks(&l));
 
-        // The final report.
-        append(&parent, &[notified("n2", "2026-01-01T01:10:05.000Z", false, &agent_note(None, "finished", "Invented note."))]);
-        let l = live(&mut r, at("2026-01-01T01:10:06.000Z"));
-        assert_eq!(l.tasks[0].state, TaskState::Completed);
-        assert_eq!(l.tasks[0].ended_at.as_deref(), Some("2026-01-01T01:10:05.000Z"));
-        assert_eq!(l.tasks.len(), 1);
-        // Hours later nothing changes.
-        assert_eq!(live(&mut r, at("2026-01-01T05:00:00.000Z")).tasks[0].state, TaskState::Completed);
+        // The main session's shell ends by its own end record, and stays
+        // listed.
+        append(&parent, &[shell_end("n4", "2026-01-01T00:30:00.000Z", false, "toolu_main", "bsh-main")]);
+        assert_eq!(task(&live(&mut r, None), "bsh-main").state, TaskState::Completed);
+    }
+
+    /// `TaskStop` on a sub-agent stops it, and with it the three shells it
+    /// started: they are no longer listed. Resumed later, it runs again and
+    /// those shells stay ended (their records still have no end, and they
+    /// began before its stop); a shell it starts then is listed, by a
+    /// reader started again too. Before: the shells were not listed at all.
+    #[test]
+    fn stopping_a_sub_agent_ends_the_shells_it_started() {
+        let (_dir, parent, child) = files();
+        append(&parent, &launch());
+        for n in 1..=3 {
+            append(&child, &shell(&format!("c{n}"), "2026-01-01T00:00:02.000Z", true, &format!("toolu_shell{n}"), &format!("bsh-{n}")));
+        }
+        let mut r = reader(&parent);
+        let l = live(&mut r, None);
+        assert_eq!(l.tasks.iter().filter(|t| t.kind == TaskKind::BackgroundShell && t.state == TaskState::Running).count(), 3, "{:?}", l.tasks);
+
+        let stop_at = "2026-01-01T00:05:00.000Z";
+        append(&parent, &stop(stop_at));
+        let l = live(&mut r, None);
+        let a = agent(&l);
+        assert_eq!((a.state.clone(), a.ended_at.as_deref()), (TaskState::Stopped, Some(stop_at)));
+        assert_eq!(tasks(&l), [("toolu_agent", TaskState::Stopped, None)], "{:?}", l.tasks);
+        assert_eq!(tasks(&live(&mut reader(&parent), None)), tasks(&l), "a reader started again");
+
+        // `SendMessage` resumes it; it writes a record of its own.
+        append(&parent, &resume("2026-01-01T00:06:00.000Z"));
+        append(&child, &[answer("c9", "2026-01-01T00:06:01.000Z", true, "Going on.")]);
+        let start = Some(at("2026-01-01T00:00:00.000Z"));
+        let l = live(&mut r, start);
+        assert!(r.child_work.open.contains_key("ag-1"), "its records are read again");
+        assert_eq!(tasks(&l), [("toolu_agent", TaskState::Running, None)], "{:?}", l.tasks);
+        // A shell it starts now is listed.
+        append(&child, &shell("c10", "2026-01-01T00:06:02.000Z", true, "toolu_shell4", "bsh-4"));
+        let l = live(&mut r, start);
+        assert_eq!(tasks(&l), [("toolu_agent", TaskState::Running, None), ("bsh-4", TaskState::Running, Some("toolu_agent"))], "{:?}", l.tasks);
+        // A reader started again lists the same: the stop is in the
+        // parent's record.
+        let mut again = reader(&parent);
+        assert_eq!(tasks(&live(&mut again, start)), tasks(&l));
+    }
+
+    /// A sub-agent stopped and resumed between two reads (both in the
+    /// parent's record when it is next read), its own file unchanged: the
+    /// shells it started before the stop ended with that run and are no
+    /// longer listed, and it runs; a reader started again lists the same.
+    /// Before: those shells stayed listed as running, since a sub-agent's
+    /// shells were listed again only when its own file changed.
+    #[test]
+    fn a_stop_and_resume_between_two_reads_ends_the_shells_from_before() {
+        let (_dir, parent, child) = files();
+        append(&parent, &launch());
+        for n in 1..=2 {
+            append(&child, &shell(&format!("c{n}"), "2026-01-01T00:00:02.000Z", true, &format!("toolu_shell{n}"), &format!("bsh-{n}")));
+        }
+        let mut r = reader(&parent);
+        let l = live(&mut r, None);
+        assert_eq!(l.tasks.iter().filter(|t| t.kind == TaskKind::BackgroundShell && t.state == TaskState::Running).count(), 2, "{:?}", l.tasks);
+
+        append(&parent, &stop("2026-01-01T00:05:00.000Z"));
+        append(&parent, &resume("2026-01-01T00:06:00.000Z"));
+        let l = live(&mut r, None);
+        assert!(r.child_work.open.contains_key("ag-1"), "its records are still read");
+        assert_eq!(tasks(&l), [("toolu_agent", TaskState::Running, None)], "{:?}", l.tasks);
+        assert_eq!(tasks(&live(&mut reader(&parent), None)), tasks(&l), "a reader started again");
+    }
+
+    /// Work with no end that began before the bound process started is
+    /// `interrupted`, with no end time; work begun after, and any while the
+    /// start is not known, is as recorded. Before: it ran on.
+    #[test]
+    fn work_begun_before_the_process_started_is_interrupted() {
+        let (_dir, parent, child) = files();
+        append(&parent, &launch());
+        append(&parent, &shell("p", "2026-01-01T00:00:02.000Z", false, "toolu_main", "bsh-main"));
+        append(&parent, &[answer("a2", "2026-01-01T00:00:03.000Z", false, "Both run.")]);
+        append(&child, &shell("c", "2026-01-01T00:00:02.000Z", true, "toolu_shell", "bsh-1"));
+
+        let l = live(&mut reader(&parent), None);
+        assert!(l.tasks.iter().all(|t| t.state == TaskState::Running), "{:?}", l.tasks);
+        let l = live(&mut reader(&parent), Some(at("2026-01-01T00:00:00.000Z")));
+        assert!(l.tasks.iter().all(|t| t.state == TaskState::Running), "{:?}", l.tasks);
+
+        let mut r = reader(&parent);
+        let l = live(&mut r, Some(at("2026-01-01T01:00:00.000Z")));
+        for id in ["toolu_agent", "bsh-main"] {
+            let t = task(&l, id);
+            assert_eq!((t.state.clone(), t.ended_at.as_ref(), t.duration_ms), (TaskState::Interrupted, None, None), "{id}");
+        }
+        // Its own records are not read: nothing of it runs in this process.
+        assert!(r.child_work.open.is_empty());
+        assert!(l.tasks.iter().all(|t| t.id.as_str() != "bsh-1"), "{:?}", l.tasks);
+
+        // A reader that listed the sub-agent's shell before the process
+        // started again: the shell ended with the process before, and is
+        // no longer listed; the main session's is, interrupted.
+        let mut r = reader(&parent);
+        assert_eq!(task(&live(&mut r, None), "bsh-1").state, TaskState::Running);
+        let l = live(&mut r, Some(at("2026-01-01T01:00:00.000Z")));
+        assert_eq!(tasks(&l), [("toolu_agent", TaskState::Interrupted, None), ("bsh-main", TaskState::Interrupted, None)], "{:?}", l.tasks);
+        assert!(r.child_work.open.is_empty());
+
+        // Resumed in the new process: it runs, its records are read, and
+        // its shell from before is not listed (it ended with that process).
+        append(&parent, &resume("2026-01-01T01:00:10.000Z"));
+        let mut r = reader(&parent);
+        let l = live(&mut r, Some(at("2026-01-01T01:00:00.000Z")));
+        assert!(r.child_work.open.contains_key("ag-1"));
+        assert_eq!(tasks(&l), [("toolu_agent", TaskState::Running, None), ("bsh-main", TaskState::Interrupted, None)], "{:?}", l.tasks);
+    }
+
+    /// A background shell with no end begun before the process last said no
+    /// shell runs ended without a record: the main session's is
+    /// `interrupted` with no end time, a sub-agent's is not listed; a shell
+    /// begun after that word runs, the running sub-agent is untouched, and
+    /// once the process says a shell runs again every shell is as recorded.
+    /// Before: both shells ran on.
+    #[test]
+    fn a_shell_begun_before_the_process_said_none_runs_ended() {
+        let (_dir, parent, child) = files();
+        append(&parent, &launch());
+        append(&parent, &shell("p", "2026-01-01T00:00:02.000Z", false, "toolu_main", "bsh-main"));
+        append(&parent, &[answer("a2", "2026-01-01T00:00:03.000Z", false, "Both run.")]);
+        append(&child, &shell("c", "2026-01-01T00:00:02.000Z", true, "toolu_shell", "bsh-1"));
+        append(&child, &[answer("c3", "2026-01-01T00:00:03.000Z", true, "Waiting on the check.")]);
+        let idle = ProcessTimes { started_at: Some(at("2026-01-01T00:00:00.000Z")), no_shell_since: Some(at("2026-01-01T00:05:00.000Z")) };
+        let shell_runs = ProcessTimes { no_shell_since: None, ..idle };
+
+        let mut r = reader(&parent);
+        let l = live_with(&mut r, idle);
+        assert_eq!(tasks(&l), [("toolu_agent", TaskState::Running, None), ("bsh-main", TaskState::Interrupted, None)], "{:?}", l.tasks);
+        let m = task(&l, "bsh-main");
+        assert_eq!((m.ended_at.as_ref(), m.duration_ms), (None, None));
+        assert!(r.child_work.open.contains_key("ag-1"), "the sub-agent's records are still read");
+        // A fresh reader lists the same.
+        assert_eq!(tasks(&live_with(&mut reader(&parent), idle)), tasks(&l));
+
+        // The process says a shell runs: every shell is as recorded.
+        let id = agent(&l).id.as_str().to_owned();
+        let all_run = [("toolu_agent", TaskState::Running, None), ("bsh-main", TaskState::Running, None), ("bsh-1", TaskState::Running, Some(id.as_str()))];
+        assert_eq!(tasks(&live_with(&mut r, shell_runs)), all_run);
+
+        // Shells begun after the word run.
+        append(&parent, &[prompt("u2", "2026-01-01T00:06:00.000Z", "and the lint")]);
+        append(&parent, &shell("q", "2026-01-01T00:06:01.000Z", false, "toolu_lint", "bsh-lint"));
+        append(&parent, &[answer("a3", "2026-01-01T00:06:02.000Z", false, "Lint runs.")]);
+        append(&child, &shell("d", "2026-01-01T00:06:01.000Z", true, "toolu_shell2", "bsh-2"));
+        let l = live_with(&mut r, idle);
+        assert_eq!(
+            tasks(&l),
+            [
+                ("toolu_agent", TaskState::Running, None),
+                ("bsh-lint", TaskState::Running, None),
+                ("bsh-main", TaskState::Interrupted, None),
+                ("bsh-2", TaskState::Running, Some(id.as_str())),
+            ],
+            "{:?}",
+            l.tasks
+        );
+    }
+
+    /// The record's main turn running, retrying after an API error: its
+    /// `turn_id` and `retry` are published while the turn began in the
+    /// bound process (or the process's start is not known), and neither
+    /// when the process started after the turn began (that turn ended with
+    /// the process before it). The activity is the terminal's as published
+    /// (here idle): the live state never makes it working by itself.
+    /// Before: a turn of the process before still published its `turn_id`
+    /// and `retry`, and the live state made the activity working.
+    #[test]
+    fn turn_id_and_retry_go_by_the_main_turn_of_the_bound_process() {
+        let (_dir, parent, _child) = files();
+        append(&parent, &[
+            prompt("u1", "2026-01-01T00:00:00.000Z", "build it"),
+            rec("e1", "2026-01-01T00:00:01.000Z", false, json!({"type": "system", "subtype": "api_error", "level": "error",
+                "error": {"status": 529, "error": {"type": "overloaded_error", "message": "Overloaded"}}, "retryInMs": 1500, "retryAttempt": 1, "maxRetries": 10})),
+        ]);
+        for (start, runs) in [(None, true), (Some("2025-12-31T23:59:00.000Z"), true), (Some("2026-01-01T00:00:00.500Z"), false)] {
+            let l = live(&mut reader(&parent), start.map(at));
+            assert_eq!(l.activity.state, ActivityState::Idle, "{start:?}");
+            assert_eq!(l.activity.turn_id.is_some(), runs, "{start:?}: {:?}", l.activity);
+            assert_eq!(l.retry.as_ref().map(|r| r.attempt), runs.then_some(Some(1)), "{start:?}: {:?}", l.retry);
+        }
+    }
+
+    fn bare(id: &str, kind: TaskKind, state: TaskState, started: &str, ended: Option<&str>) -> Task {
+        Task {
+            id: TaskId::from(id),
+            kind,
+            state,
+            title: None,
+            agent: None,
+            model: None,
+            launched_by: None,
+            parent_task_id: None,
+            child_conversation: None,
+            background: Some(true),
+            started_at: Some(started.into()),
+            ended_at: ended.map(str::to_owned),
+            duration_ms: ended.map(|_| 1),
+            progress: None,
+            summary: None,
+            output: None,
+            last_event: None,
+        }
+    }
+
+    /// The process's end rules over one list: work with no end begun before
+    /// the process started is `interrupted` with no end time (a resumed
+    /// agent's current run began after it); a finished task keeps its end;
+    /// the word that no shell runs ends only shells begun before it; with
+    /// nothing known every task is as recorded.
+    #[test]
+    fn the_end_rules_over_a_list() {
+        use TaskKind::{BackgroundAgent as A, BackgroundShell as S};
+        use TaskState::*;
+        let mut facts = yahui_agents::projection::Facts::default();
+        for t in [
+            bare("a-resumed", A, Running, "2026-01-01T00:10:00Z", None),
+            bare("b-old-shell", S, Running, "2026-01-01T00:01:00Z", None),
+            bare("c-old-agent", A, WaitingBackground, "2026-01-01T00:01:00Z", None),
+            bare("d-done", A, Completed, "2026-01-01T00:01:00Z", Some("2026-01-01T00:02:00Z")),
+            bare("e-late-shell", S, Running, "2026-01-01T00:12:00Z", None),
+        ] {
+            facts.tasks.insert(t.id.as_str().to_owned(), t);
+        }
+        let states = |p: ProcessTimes| ChildWork::default().tasks(&facts, &[], p).into_iter().map(|t| (t.state, t.ended_at, t.duration_ms)).collect::<Vec<_>>();
+        let done = (Completed, Some("2026-01-01T00:02:00Z".to_owned()), Some(1));
+        assert_eq!(
+            states(ProcessTimes { started_at: Some(at("2026-01-01T00:05:00Z")), no_shell_since: None }),
+            [(Running, None, None), (Interrupted, None, None), (Interrupted, None, None), done.clone(), (Running, None, None)]
+        );
+        assert_eq!(
+            states(ProcessTimes::default()),
+            [(Running, None, None), (Running, None, None), (WaitingBackground, None, None), done.clone(), (Running, None, None)]
+        );
+        assert_eq!(
+            states(ProcessTimes { started_at: None, no_shell_since: Some(at("2026-01-01T00:11:00Z")) }),
+            [(Running, None, None), (Interrupted, None, None), (WaitingBackground, None, None), done, (Running, None, None)]
+        );
+    }
+
+    /// The published terminal while the agent's own status and its record
+    /// agree that the main session works: working, derived, over idle or
+    /// done, and Stop goes by it; otherwise, or while the backend already
+    /// says working or blocked, the backend's word stands.
+    #[test]
+    fn the_running_main_turn_publishes_the_terminal_working() {
+        let status = |state: &str| TerminalStatus { state: state.into(), reason: Some("backend".into()), source: StatusSource::ProgramReported, observed_at: "2026-01-01T00:00:00Z".into(), extra: Default::default() };
+        for st in ["idle", "done"] {
+            let mut s = status(st);
+            publish_turn(&mut s, true);
+            assert_eq!((s.state.as_str(), s.reason.as_deref(), s.source.clone()), ("working", None, StatusSource::Derived), "{st}");
+            assert_eq!(input_status(&s, false), "working");
+            assert_eq!(admit_key_by_status(Some(input_status(&s, false)), false).ok(), Some(()));
+        }
+        for (st, runs) in [("idle", false), ("working", true), ("blocked", true)] {
+            let mut s = status(st);
+            publish_turn(&mut s, runs);
+            assert_eq!((s.state.as_str(), s.source.clone()), (st, StatusSource::ProgramReported));
+        }
     }
 
     /// The main session idle while its sub-agents wait: Send is offered,
@@ -4728,6 +5660,7 @@ mod sub_agent_tests {
             terminal: Some("term-1".into()),
             binding: Some(BindingToken::from("bt_1")),
             reader: None,
+            turn_runs: false,
             signed_out: false,
         };
         let rt = RuntimeView {
@@ -4810,7 +5743,7 @@ mod view_tests {
     fn conversation(svc: &AgentService, dir: &std::path::Path, id: &str, recs: &[Value]) -> std::path::PathBuf {
         let path = dir.join(format!("{id}.jsonl"));
         write(&path, recs);
-        let c = Conv { agent: agents::find("claude").unwrap(), session_id: id.into(), path: Some(path.clone()), parent: None, terminal: None, binding: None, reader: None, signed_out: false };
+        let c = Conv { agent: agents::find("claude").unwrap(), session_id: id.into(), path: Some(path.clone()), parent: None, terminal: None, binding: None, reader: None, turn_runs: false, signed_out: false };
         svc.inner.lock().unwrap().convs.insert(ConversationId::from(id), c);
         path
     }

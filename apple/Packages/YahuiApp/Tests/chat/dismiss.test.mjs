@@ -5,8 +5,9 @@
 // (all finished) or nothing (none finished); the button does not open the
 // row, and works by keyboard. Dismissed stays dismissed for the
 // conversation: through the next update, and after the page is reset (the
-// host keeps the list per conversation and gives it back in the meta).
-// Sub-agents and background work share one strip (the work strip). The
+// host keeps the list per conversation and gives it back in the meta). A
+// dismissal names the end it dismissed: a resumed task that ends again is
+// shown again. Sub-agents and background work share one strip (the work strip). The
 // collapsed row keeps its title whole in a narrow pane and on the phone.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -73,6 +74,46 @@ for (const engine of ['chromium', 'webkit']) {
       await t.frame();
       assert.deepEqual(await rows(), ['agent c'], 'a and b stay dismissed after the reset');
       assert.match(await t.page.locator('#dock-activity').innerText(), /Work\s*· 1/);
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  // A dismissal names the end it dismissed (the run's `started_at`): a resumed sub-agent (the same id) that ends
+  // again is shown again, so that end is seen too.
+  test(`${engine}: a dismissed sub-agent resumed: shown while it runs, and again when it ends again`, {skip: engine === 'webkit' ? skipWebKit : skip}, async () => {
+    const t = await openPage({engine});
+    try {
+      const S1 = '2026-01-01T10:00:00Z', S2 = '2026-01-01T11:00:00Z';
+      const run = (state, s) => Object.assign(task('a', state), {started_at: s});
+      const set = async ts => { await t.page.evaluate(l => yahuiChat.apply({header: {live: l}}), live(ts)); await t.frame(); };
+      const rows = () => t.page.$$eval('#dock-activity .sarow', rs => rs.map(r => [r.querySelector('b').textContent, !!r.querySelector('.yx-spin'), !!r.querySelector('.sa-x')]));
+      const sent = () => t.posted.map(m => typeof m === 'string' ? JSON.parse(m) : m).filter(m => m.type === 'dismissTasks').map(m => m.ids);
+      await load(t.page, {items: [], turns: [], live: live([run('completed', S1), task('c', 'running')])});
+      await t.frame();
+      await t.page.click('#dock-activity .tb.work');
+      await t.frame();
+      await t.page.click('.sa-x[data-target^="a"]');
+      await t.frame();
+      assert.deepEqual(await rows(), [['agent c', true, false]], 'dismissed');
+      // Resumed: running again from S2, shown.
+      await set([run('running', S2), task('c', 'running')]);
+      assert.deepEqual(await rows(), [['agent a', true, false], ['agent c', true, false]], 'runs again: shown');
+      // It ends again: shown, with its ✕.
+      await set([run('completed', S2), task('c', 'running')]);
+      assert.deepEqual(await rows(), [['agent c', true, false], ['agent a', false, true]], 'the later end is shown');
+      // The host's list (after a reset) keeps the first end dismissed, not the second.
+      await t.page.evaluate(([l, ids]) => {
+        yahuiChat.reset({});
+        yahuiChat.setMeta({agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'm', home: '/h', markHtml: '', dismissedTasks: ids});
+        yahuiChat.apply({header: {turns: [], info: {}, live: l, capabilities: {}, has_more: false}, upserts: []});
+      }, [live([run('completed', S2), task('c', 'running')]), sent().flat()]);
+      await t.frame();
+      assert.deepEqual(await rows(), [['agent c', true, false], ['agent a', false, true]], 'after a reset');
+      // Dismissed in turn: gone.
+      await t.page.click('.sa-x[data-target^="a"]');
+      await t.frame();
+      assert.deepEqual(await rows(), [['agent c', true, false]]);
+      assert.equal(new Set(sent().flat()).size, 2, 'two ends, two dismissals: ' + JSON.stringify(sent()));
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });

@@ -791,7 +791,7 @@ private struct SidebarLabel: View {
 
     private var mark: StatusMark? {
         if let need { return StatusMark(state: .blocked, attention: max(live.attentionCount, 1), reason: live.status?.reason, need: need) }
-        // A watched conversation still working (background work) reads working, not the backend's idle.
+        // A watched conversation whose live activity says it works reads working, not the backend's idle.
         if let s = model.withLiveStatus(live).status {
             return StatusMark(state: StatusMark.State(rawValue: s.state) ?? .idle, attention: max(live.attentionCount, s.attention ? 1 : 0),
                               reason: s.reason)

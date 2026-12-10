@@ -448,8 +448,8 @@ private struct SendButton: View {
     }
 }
 
-/// The tasks button: the number of tasks that run, in a circle (finished ones are not counted); a tap opens
-/// the tasks sheet.
+/// The tasks button: the number of tasks that run, in a circle (those waiting on background work and the
+/// finished ones are not counted); a tap opens the tasks sheet.
 private struct TasksButton: View {
     let running: Int
     let open: () -> Void

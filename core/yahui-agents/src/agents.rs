@@ -58,11 +58,12 @@ pub struct AgentDef {
     /// integration reports the agent's session to Herdr). Shown to the user
     /// as a remedy; Yahui never runs it.
     pub integration: Option<&'static str>,
-    /// The status the agent writes for its own process (`idle`, `working`,
-    /// `blocked`), for a terminal whose backend reports none (an agent the
-    /// backend did not recognise). `None`: no record of this process;
-    /// `Err`: a value Yahui does not map, as [`status_word`] names it.
-    pub self_status: Option<SelfStatus>,
+    /// What the agent writes for its own process: its status, for a
+    /// terminal whose backend reports none (an agent the backend did not
+    /// recognise), and when the process started (tasks that began before
+    /// it ended with the process before it, 03.03 §7.1). `None`: the agent
+    /// writes no such record.
+    pub process_record: Option<ProcessRecordReader>,
     /// How Yahui starts it in a shell and reads its startup screens
     /// (`agent.launch`); `None`: Yahui does not start it.
     pub launch: Option<&'static crate::launch::LaunchDef>,
@@ -121,7 +122,7 @@ pub static AGENTS: &[AgentDef] = &[
         // pickers and applies with `s` (this session only).
         switch: Some(&crate::commands::CLAUDE_SWITCH),
         integration: Some("herdr integration install claude"),
-        self_status: Some(claude_status),
+        process_record: Some(claude_process),
         launch: Some(&crate::launch::CLAUDE),
         session_check: None,
     },
@@ -140,7 +141,7 @@ pub static AGENTS: &[AgentDef] = &[
         commands: Some(&crate::commands::CODEX_COMMANDS),
         switch: Some(&crate::commands::CODEX_SWITCH),
         integration: Some("herdr integration install codex"),
-        self_status: None,
+        process_record: None,
         launch: Some(&crate::launch::CODEX),
         session_check: Some(&CODEX_SESSION_CHECK),
     },
@@ -159,7 +160,7 @@ pub static AGENTS: &[AgentDef] = &[
         commands: Some(&crate::commands::PI_COMMANDS),
         switch: Some(&crate::commands::PI_SWITCH),
         integration: Some("herdr integration install pi"),
-        self_status: None,
+        process_record: None,
         launch: Some(&crate::launch::PI),
         session_check: None,
     },
@@ -179,7 +180,7 @@ pub static AGENTS: &[AgentDef] = &[
         commands: Some(&crate::commands::OMP_COMMANDS),
         switch: Some(&crate::commands::OMP_SWITCH),
         integration: Some("herdr integration install omp"),
-        self_status: None,
+        process_record: None,
         launch: Some(&crate::launch::OMP),
         session_check: None,
     },
@@ -201,7 +202,7 @@ pub static AGENTS: &[AgentDef] = &[
         // choice per model for later sessions too): no typed switch.
         switch: None,
         integration: Some("herdr integration install opencode"),
-        self_status: None,
+        process_record: None,
         launch: Some(&crate::launch::OPENCODE),
         session_check: None,
     },
@@ -223,7 +224,7 @@ pub static AGENTS: &[AgentDef] = &[
         // (agy's reference): Yahui drives them, and says so (`scope`).
         switch: Some(&crate::commands::AGY_SWITCH),
         integration: Some("herdr integration install antigravity-cli"),
-        self_status: None,
+        process_record: None,
         launch: Some(&crate::launch::AGY),
         session_check: None,
     },
@@ -487,30 +488,52 @@ fn resolve_claude(facts: &ProcessFacts, env: &Env) -> Resolution {
     }
 }
 
-/// Reads the status an agent wrote for its process: `None` when there is
-/// no record of this process, `Err` with [`status_word`] for a value not
-/// mapped.
-pub type SelfStatus = fn(&ProcessKey, &Env) -> Option<Result<&'static str, String>>;
+/// What an agent wrote for its own process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessRecord {
+    /// Its status (`idle`, `working`, `blocked`): `None` when none is
+    /// written, `Err` with [`status_word`] for a value not mapped.
+    pub status: Option<Result<&'static str, String>>,
+    /// When the process started (Unix ms).
+    pub started_at: Option<i64>,
+    /// Since when (Unix ms) the process says no background shell of it runs,
+    /// the main session's or a sub-agent's: none while one may run, or while
+    /// it does not say.
+    pub no_shell_since: Option<i64>,
+}
 
-/// Claude Code's own status in its per-process record (`status`: observed
-/// `idle`, `busy` while it works, `waiting` while a dialog asks; 2.1.332;
-/// `shell` while it waits for input with a background shell command still
-/// running, 2.1.337), read only when the record is this process's (pid and
-/// start time). Other values are not known: no status.
-fn claude_status(p: &ProcessKey, env: &Env) -> Option<Result<&'static str, String>> {
+/// Reads what an agent wrote for its process: `None` when there is no
+/// record of this process.
+pub type ProcessRecordReader = fn(&ProcessKey, &Env) -> Option<ProcessRecord>;
+
+/// Claude Code's per-process record, read only when it is this process's
+/// (pid and start time): its own status (`status`: observed `busy` while
+/// the main session or a sub-agent runs a turn, `waiting` while a dialog
+/// asks, 2.1.332; `shell` while nothing runs a turn and a background shell
+/// is alive, the main session's or a sub-agent's, and `idle` while neither,
+/// 2.1.337; other values are not known: no status), `statusUpdatedAt`
+/// (Unix ms, written when `status` changes) and `startedAt` (Unix ms).
+/// `idle` is taken to say no background shell has run since
+/// `statusUpdatedAt` (inferred).
+fn claude_process(p: &ProcessKey, env: &Env) -> Option<ProcessRecord> {
     let v = binding::read_small_json(&env.claude().join("sessions").join(format!("{}.json", p.pid)), 64 * 1024)?;
     let start = v.get("procStart").and_then(Value::as_str).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))?;
     if v.get("pid").and_then(Value::as_u64) != Some(p.pid as u64) || start != p.start {
         return None;
     }
-    let status = v.get("status")?;
-    Some(match status.as_str() {
+    let word = v.get("status").map(|s| s.as_str());
+    let status = word.map(|s| match s {
         Some("idle" | "shell") => Ok("idle"),
         Some("busy") => Ok("working"),
         Some("waiting") => Ok("blocked"),
         Some(other) => Err(status_word(other)),
         None => Err(status_word("")),
-    })
+    });
+    let no_shell_since = match word {
+        Some(Some("idle")) => v.get("statusUpdatedAt").and_then(Value::as_i64),
+        _ => None,
+    };
+    Some(ProcessRecord { status, started_at: v.get("startedAt").and_then(Value::as_i64), no_shell_since })
 }
 
 /// An unmapped status value as it may be logged: the value when it is a
@@ -1073,7 +1096,7 @@ mod tests {
         let status = |s: &str| {
             let rec = serde_json::json!({"pid": 4242, "sessionId": "s1", "procStart": "Mon Jan  5 10:00:00 2026", "status": s});
             std::fs::write(dir.join("4242.json"), rec.to_string()).unwrap();
-            claude_status(&p, &env)
+            claude_process(&p, &env).and_then(|r| r.status)
         };
         assert_eq!(status("idle"), Some(Ok("idle")));
         assert_eq!(status("shell"), Some(Ok("idle")));
@@ -1082,6 +1105,56 @@ mod tests {
         // Unmapped: no status, the value named for the log.
         assert_eq!(status("something_new"), Some(Err("something_new".into())));
         assert_eq!(status("Free text, not a word"), Some(Err("unrecognised".into())));
+    }
+
+    /// `startedAt` is when the process started, read only from this
+    /// process's record (its pid and start time); with no status written
+    /// the start still counts.
+    #[test]
+    fn claude_process_start_is_read_from_its_own_record() {
+        let t = tempfile::tempdir().unwrap();
+        let env = Env::from_home(t.path());
+        let dir = env.claude().join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = ProcessKey { pid: 4242, start: "Mon Jan 5 10:00:00 2026".into() };
+        let write = |rec: serde_json::Value| std::fs::write(dir.join("4242.json"), rec.to_string()).unwrap();
+        write(serde_json::json!({"pid": 4242, "sessionId": "s1", "procStart": "Mon Jan  5 10:00:00 2026", "status": "busy", "startedAt": 1767607200000_i64}));
+        assert_eq!(claude_process(&p, &env), Some(ProcessRecord { status: Some(Ok("working")), started_at: Some(1767607200000), no_shell_since: None }));
+        write(serde_json::json!({"pid": 4242, "sessionId": "s1", "procStart": "Mon Jan  5 10:00:00 2026", "startedAt": 1767607200000_i64}));
+        assert_eq!(claude_process(&p, &env), Some(ProcessRecord { status: None, started_at: Some(1767607200000), no_shell_since: None }));
+        write(serde_json::json!({"pid": 4242, "sessionId": "s1", "procStart": "Mon Jan  5 10:00:00 2026", "status": "idle"}));
+        assert_eq!(claude_process(&p, &env), Some(ProcessRecord { status: Some(Ok("idle")), started_at: None, no_shell_since: None }));
+        // Another process's record (the pid reused): nothing.
+        write(serde_json::json!({"pid": 4242, "sessionId": "s1", "procStart": "Tue Jan  6 10:00:00 2026", "status": "busy", "startedAt": 1767693600000_i64}));
+        assert_eq!(claude_process(&p, &env), None);
+    }
+
+    /// `idle` written at `statusUpdatedAt` says no background shell runs
+    /// since then; `shell`, `busy`, `waiting`, a word not known, or `idle`
+    /// with no time say nothing about shells. Before: not read.
+    #[test]
+    fn claude_says_since_when_no_background_shell_runs() {
+        let t = tempfile::tempdir().unwrap();
+        let env = Env::from_home(t.path());
+        let dir = env.claude().join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = ProcessKey { pid: 4242, start: "Mon Jan 5 10:00:00 2026".into() };
+        let since = |status: &str, at: Option<i64>| {
+            let mut rec = serde_json::json!({"pid": 4242, "sessionId": "s1", "procStart": "Mon Jan  5 10:00:00 2026", "status": status, "startedAt": 1767607200000_i64});
+            if let Some(at) = at {
+                rec["statusUpdatedAt"] = at.into();
+            }
+            std::fs::write(dir.join("4242.json"), rec.to_string()).unwrap();
+            let r = claude_process(&p, &env).unwrap();
+            (r.status, r.no_shell_since)
+        };
+        let at = Some(1767607800000_i64);
+        assert_eq!(since("idle", at), (Some(Ok("idle")), at));
+        assert_eq!(since("shell", at), (Some(Ok("idle")), None), "a shell is alive");
+        assert_eq!(since("busy", at), (Some(Ok("working")), None));
+        assert_eq!(since("waiting", at), (Some(Ok("blocked")), None));
+        assert_eq!(since("something_new", at), (Some(Err("something_new".into())), None));
+        assert_eq!(since("idle", None), (Some(Ok("idle")), None), "no time written");
     }
 
     #[test]

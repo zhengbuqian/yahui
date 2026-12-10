@@ -699,19 +699,26 @@ fn sub_agent_states_group_and_leave_the_main_activity_idle() {
     let states: Vec<&TaskState> = live.tasks.iter().map(|t| &t.state).collect();
     assert_eq!(
         states,
-        [&TaskState::WaitingBackground, &TaskState::WaitingBackground, &TaskState::NoFollowUp, &TaskState::Completed]
+        [&TaskState::WaitingBackground, &TaskState::WaitingBackground, &TaskState::Completed, &TaskState::Running]
     );
     assert!(states.iter().all(|s| s.is_known()));
-    assert_eq!(live.tasks.iter().filter(|t| t.state.is_running()).count(), 2);
+    // The shell runs; the agents waiting on background work neither run
+    // nor are finished.
+    assert_eq!(live.tasks.iter().filter(|t| t.state.is_running()).count(), 1);
     assert_eq!(live.tasks.iter().filter(|t| t.state.is_final()).count(), 1);
-    let quiet = live.task("task-a3").unwrap();
-    assert!(!quiet.state.is_running() && !quiet.state.is_final());
-    assert!(live.tasks.iter().all(|t| matches!(t.kind, TaskKind::Subagent | TaskKind::BackgroundAgent)));
+    let waiting = live.task("task-a1").unwrap();
+    assert!(!waiting.state.is_running() && !waiting.state.is_final());
+    // The work it waits on: a shell it started, owned by its task.
+    let shell = live.task("bsh-a1").unwrap();
+    assert_eq!(shell.kind, TaskKind::BackgroundShell);
+    assert_eq!(shell.parent_task_id.as_ref(), Some(&waiting.id));
+    assert_eq!((shell.launched_by.as_ref(), shell.child_conversation.as_ref()), (None, None));
+    assert!(live.tasks.iter().all(|t| matches!(t.kind, TaskKind::Subagent | TaskKind::BackgroundAgent | TaskKind::BackgroundShell)));
     // Every other word is running, `unknown` and words not known included.
     for w in ["pending", "running", "waiting", "unknown", "exited"] {
         assert!(TaskState::from(w).is_running(), "{w}");
     }
-    for w in ["completed", "failed", "stopped", "interrupted", "no_follow_up"] {
+    for w in ["waiting_background", "completed", "failed", "stopped", "interrupted"] {
         assert!(!TaskState::from(w).is_running(), "{w}");
     }
 

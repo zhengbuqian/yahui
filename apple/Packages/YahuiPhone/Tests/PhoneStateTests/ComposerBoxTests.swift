@@ -307,37 +307,39 @@ import Testing
     }
 
     // The work strip's tasks are the box's button and sheet.
-    static func task(_ id: String, kind: String, label: String, state: String, done: Bool, since: Any = NSNull(), duration: Any = NSNull(),
+    static func task(_ id: String, kind: String, label: String, state: String, since: Any = NSNull(), duration: Any = NSNull(),
                      child: Any = NSNull()) -> [String: Any] {
-        ["id": id, "name": "task " + id, "kind": kind, "kindLabel": label, "state": state, "done": done,
+        ["id": id, "name": "task " + id, "kind": kind, "kindLabel": label, "state": state,
          "since": since, "duration": duration, "child": child]
     }
 
+    static func tasks(_ rows: [[String: Any]]) -> (inout [String: Any]) -> Void {
+        { $0["tasks"] = ["rows": rows] as [String: Any] }
+    }
+
     static var someTasks: [[String: Any]] { [
-        task("bg-1", kind: "background_shell", label: "Background shell", state: "running", done: false, since: "2026-01-01T10:00:00Z"),
-        task("sa-1", kind: "subagent", label: "Sub-agent", state: "running", done: false, since: "2026-01-01T10:00:00.250Z", child: "conv-sa-1"),
-        task("old-1", kind: "subagent", label: "Sub-agent", state: "completed", done: true, duration: "2m 05s", child: "conv-old-1"),
-        task("old-2", kind: "background_shell", label: "Background shell", state: "failed", done: true, duration: "40s"),
-        task("mon-1", kind: "monitor", label: "Monitor", state: "pending", done: false),
+        task("bg-1", kind: "background_shell", label: "Background shell", state: "running", since: "2026-01-01T10:00:00Z"),
+        task("sa-1", kind: "subagent", label: "Sub-agent", state: "running", since: "2026-01-01T10:00:00.250Z", child: "conv-sa-1"),
+        task("old-1", kind: "subagent", label: "Sub-agent", state: "completed", duration: "2m 05s", child: "conv-old-1"),
+        task("old-2", kind: "background_shell", label: "Background shell", state: "failed", duration: "40s"),
+        task("mon-1", kind: "monitor", label: "Monitor", state: "pending"),
     ] }
 
     @Test func theTasksButtonCountsTheRunningOnesAndIsHiddenWithoutTasks() {
         // No `tasks` (an older page), null, or none at all: no button.
         #expect(Self.state().tasksButton == nil)
         #expect(Self.state { $0["tasks"] = NSNull() }.tasksButton == nil)
-        #expect(Self.state { $0["tasks"] = ["running": 0, "rows": []] as [String: Any] }.tasksButton == nil)
+        #expect(Self.state(Self.tasks([])).tasksButton == nil)
         // The running ones only (pending counts as running; the finished ones do not).
-        let s = Self.state { $0["tasks"] = ["running": 3, "rows": Self.someTasks] as [String: Any] }
-        #expect(s.tasksButton == 3)
+        #expect(Self.state(Self.tasks(Self.someTasks)).tasksButton == 3)
         // Only finished ones: the button stays, with 0.
-        let fin = Self.state { $0["tasks"] = ["running": 0, "rows": Array(Self.someTasks[2...3])] as [String: Any] }
-        #expect(fin.tasksButton == 0)
+        #expect(Self.state(Self.tasks(Array(Self.someTasks[2...3]))).tasksButton == 0)
     }
 
     @Test func theSheetHasRunningAndFinishedSectionsAndOnlySubAgentRowsOpen() throws {
-        let s = Self.state { $0["tasks"] = ["running": 3, "rows": Self.someTasks] as [String: Any] }
-        let t = try #require(s.tasks)
+        let t = try #require(Self.state(Self.tasks(Self.someTasks)).tasks)
         #expect(t.runningRows.map(\.id) == ["bg-1", "sa-1", "mon-1"], "the source's order")
+        #expect(t.waitingRows.isEmpty, "none waits on background work: no such section")
         #expect(t.finishedRows.map(\.id) == ["old-2", "old-1"], "the latest first")
         // A sub-agent opens its conversation; a shell, a monitor only say what they are.
         #expect(t.rows.filter(\.opensConversation).map(\.id) == ["sa-1", "old-1"])
@@ -349,34 +351,64 @@ import Testing
                       "Monitor · Starting"])
     }
 
-    /// The protocol's contract (subagents_main_idle.json) as the page sends it: two sub-agents waiting on their
-    /// own background work (running), one with no follow-up (its own section, not counted), one finished.
-    @Test func noFollowUpHasItsOwnSectionAndIsNotCounted() throws {
-        let rows = [
-            Self.task("a1", kind: "background_agent", label: "Background agent", state: "waiting_background", done: false, since: "2026-12-10T09:30:00Z", child: "conv-sub-a1"),
-            Self.task("a2", kind: "background_agent", label: "Background agent", state: "waiting_background", done: false, since: "2026-12-10T09:31:00Z", child: "conv-sub-a2"),
-            Self.task("a3", kind: "background_agent", label: "Background agent", state: "no_follow_up", done: false, child: "conv-sub-a3"),
-            Self.task("a4", kind: "subagent", label: "Sub-agent", state: "completed", done: true, duration: "8m 00s", child: "conv-sub-a4"),
-        ]
-        let s = Self.state { $0["tasks"] = ["running": 2, "rows": rows] as [String: Any] }
-        #expect(s.tasksButton == 2)
+    /// A main session idle while its work goes on: a sub-agent waiting on background work it started (its own
+    /// section, not counted), that sub-agent's shell and one of the main session's (running, listed flat like
+    /// any task), a sub-agent whose state is `unknown` and a workflow in a word this app does not know
+    /// (both running), one interrupted with no end recorded, one completed.
+    static var idleWithWork: [[String: Any]] { [
+        task("a1", kind: "background_agent", label: "Background agent", state: "waiting_background", since: "2026-12-10T09:30:00Z", child: "conv-sub-a1"),
+        task("sh-a1", kind: "background_shell", label: "Background shell", state: "running", since: "2026-12-10T09:32:00Z"),
+        task("sh-main", kind: "background_shell", label: "Background shell", state: "running", since: "2026-12-10T09:40:00Z"),
+        task("a2", kind: "subagent", label: "Sub-agent", state: "unknown", since: "2026-12-10T09:50:00Z", child: "conv-sub-a2"),
+        task("wf-1", kind: "workflow", label: "Workflow", state: "paused", since: "2026-12-10T10:00:00Z"),
+        // Interrupted with the agent's process: no end time, no duration (a start, even if one came along).
+        task("a3", kind: "subagent", label: "Sub-agent", state: "interrupted", since: "2026-12-10T09:00:00Z", child: "conv-sub-a3"),
+        task("a4", kind: "subagent", label: "Sub-agent", state: "completed", duration: "8m 00s", child: "conv-sub-a4"),
+    ] }
+
+    @Test func eachTaskStateFallsInOneOfThreeGroups() {
+        typealias G = ComposerBox.Tasks.Row.Group
+        func group(row: [String: Any]) -> G? { Self.state(Self.tasks([row])).tasks?.rows.first?.group }
+        func group(state: String) -> G? { group(row: Self.task("x", kind: "subagent", label: "Sub-agent", state: state)) }
+        for word in ["pending", "running", "waiting", "unknown", "paused"] { #expect(group(state: word) == G.running, "\(word)") }
+        #expect(group(state: "waiting_background") == G.waitingBackground)
+        for word in ["completed", "failed", "stopped", "interrupted"] { #expect(group(state: word) == G.finished, "\(word)") }
+        // No state at all: running.
+        var none = Self.task("x", kind: "monitor", label: "Monitor", state: "running")
+        none["state"] = NSNull()
+        #expect(group(row: none) == G.running)
+    }
+
+    @Test func waitingOnBackgroundWorkHasItsOwnSectionAndIsNotCounted() throws {
+        let s = Self.state(Self.tasks(Self.idleWithWork))
+        // The running group only: the waiting sub-agent and the finished ones are not counted.
+        #expect(s.tasksButton == 4)
         let t = try #require(s.tasks)
-        #expect(t.runningRows.map(\.id) == ["a1", "a2"])
-        #expect(t.quietRows.map(\.id) == ["a3"])
-        #expect(t.finishedRows.map(\.id) == ["a4"])
-        // The section says "may have ended"; the row says its kind only. A waiting one says it waits.
+        #expect(t.runningRows.map(\.id) == ["sh-a1", "sh-main", "a2", "wf-1"], "the source's order")
+        #expect(t.waitingRows.map(\.id) == ["a1"])
+        #expect(t.finishedRows.map(\.id) == ["a4", "a3"], "the latest first")
+        // Only a running one's time is counted; a waiting one says its kind only (its section says the rest);
+        // a word this app does not know is shown as given; a finished one without a duration says none.
         let now = try #require(ComposerBox.Tasks.Row.date("2026-12-10T10:05:00Z"))
-        #expect(t.rows.map { $0.detail(now: now) } == ["Background agent · Waiting on background work · 35m 00s",
-                                                         "Background agent · Waiting on background work · 34m 00s",
-                                                         "Background agent", "Sub-agent · Done · 8m 00s"])
-        // None with no follow-up: no such section.
-        let none = Self.state { $0["tasks"] = ["running": 3, "rows": Self.someTasks] as [String: Any] }
-        #expect(none.tasks?.quietRows.isEmpty == true)
+        #expect(t.rows.map { $0.detail(now: now) } == [
+            "Background agent",
+            "Background shell · 33m 00s",
+            "Background shell · 25m 00s",
+            "Sub-agent · State unknown · 15m 00s",
+            "Workflow · paused · 5m 00s",
+            "Sub-agent · Interrupted",
+            "Sub-agent · Done · 8m 00s",
+        ])
+        #expect(t.rows.map { $0.runningSince != nil } == [false, true, true, true, true, false, false], "no timer outside the running group")
+        // A shell, the main session's or a sub-agent's, says what it is and opens nothing.
+        let shells = t.rows.filter { $0.kind == "background_shell" }
+        #expect(shells.map(\.id) == ["sh-a1", "sh-main"])
+        #expect(shells.allSatisfy { $0.symbol == "apple.terminal" && $0.kindLabel == "Background shell" && !$0.opensConversation })
     }
 
     @Test func finishedTasksComeAPageAtATime() {
-        let rows = (0..<45).map { Self.task("f\($0)", kind: "background_shell", label: "Background shell", state: "completed", done: true) }
-        let s = Self.state { $0["tasks"] = ["running": 0, "rows": rows] as [String: Any] }
+        let rows = (0..<45).map { Self.task("f\($0)", kind: "background_shell", label: "Background shell", state: "completed") }
+        let s = Self.state(Self.tasks(rows))
         let t = s.tasks!
         let first = t.finished(shown: ComposerBox.Tasks.pageSize)
         #expect(first.rows.count == 20 && first.more)

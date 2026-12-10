@@ -79,10 +79,6 @@ pub struct Facts {
     pub schedules: Vec<Schedule>,
     /// The agent's version as its record states it (Codex `cli_version`).
     pub agent_version: Option<String>,
-    /// Task key → the time of the report that made it `waiting_background`
-    /// (a sub-agent's interim report), while it is: the source measures its
-    /// hour without follow-up from it (03.03 §7.1). Not in the live state.
-    pub waiting_since: BTreeMap<String, String>,
 }
 
 /// What changed since the last drain.
@@ -513,27 +509,6 @@ impl Projection {
         if self.facts != before {
             self.facts_dirty = true;
         }
-    }
-
-    /// Work the records say still runs, whatever the turn's own state (a
-    /// reply recorded before a command it started has ended): the running
-    /// or preparing calls of the current turn (a call of an older turn left
-    /// running is a record that never said how it ended), and every task
-    /// (background command, sub-agent) not yet finished. It never makes
-    /// the live state's activity working (03.03 §7: the activity is the
-    /// main session's).
-    pub fn running_work(&self) -> bool {
-        let tool_runs = self.current_turn.as_ref().is_some_and(|t| {
-            self.turn_item_ids(t).iter().any(|id| {
-                matches!(self.items.get(id), Some((_, Item { body: ItemBody::ToolCall(tc), .. })) if matches!(tc.state, ToolState::Running | ToolState::Preparing))
-            })
-        });
-        tool_runs
-            || self
-                .facts
-                .tasks
-                .values()
-                .any(|t| matches!(t.state, TaskState::Running | TaskState::Pending | TaskState::Waiting))
     }
 
     // -----------------------------------------------------------------

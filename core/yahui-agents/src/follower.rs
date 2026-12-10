@@ -40,6 +40,17 @@ pub struct Child {
     /// The launching tool call in the parent.
     pub launched_by: Option<ItemId>,
     pub task_id: Option<TaskId>,
+    /// When the parent's record last said this sub-agent's own turn ended
+    /// while background work it started still runs (its latest interim
+    /// report; Unix ms). While its task is `waiting_background`, a record
+    /// of its own written after this time means it runs again.
+    pub interim_at: Option<i64>,
+    /// When its agent's run before its latest resume ended (Unix ms; none
+    /// while it was never resumed after an end). While it runs again, work
+    /// of its own its records never end that began before this time ended
+    /// with that run; while it is final, all such work has ended (its own
+    /// end is its task's).
+    pub ended_at: Option<i64>,
 }
 
 /// One agent's session-file format.
@@ -269,7 +280,8 @@ impl Follower {
     }
 
     /// When the latest record read was written, by its own `timestamp`
-    /// (Unix ms; none while no record read has one).
+    /// (Unix ms; none while no record read has one): a sub-agent's record
+    /// written after its interim report ([`Child::interim_at`]).
     pub fn last_at(&self) -> Option<i64> {
         self.last_at
     }

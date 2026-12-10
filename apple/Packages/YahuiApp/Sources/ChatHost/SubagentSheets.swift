@@ -14,7 +14,8 @@ import Observation
         public var parentPaneId: String
         public var conversationId: String
         public var title: String
-        /// The task's state as the parent knows it: pending, running, completed, failed, … (nil: unknown).
+        /// The task's state as the parent knows it: pending, running, waiting_background, completed, failed, …
+        /// (nil: not known).
         public var state: String?
         public var id: String { conversationId }
         /// The pseudo pane of its chat page (kept, so reopening returns to its reading position).
@@ -103,17 +104,19 @@ import Observation
                               "dismissedTasks": [String]()])
     }
 
-    /// The status chip's words.
+    /// The status chip's words; a word this app does not know, as given (03.03 §10); none without a state.
     public static func stateText(_ s: String?) -> String? {
         switch s {
         case "pending": "Starting"
         case "running": "Running"
         case "waiting": "Waiting for you"
+        case "waiting_background": "Waiting on background work"
+        case "unknown": "State unknown"
         case "completed": "Done"
         case "failed": "Failed"
         case "interrupted": "Interrupted"
         case "stopped": "Stopped"
-        default: nil
+        default: s
         }
     }
 }

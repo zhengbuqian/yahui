@@ -107,7 +107,7 @@ fn agy_answer_while_a_background_command_runs_is_not_the_end() {
     assert_eq!(tool(&f, "t:1.0").state, ToolState::Running);
     let t = task(&f, "t:1.0");
     assert_eq!((t.kind.clone(), t.state.clone(), t.id.as_str()), (TaskKind::BackgroundShell, TaskState::Running, T2));
-    assert!(f.projection().running_work(), "a background command runs: the conversation works");
+    assert!(tasks_run(&f), "a background command runs: the conversation works");
 
     // Another task's end changes nothing here; agy's own reminders (no
     // header) are model context.
@@ -118,7 +118,7 @@ fn agy_answer_while_a_background_command_runs_is_not_the_end() {
     ]);
     f.poll().unwrap();
     assert_eq!(task(&f, "t:1.0").state, TaskState::Running);
-    assert!(f.projection().running_work());
+    assert!(tasks_run(&f));
     assert!(f.projection().item("n:5").is_none(), "a reminder is not shown");
 
     // The task's own report (measured shape, no `sender` field): the
@@ -130,7 +130,7 @@ fn agy_answer_while_a_background_command_runs_is_not_the_end() {
     assert_eq!(call.state, ToolState::Succeeded);
     assert!(matches!(call.display, Some(ToolDisplay::Shell { exit_code: Some(0), .. })));
     assert_eq!(task(&f, "t:1.0").state, TaskState::Completed);
-    assert!(!f.projection().running_work());
+    assert!(!tasks_run(&f));
     let n = f.projection().item("n:7").expect("the report is an item");
     let ItemBody::TaskNotice(tn) = &n.body else { panic!("n:7 is {}", n.body.kind()) };
     assert_eq!((tn.task_id.as_str(), tn.state.clone(), tn.launched_by.as_ref().map(|i| i.as_str())), (T2, TaskState::Completed, Some("t:1.0")));
@@ -179,20 +179,20 @@ fn agy_two_commands_of_an_earlier_round_run_under_two_finished_rounds() {
     for id in ["t:6.0", "t:6.1", "t:11.0", "t:11.1"] {
         assert_eq!(tool(&f, id).state, ToolState::Succeeded);
     }
-    assert!(f.projection().running_work(), "work of an earlier round runs: the conversation works");
+    assert!(tasks_run(&f), "work of an earlier round runs: the conversation works");
 
     // One ends: the other still runs.
     append(&path, &[agy_report(15, T2, &agy_finished(T2, 0))]);
     f.poll().unwrap();
     assert_eq!(task(&f, "t:1.0").state, TaskState::Completed);
-    assert!(f.projection().running_work());
+    assert!(tasks_run(&f));
     // The last ends, with a failing exit code: nothing runs.
     append(&path, &[agy_report(16, T3, &agy_finished(T3, 1))]);
     f.poll().unwrap();
     assert_eq!(tool(&f, "t:1.1").state, ToolState::Failed);
     assert!(matches!(tool(&f, "t:1.1").display, Some(ToolDisplay::Shell { exit_code: Some(1), .. })));
     assert_eq!(task(&f, "t:1.1").state, TaskState::Failed);
-    assert!(!f.projection().running_work());
+    assert!(!tasks_run(&f));
 }
 
 /// agy says a command still runs (measured: "Background command is still
@@ -216,7 +216,7 @@ fn agy_still_running_ends_nothing_and_a_kill_stops_the_task() {
     f.poll().unwrap();
     assert_eq!(task(&f, "t:1.0").state, TaskState::Running);
     assert_eq!(tool(&f, "t:1.0").state, ToolState::Running);
-    assert!(f.projection().running_work());
+    assert!(tasks_run(&f));
     assert!(f.projection().item("n:4").is_none(), "progress is model context");
 
     append(&path, &[
@@ -227,7 +227,7 @@ fn agy_still_running_ends_nothing_and_a_kill_stops_the_task() {
     f.poll().unwrap();
     assert_eq!(task(&f, "t:1.0").state, TaskState::Stopped);
     assert_eq!(tool(&f, "t:1.0").state, ToolState::Cancelled);
-    assert!(!f.projection().running_work());
+    assert!(!tasks_run(&f));
     // agy's report of the kill (measured: low priority) after it: a notice,
     // nothing more to end.
     append(&path, &[agy_report(9, T2, &format!("Task id \"{T2}\" was canceled with result:\ninvented partial output"))]);
@@ -279,7 +279,7 @@ fn agy_timer_ends_when_it_fires_or_is_killed() {
     ]);
     f.poll().unwrap();
     assert_eq!(task(&f, "t:1.0").state, TaskState::Running);
-    assert!(f.projection().running_work());
+    assert!(tasks_run(&f));
 }
 
 // ---------------------------------------------------------------------
@@ -309,7 +309,7 @@ fn codex_head() -> Vec<Value> {
 }
 
 #[test]
-fn codex_a_command_still_running_after_the_final_answer_is_running_work() {
+fn codex_a_command_still_running_after_the_final_answer_is_a_running_task() {
     let (_d, path) = codex_file(&codex_head());
     let mut f = Follower::new(&path, codex::factory);
     f.poll().unwrap();
@@ -317,7 +317,7 @@ fn codex_a_command_still_running_after_the_final_answer_is_running_work() {
     assert_eq!(tool(&f, "t:call_1").state, ToolState::Running, "the call returned, the command runs on");
     let t = task(&f, "t:call_1");
     assert_eq!((t.kind.clone(), t.state.clone()), (TaskKind::BackgroundShell, TaskState::Running));
-    assert!(f.projection().running_work());
+    assert!(tasks_run(&f));
 
     // A poll that is still running changes nothing; one that says it
     // exited ends the command.
@@ -326,7 +326,7 @@ fn codex_a_command_still_running_after_the_final_answer_is_running_work() {
         cx("response_item", json!({"type":"function_call_output","call_id":"call_2","output":"Process running with session ID 7"})),
     ]);
     f.poll().unwrap();
-    assert!(f.projection().running_work());
+    assert!(tasks_run(&f));
     append(&path, &[
         cx("response_item", json!({"type":"function_call","name":"write_stdin","arguments":"{\"session_id\":7,\"chars\":\"\"}","call_id":"call_3"})),
         cx("response_item", json!({"type":"function_call_output","call_id":"call_3","output":"Process exited with code 0\nOutput:\nbye"})),
@@ -334,7 +334,7 @@ fn codex_a_command_still_running_after_the_final_answer_is_running_work() {
     f.poll().unwrap();
     assert_eq!(tool(&f, "t:call_1").state, ToolState::Succeeded);
     assert_eq!(task(&f, "t:call_1").state, TaskState::Completed);
-    assert!(!f.projection().running_work());
+    assert!(!tasks_run(&f));
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn codex_two_commands_of_an_earlier_turn_run_under_two_finished_turns() {
     for c in ["t:call_a", "t:call_b"] {
         assert_eq!(task(&f, c).state, TaskState::Running, "{c} of the first turn runs on");
     }
-    assert!(f.projection().running_work(), "work of an earlier turn runs");
+    assert!(tasks_run(&f), "work of an earlier turn runs");
 }
 
 #[test]
@@ -379,7 +379,7 @@ fn codex_the_command_end_event_ends_a_background_command() {
     let f = read_all(&path, codex::factory).unwrap();
     assert_eq!(tool(&f, "t:call_1").state, ToolState::Failed);
     assert_eq!(task(&f, "t:call_1").state, TaskState::Failed);
-    assert!(!f.projection().running_work());
+    assert!(!tasks_run(&f));
 }
 
 // ---------------------------------------------------------------------
@@ -394,11 +394,8 @@ fn cc(uuid: &str, parent: Option<&str>, extra: Value) -> Value {
     v
 }
 
-/// Claude Code lists its sub-agents only (03.03 §7.1): a background
-/// command is no task and no running work; its launch call returned, its
-/// end is a notice in the timeline.
 #[test]
-fn claude_a_background_command_is_no_task() {
+fn claude_a_background_command_runs_after_end_turn() {
     let recs = vec![
         cc("u1", None, json!({"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"start the watcher"}})),
         cc("a1", Some("u1"), json!({"type":"assistant","message":{"id":"m1","model":"x","role":"assistant","stop_reason":"tool_use",
@@ -413,21 +410,21 @@ fn claude_a_background_command_is_no_task() {
     let mut f = Follower::new(&path, claude::factory);
     f.poll().unwrap();
     assert_eq!(f.projection().turns_in_order()[0].state, TurnState::Ended);
-    // The call itself returned (the launch succeeded).
+    // The call itself returned (the launch succeeded); the command runs.
     assert_eq!(tool(&f, "t:toolu_bg").state, ToolState::Succeeded);
-    assert!(f.projection().facts().tasks.is_empty(), "{:?}", f.projection().facts().tasks);
-    assert!(!f.projection().running_work());
+    let t = task(&f, "t:toolu_bg");
+    assert_eq!((t.kind.clone(), t.state.clone(), t.id.as_str()), (TaskKind::BackgroundShell, TaskState::Running, "bash_1"));
+    assert!(tasks_run(&f));
 
     append(&path, &[cc("n1", Some("a2"), json!({"type":"user","origin":{"kind":"task-notification"},"message":{"role":"user",
         "content":"<task-notification>\n<task-id>bash_1</task-id>\n<tool-use-id>toolu_bg</tool-use-id>\n<status>completed</status>\n<summary>Background command \"npm run watch\" completed (exit code 0)</summary>\n</task-notification>"}}))]);
     f.poll().unwrap();
-    assert!(f.projection().facts().tasks.is_empty());
-    assert!(f.projection().items_in_order().iter().any(|i| matches!(&i.body, ItemBody::TaskNotice(n) if n.task_id.as_str() == "bash_1" && n.state == TaskState::Completed)));
-    assert!(!f.projection().running_work());
+    assert_eq!(task(&f, "t:toolu_bg").state, TaskState::Completed);
+    assert!(!tasks_run(&f));
 }
 
 #[test]
-fn claude_two_background_commands_of_an_earlier_turn_are_no_work_under_two_finished_turns() {
+fn claude_two_background_commands_of_an_earlier_turn_run_under_two_finished_turns() {
     let mut recs = vec![
         cc("u1", None, json!({"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"start both"}})),
         cc("a1", Some("u1"), json!({"type":"assistant","message":{"id":"m1","model":"x","role":"assistant","stop_reason":"tool_use",
@@ -459,24 +456,13 @@ fn claude_two_background_commands_of_an_earlier_turn_are_no_work_under_two_finis
     std::fs::write(&path, lines(&recs)).unwrap();
     let f = read_all(&path, claude::factory).unwrap();
     assert_eq!(f.projection().turns_in_order().len(), 3);
-    assert!(f.projection().facts().tasks.is_empty(), "background commands are no tasks");
-    assert!(!f.projection().running_work());
+    for c in ["t:toolu_a", "t:toolu_b"] {
+        assert_eq!(task(&f, c).state, TaskState::Running, "{c} of the first turn runs on");
+    }
+    assert!(tasks_run(&f), "work of an earlier turn runs");
 }
 
-#[test]
-fn a_call_left_running_in_an_older_turn_is_not_running_work() {
-    // A record that never said how a call ended (no result, then a new
-    // prompt): not live work.
-    let recs = vec![
-        cc("u1", None, json!({"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"a"}})),
-        cc("a1", Some("u1"), json!({"type":"assistant","message":{"id":"m1","model":"x","role":"assistant","stop_reason":"tool_use",
-            "content":[{"type":"tool_use","id":"toolu_x","name":"Bash","input":{"command":"ls"}}]}})),
-        cc("u2", Some("a1"), json!({"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"b"}})),
-        cc("a2", Some("u2"), json!({"type":"assistant","message":{"id":"m2","model":"x","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}})),
-    ];
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s1.jsonl");
-    std::fs::write(&path, lines(&recs)).unwrap();
-    let f = read_all(&path, claude::factory).unwrap();
-    assert!(!f.projection().running_work());
+/// Whether a task of the record runs (the running group of 03.03 §7.1).
+fn tasks_run(f: &yahui_agents::Follower) -> bool {
+    f.projection().facts().tasks.values().any(|t| t.state.is_running())
 }

@@ -968,6 +968,8 @@ mod tests {
                     // Identified by the source (the fake names no agent).
                     detected: true,
                     status: None,
+                    times: Default::default(),
+                    shell_seen: None,
                 },
             );
         }

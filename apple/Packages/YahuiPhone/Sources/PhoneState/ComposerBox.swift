@@ -211,8 +211,8 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
     /// Send anyway asked, waiting for the answer; nil: nothing asked.
     public var confirm: Confirm?
 
-    /// Every task of the page's work strip (sub-agents, background agents and shells, monitors, workflows),
-    /// in the source's order.
+    /// Every task of the page's work strip (sub-agents, background agents and shells, a sub-agent's shells
+    /// too, monitors, workflows), flat, in the source's order.
     public struct Tasks: Decodable, Equatable, Sendable {
         public struct Row: Decodable, Equatable, Sendable, Identifiable {
             public var id: String
@@ -221,20 +221,15 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
             /// `Task.kind` as the source gives it (`subagent`, `background_shell`, …), and in words.
             public var kind: String?
             public var kindLabel: String
-            /// `Task.state`: pending, running, waiting, waiting_background, no_follow_up, completed, failed, stopped,
-            /// interrupted, or a word this app does not know (running).
+            /// `Task.state`; its group (`group`) decides its section, whether it is counted, and its time.
             public var state: String?
-            /// It has ended (the Finished section).
-            public var done: Bool
             /// When a running one started (ISO 8601): its time is counted from it.
             public var since: String?
-            /// A finished one's duration in words ("2m 05s").
+            /// A finished one's duration in words ("2m 05s"); nil when the source gave none.
             public var duration: String?
             /// The sub-agent conversation it opens (`child_conversation`); nil: the row only says what it is.
             public var child: String?
         }
-        /// How many run (the button's number); finished ones and those with no follow-up are not counted.
-        public var running: Int
         public var rows: [Row]
     }
 
@@ -444,10 +439,11 @@ public enum ComposerMetrics {
 }
 
 extension ComposerBox {
-    /// The tasks button's number: how many tasks run; nil (no button) while there is no task at all.
+    /// The tasks button's number: how many tasks run (the Running section's rows); nil (no button) while there
+    /// is no task at all.
     public var tasksButton: Int? {
         guard let t = tasks, !t.rows.isEmpty else { return nil }
-        return t.running
+        return t.runningRows.count
     }
 }
 
@@ -455,14 +451,14 @@ extension ComposerBox.Tasks {
     /// The finished ones are shown this many at a time (Load more adds as many again).
     public static let pageSize = 20
     /// No task (the sheet left up after the last one went).
-    public static let empty = ComposerBox.Tasks(running: 0, rows: [])
+    public static let empty = ComposerBox.Tasks(rows: [])
 
     /// The Running section: in the source's order.
-    public var runningRows: [Row] { rows.filter { !$0.done && !$0.quiet } }
-    /// The No Further Messages section: in the source's order.
-    public var quietRows: [Row] { rows.filter(\.quiet) }
+    public var runningRows: [Row] { rows.filter { $0.group == .running } }
+    /// The Waiting on Background Work section: in the source's order.
+    public var waitingRows: [Row] { rows.filter { $0.group == .waitingBackground } }
     /// The Finished section: the latest first.
-    public var finishedRows: [Row] { rows.filter(\.done).reversed() }
+    public var finishedRows: [Row] { rows.filter { $0.group == .finished }.reversed() }
     /// The first `shown` finished ones, and whether there are more (Load more).
     public func finished(shown: Int) -> (rows: [Row], more: Bool) {
         let all = finishedRows
@@ -474,9 +470,25 @@ extension ComposerBox.Tasks.Row {
     /// A sub-agent's row opens its conversation in the sheet; a command's or a shell's only says what it is.
     public var opensConversation: Bool { child != nil }
 
-    /// No follow-up (`no_follow_up`): it waited on its own background work and has said nothing since; it may
-    /// have ended. Neither running nor finished.
-    public var quiet: Bool { !done && state == "no_follow_up" }
+    /// The three groups of task states (03.03 §7.1).
+    public enum Group: Equatable, Sendable {
+        /// Counted (the tasks button's number); its time is counted from its start.
+        case running
+        /// A sub-agent waiting on background work it started: not counted (that work is listed and counted as
+        /// tasks of its own).
+        case waitingBackground
+        case finished
+    }
+
+    /// Its group, by its state alone. Every word that is neither final nor `waiting_background` is running:
+    /// `unknown`, no state, and a word this app does not know too.
+    public var group: Group {
+        switch state {
+        case "completed", "failed", "stopped", "interrupted": .finished
+        case "waiting_background": .waitingBackground
+        default: .running
+        }
+    }
 
     /// The row's mark, by its kind (never by the agent).
     public var symbol: String {
@@ -489,28 +501,37 @@ extension ComposerBox.Tasks.Row {
         }
     }
 
-    /// Its state in words where the section alone does not say it (running says nothing more).
+    /// Its state in words where its section does not say it; a word this app does not know, as given (03.03 §10).
     public var stateText: String? {
         switch state {
         case "pending": "Starting"
         case "waiting": "Waiting for you"
-        case "waiting_background": "Waiting on background work"
+        case "unknown": "State unknown"
         case "completed": "Done"
         case "failed": "Failed"
         case "stopped": "Stopped"
         case "interrupted": "Interrupted"
-        default: nil
+        // Running, and Waiting on Background Work: the section says it.
+        case "running", "waiting_background": nil
+        default: state
         }
     }
 
-    /// The line under its name: its kind, its state where it says more, then how long it has run (running,
-    /// counted to `now`) or how long it ran ("Background shell · 2m 05s", "Sub-agent · Failed · 40s").
+    /// When a running one started: its time is counted from it. Nil in the other groups (no time is counted
+    /// for them), and when the start is not known.
+    public var runningSince: Date? {
+        guard group == .running, let since else { return nil }
+        return Self.date(since)
+    }
+
+    /// The line under its name: its kind, its state where its section does not say it, then how long it has
+    /// run (running, counted to `now`) or how long it ran (finished, when the source gave its duration)
+    /// ("Background shell · 2m 05s", "Sub-agent · Failed · 40s").
     public func detail(now: Date) -> String {
         var parts = [kindLabel]
         if let s = stateText { parts.append(s) }
-        if done { if let d = duration { parts.append(d) } }
-        else if quiet {}
-        else if let since, let start = Self.date(since) { parts.append(Self.duration(ms: max(0, now.timeIntervalSince(start) * 1000))) }
+        if let start = runningSince { parts.append(Self.duration(ms: max(0, now.timeIntervalSince(start) * 1000))) }
+        else if group == .finished, let duration { parts.append(duration) }
         return parts.joined(separator: " · ")
     }
 

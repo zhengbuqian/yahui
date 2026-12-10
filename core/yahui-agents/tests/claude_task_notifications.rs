@@ -178,7 +178,7 @@ fn a_queued_notification_is_no_held_message_and_ends_its_task() {
     assert!(queued(&f).is_empty(), "a notification is not held for the user: {:?}", queued(&f));
     let t = task(&f, "t:toolu_agent");
     assert_eq!((t.state.clone(), t.ended_at.as_deref()), (TaskState::Completed, Some(LATER)), "the queued notification ends the agent");
-    assert!(!f.projection().running_work());
+    assert!(!tasks_run(&f));
 
     // Delivered as the turn it starts: a task notice, not a prompt.
     append(&path, &[queue("dequeue", None, json!({})), delivered("n1", "d1", &block)]);
@@ -230,7 +230,7 @@ fn a_delivered_notification_is_never_a_prompt() {
         let n = notices(&f);
         assert_eq!(n.len(), 1, "{name}: {n:?}");
         assert_eq!((n[0].task_id.as_str(), n[0].state.clone()), ("bash_9", TaskState::Failed), "{name}");
-        assert!(f.projection().facts().tasks.is_empty(), "{name}: a background command is no task");
+        assert_eq!(task(&f, "t:toolu_bg").state, TaskState::Failed, "{name}");
     }
 }
 
@@ -252,6 +252,7 @@ fn a_held_prompt_stays_held_while_a_notification_goes_first() {
     append(&path, &[delivered("n1", "a2", &note)]);
     f.poll().unwrap();
     assert_eq!(queued(&f), vec!["and then tidy the notes".to_owned()], "it was the notification's");
+    assert_eq!(task(&f, "t:toolu_bg").state, TaskState::Completed);
 
     // Its own turn: the next dequeue and the prompt.
     append(&path, &[answer("a3", "n1", "m3", "Noted."), queue("dequeue", None, json!({})), prompt("u2", Some("a3"), "and then tidy the notes")]);
@@ -268,21 +269,22 @@ fn a_held_prompt_stays_held_while_a_notification_goes_first() {
     recs.push(queue("remove", Some(&note), json!({"reason":"delivered_to_agent"})));
     let (_dir, _path, f) = read(&recs);
     assert_eq!(queued(&f), vec!["and then tidy the notes".to_owned()]);
+    assert_eq!(task(&f, "t:toolu_bg").state, TaskState::Completed);
 }
 
 #[test]
 fn a_monitor_event_ends_nothing() {
     // An event carries no status: the task it names runs on.
-    let mut recs = launched_agent();
-    recs.push(queue("enqueue", Some(&monitor_event("ag-71")), json!({})));
+    let mut recs = launched_command();
+    recs.push(queue("enqueue", Some(&monitor_event("bash_9")), json!({})));
     let (_dir, path, mut f) = read(&recs);
     assert!(queued(&f).is_empty(), "{:?}", queued(&f));
-    assert_eq!(task(&f, "t:toolu_agent").state, TaskState::Running);
-    append(&path, &[queue("dequeue", None, json!({})), delivered("n1", "d1", &monitor_event("ag-71"))]);
+    assert_eq!(task(&f, "t:toolu_bg").state, TaskState::Running);
+    append(&path, &[queue("dequeue", None, json!({})), delivered("n1", "a2", &monitor_event("bash_9"))]);
     f.poll().unwrap();
-    assert_eq!(task(&f, "t:toolu_agent").state, TaskState::Running);
+    assert_eq!(task(&f, "t:toolu_bg").state, TaskState::Running);
     assert!(user_texts(&f).iter().all(|t| !t.contains("<task-notification>")));
-    assert!(f.projection().running_work());
+    assert!(tasks_run(&f));
 }
 
 // ---------------------------------------------------------------------------
@@ -541,7 +543,7 @@ fn claude_codes_line_that_it_stopped_an_agent_is_no_held_message() {
     let (_dir, _path, f) = read(&recs);
     assert!(queued(&f).is_empty(), "{:?}", queued(&f));
     assert_eq!(notice_texts(&f), vec![STOP_LINE.to_owned()]);
-    assert!(f.projection().facts().tasks.is_empty());
+    assert_eq!(task(&f, "t:toolu_bg").state, TaskState::Running);
 
     // A message the user typed while the turn runs that merely mentions it
     // stays held.
@@ -748,4 +750,9 @@ fn a_prompt_that_came_out_of_the_queue_drops_nothing_held() {
     recs.push(queued_prompt("u2", "d1", "first: check the tests"));
     let (_dir, _path, f) = read(&recs);
     assert!(queued(&f).contains(&"second: then the docs".to_owned()), "{:?}", queued(&f));
+}
+
+/// Whether a task of the record runs (the running group of 03.03 §7.1).
+fn tasks_run(f: &yahui_agents::Follower) -> bool {
+    f.projection().facts().tasks.values().any(|t| t.state.is_running())
 }

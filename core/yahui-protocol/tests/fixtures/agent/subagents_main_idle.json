@@ -1,5 +1,5 @@
 {
-  "about": "A Claude Code pane whose main session is idle while four sub-agents are listed: two waiting on their own background work, one with no follow-up, one finished (03.03 §7.1). Synthetic.",
+  "about": "A Claude Code pane whose main session is idle while three sub-agents are listed, two waiting on their own background work and one finished, with the background shell one of the waiting ones started, still running (03.03 §7.1). Synthetic.",
   "live": {
     "activity": {"state": "idle", "since": "2026-12-10T08:40:12Z", "observed_at": "2026-12-10T10:05:00Z", "freshness": "live", "source": "backend_detected"},
     "tasks": [
@@ -28,18 +28,6 @@
         "progress": {"tool_calls": 6, "tokens": 12000}
       },
       {
-        "id": "task-a3",
-        "kind": "background_agent",
-        "state": "no_follow_up",
-        "title": "Watch the release build",
-        "agent": {"task_id": "task-a3", "name": "Watch the release build", "agent_type": "general-purpose"},
-        "launched_by": "i008",
-        "child_conversation": "conv-sub-a3",
-        "background": true,
-        "started_at": "2026-12-10T07:50:00Z",
-        "progress": {"tool_calls": 9, "tokens": 20000}
-      },
-      {
         "id": "task-a4",
         "kind": "subagent",
         "state": "completed",
@@ -51,6 +39,15 @@
         "ended_at": "2026-12-10T08:38:00Z",
         "duration_ms": 480000,
         "summary": {"text": "The cache is keyed by path and revision."}
+      },
+      {
+        "id": "bsh-a1",
+        "kind": "background_shell",
+        "state": "running",
+        "title": "make integration",
+        "parent_task_id": "task-a1",
+        "background": true,
+        "started_at": "2026-12-10T09:32:00Z"
       }
     ]
   },

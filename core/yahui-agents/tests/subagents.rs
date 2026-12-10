@@ -274,8 +274,7 @@ fn child_task(f: &Follower) -> Task {
 }
 
 /// started → completed → FINAL_ANSWER → `send_message` → interacted: the
-/// task stays completed with its end time, and nothing runs (an idle pane
-/// is not held at `background_work`).
+/// task stays completed with its end time, and no task runs.
 #[test]
 fn codex_send_message_to_a_finished_subagent_keeps_it_completed() {
     for paginated in [true, false] {
@@ -285,7 +284,7 @@ fn codex_send_message_to_a_finished_subagent_keeps_it_completed() {
         let task = child_task(&f);
         assert_eq!(task.state, TaskState::Completed, "paginated: {paginated}");
         assert_eq!(task.ended_at.as_deref(), Some(TS), "paginated: {paginated}");
-        assert!(!f.projection().running_work(), "paginated: {paginated}");
+        assert!(!tasks_run(&f), "paginated: {paginated}");
     }
 }
 
@@ -298,12 +297,12 @@ fn codex_followup_task_reopens_a_finished_subagent_until_it_completes() {
     let f = read(&recs);
     let task = child_task(&f);
     assert_eq!((task.state, task.ended_at), (TaskState::Running, None));
-    assert!(f.projection().running_work());
+    assert!(tasks_run(&f));
     recs.push(activity("subagent-completed-t3", "completed", true));
     let f = read(&recs);
     let task = child_task(&f);
     assert_eq!((task.state, task.ended_at.as_deref()), (TaskState::Completed, Some(LATER)));
-    assert!(!f.projection().running_work());
+    assert!(!tasks_run(&f));
 }
 
 /// An `interacted` whose id names no call of this file proves no new turn:
@@ -315,7 +314,7 @@ fn codex_unlinked_interaction_keeps_a_subagent_completed() {
     let f = read(&recs);
     let task = child_task(&f);
     assert_eq!((task.state, task.ended_at.as_deref()), (TaskState::Completed, Some(TS)));
-    assert!(!f.projection().running_work());
+    assert!(!tasks_run(&f));
 }
 
 /// A message to a sub-agent that still runs keeps it running.
@@ -326,5 +325,10 @@ fn codex_send_message_to_a_running_subagent_keeps_it_running() {
     let f = read(&recs);
     let task = child_task(&f);
     assert_eq!((task.state, task.ended_at), (TaskState::Running, None));
-    assert!(f.projection().running_work());
+    assert!(tasks_run(&f));
+}
+
+/// Whether a task of the record runs (the running group of 03.03 §7.1).
+fn tasks_run(f: &yahui_agents::Follower) -> bool {
+    f.projection().facts().tasks.values().any(|t| t.state.is_running())
 }

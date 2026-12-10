@@ -1023,7 +1023,7 @@ impl Opencode {
                             }
                         });
                         if let Some(key) = child {
-                            self.children.entry(key.clone()).or_insert(Child { key, path: self.db.clone(), launched_by: Some(tool_item(call)), task_id: Some(TaskId::from(call)) });
+                            self.children.entry(key.clone()).or_insert(Child { key, path: self.db.clone(), launched_by: Some(tool_item(call)), task_id: Some(TaskId::from(call)), interim_at: None, ended_at: None });
                         }
                     }
                     let input = if input_v.is_null() { None } else { p.body(rec, &format!("{pp}/state/input"), Render::Json) };

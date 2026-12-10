@@ -2328,6 +2328,8 @@ impl Format for Codex {
                         path,
                         task_id: Some(TaskId::from(item.as_str().trim_start_matches("t:"))),
                         launched_by: Some(item),
+                        interim_at: None,
+                        ended_at: None,
                     },
                 );
             }

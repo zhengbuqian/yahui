@@ -1,193 +1,164 @@
 // node --test apple/Packages/YahuiApp/Tests/chat/taskgroups.test.mjs
-// Task states in three groups (03.03 §7.1), from the protocol's contract fixture
-// (core/yahui-protocol/tests/fixtures/agent/subagents_main_idle.json): the main session
-// idle while two sub-agents wait on their own background work (running), one has no
-// follow-up (folded, "may have ended", not counted) and one finished. The Work card,
-// the launch rows, the task notice, the iPhone's tasks button; and the composer's button,
-// Stop only while the capabilities list `agent.interrupt` (03.03 §7.3), never by the
-// activity. Constructed protocol data; the page in Chromium and WebKit.
+// Task states in three groups (03.03 §7.1), told apart in one place (projection.js taskGroup):
+// running (pending, running, waiting, unknown, a word the page does not know: counted, launch row
+// live), waiting on background work (`waiting_background`: not counted, listed after the running
+// ones, launch row not live, never dismissed) and finished. The work strip's groups and count, the
+// launch rows, the task notice, the empty sub-agent view, the state words, and a dismissal that
+// names the end it dismissed (a resumed sub-agent that ends again is shown again). Constructed
+// protocol data through projection.js and render.js, in node; the page: taskgroups-page.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {readFileSync} from 'node:fs';
-import {openPage, load, skip, skipWebKit} from './pagekit.mjs';
 
 const require = createRequire(import.meta.url);
 const P = require('../../Sources/ChatHost/Resources/Chat/projection.js');
-const FIX = JSON.parse(readFileSync(new URL('../../../../../core/yahui-protocol/tests/fixtures/agent/subagents_main_idle.json', import.meta.url), 'utf8'));
+const R = require('../../Sources/ChatHost/Resources/Chat/render.js');
 
 const text = s => [{type: 'text', body: {text: s}}];
-const at = (p, x) => Object.assign({position: String(p), revision: '1', created_at: '2026-12-10T09:00:00Z', turn_id: 't1'}, x);
-/** One ended turn that launched the four sub-agents (their launch calls are the tasks' `launched_by`), then the
- *  fixture's notices. */
-function convo(over) {
-  const launch = (p, id, task) => at(p, {id, kind: 'tool_call', name: 'Agent', tool_kind: 'agent', state: 'succeeded', call_id: id, locations: [],
-    started_at: '2026-12-10T09:00:00Z', display: {type: 'task', task_id: task.id, description: task.title}});
-  const byLaunch = Object.fromEntries(FIX.live.tasks.map(t => [t.launched_by, t]));
-  const items = [
-    at(10000, {id: 'u1', kind: 'user_message', blocks: text('run the checks')}),
-    launch(10100, 'i008', byLaunch.i008), launch(10200, 'i015', byLaunch.i015), launch(10300, 'i020', byLaunch.i020), launch(10400, 'i021', byLaunch.i021),
-    at(10500, {id: 'a1', kind: 'assistant_message', phase: 'answer', final: true, blocks: text('They run.')}),
-    ...FIX.notices.map(n => at(n.position, n)),
-  ];
-  const turns = [{id: 't1', position: '10000', revision: '1', state: 'ended', outcome: 'completed', duration_ms: 4000, started_at: '2026-12-10T09:00:00Z'}];
-  return Object.assign({items, turns, live: Object.assign({requests: [], queue: [], schedules: [], settings: []}, FIX.live), capabilities: FIX.capabilities}, over);
+let pos = 0;
+const at = x => Object.assign({position: String(++pos * 256), revision: '1', created_at: '2026-01-01T09:00:00Z', turn_id: 't1'}, x);
+const task = (id, state, extra) => Object.assign({id, kind: 'subagent', state, title: 'agent ' + id, launched_by: 'L-' + id}, extra);
+const live = (tasks, activity = 'idle') => ({activity: {state: activity}, requests: [], queue: [], schedules: [], settings: [], tasks});
+const TURNS = {t1: {id: 't1', position: '0', revision: '1', state: 'ended', outcome: 'completed', duration_ms: 4000, started_at: '2026-01-01T09:00:00Z'}};
+/** One ended turn: a prompt, a launch per task (its `launched_by`), the answer; then `after` (notices). */
+function convo(tasks, after = []) {
+  pos = 0;
+  const items = [at({id: 'u1', kind: 'user_message', blocks: text('run the checks')}),
+    ...tasks.map(t => at({id: t.launched_by, kind: 'tool_call', name: 'Agent', tool_kind: 'agent', state: 'succeeded', call_id: t.launched_by, locations: [],
+      started_at: '2026-01-01T09:00:00Z', display: {type: 'task', task_id: t.id, description: t.title}})),
+    at({id: 'a1', kind: 'assistant_message', phase: 'answer', final: true, blocks: text('Started.')}),
+    ...after.map(at)];
+  return {items, live: live(tasks)};
 }
-const project = (c, extra) => P.project(Object.assign({items: c.items, turns: Object.fromEntries(c.turns.map(t => [t.id, t])), live: c.live}, extra));
-// The host's composer state from the same capabilities (AppState ComposerState.from).
-const HOST = {mode: 'send', canSend: true, sendReason: null, canStop: false, stopReason: 'not_working'};
+const project = (c, extra) => P.project(Object.assign({items: c.items, turns: TURNS, live: c.live}, extra));
+const work = out => out.dock.strips.find(s => s.kind === 'work');
+const ctx = l => ({ui: {isOpen: () => true}, live: l, task: id => l.tasks.find(t => t.launched_by === id) || null});
+/** The launch row of `t` in its turn's fold, drawn open: {spin, end (its words), clock}. */
+function launchRow(t) {
+  const c = convo([t]);
+  const fold = project(c).rows.find(r => r.type === 'fold');
+  const html = R.renderRow(fold, ctx(c.live));
+  const i = html.indexOf(`data-target="${t.launched_by}"`);
+  assert.ok(i >= 0, 'its launch row is drawn');
+  const j = html.indexOf('<div class="wk-', i);
+  const row = html.slice(html.lastIndexOf('<div', i), j < 0 ? undefined : j);
+  const end = row.slice(row.lastIndexOf('<', row.indexOf('class="end')));
+  return {fold, spin: /class="spin[ "]/.test(row), end: end.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), clock: /data-elapsed/.test(row)};
+}
 
-test('projection: running are pending, running, waiting, waiting_background, unknown and unknown words; no_follow_up is neither', () => {
-  for (const s of ['pending', 'running', 'waiting', 'waiting_background', 'unknown', 'a_new_word'])
-    assert.ok(P.taskRuns({state: s}) && !P.taskDone({state: s}) && !P.taskQuiet({state: s}), s);
+test('groups: running is every word but the finished ones and waiting_background', () => {
+  for (const s of ['pending', 'running', 'waiting', 'unknown', 'a_new_word', 'no_follow_up'])
+    assert.deepEqual([P.taskGroup({state: s}), P.taskRuns({state: s}), P.taskDone({state: s})], ['running', true, false], s);
+  assert.deepEqual([P.taskGroup({state: 'waiting_background'}), P.taskRuns({state: 'waiting_background'}), P.taskDone({state: 'waiting_background'})], ['waiting', false, false]);
   for (const s of ['completed', 'failed', 'stopped', 'interrupted'])
-    assert.ok(P.taskDone({state: s}) && !P.taskRuns({state: s}) && P.taskDismissable({state: s}), s);
-  const q = {state: 'no_follow_up'};
-  assert.ok(P.taskQuiet(q) && !P.taskRuns(q) && !P.taskDone(q) && P.taskDismissable(q));
+    assert.deepEqual([P.taskGroup({state: s}), P.taskRuns({state: s}), P.taskDone({state: s})], ['done', false, true], s);
 });
 
-test('projection: the contract: 4 tasks, 2 running; the no-follow-up launch is not live, the waiting ones are; no working row', () => {
-  const c = convo();
-  const out = project(c);
-  const w = out.dock.strips.find(s => s.kind === 'work');
-  assert.deepEqual(w.tasks.map(t => t.id), ['task-a1', 'task-a2', 'task-a3', 'task-a4']);
-  assert.equal(w.running, 2);
-  assert.equal(w.first.id, 'task-a1');
-  assert.deepEqual([...P.runningLaunches(c.live).keys()].sort(), ['i020', 'i021']);
-  assert.ok(!out.rows.some(r => r.type === 'working'), 'the main session is idle: no working row');
-  // Dismissed: the finished one and the one with no follow-up leave the strip; a running one stays.
-  const d = project(c, {dismissedTasks: ['task-a1', 'task-a3', 'task-a4']}).dock.strips.find(s => s.kind === 'work');
-  assert.deepEqual(d.tasks.map(t => t.id), ['task-a1', 'task-a2']);
+test('state words: every protocol word, waiting_background and unknown included; a word the page does not know, as it is', () => {
+  const words = {pending: 'Starting', running: 'Running', waiting: 'Waiting for you', waiting_background: 'Waiting on background work', unknown: 'State unknown',
+    completed: 'Finished', failed: 'Failed', stopped: 'Stopped', interrupted: 'Interrupted', a_new_word: 'a_new_word'};
+  for (const [s, w] of Object.entries(words)) assert.equal(P.taskWord({state: s}), w, s);
+  assert.equal(P.taskWord({}), '');
 });
 
-for (const engine of ['chromium', 'webkit']) {
-  const sk = engine === 'webkit' ? skipWebKit : skip;
-  const posts = (t, type) => t.posted.map(m => typeof m === 'string' ? JSON.parse(m) : m).filter(m => m.type === type);
+test('the work strip: by group, each in the source order; waiting_background not counted; a shell of a sub-agent listed like any task', () => {
+  const tasks = [
+    task('a1', 'waiting_background', {progress: {current: 'Reading logs'}}),
+    task('d', 'completed', {duration_ms: 3000}),
+    {id: 'sh', kind: 'background_shell', state: 'running', title: 'npm test', parent_task_id: 'a1', started_at: '2026-01-01T09:01:00Z'},
+    task('u', 'unknown'),
+    task('w', 'a_new_word'),
+    task('i', 'interrupted'),
+  ];
+  const w = work(project(convo(tasks)));
+  assert.deepEqual(w.tasks.map(t => t.id), ['a1', 'd', 'sh', 'u', 'w', 'i'], 'tasks: the source order');
+  assert.deepEqual(Object.fromEntries(Object.entries(w.groups).map(([g, ts]) => [g, ts.map(t => t.id)])),
+    {running: ['sh', 'u', 'w'], waiting: ['a1'], done: ['d', 'i']});
+  assert.equal(w.running, 3);
+  assert.equal(w.first.id, 'sh', 'the first running one, not the one waiting');
+  assert.equal(w.since, '2026-01-01T09:01:00Z');
+});
 
-  test(`${engine}: the Work card: running first, one collapsed fold for no follow-up, then finished; Dismiss Completed takes both`, {skip: sk}, async () => {
-    const t = await openPage({engine, width: 900});
-    try {
-      await load(t.page, Object.assign({provider: 'claude', agentName: 'Claude Code'}, convo()));
-      await t.page.evaluate(c => yahuiChat.setComposer(c), HOST);
-      await t.frame();
-      const bar = t.page.locator('#dock-activity .tb.work');
-      assert.match(await bar.textContent(), /4 tasks\s*· 2 running\s*Run the integration suite/);
-      await bar.click();
-      await t.frame();
-      const card = t.page.locator('#dock-activity .dockc[data-strip="work"]');
-      const kicker = (await card.locator('.yx-kicker').innerText()).replace(/\s+/g, ' ').trim();
-      assert.match(kicker, /^Work · 4 · 2 running Dismiss Completed/);
-      const rows = () => card.locator('.sa-list > .sarow').evaluateAll(rs => rs.map(r => r.classList.contains('sa-fold')
-        ? {fold: r.textContent.trim(), open: r.getAttribute('aria-expanded')}
-        : {task: r.dataset.task, sub: r.querySelector('small').textContent, spin: !!r.querySelector('.yx-spin'), x: !!r.querySelector('.sa-x')}));
-      assert.deepEqual(await rows(), [
-        {task: 'task-a1', sub: 'Background agent · Waiting on background work', spin: true, x: false},
-        {task: 'task-a2', sub: 'Background agent · Waiting on background work', spin: true, x: false},
-        {fold: '▸1 with no further messages · may have ended', open: 'false'},
-        {task: 'task-a4', sub: 'Sub-agent · completed', spin: false, x: true},
-      ]);
-      await card.locator('.sa-fold').click();
-      await t.frame();
-      assert.deepEqual((await rows()).slice(2, 4), [
-        {fold: '▾1 with no further messages · may have ended', open: 'true'},
-        {task: 'task-a3', sub: 'Background agent · No further messages · may have ended', spin: false, x: true},
-      ]);
-      await card.locator('[data-act="dismiss-tasks"]').click();
-      await t.frame();
-      assert.deepEqual(posts(t, 'dismissTasks').at(-1).ids, ['task-a3', 'task-a4']);
-      assert.deepEqual(t.errors, []);
-    } finally { await t.browser.close(); }
-  });
+test('the work strip: only waiting and finished ones is not finished: it stays in front of an unfinished plan', () => {
+  const l = live([task('a1', 'waiting_background'), task('d', 'completed')]);
+  l.plan = {kind: 'todo', entries: [{content: 'x', status: 'in_progress'}]};
+  const d = P.project({items: [], turns: {}, live: l}).dock;
+  assert.equal(work({dock: d}).running, 0);
+  assert.deepEqual(d.strips.map(s => s.kind), ['plan', 'work'], 'the work strip last: the front one');
+  l.tasks = [task('d', 'completed')];
+  assert.deepEqual(P.project({items: [], turns: {}, live: l}).dock.strips.map(s => s.kind), ['work', 'plan'], 'all finished: behind');
+});
 
-  test(`${engine}: the interim notice and the launch row say "Waiting on background work"; the no-follow-up launch is not live`, {skip: sk}, async () => {
-    const t = await openPage({engine, width: 900});
-    try {
-      await load(t.page, Object.assign({provider: 'claude', agentName: 'Claude Code'}, convo()));
-      await t.frame();
-      const note = (await t.page.locator('.nl', {hasText: 'Run the integration suite'}).innerText()).replace(/\s+/g, ' ');
-      assert.match(note, /Run the integration suite · Waiting on background work · Started the suite in the background/);
-      // The fold opened: the launches' rows.
-      await t.page.click('.wk-h[data-act="fold"]');
-      await t.frame();
-      const end = id => t.page.locator(`.wk-r[data-target="${id}"]`).evaluate(r => ({spin: !!r.querySelector('.lead .spin'), end: r.querySelector('.end').textContent}));
-      const a1 = await end('i020'), a3 = await end('i008');
-      assert.ok(a1.spin && /Waiting on background work/.test(a1.end), JSON.stringify(a1));
-      assert.ok(!a3.spin && /No further messages · may have ended/.test(a3.end), JSON.stringify(a3));
-      assert.deepEqual(t.errors, []);
-    } finally { await t.browser.close(); }
-  });
+test('a launch whose task waits on background work is not live: its turn has ended; a running one keeps it working', () => {
+  const waits = convo([task('a1', 'waiting_background')]);
+  const out = project(waits);
+  assert.deepEqual([...P.runningLaunches(waits.live).keys()], []);
+  const fold = out.rows.find(r => r.type === 'fold');
+  assert.equal(fold.running, false, 'the fold has ended');
+  assert.ok(out.rows.some(r => r.type === 'answer'), 'the turn ends with its answer');
+  for (const s of ['running', 'unknown', 'a_new_word']) {
+    const c = convo([task('a1', s)]);
+    assert.equal(project(c).rows.find(r => r.type === 'fold').running, true, s);
+  }
+});
 
-  test(`${engine}: the contract's composer: Send, no "not working", never a greyed Stop`, {skip: sk}, async () => {
-    const t = await openPage({engine, width: 900});
-    try {
-      await load(t.page, Object.assign({provider: 'claude', agentName: 'Claude Code'}, convo()));
-      await t.page.evaluate(c => yahuiChat.setComposer(c), HOST);
-      await t.frame();
-      const btn = () => t.page.$eval('#composer-send', b => ({cls: b.className, label: b.getAttribute('aria-label'), disabled: b.disabled, title: b.title}));
-      const empty = await btn();
-      assert.ok(/\bsend\b/.test(empty.cls) && !/\bstop\b/.test(empty.cls), empty.cls);
-      assert.equal(empty.label, 'Send');
-      assert.ok(!/not working/i.test(await t.page.evaluate(() => document.body.innerText + ' ' + document.querySelector('#composer-send').title)), 'no "not working"');
-      await t.page.fill('#composer-input', 'and then?');
-      await t.frame();
-      const typed = await btn();
-      assert.deepEqual([/\bsend\b/.test(typed.cls), typed.disabled], [true, false]);
-      assert.deepEqual(t.errors, []);
-    } finally { await t.browser.close(); }
-  });
+test('launch rows: live only while the task runs; its state in words; a finished one with no duration says no time', () => {
+  const S = '2026-01-01T09:00:30Z';
+  let r = launchRow(task('a1', 'waiting_background', {started_at: S}));
+  assert.deepEqual([r.spin, r.clock, r.end], [false, false, 'Waiting on background work']);
+  r = launchRow(task('a1', 'unknown', {started_at: S}));
+  assert.deepEqual([r.spin, r.clock, r.end], [true, true, 'State unknown']);
+  r = launchRow(task('a1', 'a_new_word', {started_at: S}));
+  assert.deepEqual([r.spin, r.clock, r.end], [true, true, 'a_new_word']);
+  r = launchRow(task('a1', 'running', {started_at: S}));
+  assert.deepEqual([r.spin, r.clock, r.end], [true, true, 'Running']);
+  r = launchRow(task('a1', 'waiting', {started_at: S}));
+  assert.deepEqual([r.spin, r.end], [true, 'Waiting for you']);
+  // Ended with the agent's process: no ended_at, no duration_ms.
+  r = launchRow(task('a1', 'interrupted', {started_at: S}));
+  assert.deepEqual([r.spin, r.clock, r.end], [false, false, 'Interrupted']);
+  r = launchRow(task('a1', 'completed', {started_at: S}));
+  assert.deepEqual([r.spin, r.clock], [false, false]);
+  assert.doesNotMatch(r.end, /\d/, 'no time: ' + r.end);
+  r = launchRow(task('a1', 'failed', {started_at: S, duration_ms: 40000}));
+  assert.deepEqual([r.spin, r.clock, r.end], [false, false, 'Failed 40s']);
+});
 
-  test(`${engine}: Stop goes by agent.interrupt, not by the activity`, {skip: sk}, async () => {
-    const t = await openPage({engine, width: 900});
-    try {
-      const btn = () => t.page.$eval('#composer-send', b => ({stop: b.classList.contains('stop'), disabled: b.disabled, label: b.getAttribute('aria-label')}));
-      // Working, but Stop unavailable (its status unknown to the source): Send, not a greyed Stop.
-      const working = convo();
-      working.live = Object.assign({}, working.live, {activity: {state: 'working', observed_at: '2026-12-10T10:05:00Z', freshness: 'live'}});
-      working.capabilities = {available: ['prompt.submit'], unavailable: {'agent.interrupt': 'status_unknown'}};
-      await load(t.page, Object.assign({provider: 'claude', agentName: 'Claude Code'}, working));
-      await t.page.evaluate(c => yahuiChat.setComposer(c), Object.assign({}, HOST, {stopReason: 'status_unknown'}));
-      await t.frame();
-      assert.deepEqual(await btn(), {stop: false, disabled: true, label: 'Send'});
-      assert.ok(!/status is unknown/.test(await t.page.$eval('#composer-send', b => b.title)));
-      // Idle, Stop available: Stop, and it stops.
-      await t.page.evaluate(() => yahuiChat.apply({header: {capabilities: {available: ['prompt.submit', 'agent.interrupt'], unavailable: {}}}}));
-      await t.page.evaluate(c => yahuiChat.setComposer(c), Object.assign({}, HOST, {canStop: true, stopReason: null}));
-      await t.page.evaluate(l => yahuiChat.apply({header: {live: l}}), convo().live);
-      await t.frame();
-      assert.deepEqual(await btn(), {stop: true, disabled: false, label: 'Stop response'});
-      await t.page.click('#composer-send');
-      assert.equal(posts(t, 'stop').length, 1);
-      // A draft: Send again.
-      await t.page.fill('#composer-input', 'more');
-      await t.frame();
-      assert.equal((await btn()).stop, false);
-      assert.deepEqual(t.errors, []);
-    } finally { await t.browser.close(); }
-  });
+test('the task notice: an interim report and an unknown state are said after the title; ▸ until finished', () => {
+  const note = (state, extra) => {
+    const c = convo([task('a1', 'running')], [Object.assign({id: 'n1', kind: 'task_notice', task_id: 'a1', state, title: 'agent a1'}, extra)]);
+    const row = project(c).rows.find(r => r.type === 'task_notice');
+    const html = R.renderRow(row, ctx(c.live));
+    return {text: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), run: /st-run/.test(html), ok: /st-ok/.test(html)};
+  };
+  let n = note('waiting_background', {summary: {text: 'Started the suite in the background'}});
+  assert.match(n.text, /^agent a1 · Waiting on background work · Started the suite in the background/);
+  assert.ok(n.run);
+  n = note('unknown');
+  assert.match(n.text, /^agent a1 · State unknown/);
+  assert.ok(n.run);
+  n = note('completed', {duration_ms: 3000});
+  assert.match(n.text, /^agent a1 finished · 3s/);
+  assert.ok(n.ok && !n.run);
+});
 
-  test(`${engine}: the iPhone's box: the tasks button counts 2; no Stop`, {skip: sk}, async () => {
-    const t = await openPage({engine, width: 390, height: 700, touch: true});
-    try {
-      await t.page.evaluate(() => new Promise(r => {
-        document.getElementById('pane').classList.add('v-body', 'phone');
-        document.documentElement.dataset.platform = 'phone';
-        const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
-      }));
-      await load(t.page, Object.assign({provider: 'claude', agentName: 'Claude Code', meta: {nativeComposer: true}}, convo()));
-      await t.page.evaluate(c => yahuiChat.setComposer(c), HOST);
-      await t.frame();
-      const all = posts(t, 'composerState');
-      assert.ok(all.length, 'the page posted its state');
-      const s = JSON.parse(all.at(-1).json);
-      assert.equal(s.tasks.running, 2);
-      assert.deepEqual(s.tasks.rows.map(r => [r.id, r.state, r.done, r.since]), [
-        ['task-a1', 'waiting_background', false, '2026-12-10T09:30:00Z'],
-        ['task-a2', 'waiting_background', false, '2026-12-10T09:31:00Z'],
-        ['task-a3', 'no_follow_up', false, null],
-        ['task-a4', 'completed', true, null],
-      ]);
-      assert.equal(s.send.kind, 'send');
-      assert.deepEqual(t.errors, []);
-    } finally { await t.browser.close(); }
-  });
-}
+test('a sub-agent with nothing recorded: working while it runs; waiting on background work or finished: nothing was recorded', () => {
+  for (const s of ['pending', 'running', 'waiting', 'unknown', 'a_new_word']) assert.match(R.subagentEmpty(s), /Working…/, s);
+  for (const s of ['waiting_background', 'completed', 'interrupted', null, undefined]) assert.match(R.subagentEmpty(s), /Nothing was recorded for this sub-agent/, String(s));
+});
+
+test('dismissed: finished tasks by the end they dismissed; one waiting on background work never; a resumed one that ends again is shown', () => {
+  const S1 = '2026-01-01T09:00:00Z', S2 = '2026-01-01T10:00:00Z';
+  const shown = (tasks, dismissedTasks) => (work(P.project({items: [], turns: {}, live: live(tasks), dismissedTasks})) || {tasks: []}).tasks.map(t => t.id);
+  const first = task('a', 'completed', {started_at: S1});
+  const key = P.taskKey(first);
+  assert.equal(P.taskKey(task('x', 'completed')), 'x', 'no start recorded: its id');
+  assert.deepEqual(shown([first, task('b', 'running')], [key]), ['b'], 'dismissed');
+  assert.deepEqual(shown([task('w', 'waiting_background', {started_at: S1})], ['w', P.taskKey(task('w', 'waiting_background', {started_at: S1}))]), ['w'], 'waiting: never dismissed');
+  // Resumed: running again from S2, shown; it ends again: that end is shown too.
+  assert.deepEqual(shown([task('a', 'running', {started_at: S2})], [key]), ['a']);
+  const again = task('a', 'completed', {started_at: S2});
+  assert.notEqual(P.taskKey(again), key);
+  assert.deepEqual(shown([again], [key]), ['a'], 'the later end is shown');
+  assert.deepEqual(shown([again], [key, P.taskKey(again)]), [], 'until it is dismissed in turn');
+});

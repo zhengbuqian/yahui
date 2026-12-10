@@ -264,6 +264,7 @@ impl AgentService {
                     terminal: None,
                     binding: None,
                     reader: None,
+                    turn_runs: false,
                     signed_out: false,
                 });
                 if path.is_some() {

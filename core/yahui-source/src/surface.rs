@@ -260,8 +260,9 @@ impl Surface {
             }
         }
         if let Some(live) = live {
-            // Calls whose task has not finished.
-            for t in live.tasks.iter().filter(|t| !t.state.is_final()) {
+            // Calls whose task runs (their launch rows are live; a task
+            // waiting on background work does not run).
+            for t in live.tasks.iter().filter(|t| t.state.is_running()) {
                 if let Some(id) = &t.launched_by {
                     head(&mut c, id);
                 }
@@ -584,6 +585,22 @@ mod tests {
         assert!(removed.is_empty());
         let (items, _) = v.update(&p, Some(&live(Some("i12"))), &[], &[]);
         assert!(items.is_empty());
+    }
+
+    /// A call outside its own turn is carried while the task it launched
+    /// runs (its launch row is live), not while that task waits on
+    /// background work or has finished. Before: carried while it waited.
+    #[test]
+    fn a_call_is_carried_while_the_task_it_launched_runs() {
+        let p = conversation();
+        let carried = |state: &str| {
+            let mut l = live(None);
+            l.tasks = vec![serde_json::from_value(json!({"id": "task-1", "kind": "background_agent", "state": state, "launched_by": "i2"})).unwrap()];
+            Surface::new(&p, Some(&l)).carried.contains_key(&ItemId::from("i2"))
+        };
+        assert!(carried("running"));
+        assert!(!carried("waiting_background"));
+        assert!(!carried("completed"));
     }
 
     #[test]

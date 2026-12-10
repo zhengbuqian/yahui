@@ -128,24 +128,21 @@ open_enum! {
 }
 
 open_enum! {
-    /// A task's state. Three groups (03.03 §7.1): final (`is_final`), not
-    /// running and not final (`no_follow_up`), and running (every other
-    /// word, `unknown` and words this version does not know included).
+    /// A task's state. Three groups (03.03 §7.1): final (`is_final`),
+    /// waiting on background work (`waiting_background`: neither running
+    /// nor final), and running (every other word, `unknown` and words this
+    /// version does not know included).
     pub enum TaskState {
         Pending => "pending",
         Running => "running",
         /// Waiting for the user (one of its requests is pending).
         Waiting => "waiting",
         /// A sub-agent's own turn has ended, and it said it waits on
-        /// background work it started (Claude Code's interim completion).
-        /// Running: it reports again when that work ends.
+        /// background work it started (Claude Code's interim report). Not
+        /// counted as running: the work it waits on is listed as tasks of
+        /// its own. It stays so until it runs again, reports its end, or
+        /// ends with its process; no clock ends it.
         WaitingBackground => "waiting_background",
-        /// It was `waiting_background`, and its own record has had nothing
-        /// new for an hour while its parent went on (or the agent showed
-        /// that no background work is left): no further messages are
-        /// expected, it may have ended. Not running and not final; a new
-        /// record of its own makes it running again.
-        NoFollowUp => "no_follow_up",
         Completed => "completed",
         Failed => "failed",
         Stopped => "stopped",
@@ -163,9 +160,9 @@ impl TaskState {
     }
 
     /// Whether it counts as running ("M running"): neither final nor
-    /// `no_follow_up`. An unknown word counts as running.
+    /// `waiting_background`. An unknown word counts as running.
     pub fn is_running(&self) -> bool {
-        !self.is_final() && *self != TaskState::NoFollowUp
+        !self.is_final() && *self != TaskState::WaitingBackground
     }
 }
 
@@ -183,8 +180,9 @@ pub struct TaskProgress {
 /// A sub-agent, background agent, background shell, monitor or workflow.
 /// One representation for all: a launch item in the parent timeline
 /// (`launched_by`) and, for agents, a read-only child conversation. Which
-/// kinds an agent lists is the agent's (03.04): Claude Code lists its
-/// sub-agents only (`subagent`, `background_agent`), never a shell.
+/// kinds an agent lists is the agent's (03.04). A task with no recorded
+/// end ends with its owner (`parent_task_id`), with the agent's process,
+/// or, a background shell, when the agent says none runs (03.03 §7.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     pub id: TaskId,

@@ -520,8 +520,8 @@ public enum ChatPush: Equatable, Sendable {
     public private(set) var requestKinds: [String] = []
     /// Told when `requestKinds` changes (the store derives the "needs you" words from it).
     var onRequests: (([String]) -> Void)?
-    /// The conversation's live activity says it works (also `background_work` after a final-looking
-    /// message): the Agents row says "working" while the backend's status may still read idle.
+    /// The conversation's live activity says it works: the Agents row says "working" while the backend's
+    /// status may still read idle.
     public private(set) var liveWorking = false
     var onWorking: ((Bool) -> Void)?
     /// Told after each header read (`capabilities` JSON): an Unblock waits for the write gate to free.

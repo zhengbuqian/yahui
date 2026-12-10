@@ -163,13 +163,13 @@ fn an_agent_resumed_after_an_api_error_runs_until_its_next_end() {
     recs.extend(failed("a2"));
     let (_dir, path, mut f) = read(&recs);
     assert_eq!(state(&f), (TaskState::Failed, Some(AT.into()), Some(FAILED_AT.into())));
-    assert!(!f.projection().running_work());
+    assert!(!tasks_run(&f));
 
     // Resumed: running again, from the resume, with no end.
     append(&path, &send(4, "af", RESUMED_AT, "toolu_send", true));
     f.poll().unwrap();
     assert_eq!(state(&f), (TaskState::Running, Some(RESUMED_AT.into()), None), "the resumed agent runs");
-    assert!(f.projection().running_work(), "the conversation's background work runs");
+    assert!(tasks_run(&f), "the conversation's background work runs");
     assert_eq!(task(&f).kind, TaskKind::BackgroundAgent);
 
     // Its next end (naming the `SendMessage` call) ends it.
@@ -177,7 +177,7 @@ fn an_agent_resumed_after_an_api_error_runs_until_its_next_end() {
     append(&path, &[queue("enqueue", DONE_AT, Some(&block)), queue("dequeue", DONE_AT, None), delivered("n2", "b4", DONE_AT, &block)]);
     f.poll().unwrap();
     assert_eq!(state(&f), (TaskState::Completed, Some(RESUMED_AT.into()), Some(DONE_AT.into())));
-    assert!(!f.projection().running_work());
+    assert!(!tasks_run(&f));
     assert!(f.stats().balanced(), "{:?}", f.stats());
 }
 
@@ -194,6 +194,50 @@ fn a_message_to_a_running_agent_changes_nothing() {
     append(&path, &send(5, "af", DONE_AT, "toolu_send2", false));
     f.poll().unwrap();
     assert_eq!(state(&f), (TaskState::Failed, Some(AT.into()), Some(FAILED_AT.into())));
+}
+
+/// The end of the agent's run before its latest resume, as its child
+/// carries it: none until it is resumed after an end (also while it is
+/// ended), then that end, also after its next end (which is its task's
+/// own) and when the record is read again from the start. Before: a
+/// finished agent's child carried its task's own end instead.
+#[test]
+fn an_agents_end_before_its_resume_outlasts_the_resume() {
+    let ms = |s: &str| yahui_agents::agents::unix_ms_from_rfc3339(s).unwrap();
+    let end = |f: &Follower| {
+        let c = f.children();
+        assert_eq!(c.len(), 1, "{c:?}");
+        c[0].ended_at
+    };
+    let (_dir, path, mut f) = read(&launched());
+    assert_eq!(end(&f), None, "never ended");
+    append(&path, &failed("a2"));
+    f.poll().unwrap();
+    assert_eq!(end(&f), None, "ended, not resumed");
+    append(&path, &send(4, "af", RESUMED_AT, "toolu_send", true));
+    f.poll().unwrap();
+    assert_eq!(state(&f).0, TaskState::Running);
+    assert_eq!(end(&f), Some(ms(FAILED_AT)), "kept across the resume");
+    let block = note(Some("toolu_send"), "completed", "The parser is fine.");
+    append(&path, &[queue("enqueue", DONE_AT, Some(&block)), queue("dequeue", DONE_AT, None), delivered("n2", "b4", DONE_AT, &block)]);
+    f.poll().unwrap();
+    assert_eq!(state(&f).2.as_deref(), Some(DONE_AT));
+    assert_eq!(end(&f), Some(ms(FAILED_AT)));
+    // Read again from the start: the same.
+    let (_dir2, _path2, f2) = read(&std::fs::read_to_string(&path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<Value>>());
+    assert_eq!(end(&f2), Some(ms(FAILED_AT)));
+}
+
+/// An agent the record never ended (it ended with the process it ran in,
+/// which records no end) resumed in the next process: it runs from the
+/// resume, so the end rule for work begun before the process started
+/// (03.03 §7.1) does not end it. Before: its run stayed the launch's.
+#[test]
+fn an_agent_the_record_never_ended_runs_from_its_resume() {
+    let mut recs = launched();
+    recs.extend(send(3, "a2", RESUMED_AT, "toolu_send", true));
+    let (_dir, _path, f) = read(&recs);
+    assert_eq!(state(&f), (TaskState::Running, Some(RESUMED_AT.into()), None));
 }
 
 #[test]
@@ -230,4 +274,9 @@ fn an_earlier_end_delivered_after_the_resume_leaves_it_running() {
     append(&path, &[queue("enqueue", DONE_AT, Some(&done))]);
     f.poll().unwrap();
     assert_eq!(state(&f), (TaskState::Completed, Some(RESUMED_AT.into()), Some(DONE_AT.into())));
+}
+
+/// Whether a task of the record runs (the running group of 03.03 §7.1).
+fn tasks_run(f: &yahui_agents::Follower) -> bool {
+    f.projection().facts().tasks.values().any(|t| t.state.is_running())
 }
