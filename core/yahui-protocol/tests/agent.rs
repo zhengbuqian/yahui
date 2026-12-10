@@ -380,6 +380,10 @@ fn a_limit_says_whether_the_agent_goes_on_by_itself() {
     assert!(unknown.auto_continue.as_ref().unwrap().is_known());
     let cancelled: LimitState = exact(&json!({"auto_continue": "cancelled"}));
     assert_eq!(cancelled.auto_continue, Some(AutoContinue::Cancelled));
+    // The limit has reset; the agent waits for the user's word.
+    let awaiting: LimitState = exact(&json!({"resets_at": "2026-12-09T16:00:00Z", "auto_continue": "awaiting_user"}));
+    assert_eq!(awaiting.auto_continue, Some(AutoContinue::AwaitingUser));
+    assert!(awaiting.auto_continue.as_ref().unwrap().is_known());
     // Absent: the agent never goes on by itself (Codex).
     let never: LimitState = exact(&json!({"resets_at": "2026-12-09T16:00:00Z"}));
     assert_eq!(never.auto_continue, None);

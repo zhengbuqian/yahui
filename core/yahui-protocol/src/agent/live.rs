@@ -278,9 +278,15 @@ open_enum! {
     /// Whether an agent that can go on by itself after a usage limit will.
     pub enum AutoContinue {
         /// The agent said it will continue by itself (at `continues_at`).
+        /// It stays so past `continues_at` until the agent goes on or says
+        /// otherwise: "about to continue" is this state once `continues_at`
+        /// has passed, not a value of its own.
         Scheduled => "scheduled",
         /// The agent said it will no longer continue by itself.
         Cancelled => "cancelled",
+        /// The limit has reset, and the agent continues only when the user
+        /// tells it to.
+        AwaitingUser => "awaiting_user",
         /// The agent can continue by itself, but has said nothing about
         /// whether it will this time.
         Indeterminate => "unknown",
@@ -293,12 +299,13 @@ pub struct LimitState {
     /// The source's window name ("five_hour").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
-    /// When the limit resets.
+    /// When the limit resets. With `auto_continue: awaiting_user` it has
+    /// passed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<Timestamp>,
     /// The agent will continue by itself at this time. Present only with
     /// `auto_continue: scheduled` (and then only when the agent names the
-    /// time).
+    /// time). Once it has passed, the agent is about to continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_at: Option<Timestamp>,
     /// Whether the agent will go on by itself once the limit allows.
