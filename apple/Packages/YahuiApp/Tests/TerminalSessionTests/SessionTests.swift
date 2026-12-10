@@ -368,7 +368,10 @@ struct SessionTests {
         #expect(notices.count == 2)
     }
 
-    @Test func renderedMouseFollowsReportingAndEveryOneShotFailureIsANotice() async {
+    /// Only a failure that loses text the user typed or pasted is a notice:
+    /// a click, a move or a focus that did not arrive is repeated by the next
+    /// click, so neither its failure after sending nor its refusal is reported.
+    @Test func renderedMouseFollowsReportingAndOnlyLostTextIsANotice() async {
         let c = FakeViewClient()
         c.mode = .rendered
         let surf = Surfaces()
@@ -387,13 +390,20 @@ struct SessionTests {
         x1.send(.mouse(SemanticMouse(action: .down, button: 0, column: 3, row: 4)))
         x1.send(.mouse(SemanticMouse(action: .move, column: 5, row: 5)))
         x1.send(.text("你"))
-        #expect(v.inputs == ["mouse x1 down 3,4", "mouse x1 move 5,5", "text x1 你"])
+        s.setFocused(true)
+        #expect(v.inputs == ["mouse x1 down 3,4", "mouse x1 move 5,5", "text x1 你", "focus true"])
+        // One batch, handled in order: the text's notice comes after the other three were handled.
         v.push(.inputFailed(item: 2, reason: .outcomeUnknown, message: ""),
                .inputFailed(item: 1, reason: .outcomeUnknown, message: ""),
+               .inputFailed(item: 4, reason: .outcomeUnknown, message: ""),
                .inputFailed(item: 3, reason: .refused(code: "write_gate"), message: "raw"))
-        await until { notices.count == 2 }
-        #expect(notices == ["Click: may not have arrived", "Text input: refused by the terminal"],
-                "clicks and committed text are one-shot; moves are not; no codes")
+        await until { !notices.isEmpty }
+        #expect(notices == ["Text input: refused by the terminal"],
+                "committed text is reported; a click, a move or a focus that may not have arrived is not; no codes")
+        v.refuse = .notReady("recovering")
+        x1.send(.mouse(SemanticMouse(action: .down, button: 0, column: 3, row: 4)))
+        s.setFocused(true)
+        #expect(notices.count == 1, "a click or a focus refused while the view recovers is dropped silently, like a keystroke")
         v.refuse = .closed(code: "route_changed")
         x1.send(.paste("p"))
         #expect(notices.last == "Paste: not delivered: the terminal view ended")

@@ -591,8 +591,8 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
             inputsSent += 1
         } catch {
             inputsDropped += 1
-            // Keystrokes refused while the view recovers are dropped silently;
-            // one-shot actions (paste, committed text, a click) are reported.
+            // Keystrokes and clicks refused while the view recovers are dropped
+            // silently; one-shot actions (a paste, committed text) are reported.
             if let title { onNotice?(title, Self.describe(error)) }
         }
     }
