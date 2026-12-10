@@ -6,7 +6,8 @@ import XCTest
 // gateway): no composer in the page; typing, Send, Sending, delivered (the box empty, the message in the
 // transcript), a refused send and a result unknown with their actions; the `/` menu's row put in the box,
 // which keeps the keyboard; "+" and a chip; "Select model" and the effort list; the message's spacing at
-// one line and several; the context ring's popover. Screenshots in light and dark (YAHUI_SHOTS, composer-*.png).
+// one line and several; the context ring's popover; the tasks button and its sheet with made-up tasks.
+// Screenshots in light and dark (YAHUI_SHOTS, composer-*.png).
 
 final class PhoneComposerTests: XCTestCase {
     let env = ProcessInfo.processInfo.environment
@@ -56,17 +57,28 @@ final class PhoneComposerTests: XCTestCase {
         return try? String(contentsOfFile: out, encoding: .utf8)
     }
 
-    /// The shown box's glass as laid out, in window points (PhoneDebugBridge's geometry, with YAHUI_CTL). The
-    /// box's accessibility frame is not it: that is the union of its controls' frames.
-    func glass() -> CGRect? {
+    /// The layout as the app reports it, in window points (PhoneDebugBridge's geometry, with YAHUI_CTL).
+    func geometry() -> [String: Any]? {
         guard let dir = env["YAHUI_CTL"] else { return nil }
         let out = dir + "/geometry.out"
         try? FileManager.default.removeItem(atPath: out)
         FileManager.default.createFile(atPath: dir + "/geometry", contents: Data())
-        guard waitFor(5, { FileManager.default.fileExists(atPath: out) }), let d = FileManager.default.contents(atPath: out),
-              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-              let g = (o["composer"] as? [String: Any])?["glass"] as? [Double], g.count == 4 else { return nil }
+        guard waitFor(5, { FileManager.default.fileExists(atPath: out) }), let d = FileManager.default.contents(atPath: out) else { return nil }
+        return try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+    }
+
+    /// The shown box's glass as laid out. The box's accessibility frame is not it: that is the union of its
+    /// controls' frames.
+    func glass() -> CGRect? {
+        guard let g = (geometry()?["composer"] as? [String: Any])?["glass"] as? [Double], g.count == 4 else { return nil }
         return CGRect(x: g[0], y: g[1], width: g[2], height: g[3])
+    }
+
+    /// The tasks sheet's rows as laid out, by task id. A row's accessibility frame is its list cell's, which does
+    /// not show its indentation.
+    func taskRows() -> [String: CGRect] {
+        let rows = geometry()?["task_rows"] as? [String: [Double]] ?? [:]
+        return rows.compactMapValues { $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil }
     }
 
     func waitFor(_ t: TimeInterval, _ cond: () -> Bool) -> Bool {
@@ -311,5 +323,86 @@ final class PhoneComposerTests: XCTestCase {
         ring.tap()
         XCTAssertTrue(waitFor(5) { !pop.exists }, "the ring again closes it")
         XCTAssertEqual(value(field), "Keep this draft")
+    }
+
+    /// The tasks button and its sheet, with made-up tasks put into the page (PhoneDebugBridge, YAHUI_CTL): the
+    /// button counts each task by its own state, wherever it is drawn; the sections come in order (Running,
+    /// Waiting on Background Work, Finished), each with its rows in order; a task beneath its listed parent is
+    /// drawn under it, indented, in the parent's section, unless the parent has finished and the task has not:
+    /// then, as one whose parent is not listed, it is at the top level by its own state, so nothing that runs
+    /// is hidden in the closed Finished section.
+    func test6TaskSheet() {
+        guard env["YAHUI_CTL"] != nil else { return XCTFail("no control directory (YAHUI_CTL): the tasks are put into the page") }
+        launch()
+        openChat()
+        // In the source's order. Waiting: the review with its two shells (one runs); Running: the dev server, the
+        // monitor still running under the finished comparison, and a build whose parent is not listed; Finished:
+        // the comparison alone.
+        let apply = "(()=>{const ago=s=>new Date(Date.now()-s*1000).toISOString();"
+            + "yahuiChat.apply({header:{live:{activity:{state:'idle'},requests:[],queue:[],schedules:[],settings:[],tasks:["
+            + "{id:'t-review',kind:'subagent',state:'waiting_background',title:'Review the index build',started_at:ago(600)},"
+            + "{id:'t-old',kind:'subagent',state:'completed',title:'Compare the segment layouts',duration_ms:125000},"
+            + "{id:'t-bench',kind:'background_shell',state:'running',title:'cargo bench',parent_task_id:'t-review',started_at:ago(300)},"
+            + "{id:'t-serve',kind:'background_shell',state:'running',title:'npm run dev',started_at:ago(900)},"
+            + "{id:'t-lint',kind:'background_shell',state:'completed',title:'make lint',parent_task_id:'t-review',duration_ms:40000},"
+            + "{id:'t-tail',kind:'monitor',state:'running',title:'tail -f build.log',parent_task_id:'t-old',started_at:ago(200)},"
+            + "{id:'t-build',kind:'background_shell',state:'running',title:'cargo build',parent_task_id:'t-gone',started_at:ago(60)}"
+            + "]}}});return 'ok'})()"
+        XCTAssertTrue(waitFor(20) { self.page(apply) == "ok" }, "the made-up tasks in the page")
+        let button = el("composer.tasks")
+        XCTAssertTrue(waitFor(10) { button.exists && button.label == "Background tasks, 4 running" },
+                      "bench, serve, tail and build run, wherever they are drawn: \(button.label)")
+        button.tap()
+        let running = wait(el("taskSheet.running"), 5, "the tasks sheet")
+        // The large detent: every section on screen. A drag while the sheet still rises is lost: first it stands
+        // still; one more drag if the first did not take.
+        var last = CGRect.null
+        _ = waitFor(5) { let f = running.frame; defer { last = f }; return f == last }
+        let large = { running.frame.minY < self.app.frame.height / 3 }
+        for _ in 0..<2 where !large() {
+            let bar = app.navigationBars["Background tasks"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            bar.press(forDuration: 0.2, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
+            _ = waitFor(3, large)
+        }
+        XCTAssertTrue(large(), "the sheet at its large detent: \(running.frame)")
+        let waiting = el("taskSheet.waiting"), finished = el("taskSheet.finished")
+        XCTAssertTrue(waiting.exists && finished.exists, "three sections")
+        XCTAssertTrue(running.frame.minY < waiting.frame.minY && waiting.frame.minY < finished.frame.minY, "Running, Waiting on Background Work, Finished")
+        // The number a header shows: how many rows it holds.
+        func count(_ e: XCUIElement) -> String? { e.label.components(separatedBy: CharacterSet.decimalDigits.inverted).last { !$0.isEmpty } }
+        XCTAssertEqual(count(running), "3", running.label)
+        XCTAssertEqual(count(waiting), "3", waiting.label)
+        XCTAssertEqual(count(finished), "1", finished.label)
+
+        func row(_ id: String) -> XCUIElement { el("taskSheet.row." + id) }
+        let order = ["t-serve", "t-tail", "t-build", "t-review", "t-bench", "t-lint"]
+        for id in order { wait(row(id), 5, id) }
+        let tops = order.map { row($0).frame.minY }
+        XCTAssertEqual(tops, tops.sorted(), "in order: \(zip(order, tops).map { "\($0) \($1)" })")
+        XCTAssertTrue(running.frame.maxY <= row("t-serve").frame.minY + 1 && row("t-build").frame.maxY <= waiting.frame.minY + 1,
+                      "Running holds the dev server, the monitor and the build")
+        XCTAssertTrue(waiting.frame.maxY <= row("t-review").frame.minY + 1 && row("t-lint").frame.maxY <= finished.frame.minY + 1,
+                      "Waiting holds the review and its shells, the running one and the finished one")
+        XCTAssertTrue(row("t-bench").label.contains("cargo bench") && row("t-lint").label.contains("make lint"))
+        // Indentation alone says a row is beneath another.
+        func left(_ id: String) -> CGFloat { taskRows()[id]?.minX ?? .nan }
+        let top = left("t-review")
+        XCTAssertFalse(top.isNaN, "the rows' layout (YAHUI_CTL, PhoneDebugBridge): \(taskRows())")
+        XCTAssertEqual(left("t-serve"), top, accuracy: 1)
+        XCTAssertEqual(left("t-tail"), top, accuracy: 1, "its parent finished, it runs: at the top level")
+        XCTAssertEqual(left("t-build"), top, accuracy: 1, "a parent not listed: at the top level")
+        XCTAssertGreaterThan(left("t-bench"), top + 20, "beneath its parent, indented: \(taskRows())")
+        XCTAssertEqual(left("t-lint"), left("t-bench"), accuracy: 1)
+        shot("composer-13-tasks-sheet-light")
+
+        XCTAssertFalse(row("t-old").exists, "Finished starts closed")
+        finished.tap()
+        wait(row("t-old"), 5, "Finished open")
+        XCTAssertTrue(finished.frame.maxY <= row("t-old").frame.minY + 1, "the comparison in Finished")
+        XCTAssertTrue(row("t-tail").frame.maxY <= waiting.frame.minY + 1, "its monitor still in Running")
+        XCTAssertEqual(left("t-old"), top, accuracy: 1)
+        shot("composer-14-tasks-finished-light")
+        el("taskSheet.close").tap()
+        XCTAssertTrue(waitFor(5) { !self.el("taskSheet").exists }, "closed")
     }
 }

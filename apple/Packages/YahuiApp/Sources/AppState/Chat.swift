@@ -389,18 +389,17 @@ public enum PaneModePolicy {
 
 // MARK: - Composer availability
 
-/// What the composer can do now, from the conversation's capabilities.
+/// What the composer can do now, from the conversation's capabilities. Nothing about Stop: the page offers it
+/// by the conversation's capabilities (03.03 §7.3).
 public struct ComposerState: Equatable, Sendable, Codable {
     /// `send` (a composer), `readonly` (the reason in place of the text), `disabled` (drawn, not usable).
     public var mode: String
     public var reason: String
     public var canSend: Bool
     public var sendReason: String?
-    public var canStop: Bool
-    public var stopReason: String?
 
-    public init(mode: String, reason: String = "", canSend: Bool = false, sendReason: String? = nil, canStop: Bool = false, stopReason: String? = nil) {
-        self.mode = mode; self.reason = reason; self.canSend = canSend; self.sendReason = sendReason; self.canStop = canStop; self.stopReason = stopReason
+    public init(mode: String, reason: String = "", canSend: Bool = false, sendReason: String? = nil) {
+        self.mode = mode; self.reason = reason; self.canSend = canSend; self.sendReason = sendReason
     }
 
     /// From `capabilities` (`available[]`, `unavailable{intent: reason}`) and the device.
@@ -412,15 +411,13 @@ public struct ComposerState: Equatable, Sendable, Codable {
         let unavailable = obj["unavailable"] as? [String: String] ?? [:]
         let send = available.contains("prompt.submit")
         let sendWhy = unavailable["prompt.submit"]
-        let stop = available.contains("agent.interrupt")
-        let stopWhy = unavailable["agent.interrupt"]
         if sendWhy == "view_only" { return ComposerState(mode: "readonly", reason: "View only on this device") }
         if sendWhy == "read_only_child" { return ComposerState(mode: "readonly", reason: "Subagents are read-only") }
         if !send && sendWhy == nil {
             // Not listed: this agent cannot take messages from Yahui.
             return ComposerState(mode: "readonly", reason: "\(agentName) can't take messages from Yahui · use the terminal")
         }
-        return ComposerState(mode: "send", canSend: send, sendReason: sendWhy, canStop: stop, stopReason: stop ? nil : (stopWhy ?? "not_supported"))
+        return ComposerState(mode: "send", canSend: send, sendReason: sendWhy)
     }
 }
 
@@ -978,7 +975,8 @@ public enum ChatPush: Equatable, Sendable {
     public func session(machineId: String, conversationId: String) -> ChatSession? {
         let k = Self.key(machineId, conversationId)
         if let s = sessions[k] { return s }
-        guard let client, let watch = try? client.watchConversation(machineId: machineId, conversationId: conversationId) else { return nil }
+        guard let client else { return nil }
+        guard let watch = try? client.watchConversation(machineId: machineId, conversationId: conversationId) else { return nil }
         let h = adoptPreload?(machineId, conversationId, watch) ?? watch
         let s = ChatSession(machineId: machineId, conversationId: conversationId, handle: h)
         s.onRequests = { [weak self] kinds in self?.setNeed(RequestNeed.of(kinds: kinds), key: k) }

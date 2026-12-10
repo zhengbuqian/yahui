@@ -161,9 +161,9 @@ struct ChatTests {
 
     @Test func composerFromCapabilities() {
         let both = ComposerState.from(capabilitiesJSON: #"{"available":["prompt.submit","agent.interrupt"],"unavailable":{}}"#, viewOnly: false, child: false, agentName: "Claude")
-        #expect(both.mode == "send" && both.canSend && both.canStop)
+        #expect(both == ComposerState(mode: "send", canSend: true))
         let idle = ComposerState.from(capabilitiesJSON: #"{"available":["prompt.submit"],"unavailable":{"agent.interrupt":"not_working"}}"#, viewOnly: false, child: false, agentName: "Claude")
-        #expect(idle.canSend && !idle.canStop && idle.stopReason == "not_working")
+        #expect(idle == both, "Stop's availability is not the composer state's")
         let busy = ComposerState.from(capabilitiesJSON: #"{"available":[],"unavailable":{"prompt.submit":"outcome_unknown","agent.interrupt":"outcome_unknown"}}"#, viewOnly: false, child: false, agentName: "Claude")
         #expect(busy.mode == "send" && !busy.canSend && busy.sendReason == "outcome_unknown")
         let view = ComposerState.from(capabilitiesJSON: #"{"available":[],"unavailable":{"prompt.submit":"view_only"}}"#, viewOnly: false, child: false, agentName: "Claude")
@@ -171,6 +171,18 @@ struct ChatTests {
         let none = ComposerState.from(capabilitiesJSON: "{}", viewOnly: false, child: false, agentName: "Ferret")
         #expect(none.mode == "readonly")
         #expect(ComposerState.from(capabilitiesJSON: "{}", viewOnly: true, child: false, agentName: "x").reason == "View only on this device")
+    }
+
+    /// The composer state the page is given carries nothing about Stop: the page offers Stop by the
+    /// conversation's capabilities (03.03 §7.3). Reading one does not depend on Stop fields, present or absent.
+    @Test func theComposerStateHasNoStopFields() throws {
+        let s = ComposerState.from(capabilitiesJSON: #"{"available":["prompt.submit","agent.interrupt"],"unavailable":{}}"#, viewOnly: false, child: false, agentName: "Claude")
+        let sent = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as? [String: Any])
+        #expect(Set(sent.keys) == ["mode", "reason", "canSend"], "\(sent.keys.sorted())")
+        for json in [#"{"mode":"send","reason":"","canSend":true}"#,
+                     #"{"mode":"send","reason":"","canSend":true,"canStop":true,"stopReason":"not_working"}"#] {
+            #expect(try JSONDecoder().decode(ComposerState.self, from: Data(json.utf8)) == ComposerState(mode: "send", canSend: true), "\(json)")
+        }
     }
 
     /// A watch that ended before the page listened (an iPhone sub-agent sheet whose page was still

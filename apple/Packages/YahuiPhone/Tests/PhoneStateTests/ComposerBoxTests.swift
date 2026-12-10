@@ -308,14 +308,21 @@ import Testing
 
     // The work strip's tasks are the box's button and sheet.
     static func task(_ id: String, kind: String, label: String, state: String, since: Any = NSNull(), duration: Any = NSNull(),
-                     child: Any = NSNull()) -> [String: Any] {
+                     child: Any = NSNull(), parent: Any = NSNull()) -> [String: Any] {
         ["id": id, "name": "task " + id, "kind": kind, "kindLabel": label, "state": state,
-         "since": since, "duration": duration, "child": child]
+         "since": since, "duration": duration, "child": child, "parent": parent]
     }
 
     static func tasks(_ rows: [[String: Any]]) -> (inout [String: Any]) -> Void {
         { $0["tasks"] = ["rows": rows] as [String: Any] }
     }
+
+    /// Rows as the sheet draws them: each id indented two spaces per level beneath its parent.
+    static func drawn(_ rows: [ComposerBox.Tasks.Placed]) -> [String] {
+        rows.map { String(repeating: "  ", count: $0.depth) + $0.row.id }
+    }
+
+    static func drawn(_ entries: [[ComposerBox.Tasks.Placed]]) -> [[String]] { entries.map { drawn($0) } }
 
     static var someTasks: [[String: Any]] { [
         task("bg-1", kind: "background_shell", label: "Background shell", state: "running", since: "2026-01-01T10:00:00Z"),
@@ -338,9 +345,10 @@ import Testing
 
     @Test func theSheetHasRunningAndFinishedSectionsAndOnlySubAgentRowsOpen() throws {
         let t = try #require(Self.state(Self.tasks(Self.someTasks)).tasks)
-        #expect(t.runningRows.map(\.id) == ["bg-1", "sa-1", "mon-1"], "the source's order")
-        #expect(t.waitingRows.isEmpty, "none waits on background work: no such section")
-        #expect(t.finishedRows.map(\.id) == ["old-2", "old-1"], "the latest first")
+        let s = t.sections
+        #expect(Self.drawn(s.running) == ["bg-1", "sa-1", "mon-1"], "the order the page sent")
+        #expect(s.waiting.isEmpty, "none waits on background work: no such section")
+        #expect(Self.drawn(s.finished) == [["old-2"], ["old-1"]], "the latest first")
         // A sub-agent opens its conversation; a shell, a monitor only say what they are.
         #expect(t.rows.filter(\.opensConversation).map(\.id) == ["sa-1", "old-1"])
         #expect(t.rows.map(\.symbol) == ["apple.terminal", "diamond", "diamond", "apple.terminal", "waveform.path.ecg"])
@@ -352,9 +360,9 @@ import Testing
     }
 
     /// A main session idle while its work goes on: a sub-agent waiting on background work it started (its own
-    /// section, not counted), that sub-agent's shell and one of the main session's (running, listed flat like
-    /// any task), a sub-agent whose state is `unknown` and a workflow in a word this app does not know
-    /// (both running), one interrupted with no end recorded, one completed.
+    /// section, not counted), two shells (running; neither names a parent, so each is at the top level), a
+    /// sub-agent whose state is `unknown` and a workflow in a word this app does not know (both running), one
+    /// interrupted with no end recorded, one completed.
     static var idleWithWork: [[String: Any]] { [
         task("a1", kind: "background_agent", label: "Background agent", state: "waiting_background", since: "2026-12-10T09:30:00Z", child: "conv-sub-a1"),
         task("sh-a1", kind: "background_shell", label: "Background shell", state: "running", since: "2026-12-10T09:32:00Z"),
@@ -384,9 +392,9 @@ import Testing
         // The running group only: the waiting sub-agent and the finished ones are not counted.
         #expect(s.tasksButton == 4)
         let t = try #require(s.tasks)
-        #expect(t.runningRows.map(\.id) == ["sh-a1", "sh-main", "a2", "wf-1"], "the source's order")
-        #expect(t.waitingRows.map(\.id) == ["a1"])
-        #expect(t.finishedRows.map(\.id) == ["a4", "a3"], "the latest first")
+        #expect(Self.drawn(t.sections.running) == ["sh-a1", "sh-main", "a2", "wf-1"], "the order the page sent")
+        #expect(Self.drawn(t.sections.waiting) == ["a1"])
+        #expect(Self.drawn(t.sections.finished) == [["a4"], ["a3"]], "the latest first")
         // Only a running one's time is counted; a waiting one says its kind only (its section says the rest);
         // a word this app does not know is shown as given; a finished one without a duration says none.
         let now = try #require(ComposerBox.Tasks.Row.date("2026-12-10T10:05:00Z"))
@@ -409,7 +417,7 @@ import Testing
     @Test func finishedTasksComeAPageAtATime() {
         let rows = (0..<45).map { Self.task("f\($0)", kind: "background_shell", label: "Background shell", state: "completed") }
         let s = Self.state(Self.tasks(rows))
-        let t = s.tasks!
+        let t = s.tasks!.sections
         let first = t.finished(shown: ComposerBox.Tasks.pageSize)
         #expect(first.rows.count == 20 && first.more)
         #expect(first.rows.first?.id == "f44", "the latest first")
@@ -417,6 +425,134 @@ import Testing
         #expect(second.rows.count == 40 && second.more)
         let all = t.finished(shown: 60)
         #expect(all.rows.count == 45 && !all.more)
+        #expect(t.finishedCount == 45)
+    }
+
+    // Nesting (03.03 §7.1): the page nests the rows by the strip's rule and names, per row, the row it is drawn
+    // beneath (`parent`), rows in the strip's order; the phone follows it.
+
+    static func shell(_ id: String, _ state: String, parent: Any = NSNull()) -> [String: Any] {
+        task(id, kind: "background_shell", label: "Background shell", state: state, parent: parent)
+    }
+
+    static func agent(_ id: String, _ state: String, parent: Any = NSNull()) -> [String: Any] {
+        task(id, kind: "subagent", label: "Sub-agent", state: state, parent: parent)
+    }
+
+    /// A sub-agent waiting on its shells: they are drawn beneath it in its section, the running one and the
+    /// finished one alike. A finished sub-agent's running shell comes from the page without `parent`: at the
+    /// top level, with the running ones. The button counts each row by its own state, wherever it is drawn.
+    @Test func aRowIsDrawnBeneathTheRowItsParentNamesInThatRowsSection() throws {
+        let box = Self.state(Self.tasks([
+            Self.agent("u", "unknown"),
+            Self.shell("sh3", "running"),
+            Self.agent("a1", "waiting_background"),
+            Self.shell("sh", "running", parent: "a1"),
+            Self.shell("sh2", "completed", parent: "a1"),
+            Self.agent("d", "completed"),
+        ]))
+        let s = try #require(box.tasks).sections
+        #expect(Self.drawn(s.running) == ["u", "sh3"])
+        #expect(Self.drawn(s.waiting) == ["a1", "  sh", "  sh2"])
+        #expect(Self.drawn(s.finished) == [["d"]])
+        #expect(s.finishedCount == 1)
+        #expect(box.tasksButton == 3, "u, sh3 and sh run, wherever they are drawn")
+    }
+
+    /// A `parent` that names no row of the list (the page sends none) leaves the row at the top level by its own
+    /// state, next to a row nested beneath the row its `parent` names.
+    @Test func aRowWhoseParentIsNotListedIsAtTheTopLevelByItsOwnState() throws {
+        let s = try #require(Self.state(Self.tasks([
+            Self.agent("a", "running"),
+            Self.shell("c", "completed", parent: "a"),
+            Self.shell("orphan", "running", parent: "gone"),
+            Self.shell("old", "completed", parent: "gone"),
+        ])).tasks).sections
+        #expect(Self.drawn(s.running) == ["a", "  c", "orphan"])
+        #expect(Self.drawn(s.finished) == [["old"]])
+    }
+
+    /// The rows beneath a row follow it in the order sent, each with the rows beneath it one level deeper.
+    @Test func childrenKeepTheirOrderAndAChildOfAChildIsOneLevelDeeper() throws {
+        let box = Self.state(Self.tasks([
+            Self.agent("a", "running"),
+            Self.agent("b", "running", parent: "a"),
+            Self.shell("c", "running", parent: "b"),
+            Self.shell("e", "completed", parent: "a"),
+            Self.shell("f", "running"),
+        ]))
+        let s = try #require(box.tasks).sections
+        #expect(Self.drawn(s.running) == ["a", "  b", "    c", "  e", "f"])
+        #expect(s.finished.isEmpty)
+        #expect(box.tasksButton == 4)
+    }
+
+    /// The phone draws the nesting the page sent and applies no rule of its own. A finished sub-agent's running
+    /// shell comes without `parent` (by the strip's rule nothing that runs is beneath a finished row): at the top
+    /// level with the running ones, while its finished shell stays beneath it. A `parent` naming a row sent
+    /// earlier is followed as given, whatever the states. Any other `parent` (a row sent later, the row itself,
+    /// rows naming each other; the page sends none of them) leaves the row at the top level by its own state:
+    /// every row sent is drawn exactly once, and counted by its own state.
+    @Test func thePhoneFollowsThePagesNestingAndRepairsNothing() throws {
+        let sent = Self.state(Self.tasks([
+            Self.shell("k2", "running"),
+            Self.agent("p", "completed"),
+            Self.shell("k1", "completed", parent: "p"),
+        ]))
+        let s = try #require(sent.tasks).sections
+        #expect(Self.drawn(s.running) == ["k2"])
+        #expect(Self.drawn(s.finished) == [["p", "  k1"]])
+        #expect(sent.tasksButton == 1)
+
+        let given = try #require(Self.state(Self.tasks([Self.agent("p", "completed"), Self.shell("k", "running", parent: "p")])).tasks).sections
+        #expect(given.running.isEmpty, "not taken from beneath its finished parent: the page decides that")
+        #expect(Self.drawn(given.finished) == [["p", "  k"]])
+
+        let odd = Self.state(Self.tasks([
+            Self.shell("b", "running", parent: "a"),
+            Self.agent("a", "running"),
+            Self.shell("x", "running", parent: "y"),
+            Self.shell("y", "running", parent: "x"),
+            Self.shell("self", "completed", parent: "self"),
+        ]))
+        let t = try #require(odd.tasks)
+        let o = t.sections
+        #expect(Self.drawn(o.running) == ["b", "a", "x", "  y"],
+                "a parent sent later: at the top level; parents naming each other: the later beneath the earlier")
+        #expect(Self.drawn(o.finished) == [["self"]], "a row naming itself: at the top level")
+        let drawn = (o.running + o.waiting + o.finished.flatMap { $0 }).map(\.id)
+        #expect(drawn.sorted() == t.rows.map(\.id).sorted(), "every row sent, drawn exactly once")
+        #expect(odd.tasksButton == 4)
+    }
+
+    /// The button counts by each row's own state: a waiting sub-agent's two running shells count while no
+    /// row is drawn in a Running section at all.
+    @Test func theButtonCountsByOwnStateWhileTheRunningSectionIsEmpty() throws {
+        let box = Self.state(Self.tasks([
+            Self.agent("a1", "waiting_background"),
+            Self.shell("sh1", "running", parent: "a1"),
+            Self.shell("sh2", "pending", parent: "a1"),
+        ]))
+        let s = try #require(box.tasks).sections
+        #expect(s.running.isEmpty, "no Running section")
+        #expect(Self.drawn(s.waiting) == ["a1", "  sh1", "  sh2"])
+        #expect(box.tasksButton == 2)
+    }
+
+    /// A page of Finished counts a row with the rows beneath it as one: the latest first among the top-level
+    /// rows, each followed by its children in their order.
+    @Test func aPageOfFinishedKeepsARowWithTheRowsBeneathIt() throws {
+        let rows = (0..<25).flatMap { i in
+            [Self.agent("p\(i)", "completed"), Self.shell("k\(i)a", "completed", parent: "p\(i)"), Self.shell("k\(i)b", "failed", parent: "p\(i)")]
+        }
+        let s = try #require(Self.state(Self.tasks(rows)).tasks).sections
+        let first = s.finished(shown: ComposerBox.Tasks.pageSize)
+        #expect(first.more)
+        #expect(first.rows.count == 60, "20 rows at the top level, each with its two")
+        #expect(Self.drawn(Array(first.rows.prefix(6))) == ["p24", "  k24a", "  k24b", "p23", "  k23a", "  k23b"])
+        let all = s.finished(shown: 40)
+        #expect(all.rows.count == 75 && !all.more)
+        #expect(s.finishedCount == 75)
     }
 
     @Test func durationsAreWordedAsThePageWordsThem() {

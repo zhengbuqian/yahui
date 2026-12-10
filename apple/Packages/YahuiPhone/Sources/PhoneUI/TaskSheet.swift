@@ -4,11 +4,12 @@ import DesignSystem
 import PhoneState
 import SwiftUI
 
-/// The message box's tasks sheet (its tasks button): every task of the conversation, flat, in sections that
-/// open and close on their own: Running (open), Waiting on Background Work (open, only while there is one)
-/// and Finished (closed; the latest first, a page at a time with Load more). Each row has its kind's mark,
-/// its name, and its kind, state and time under it. A sub-agent's row pushes its conversation inside this
-/// sheet (the native back returns to the list); a command's or a shell's row only says what it is. No row
+/// The message box's tasks sheet (its tasks button): every task of the conversation, in sections that open
+/// and close on their own: Running (open), Waiting on Background Work (open, only while it has a row) and
+/// Finished (closed; the latest first, a page at a time with Load more). A task is drawn under the row the page
+/// nests it beneath, indented, in that row's section (`ComposerBox.Tasks.sections`). Each row has its kind's
+/// mark, its name, and its kind, state and time under it. A sub-agent's row pushes its conversation inside
+/// this sheet (the native back returns to the list); a command's or a shell's row only says what it is. No row
 /// offers to stop a task. The sheet's own glass shows through the list.
 struct TaskSheet: View {
     let env: PhoneEnvironment
@@ -63,10 +64,11 @@ struct TaskSheet: View {
     }
 
     private var list: some View {
-        let running = tasks.runningRows
-        let waiting = tasks.waitingRows
-        let finished = tasks.finished(shown: finishedShown)
-        let finishedCount = tasks.finishedRows.count
+        let sections = tasks.sections
+        let running = sections.running
+        let waiting = sections.waiting
+        let finished = sections.finished(shown: finishedShown)
+        let finishedCount = sections.finishedCount
         return List {
             if !running.isEmpty {
                 Section {
@@ -131,7 +133,19 @@ struct TaskSheet: View {
         .accessibilityIdentifier(id)
     }
 
-    @ViewBuilder private func row(_ r: ComposerBox.Tasks.Row) -> some View {
+    /// One level of nesting: the mark's width and its gap, so a row beneath sets its mark under its parent's name.
+    private static let nest: CGFloat = 34
+
+    /// A row, indented by how many levels beneath a top-level row it is drawn.
+    private func row(_ p: ComposerBox.Tasks.Placed) -> some View {
+        label(p.row)
+            #if DEBUG
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { TaskSheetGeometry.rows[p.row.id] = $0 }
+            #endif
+            .padding(.leading, CGFloat(p.depth) * Self.nest)
+    }
+
+    @ViewBuilder private func label(_ r: ComposerBox.Tasks.Row) -> some View {
         if r.opensConversation {
             Button { link.task(r.id) } label: { TaskRowLabel(row: r, opens: true) }
                 .buttonStyle(.plain)

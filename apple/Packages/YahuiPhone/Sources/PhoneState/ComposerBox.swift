@@ -212,7 +212,8 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
     public var confirm: Confirm?
 
     /// Every task of the page's work strip (sub-agents, background agents and shells, a sub-agent's shells
-    /// too, monitors, workflows), flat, in the source's order.
+    /// too, monitors, workflows), in the strip's order, each naming the row it is drawn beneath as the page
+    /// nests it (`sections`).
     public struct Tasks: Decodable, Equatable, Sendable {
         public struct Row: Decodable, Equatable, Sendable, Identifiable {
             public var id: String
@@ -221,7 +222,8 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
             /// `Task.kind` as the source gives it (`subagent`, `background_shell`, …), and in words.
             public var kind: String?
             public var kindLabel: String
-            /// `Task.state`; its group (`group`) decides its section, whether it is counted, and its time.
+            /// `Task.state`; its group (`group`) decides whether it is counted, its time, and at the top level its
+            /// section.
             public var state: String?
             /// When a running one started (ISO 8601): its time is counted from it.
             public var since: String?
@@ -229,6 +231,9 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
             public var duration: String?
             /// The sub-agent conversation it opens (`child_conversation`); nil: the row only says what it is.
             public var child: String?
+            /// The id of the row it is drawn beneath, as the page nests it (the strip's rule, applied by the
+            /// page), a row sent before it; nil: drawn at the top level.
+            public var parent: String?
         }
         public var rows: [Row]
     }
@@ -439,11 +444,11 @@ public enum ComposerMetrics {
 }
 
 extension ComposerBox {
-    /// The tasks button's number: how many tasks run (the Running section's rows); nil (no button) while there
-    /// is no task at all.
+    /// The tasks button's number: how many tasks run (`Tasks.runningCount`); nil (no button) while there is no
+    /// task at all.
     public var tasksButton: Int? {
         guard let t = tasks, !t.rows.isEmpty else { return nil }
-        return t.runningRows.count
+        return t.runningCount
     }
 }
 
@@ -453,16 +458,63 @@ extension ComposerBox.Tasks {
     /// No task (the sheet left up after the last one went).
     public static let empty = ComposerBox.Tasks(rows: [])
 
-    /// The Running section: in the source's order.
-    public var runningRows: [Row] { rows.filter { $0.group == .running } }
-    /// The Waiting on Background Work section: in the source's order.
-    public var waitingRows: [Row] { rows.filter { $0.group == .waitingBackground } }
-    /// The Finished section: the latest first.
-    public var finishedRows: [Row] { rows.filter { $0.group == .finished }.reversed() }
-    /// The first `shown` finished ones, and whether there are more (Load more).
-    public func finished(shown: Int) -> (rows: [Row], more: Bool) {
-        let all = finishedRows
-        return (Array(all.prefix(max(shown, 0))), all.count > shown)
+    /// How many run: the rows whose own state is in the running group, wherever the sheet draws them.
+    public var runningCount: Int { rows.filter { $0.group == .running }.count }
+
+    /// A row where the sheet draws it: `depth`, how many levels beneath a top-level row (0: at the top level).
+    public struct Placed: Equatable, Sendable, Identifiable {
+        public var row: Row
+        public var depth: Int
+        public var id: String { row.id }
+    }
+
+    /// The sheet's sections, each row in the place it is drawn (`sections`).
+    public struct Sections: Equatable, Sendable {
+        /// Running: in the order the page sent.
+        public var running: [Placed]
+        /// Waiting on Background Work: in the order the page sent.
+        public var waiting: [Placed]
+        /// Finished, the latest first: each entry a row at the top level, then the rows beneath it.
+        public var finished: [[Placed]]
+
+        /// How many rows the Finished section holds, beneath ones included.
+        public var finishedCount: Int { finished.reduce(0) { $0 + $1.count } }
+
+        /// The first `shown` finished entries' rows, and whether there are more (Load more). A row and the rows
+        /// beneath it count as one.
+        public func finished(shown: Int) -> (rows: [Placed], more: Bool) {
+            (Array(finished.prefix(max(shown, 0)).joined()), finished.count > shown)
+        }
+    }
+
+    /// The sheet's sections (03.03 §7.1). The page has nested the rows by the strip's rule (`parent`) and sends
+    /// them in the strip's order, a row before the rows beneath it, so no rule is applied here: a row whose
+    /// `parent` names a row sent before it is drawn directly beneath that row, one level deeper, in that row's
+    /// section, the rows beneath a row in the order sent; any other row (no `parent`, or one naming no earlier
+    /// row: not listed, the row itself, a later row) is drawn at the top level, in the section of its own state.
+    /// So every row sent is drawn once. Counting is not this: `runningCount` goes by each row's own state.
+    public var sections: Sections {
+        // Where each row goes, in one pass: beneath the row its `parent` names when that row came earlier.
+        var seen: [String: Int] = [:], under: [Int: [Int]] = [:], tops: [Int] = []
+        for (i, r) in rows.enumerated() {
+            if let p = r.parent, let j = seen[p] { under[j, default: []].append(i) } else { tops.append(i) }
+            seen[r.id] = i
+        }
+        // A row and the rows beneath it (each sent after it).
+        func entry(_ i: Int, _ depth: Int) -> [Placed] {
+            [Placed(row: rows[i], depth: depth)] + (under[i] ?? []).flatMap { entry($0, depth + 1) }
+        }
+        var s = Sections(running: [], waiting: [], finished: [])
+        for i in tops {
+            let e = entry(i, 0)
+            switch rows[i].group {
+            case .running: s.running += e
+            case .waitingBackground: s.waiting += e
+            case .finished: s.finished.append(e)
+            }
+        }
+        s.finished.reverse()
+        return s
     }
 }
 

@@ -99,6 +99,11 @@ import UIKit
             let r = { (f: CGRect) in [f.minX, f.minY, f.width, f.height] }
             out["composer"] = ["glass": r(ComposerGeometry.glass), "box": r(ComposerGeometry.box)]
         }
+        // The tasks sheet's rows as drawn, by task id (a row's accessibility frame is its list cell's, which a row
+        // nested beneath another shares with it).
+        if !TaskSheetGeometry.rows.isEmpty {
+            out["task_rows"] = TaskSheetGeometry.rows.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
+        }
         let data = (try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }
@@ -108,5 +113,11 @@ import UIKit
 @MainActor enum ComposerGeometry {
     static var glass = CGRect.null
     static var box = CGRect.null
+}
+
+/// Where each row of the tasks sheet was last laid out, by task id, in window points, its indentation outside it
+/// (`PhoneDebugBridge.geometry`).
+@MainActor enum TaskSheetGeometry {
+    static var rows: [String: CGRect] = [:]
 }
 #endif

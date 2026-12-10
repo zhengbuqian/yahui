@@ -308,9 +308,7 @@ public enum L10n {
 
         // Input failures of one-shot terminal actions (TerminalSession)
         "input.paste": "Paste",
-        "input.mouse": "Click",
         "input.text": "Text input",
-        "input.focus": "Focus",
         "input.notReady": "not delivered: the terminal is reconnecting",
         "input.unknown": "may not have arrived",
         "input.refused": "refused by the terminal",
