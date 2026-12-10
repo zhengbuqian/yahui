@@ -287,7 +287,7 @@ fn non_terminal_panes_of_every_kind() {
 #[test]
 fn workspace_names() {
     let repo = |top: &str| RepoInfo {
-        repo_key: "/src/r".into(),
+        repo_key: "/src/r/.git".into(),
         repo_name: "r".into(),
         branch: Some("main".into()),
         is_linked_worktree: top != "/src/r",

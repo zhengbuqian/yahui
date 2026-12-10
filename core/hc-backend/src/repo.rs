@@ -10,7 +10,10 @@ use tokio::process::Command;
 /// Repository facts of one folder (02.05: workspace 带仓库信息).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepoInfo {
-    /// The main checkout's folder: the same for every worktree of the repo.
+    /// The main repository's git directory (git's common directory),
+    /// absolute and resolved: the same for every checkout of the repo, and
+    /// the same key Herdr and the source give it (02.05 `repo_key`). Git
+    /// commands for the whole repository run in it.
     pub repo_key: String,
     /// The main checkout folder's name (worktree mod `repoOf`).
     pub repo_name: String,
@@ -64,15 +67,24 @@ pub async fn repo_info(folder: &str) -> std::io::Result<Option<RepoInfo>> {
         // A bare repository or `.git` itself: no checkout to speak of.
         return Ok(None);
     };
-    let main = common.strip_suffix("/.git").unwrap_or(common).to_owned();
     let branch = git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"], QUICK).await?;
-    Ok(Some(RepoInfo {
-        repo_name: main.rsplit('/').find(|s| !s.is_empty()).unwrap_or(&main).to_owned(),
-        is_linked_worktree: main != *top,
-        checkout_path: (*top).to_owned(),
-        branch: branch.ok.then(|| branch.stdout.clone()).filter(|b| !b.is_empty()),
-        repo_key: main,
-    }))
+    let branch = branch.ok.then(|| branch.stdout.clone()).filter(|b| !b.is_empty());
+    Ok(Some(info_of(top, common, branch)))
+}
+
+/// The facts of a checkout from what `git rev-parse --path-format=absolute
+/// --show-toplevel --git-common-dir` printed (`top`, `common`).
+fn info_of(top: &str, common: &str, branch: Option<String>) -> RepoInfo {
+    // The main checkout: the folder holding `.git`; a bare repository is
+    // its own main folder.
+    let main = common.strip_suffix("/.git").unwrap_or(common);
+    RepoInfo {
+        repo_key: common.to_owned(),
+        repo_name: main.rsplit('/').find(|s| !s.is_empty()).unwrap_or(main).to_owned(),
+        branch,
+        is_linked_worktree: main != top,
+        checkout_path: top.to_owned(),
+    }
 }
 
 /// One checkout of a repository (`git worktree list --porcelain`).
@@ -98,9 +110,10 @@ impl Checkout {
 
 /// Every checkout, the main one first (worktree mod `checkouts`, without
 /// its recency sort). Bare and prunable entries are kept and flagged (the
-/// mod leaves them out; see [`Checkout::usable`]).
-pub async fn checkouts(main: &str) -> std::io::Result<Vec<Checkout>> {
-    let out = git(Path::new(main), &["worktree", "list", "--porcelain"], QUICK).await?;
+/// mod leaves them out; see [`Checkout::usable`]). `repo_key`: see
+/// [`RepoInfo::repo_key`].
+pub async fn checkouts(repo_key: &str) -> std::io::Result<Vec<Checkout>> {
+    let out = git(Path::new(repo_key), &["worktree", "list", "--porcelain"], QUICK).await?;
     if !out.ok {
         return Err(std::io::Error::other(out.stderr));
     }
@@ -198,9 +211,9 @@ pub async fn is_dirty(top: &str) -> std::io::Result<bool> {
     Ok(!out.stdout.is_empty())
 }
 
-pub async fn branch_exists(main: &str, branch: &str) -> std::io::Result<bool> {
+pub async fn branch_exists(repo_key: &str, branch: &str) -> std::io::Result<bool> {
     let r = format!("refs/heads/{branch}");
-    Ok(git(Path::new(main), &["show-ref", "--verify", "--quiet", &r], QUICK).await?.ok)
+    Ok(git(Path::new(repo_key), &["show-ref", "--verify", "--quiet", &r], QUICK).await?.ok)
 }
 
 /// Whether `inner` is `outer` or inside it.
@@ -220,6 +233,29 @@ mod tests {
         assert_eq!(slug("ünïcode_1.2"), "ünïcode_1.2");
         assert!(slug("///").starts_with("branch-"));
         assert_ne!(slug("///"), slug("***"));
+    }
+
+    /// The key is the main repository's git directory, as Herdr and the
+    /// source give it (02.05), for the main checkout and its linked
+    /// worktrees alike.
+    #[test]
+    fn the_key_is_the_main_git_directory() {
+        let main = info_of("/src/r", "/src/r/.git", Some("main".into()));
+        assert_eq!(
+            main,
+            RepoInfo {
+                repo_key: "/src/r/.git".into(),
+                repo_name: "r".into(),
+                branch: Some("main".into()),
+                is_linked_worktree: false,
+                checkout_path: "/src/r".into(),
+            }
+        );
+        let linked = info_of("/wt/r/feat", "/src/r/.git", Some("feat".into()));
+        assert_eq!((linked.repo_key.as_str(), linked.repo_name.as_str(), linked.is_linked_worktree), ("/src/r/.git", "r", true));
+        // A worktree of a bare repository: the bare repository is the key.
+        let bare = info_of("/wt/b/x", "/src/b.git", None);
+        assert_eq!((bare.repo_key.as_str(), bare.repo_name.as_str(), bare.is_linked_worktree), ("/src/b.git", "b.git", true));
     }
 
     #[test]

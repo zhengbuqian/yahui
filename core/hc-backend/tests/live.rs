@@ -807,7 +807,8 @@ async fn worktrees() {
     let ws2 = r["workspace_id"].as_str().unwrap().to_owned();
     let path = core.root.join("home/wt/repo/feat-one").to_string_lossy().into_owned();
     let info = until(&b, "the worktree workspace", |a, _| a.workspace(&ws2)?.repo.clone()).await;
-    assert_eq!((info.branch.as_deref(), info.is_linked_worktree, info.checkout_path.as_str(), info.repo_key.as_str()), (Some("feat/one"), true, path.as_str(), repo_s.as_str()));
+    let key = repo.join(".git").to_string_lossy().into_owned();
+    assert_eq!((info.branch.as_deref(), info.is_linked_worktree, info.checkout_path.as_str(), info.repo_key.as_str()), (Some("feat/one"), true, path.as_str(), key.as_str()));
     assert_eq!(b.arrangement().workspace(&ws2).unwrap().display_name, "feat-one");
     let list = b.worktree_list(&ws).await.unwrap();
     assert_eq!(list.worktrees.len(), 2);

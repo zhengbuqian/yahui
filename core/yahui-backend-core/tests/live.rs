@@ -931,13 +931,16 @@ fn worktrees_on_a_git_repository() {
     });
     let w = m.state.workspace(&src).unwrap().clone();
     let wt = w.worktree.unwrap();
+    // The main repository's git directory (02.05), whether the source or
+    // hc-backend filled it first.
+    let key = repo.join(".git").to_str().unwrap().to_owned();
     assert_eq!(
         (
             wt.repo_key.as_str(),
             wt.repo_name.as_str(),
             wt.is_linked_worktree
         ),
-        (repo_s.as_str(), "repo", false)
+        (key.as_str(), "repo", false)
     );
     assert_eq!(w.branch.as_deref(), Some("main"));
     let rt = m.runtime().id.to_string();
@@ -975,15 +978,9 @@ fn worktrees_on_a_git_repository() {
         st.workspace(&feat)
             .is_some_and(|w| w.worktree.as_ref().is_some_and(|x| x.is_linked_worktree))
     });
-    let feat_path = m
-        .state
-        .workspace(&feat)
-        .unwrap()
-        .worktree
-        .as_ref()
-        .unwrap()
-        .checkout_path
-        .clone();
+    let feat_wt = m.state.workspace(&feat).unwrap().worktree.clone().unwrap();
+    assert_eq!(feat_wt.repo_key, key, "under its main repository's key");
+    let feat_path = feat_wt.checkout_path;
     assert_eq!(
         m.state.workspace(&feat).unwrap().branch.as_deref(),
         Some("feat")
