@@ -10,6 +10,19 @@
 //! `evicted`), and a preload watch the source refused, end for good
 //! ([`AgentWatchEvent::Closed`]); the caller decides whether to watch again
 //! (03.03 §8.2).
+//!
+//! A watch asks for its snapshot in its turn of its machine's order
+//! ([`order`]), every time it asks: the focused conversation first, then
+//! the visible ones, then the rest ([`Client::set_visible_conversations`]).
+//! Between attempts it pauses: [`FIRST_PAUSE`] doubling to [`MAX_PAUSE`]
+//! over its own failures in a row (the count starts again once it has
+//! followed for [`MAX_PAUSE`]), [`FIRST_PAUSE`] after its connection closed
+//! under it.
+
+mod order;
+
+pub use order::ConversationKey;
+pub(crate) use order::WatchOrder;
 
 use crate::client::{new_command_id, Client, Event, SubmitError};
 use crate::conn::{CallError, Connection};
@@ -250,6 +263,8 @@ struct Shared {
     machine: MachineId,
     conversation: ConversationId,
     opts: WatchOptions,
+    /// This watch in its machine's order ([`WatchOrder`]).
+    order: u64,
     state: Mutex<Option<ConversationState>>,
     /// Which items changed since when (lock order: state, then log).
     log: Mutex<ItemLog>,
@@ -276,6 +291,7 @@ impl Drop for AgentWatch {
         self.shared.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
         self.task.abort();
         self.records.abort();
+        self.shared.client.agent_order().remove(self.shared.order);
         if let Some(c) = self.shared.current.lock().unwrap().take() {
             self.shared.client.agent_routes().lock().unwrap().unregister(conn_key(&c.conn), &c.watch_id);
             let conn = c.conn.clone();
@@ -575,11 +591,13 @@ impl Client {
     /// kept current until the returned watch is dropped.
     pub fn watch_agent_with(&self, machine: &MachineId, conversation: &ConversationId, opts: WatchOptions) -> AgentWatch {
         let (events, _) = broadcast::channel(256);
+        let order = self.agent_order().add((machine.clone(), conversation.clone()));
         let shared = Arc::new(Shared {
             client: self.clone(),
             machine: machine.clone(),
             conversation: conversation.clone(),
             opts,
+            order,
             state: Mutex::new(None),
             log: Mutex::new(ItemLog::default()),
             outbox: Mutex::new(Outbox::default()),
@@ -593,18 +611,52 @@ impl Client {
         let records = tokio::spawn(follow_records(Arc::downgrade(&shared), self.subscribe()));
         AgentWatch { shared, task, records }
     }
+
+    /// What the user sees now, for the order in which a machine's watches
+    /// ask for their snapshots (03.03 §8.2): `focused`, the conversation of
+    /// the pane with focus (`None`: no chat pane has it); `visible`, the
+    /// other conversations drawn on screen (empty: none; the focused one
+    /// may be among them). Every time watches ask (the first load, after a
+    /// reconnect, after a route moved), the focused conversation's asks
+    /// first, then the visible ones', then the rest in the order they were
+    /// first asked for; a class waits for a higher class's requests until
+    /// they are answered or failed, at most 3 s each. The last call holds
+    /// (for watches made later too); the same values again change nothing.
+    /// Never called, the order is that of the first requests.
+    pub fn set_visible_conversations(&self, focused: Option<ConversationKey>, visible: Vec<ConversationKey>) {
+        self.agent_order().show(focused, visible);
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
-    /// Watch again after a pause.
+    /// A failure of the watch's own (no snapshot, or following broke):
+    /// watch again after a longer pause (unless it followed for
+    /// [`MAX_PAUSE`] first).
     Again(String),
+    /// Its connection closed after it had its snapshot (the connection's
+    /// failure): watch again after the first pause.
+    Lost(String),
     /// Stop for good.
     Stop(String),
+    /// The order no longer knows it (the watch was dropped): nothing more.
+    Gone,
 }
 
+/// The pause after a watch's first failure in a row, and after its
+/// connection closed under it.
+const FIRST_PAUSE: Duration = Duration::from_millis(200);
+/// The longest pause, after many failures of its own in a row; also how
+/// long a watch follows after its snapshot before the count starts again.
+const MAX_PAUSE: Duration = Duration::from_secs(5);
+
 async fn run(weak: Weak<Shared>) {
-    let mut pause = Duration::from_millis(0);
+    // Before the next attempt.
+    let mut pause = Duration::ZERO;
+    // What the watch's own failures in a row have grown the pause to (zero:
+    // none yet, or since its connection closed under it or it followed for
+    // MAX_PAUSE).
+    let mut own = Duration::ZERO;
     loop {
         if !pause.is_zero() {
             tokio::time::sleep(pause).await;
@@ -613,23 +665,47 @@ async fn run(weak: Weak<Shared>) {
         if sh.stopped.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        match once(&sh).await {
+        let order = sh.client.agent_order();
+        // It needs a snapshot: it waits for its turn (03.03 §8.2).
+        order.wait(sh.order);
+        let (outcome, steady) = once(&sh).await;
+        if steady {
+            // It followed for MAX_PAUSE: whatever broke it, the count of
+            // its failures starts again.
+            own = Duration::ZERO;
+        }
+        match outcome {
             Outcome::Again(reason) => {
-                debug!(conversation = %sh.conversation, %reason, "agent watch: watching again");
+                // Settled since its answer: in this pause it holds back
+                // nobody.
+                own = (own * 2).clamp(FIRST_PAUSE, MAX_PAUSE);
+                pause = own;
+                debug!(conversation = %sh.conversation, %reason, ?pause, "agent watch: watching again");
                 let _ = sh.events.send(AgentWatchEvent::Resync { reason });
-                pause = (pause * 2).clamp(Duration::from_millis(200), Duration::from_secs(5));
+            }
+            Outcome::Lost(reason) => {
+                // Not its failure: it keeps its place in the order through
+                // the first pause.
+                order.wait(sh.order);
+                own = Duration::ZERO;
+                pause = FIRST_PAUSE;
+                debug!(conversation = %sh.conversation, %reason, ?pause, "agent watch: watching again");
+                let _ = sh.events.send(AgentWatchEvent::Resync { reason });
             }
             Outcome::Stop(reason) => {
+                order.remove(sh.order);
                 let _ = sh.events.send(AgentWatchEvent::Closed { reason });
                 return;
             }
+            Outcome::Gone => return,
         }
     }
 }
 
-/// One watch: subscribe, take the snapshot, apply events until something
-/// breaks.
-async fn once(sh: &Arc<Shared>) -> Outcome {
+/// One watch: ask in its turn, take the snapshot, apply events until
+/// something breaks. Also whether it followed for [`MAX_PAUSE`] after its
+/// snapshot.
+async fn once(sh: &Arc<Shared>) -> (Outcome, bool) {
     // Unregister a previous watch.
     if let Some(c) = sh.current.lock().unwrap().take() {
         sh.client.agent_routes().lock().unwrap().unregister(conn_key(&c.conn), &c.watch_id);
@@ -639,23 +715,45 @@ async fn once(sh: &Arc<Shared>) -> Outcome {
             let _ = conn.request("watch.close", json!({"watch_id": wid})).await;
         });
     }
-    let Some(conn) = sh.client.route_conn(&sh.machine) else {
-        return Outcome::Again("no route to the machine".into());
+    let order = sh.client.agent_order();
+    let params = watch_params(sh);
+    // In its turn of the machine's order, over the machine's route (waited
+    // for while there is none, said once): the request is written in the
+    // turn, so the requests go out in the order.
+    let mut told = false;
+    let route = || {
+        let conn = sh.client.route_conn(&sh.machine);
+        if conn.is_none() && !std::mem::replace(&mut told, true) {
+            let _ = sh.events.send(AgentWatchEvent::Resync { reason: "no route to the machine".into() });
+        }
+        conn
     };
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let v = match conn.request(AGENT_WATCH, watch_params(sh)).await {
-        Ok(v) => v,
-        Err(e) => return after_refusal(e.code().as_deref(), sh.opts.preload, e.to_string()),
+    let write = |conn: Arc<Connection>| {
+        let answer = conn.start_request_within(AGENT_WATCH, params, crate::conn::REQUEST_TIMEOUT);
+        (conn, answer)
     };
-    let r: AgentWatchResult = match serde_json::from_value(v) {
-        Ok(r) => r,
-        Err(e) => return Outcome::Stop(format!("undecodable watch result: {e}")),
+    let Some((conn, answer)) = order.ask(sh.order, route, write).await else {
+        return (Outcome::Gone, false);
     };
-    sh.client.agent_routes().lock().unwrap().register(conn_key(&conn), r.watch_id.as_str(), tx);
-    let state = match ConversationState::from_snapshot(r.snapshot) {
-        Ok(s) => s,
-        Err(e) => return Outcome::Again(format!("snapshot rejected: {e}")),
-    };
+    let (tx, rx) = mpsc::unbounded_channel();
+    let first = first_state(sh, &conn, answer.await, tx);
+    // Answered (its snapshot, or a failure): the watches after it go on.
+    order.settle(sh.order);
+    if let Err(o) = first {
+        return (o, false);
+    }
+    let snapshot = tokio::time::Instant::now();
+    let o = follow(sh, &conn, rx).await;
+    (o, snapshot.elapsed() >= MAX_PAUSE)
+}
+
+/// The answer to `agent.watch`: its snapshot replaces the state and the
+/// watch's events go to `tx`; or what to do instead.
+fn first_state(sh: &Shared, conn: &Arc<Connection>, answer: Result<Value, CallError>, tx: mpsc::UnboundedSender<Value>) -> Result<(), Outcome> {
+    let v = answer.map_err(|e| after_refusal(e.code().as_deref(), sh.opts.preload, e.to_string()))?;
+    let r: AgentWatchResult = serde_json::from_value(v).map_err(|e| Outcome::Stop(format!("undecodable watch result: {e}")))?;
+    sh.client.agent_routes().lock().unwrap().register(conn_key(conn), r.watch_id.as_str(), tx);
+    let state = ConversationState::from_snapshot(r.snapshot).map_err(|e| Outcome::Again(format!("snapshot rejected: {e}")))?;
     let revision = state.revision().to_string();
     let (agent, account, limits) = crate::usage::reading(&state);
     {
@@ -672,6 +770,11 @@ async fn once(sh: &Arc<Shared>) -> Outcome {
     });
     let _ = sh.events.send(AgentWatchEvent::Snapshot { revision });
     sh.settle();
+    Ok(())
+}
+
+/// Applies the watch's events (from `rx`) until something breaks.
+async fn follow(sh: &Arc<Shared>, conn: &Arc<Connection>, mut rx: mpsc::UnboundedReceiver<Value>) -> Outcome {
     // The machine's route can move to a better hub (direct to the machine
     // after via the Mac, step 2) while this connection lives on: the watch
     // then follows it (a resync on the new route).
@@ -680,13 +783,13 @@ async fn once(sh: &Arc<Shared>) -> Outcome {
     loop {
         let ev = tokio::select! {
             ev = rx.recv() => ev,
-            _ = conn.closed() => return Outcome::Again("connection closed".into()),
+            _ = conn.closed() => return Outcome::Lost("connection closed".into()),
             _ = sh.refresh.notified() => return Outcome::Again("a send ended unconfirmed".into()),
             _ = route_check.tick() => {
                 let moved = sh
                     .client
                     .route_conn(&sh.machine)
-                    .is_some_and(|c| !Arc::ptr_eq(&c, &conn));
+                    .is_some_and(|c| !Arc::ptr_eq(&c, conn));
                 if moved {
                     return Outcome::Again("route moved".into());
                 }
@@ -1366,11 +1469,14 @@ mod view_tests {
 
     fn shared(opts: WatchOptions) -> Shared {
         let (events, _) = broadcast::channel(4);
+        let client = Client::start(Vec::new(), ClientOptions::default());
+        let order = client.agent_order().add((MachineId::from("machine-a"), ConversationId::from("conv-v")));
         Shared {
-            client: Client::start(Vec::new(), ClientOptions::default()),
+            client,
             machine: MachineId::from("machine-a"),
             conversation: ConversationId::from("conv-v"),
             opts,
+            order,
             state: Mutex::new(None),
             log: Mutex::new(ItemLog::default()),
             outbox: Mutex::new(Outbox::default()),
@@ -1486,5 +1592,564 @@ mod view_tests {
         assert!(matches!(merge_items_into(Some(&mut state), &mut ItemLog::default(), other), Err(AgentError::State(_))));
         assert_eq!(merge_items_into(None, &mut ItemLog::default(), serde_json::from_value(fixture("ids_result")).unwrap()).unwrap(), 0);
         sh.client.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    //! After a machine's connection comes back, its watches ask again in
+    //! order (03.03 §8.2): through a client whose hub is played here on
+    //! in-memory connections, with hand-written snapshots.
+    use super::*;
+    use crate::client::ClientOptions;
+    use crate::conn::ConnectOptions;
+    use crate::invite::Invite;
+    use yahui_protocol::error::{ApiError, ApiErrorCode, Retry};
+
+    const MACHINE: &str = "machine-a";
+    /// Longer than the pause of a watch that broke once (200 ms): a request
+    /// that has not come by then is held back.
+    const HELD: Duration = Duration::from_millis(700);
+    const WAIT: Duration = Duration::from_secs(10);
+
+    fn machine() -> MachineId {
+        MachineId::from(MACHINE)
+    }
+
+    fn key(conversation: &str) -> (MachineId, ConversationId) {
+        (machine(), ConversationId::from(conversation))
+    }
+
+    /// The protocol's snapshot fixture as `conversation`'s.
+    fn snapshot(conversation: &str) -> Value {
+        let mut s: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../yahui-protocol/tests/fixtures/agent/conversation_snapshot.json"
+        )))
+        .unwrap();
+        s["conversation"]["id"] = json!(conversation);
+        s["conversation"]["machine_id"] = json!(MACHINE);
+        s
+    }
+
+    fn watch_id(request: &Value) -> String {
+        format!("aw-{}", request.as_str().unwrap_or(""))
+    }
+
+    /// The `agent.watch` result for request `request`.
+    fn watched(request: &Value, conversation: &str) -> Value {
+        json!({"watch_id": watch_id(request), "cache_epoch": "e1", "seq": "0", "snapshot": snapshot(conversation)})
+    }
+
+    /// The hub's machine list: the machine online, or not reachable now.
+    fn machines(online: bool) -> Value {
+        json!({"machines": [
+            {"id": MACHINE, "label": MACHINE, "transport": "ssh", "enabled": true, "order": 0,
+             "connection": if online { "online" } else { "reconnecting" }, "last_error": null, "protocols": {"catalog": 1}}]})
+    }
+
+    async fn read_json(r: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<Value> {
+        use tokio::io::AsyncReadExt;
+        let mut h = [0u8; 4];
+        r.read_exact(&mut h).await.ok()?;
+        let mut b = vec![0u8; u32::from_be_bytes(h) as usize];
+        r.read_exact(&mut b).await.ok()?;
+        serde_json::from_slice(&b).ok()
+    }
+
+    /// One connection of the hub, played here: it answers the hello, lists
+    /// the machine (online unless said otherwise) and answers every other
+    /// request `{}`, except `agent.watch`: each goes to `asked` as
+    /// (conversation, request id) in the order read, and is answered with
+    /// the conversation's snapshot at once when `at_once`, otherwise when
+    /// the test says. Dropping it ends the connection.
+    struct PlayedHub {
+        asked: mpsc::UnboundedReceiver<(String, Value)>,
+        out: mpsc::UnboundedSender<Value>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for PlayedHub {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    impl PlayedHub {
+        /// `client` connects to a new connection of the hub.
+        async fn connect(client: &Client, at_once: bool) -> PlayedHub {
+            Self::connect_listing(client, at_once, true).await
+        }
+
+        /// [`PlayedHub::connect`], the machine listed `online` or not.
+        async fn connect_listing(client: &Client, at_once: bool, online: bool) -> PlayedHub {
+            let (near, far) = tokio::io::duplex(1 << 20);
+            let (asked_tx, asked) = mpsc::unbounded_channel();
+            let (out, mut out_rx) = mpsc::unbounded_channel::<Value>();
+            let task = tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                let (mut rd, mut wr) = tokio::io::split(far);
+                let (in_tx, mut in_rx) = mpsc::unbounded_channel();
+                let mut reader = tokio::task::JoinSet::new();
+                reader.spawn(async move {
+                    while let Some(v) = read_json(&mut rd).await {
+                        if in_tx.send(v).is_err() {
+                            return;
+                        }
+                    }
+                });
+                loop {
+                    let frame = tokio::select! {
+                        v = in_rx.recv() => {
+                            let Some(v) = v else { return };
+                            let result = match v["method"].as_str().unwrap_or("") {
+                                "session.hello" => json!({"gateway_id": "gw"}),
+                                "machines.watch" => json!({"watch_id": "mw", "cache_epoch": "e", "seq": "0", "snapshot": machines(online)}),
+                                AGENT_WATCH => {
+                                    let conversation = v["params"]["conversation_id"].as_str().unwrap_or("").to_owned();
+                                    let _ = asked_tx.send((conversation.clone(), v["id"].clone()));
+                                    if !at_once {
+                                        continue;
+                                    }
+                                    watched(&v["id"], &conversation)
+                                }
+                                _ => json!({}),
+                            };
+                            json!({"jsonrpc": "2.0", "id": v["id"], "result": result})
+                        }
+                        o = out_rx.recv() => match o {
+                            Some(o) => o,
+                            None => return,
+                        },
+                    };
+                    let b = serde_json::to_vec(&frame).unwrap();
+                    if wr.write_all(&(b.len() as u32).to_be_bytes()).await.is_err() || wr.write_all(&b).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            let invite = Invite::local("gw", std::path::Path::new("/nonexistent/hub.sock"));
+            let meter = Arc::new(yahui_protocol::network::Meter::new(yahui_protocol::network::LatencyKind::RoundTrip));
+            let c = Connection::handshake(&invite, near, &ConnectOptions::default(), meter, "tls", "192.0.2.4:7443", crate::wire::WireCount::new(), None)
+                .await
+                .unwrap();
+            client.serve_played(c);
+            PlayedHub { asked, out, task }
+        }
+
+        /// The next `agent.watch` read within `within`: (conversation,
+        /// request id).
+        async fn next(&mut self, within: Duration) -> Option<(String, Value)> {
+            tokio::time::timeout(within, self.asked.recv()).await.ok().flatten()
+        }
+
+        /// The next `agent.watch`'s conversation; it must come.
+        async fn next_conversation(&mut self) -> (String, Value) {
+            self.next(WAIT).await.expect("an agent.watch")
+        }
+
+        /// Answers request `id` with the conversation's snapshot.
+        fn answer(&self, id: &Value, conversation: &str) {
+            let _ = self.out.send(json!({"jsonrpc": "2.0", "id": id, "result": watched(id, conversation)}));
+        }
+
+        /// Refuses request `id` (`runtime_offline`: watched again after a
+        /// pause).
+        fn refuse(&self, id: &Value) {
+            let e = yahui_protocol::jsonrpc::RpcError::from(ApiError::new(ApiErrorCode::RuntimeOffline, "not reachable now", Retry::Safe));
+            let _ = self.out.send(json!({"jsonrpc": "2.0", "id": id, "error": e}));
+        }
+
+        /// Answers request `id` with the conversation's snapshot, then sends
+        /// the watch an event of another cache epoch: following breaks at
+        /// once.
+        fn answer_and_break(&self, id: &Value, conversation: &str) {
+            self.answer(id, conversation);
+            self.break_watch(id);
+        }
+
+        /// Sends the watch of request `id` an event of another cache epoch:
+        /// following breaks.
+        fn break_watch(&self, id: &Value) {
+            let _ = self.out.send(json!({"jsonrpc": "2.0", "method": "watch.event", "params":
+                {"watch_id": watch_id(id), "cache_epoch": "e2", "seq": "1", "type": "agent.patch", "data": {}}}));
+        }
+
+        /// A new machine list: the machine `online` or not.
+        fn list(&self, online: bool) {
+            let _ = self.out.send(json!({"jsonrpc": "2.0", "method": "watch.event", "params":
+                {"watch_id": "mw", "cache_epoch": "e", "seq": "1", "type": "machines.changed", "data": machines(online)}}));
+        }
+    }
+
+    async fn loaded(w: &AgentWatch) {
+        tokio::time::timeout(WAIT, async {
+            while w.state().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a snapshot");
+    }
+
+    /// A client on the played hub with `conversations` watched in this
+    /// order, each with its first snapshot.
+    async fn watching(conversations: &[&str]) -> (Client, PlayedHub, Vec<AgentWatch>) {
+        let c = Client::played(ClientOptions::default());
+        let mut hub = PlayedHub::connect(&c, true).await;
+        c.wait_for(WAIT, |c| c.route_conn(&machine()).map(|_| ())).await.expect("a route");
+        let watches: Vec<AgentWatch> = conversations.iter().map(|id| c.watch_agent(&machine(), &ConversationId::from(*id), None)).collect();
+        for w in &watches {
+            loaded(w).await;
+        }
+        for _ in conversations {
+            hub.next_conversation().await;
+        }
+        (c, hub, watches)
+    }
+
+    /// The link drops: the client sees the machine unreachable.
+    async fn drop_link(c: &Client, hub: PlayedHub) {
+        drop(hub);
+        c.wait_for(WAIT, |c| c.route_conn(&machine()).is_none().then_some(())).await.expect("unreachable");
+    }
+
+    /// After a reconnect the focused conversation asks first, then the
+    /// visible one, then the rest in the order first asked for; each class
+    /// waits for the snapshots of the classes before it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn after_a_reconnect_the_focused_watch_asks_first_then_the_visible_then_the_rest() {
+        let (c, hub, _w) = watching(&["conv-b1", "conv-b2", "conv-v", "conv-f"]).await;
+        c.set_visible_conversations(Some(key("conv-f")), vec![key("conv-v")]);
+        drop_link(&c, hub).await;
+        let mut hub = PlayedHub::connect(&c, false).await;
+        let (first, f) = hub.next_conversation().await;
+        assert_eq!(first, "conv-f");
+        assert_eq!(hub.next(HELD).await.map(|r| r.0), None, "the visible one waits for the focused one's snapshot");
+        hub.answer(&f, "conv-f");
+        let (second, v) = hub.next_conversation().await;
+        assert_eq!(second, "conv-v");
+        assert_eq!(hub.next(HELD).await.map(|r| r.0), None, "the rest waits for the visible one's snapshot");
+        hub.answer(&v, "conv-v");
+        // The rest in the order first asked for, without waiting for each other.
+        let (a, _) = hub.next_conversation().await;
+        let (b, _) = hub.next_conversation().await;
+        assert_eq!([a.as_str(), b.as_str()], ["conv-b1", "conv-b2"]);
+        c.shutdown();
+    }
+
+    /// A focused watch whose request fails releases the next class as soon
+    /// as the failure is known (before it asks again); once it asks again,
+    /// the rest waits for it as well as for the visible one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failing_focused_watch_releases_the_next_class() {
+        let (c, hub, _w) = watching(&["conv-b", "conv-v", "conv-f"]).await;
+        c.set_visible_conversations(Some(key("conv-f")), vec![key("conv-v")]);
+        drop_link(&c, hub).await;
+        let mut hub = PlayedHub::connect(&c, false).await;
+        let (first, f) = hub.next_conversation().await;
+        assert_eq!(first, "conv-f");
+        hub.refuse(&f);
+        let (second, v) = hub.next_conversation().await;
+        assert_eq!(second, "conv-v", "released by the failure");
+        let (again, f) = hub.next_conversation().await;
+        assert_eq!(again, "conv-f", "asks again after its pause, before the rest");
+        hub.answer(&f, "conv-f");
+        assert_eq!(hub.next(HELD).await.map(|r| r.0), None, "the rest waits for the visible one's snapshot");
+        hub.answer(&v, "conv-v");
+        assert_eq!(hub.next_conversation().await.0, "conv-b");
+        c.shutdown();
+    }
+
+    /// What the app says while the machine is unreachable decides the order
+    /// once it comes back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn changing_focus_between_the_drop_and_the_reconnect_changes_the_order() {
+        let (c, hub, _w) = watching(&["conv-b1", "conv-b2", "conv-v", "conv-f"]).await;
+        c.set_visible_conversations(Some(key("conv-f")), vec![key("conv-v")]);
+        drop_link(&c, hub).await;
+        // Meanwhile the user moved to another pane; the one left stays on screen.
+        c.set_visible_conversations(Some(key("conv-b2")), vec![key("conv-f")]);
+        let mut hub = PlayedHub::connect(&c, false).await;
+        let (first, id) = hub.next_conversation().await;
+        assert_eq!(first, "conv-b2");
+        assert_eq!(hub.next(HELD).await.map(|r| r.0), None);
+        hub.answer(&id, "conv-b2");
+        let (second, id) = hub.next_conversation().await;
+        assert_eq!(second, "conv-f");
+        assert_eq!(hub.next(HELD).await.map(|r| r.0), None);
+        hub.answer(&id, "conv-f");
+        let (a, _) = hub.next_conversation().await;
+        let (b, _) = hub.next_conversation().await;
+        assert_eq!([a.as_str(), b.as_str()], ["conv-b1", "conv-v"]);
+        c.shutdown();
+    }
+
+    /// A watch's pause counts its own failures in a row (here refusals): it
+    /// grows from the first to the cap; once the watch has its snapshot and
+    /// the link drops, it asks again after the first pause, not after the
+    /// cap. On the test clock.
+    #[tokio::test(start_paused = true)]
+    async fn refusals_grow_the_pause_and_a_lost_link_after_the_snapshot_brings_it_back() {
+        let c = Client::played(ClientOptions::default());
+        let mut hub = PlayedHub::connect(&c, false).await;
+        c.wait_for(WAIT, |c| c.route_conn(&machine()).map(|_| ())).await.expect("a route");
+        let w = c.watch_agent(&machine(), &ConversationId::from("conv-1"), None);
+        let (_, mut id) = hub.next_conversation().await;
+        // Refused six times in a row: 200 ms, 400 ms, … up to the 5 s cap.
+        let mut gaps = Vec::new();
+        for _ in 0..6 {
+            hub.refuse(&id);
+            let at = tokio::time::Instant::now();
+            id = hub.next_conversation().await.1;
+            gaps.push(at.elapsed());
+        }
+        assert!(gaps[0] < Duration::from_millis(300) && gaps[5] >= Duration::from_secs(5), "{gaps:?}");
+        hub.answer(&id, "conv-1");
+        loaded(&w).await;
+        let at = tokio::time::Instant::now();
+        drop_link(&c, hub).await;
+        let mut hub = PlayedHub::connect(&c, false).await;
+        hub.next_conversation().await;
+        let gap = at.elapsed();
+        assert!(gap < Duration::from_millis(300), "asked again {gap:?} after the drop");
+        c.shutdown();
+    }
+
+    /// Nothing said about the screen: once the machine is back, the watches
+    /// ask in the order they were first asked for, whatever their pauses.
+    /// conv-1 was watched before the link dropped, the others while it was
+    /// down. On the test clock.
+    #[tokio::test(start_paused = true)]
+    async fn with_nothing_told_the_watches_ask_again_in_the_order_first_asked_for() {
+        let (c, hub, _first) = watching(&["conv-1"]).await;
+        let dropped = tokio::time::Instant::now();
+        drop_link(&c, hub).await;
+        tokio::time::sleep_until(dropped + Duration::from_millis(700)).await;
+        let _rest: Vec<AgentWatch> = ["conv-2", "conv-3", "conv-4"].iter().map(|id| c.watch_agent(&machine(), &ConversationId::from(*id), None)).collect();
+        tokio::time::sleep_until(dropped + Duration::from_millis(1000)).await;
+        let mut hub = PlayedHub::connect(&c, false).await;
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            order.push(hub.next_conversation().await.0);
+        }
+        assert_eq!(order, ["conv-1", "conv-2", "conv-3", "conv-4"]);
+        c.shutdown();
+    }
+
+    fn ms(gaps: &[u64]) -> Vec<Duration> {
+        gaps.iter().map(|g| Duration::from_millis(*g)).collect()
+    }
+
+    /// Each gap is the pause expected, give or take nothing on the test
+    /// clock but the client's own steps.
+    fn paused_as(gaps: &[Duration], expected: &[Duration]) -> bool {
+        gaps.len() == expected.len() && gaps.iter().zip(expected).all(|(g, e)| g >= e && *g < *e + Duration::from_millis(100))
+    }
+
+    /// A client on the played hub, with the route there.
+    async fn routed(at_once: bool) -> (Client, PlayedHub) {
+        let c = Client::played(ClientOptions::default());
+        let hub = PlayedHub::connect(&c, at_once).await;
+        c.wait_for(WAIT, |c| c.route_conn(&machine()).map(|_| ())).await.expect("a route");
+        (c, hub)
+    }
+
+    /// A watch whose following breaks right after each snapshot (an event
+    /// of another cache epoch) fails on its own: its pause grows from the
+    /// first to the cap, and while it pauses it holds back nobody, a lower
+    /// class included. On the test clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_watch_that_breaks_after_each_snapshot_backs_off_and_holds_nobody_back_meanwhile() {
+        let (c, mut hub) = routed(false).await;
+        c.set_visible_conversations(Some(key("conv-f")), Vec::new());
+        let _b = c.watch_agent(&machine(), &ConversationId::from("conv-b"), None);
+        let _f = c.watch_agent(&machine(), &ConversationId::from("conv-f"), None);
+        let (first, mut id) = hub.next_conversation().await;
+        assert_eq!(first, "conv-f");
+        let mut broke = tokio::time::Instant::now();
+        hub.answer_and_break(&id, "conv-f");
+        assert_eq!(hub.next_conversation().await.0, "conv-b", "the rest asks during the focused watch's pause");
+        let mut gaps = Vec::new();
+        for _ in 0..7 {
+            let (again, next) = hub.next_conversation().await;
+            assert_eq!(again, "conv-f");
+            gaps.push(broke.elapsed());
+            id = next;
+            broke = tokio::time::Instant::now();
+            hub.answer_and_break(&id, "conv-f");
+        }
+        assert!(paused_as(&gaps, &ms(&[200, 400, 800, 1600, 3200, 5000, 5000])), "{gaps:?}");
+        c.shutdown();
+    }
+
+    /// A watch whose connection closes after it had its snapshot is not at
+    /// fault: its own failures grew its pause (breaks right after each
+    /// snapshot), and a connection that closes under it brings the pause
+    /// back to the first. On the test clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_closes_after_a_snapshot_brings_the_pause_back_to_the_first() {
+        let (c, mut hub) = routed(false).await;
+        let w = c.watch_agent(&machine(), &ConversationId::from("conv-1"), None);
+        let (_, mut id) = hub.next_conversation().await;
+        let mut gaps = Vec::new();
+        for _ in 0..3 {
+            let at = tokio::time::Instant::now();
+            hub.answer_and_break(&id, "conv-1");
+            id = hub.next_conversation().await.1;
+            gaps.push(at.elapsed());
+        }
+        assert!(paused_as(&gaps, &ms(&[200, 400, 800])), "{gaps:?}");
+        let mut ev = w.subscribe();
+        hub.answer(&id, "conv-1");
+        tokio::time::timeout(WAIT, async {
+            while !matches!(ev.recv().await, Ok(AgentWatchEvent::Snapshot { .. })) {}
+        })
+        .await
+        .expect("its snapshot");
+        let at = tokio::time::Instant::now();
+        drop_link(&c, hub).await;
+        let mut hub = PlayedHub::connect(&c, false).await;
+        hub.next_conversation().await;
+        let gap = at.elapsed();
+        assert!(gap >= Duration::from_millis(200) && gap < Duration::from_millis(300), "asked again {gap:?} after the drop");
+        c.shutdown();
+    }
+
+    /// Answers request `id` and waits until the watch has that snapshot.
+    async fn answered(hub: &PlayedHub, w: &AgentWatch, id: &Value, conversation: &str) {
+        let mut ev = w.subscribe();
+        hub.answer(id, conversation);
+        tokio::time::timeout(WAIT, async {
+            while !matches!(ev.recv().await, Ok(AgentWatchEvent::Snapshot { .. })) {}
+        })
+        .await
+        .expect("its snapshot");
+    }
+
+    /// The count of a watch's own failures starts again once it has
+    /// followed for the longest pause (5 s): after its pause grew, a watch
+    /// that follows for 6 s and then breaks asks again after the first
+    /// pause. On the test clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_break_after_following_for_the_longest_pause_starts_from_the_first_pause() {
+        let (c, mut hub) = routed(false).await;
+        let w = c.watch_agent(&machine(), &ConversationId::from("conv-1"), None);
+        let (_, mut id) = hub.next_conversation().await;
+        let mut gaps = Vec::new();
+        for _ in 0..3 {
+            let at = tokio::time::Instant::now();
+            hub.answer_and_break(&id, "conv-1");
+            id = hub.next_conversation().await.1;
+            gaps.push(at.elapsed());
+        }
+        assert!(paused_as(&gaps, &ms(&[200, 400, 800])), "{gaps:?}");
+        answered(&hub, &w, &id, "conv-1").await;
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let at = tokio::time::Instant::now();
+        hub.break_watch(&id);
+        hub.next_conversation().await;
+        assert!(paused_as(&[at.elapsed()], &ms(&[200])), "asked again {:?} after the break", at.elapsed());
+        c.shutdown();
+    }
+
+    /// A watch that breaks 1 s after each snapshot never follows long
+    /// enough to start the count again: its pause keeps growing. On the
+    /// test clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_watch_that_breaks_soon_after_each_snapshot_still_backs_off() {
+        let (c, mut hub) = routed(false).await;
+        let w = c.watch_agent(&machine(), &ConversationId::from("conv-1"), None);
+        let (_, mut id) = hub.next_conversation().await;
+        let mut gaps = Vec::new();
+        for _ in 0..4 {
+            answered(&hub, &w, &id, "conv-1").await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let at = tokio::time::Instant::now();
+            hub.break_watch(&id);
+            id = hub.next_conversation().await.1;
+            gaps.push(at.elapsed());
+        }
+        assert!(paused_as(&gaps, &ms(&[200, 400, 800, 1600])), "{gaps:?}");
+        c.shutdown();
+    }
+
+    /// A higher class gets a head start, not the machine to itself: the
+    /// focused watch's request has no answer, and the visible watch asks
+    /// 3 s after it, not before. On the test clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_focused_request_without_an_answer_releases_the_visible_class_after_the_head_start() {
+        assert_eq!(order::HEAD_START, Duration::from_secs(3));
+        let (c, mut hub) = routed(false).await;
+        c.set_visible_conversations(Some(key("conv-f")), vec![key("conv-v")]);
+        let _v = c.watch_agent(&machine(), &ConversationId::from("conv-v"), None);
+        let _f = c.watch_agent(&machine(), &ConversationId::from("conv-f"), None);
+        assert_eq!(hub.next_conversation().await.0, "conv-f");
+        let asked = tokio::time::Instant::now();
+        let early = order::HEAD_START - Duration::from_millis(100);
+        assert_eq!(hub.next(early).await.map(|r| r.0), None, "held back within the head start");
+        assert_eq!(hub.next_conversation().await.0, "conv-v");
+        let after = asked.elapsed();
+        assert!(after >= order::HEAD_START && after < order::HEAD_START + Duration::from_millis(100), "asked {after:?} after the focused one");
+        c.shutdown();
+    }
+
+    /// The `Resync` a watch sends when it finds no route ("no route to the
+    /// machine"); exactly one while it waits.
+    async fn no_route(ev: &mut broadcast::Receiver<AgentWatchEvent>) {
+        let first = tokio::time::timeout(WAIT, ev.recv()).await.expect("a resync").unwrap();
+        assert_eq!(first, AgentWatchEvent::Resync { reason: "no route to the machine".into() });
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(ev.try_recv().is_err(), "said once while it waits");
+    }
+
+    /// A watch with no route to its machine says so and asks as soon as a
+    /// route appears. A route appears only when a hub's machine list is
+    /// stored, which happens two ways: a hub connects and lists the
+    /// machine online, or a hub already connected lists it online later.
+    /// Both wake it, long after any pause of its own. On the test clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_route_that_appears_wakes_a_watch_waiting_for_one() {
+        // A hub connects and lists the machine.
+        let c = Client::played(ClientOptions::default());
+        let w = c.watch_agent(&machine(), &ConversationId::from("conv-1"), None);
+        let mut ev = w.subscribe();
+        no_route(&mut ev).await;
+        let at = tokio::time::Instant::now();
+        let mut hub = PlayedHub::connect(&c, false).await;
+        assert_eq!(hub.next_conversation().await.0, "conv-1");
+        assert!(at.elapsed() < Duration::from_millis(100), "{:?}", at.elapsed());
+        c.shutdown();
+        // A connected hub lists the machine unreachable, then online.
+        let c = Client::played(ClientOptions::default());
+        let mut hub = PlayedHub::connect_listing(&c, false, false).await;
+        let w = c.watch_agent(&machine(), &ConversationId::from("conv-2"), None);
+        let mut ev = w.subscribe();
+        no_route(&mut ev).await;
+        assert_eq!(hub.next(Duration::ZERO).await.map(|r| r.0), None);
+        let at = tokio::time::Instant::now();
+        hub.list(true);
+        assert_eq!(hub.next_conversation().await.0, "conv-2");
+        assert!(at.elapsed() < Duration::from_millis(100), "{:?}", at.elapsed());
+        c.shutdown();
+    }
+
+    /// A dropped watch never asks. `AgentWatch::drop` takes the watch out
+    /// of the order while its task may be deciding on another thread; here
+    /// the entry is taken out the same way with the task left running, and
+    /// when the watch's turn comes nothing is sent. On the test clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_watch_dropped_while_waiting_never_asks() {
+        let (c, mut hub) = routed(false).await;
+        c.set_visible_conversations(Some(key("conv-f")), Vec::new());
+        let b = c.watch_agent(&machine(), &ConversationId::from("conv-b"), None);
+        let _f = c.watch_agent(&machine(), &ConversationId::from("conv-f"), None);
+        let (first, f) = hub.next_conversation().await;
+        assert_eq!(first, "conv-f");
+        c.agent_order().remove(b.shared.order);
+        hub.answer(&f, "conv-f");
+        assert_eq!(hub.next(WAIT).await.map(|r| r.0), None);
+        drop(b);
+        c.shutdown();
     }
 }

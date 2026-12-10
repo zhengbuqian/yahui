@@ -38,6 +38,7 @@ public struct PhoneRoot: View {
         }
         .onChange(of: env.lock.showsContent) { _, _ in LockCover.shared.update(lock: env.lock) }
         .onAppear { LockCover.shared.update(lock: env.lock) }
+        .onChange(of: width, initial: true) { _, w in env.showsWindow = w == .regular }
         .onChange(of: env.model.refreshCount) { _, _ in env.prune() }
         // The pane modes chosen (or dropped) anywhere come back with the stack.
         .onChange(of: env.model.chats.modes) { _, m in env.nav.followModes(m) }

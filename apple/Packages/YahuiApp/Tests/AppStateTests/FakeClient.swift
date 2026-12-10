@@ -142,9 +142,20 @@ final class FakeClient: ClientAPI, @unchecked Sendable {
     /// The conversation `watchConversation` hands out (chat tests).
     var conversation: (any ConversationHandle)?
     func watchConversation(machineId: String, conversationId: String) throws -> any ConversationHandle {
-        lock.withLock { carried.append("watch \(conversationId) \(TraceScope.id ?? "-")") }
+        lock.withLock {
+            carried.append("watch \(conversationId) \(TraceScope.id ?? "-")")
+            onScreenLog.append("watch \(conversationId)")
+        }
         guard let conversation else { throw ChatSendError(code: "not_supported", message: "no conversation in this fake") }
         return conversation
+    }
+
+    /// Each `setVisibleConversations` ("visible m1/conv-1 [m1/conv-2]", `-`: none focused) and each
+    /// watch opened ("watch conv-1"), in order.
+    var onScreenLog: [String] = []
+    var visibleCalls: [String] { lock.withLock { onScreenLog.filter { $0.hasPrefix("visible ") } } }
+    func setVisibleConversations(focused: PreloadTarget?, visible: [PreloadTarget]) {
+        lock.withLock { onScreenLog.append("visible \(focused?.key ?? "-") [\(visible.map(\.key).joined(separator: ","))]") }
     }
 
     func recheckConnections() { lock.withLock { calls.append("recheck") } }

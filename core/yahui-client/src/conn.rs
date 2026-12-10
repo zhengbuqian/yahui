@@ -944,6 +944,26 @@ impl Connection {
     /// forgotten here (a late answer is dropped) and `Timeout` returned.
     pub async fn request_within(&self, method: &str, params: Value, limit: Duration) -> Result<Value, CallError> {
         let (id, rx) = self.start_request_id(method, params);
+        self.answer_within(id, rx, limit).await
+    }
+
+    /// [`Connection::request_within`] written now (in order with the other
+    /// requests started now, as [`Connection::start_request`]), answered by
+    /// the returned future.
+    pub fn start_request_within(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> impl std::future::Future<Output = Result<Value, CallError>> + Send + 'static {
+        let (id, rx) = self.start_request_id(method, params);
+        let me = self.clone();
+        async move { me.answer_within(id, rx, limit).await }
+    }
+
+    /// The answer of request `id` within `limit`; past it the request is
+    /// forgotten.
+    async fn answer_within(&self, id: Option<String>, rx: PendingResponse, limit: Duration) -> Result<Value, CallError> {
         match tokio::time::timeout(limit, rx).await {
             Ok(r) => r,
             Err(_) => {

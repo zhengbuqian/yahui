@@ -634,6 +634,10 @@ pub(crate) struct Inner {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     /// Agent watches by (connection, watch id).
     agent_routes: Mutex<crate::agent::AgentRoutes>,
+    /// Every agent watch in its machine's order of asking (03.03 §8.2).
+    /// Its locks and `st` are never held together: it is woken, and its
+    /// watches read their routes, with `st` released.
+    agent_order: crate::agent::WatchOrder,
     /// Port forwards (their listeners live as long as the client).
     forwards: crate::forward::Forwards,
     /// The newest rate-limit reading of each provider.
@@ -730,6 +734,26 @@ impl State {
             self.forgotten.remove(&id);
             self.machines.retain(|m| m.id != id);
         }
+    }
+
+    /// Connections that reach machine `m`, the selected route first.
+    ///
+    /// A machine with none gets one only where a hub's machine list is
+    /// stored ([`Inner::hub_machines`]): a valid route needs its hub's list
+    /// fresh and naming the machine online, and only a stored list is fresh
+    /// (a new connection starts without one); a selected route is always a
+    /// valid one when it is chosen, and it never comes back once its
+    /// connection is replaced. Agent watches waiting for a route are woken
+    /// there.
+    fn routes(&self, m: &MachineId) -> Vec<(usize, Arc<Connection>)> {
+        let mut v: Vec<(usize, u64)> = self.valid_routes(m);
+        if let Some(sel) = self.machines.iter().find(|x| &x.id == m).and_then(|x| x.route) {
+            v.retain(|r| *r != sel);
+            v.insert(0, sel);
+        }
+        v.into_iter()
+            .filter_map(|(h, g)| self.conn(h, g).map(|c| (h, c)))
+            .collect()
     }
 
     fn valid_routes(&self, m: &MachineId) -> Vec<(usize, u64)> {
@@ -1196,6 +1220,7 @@ impl Client {
             opts,
             tasks: Mutex::new(Vec::new()),
             agent_routes: Mutex::new(crate::agent::AgentRoutes::default()),
+            agent_order: crate::agent::WatchOrder::default(),
             forwards: crate::forward::Forwards::default(),
             usage: Mutex::new(crate::usage::UsageBook::default()),
         });
@@ -1997,20 +2022,7 @@ impl Client {
 
     /// Connections that reach `machine`, the selected route first.
     fn routes_of(&self, machine: &MachineId) -> Vec<(usize, Arc<Connection>)> {
-        let st = self.inner.st.lock().unwrap();
-        let mut v: Vec<(usize, u64)> = st.valid_routes(machine);
-        if let Some(sel) = st
-            .machines
-            .iter()
-            .find(|m| &m.id == machine)
-            .and_then(|m| m.route)
-        {
-            v.retain(|r| *r != sel);
-            v.insert(0, sel);
-        }
-        v.into_iter()
-            .filter_map(|(h, g)| st.conn(h, g).map(|c| (h, c)))
-            .collect()
+        self.inner.st.lock().unwrap().routes(machine)
     }
 
     /// The latency tracer of this client ([`crate::trace`]): the Latency
@@ -2021,6 +2033,10 @@ impl Client {
 
     pub(crate) fn agent_routes(&self) -> &Mutex<crate::agent::AgentRoutes> {
         &self.inner.agent_routes
+    }
+
+    pub(crate) fn agent_order(&self) -> &crate::agent::WatchOrder {
+        &self.inner.agent_order
     }
 
     /// The newest rate-limit reading of every provider (an agent kind on
@@ -3437,11 +3453,18 @@ impl Inner {
             machines: list,
             unresolved,
         } = list;
-        let actions = {
+        let (actions, route_appeared) = {
             let mut st = self.st.lock().unwrap();
             if st.hubs[i].gen != gen || st.stopped {
                 return;
             }
+            // Storing a list is the only way a machine gets a route
+            // ([`State::routes`]): only one this list names can.
+            let unrouted: Vec<MachineId> = list
+                .iter()
+                .map(|m| m.id.clone())
+                .filter(|id| st.routes(id).is_empty())
+                .collect();
             st.hubs[i].unresolved = unresolved;
             for m in &list {
                 if !st.machines.iter().any(|x| x.id == m.id) {
@@ -3491,8 +3514,14 @@ impl Inner {
                 ev.push(Event::DiscoverySettled);
             }
             st.relabel();
-            st.reconcile(self.opts.resync_retry, &mut ev)
+            let actions = st.reconcile(self.opts.resync_retry, &mut ev);
+            let appeared = unrouted.iter().any(|id| !st.routes(id).is_empty());
+            (actions, appeared)
         };
+        if route_appeared {
+            // Agent watches waiting for a route look again.
+            self.agent_order.route_appeared();
+        }
         self.emit(ev);
         self.run(actions);
     }
@@ -4102,6 +4131,30 @@ async fn probe_direct(
     Connection::connect_direct_wired(&invite, opts, meter, wire)
         .await
         .ok()
+}
+
+#[cfg(test)]
+impl Client {
+    /// Tests: a client with one hub that is never dialled: the tests play
+    /// it on in-memory connections, each served by [`Client::serve_played`]
+    /// as a dialled one is.
+    pub(crate) fn played(opts: ClientOptions) -> Client {
+        let c = Client::start(Vec::new(), opts);
+        let invite = Invite::local("gw", std::path::Path::new("/nonexistent/hub.sock"));
+        c.inner.st.lock().unwrap().hubs.push(HubSlot::new(invite));
+        c
+    }
+
+    /// Tests: serves a connection of the played hub as a dialled one is
+    /// served (its machine list, its notifications; the hub is down once
+    /// the connection ends).
+    pub(crate) fn serve_played(&self, c: HubConn) {
+        let inner = Arc::downgrade(&self.inner);
+        let t = tokio::spawn(async move {
+            let _ = serve_hub(&inner, 0, c).await;
+        });
+        self.inner.tasks.lock().unwrap().push(t);
+    }
 }
 
 #[cfg(test)]

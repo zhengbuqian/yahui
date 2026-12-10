@@ -419,6 +419,37 @@ impl YahuiClient {
         let opts = WatchOptions { limit, view: view.map_or(TimelineView::Full, Into::into), preload };
         Ok(sync_scope(trace.map(TraceId::from), || self.conversation_watch(m, ConversationId::from(conversation_id), opts)))
     }
+
+    /// What the user sees now, for the order in which conversation watches
+    /// ask for their snapshots (03.03 §8.2): `focused`, the conversation of
+    /// the pane with focus (nil: no chat pane has it); `visible`, the other
+    /// conversations drawn on screen in any window (empty: none; the
+    /// focused one may be among them). Every time a machine's watches ask
+    /// (the first load, after the connection comes back, after the route
+    /// moves) they ask in this order: the focused conversation's, the
+    /// visible ones', then the rest in the order they were first watched. A
+    /// class waits for each request of a higher class until that attempt
+    /// has its snapshot or failed, at most 3 s. Call it whenever focus or
+    /// what is on screen changes; the last call holds, also for watches
+    /// opened later, and the same values again change nothing. Never
+    /// called: the order of the first watches.
+    pub fn set_visible_conversations(&self, focused: Option<ConversationRef>, visible: Vec<ConversationRef>) {
+        self.inner_client()
+            .set_visible_conversations(focused.map(ConversationRef::key), visible.into_iter().map(ConversationRef::key).collect());
+    }
+}
+
+/// A conversation on a machine.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct ConversationRef {
+    pub machine_id: String,
+    pub conversation_id: String,
+}
+
+impl ConversationRef {
+    fn key(self) -> yahui_client::agent::ConversationKey {
+        (MachineId::from(self.machine_id), ConversationId::from(self.conversation_id))
+    }
 }
 
 #[uniffi::export]

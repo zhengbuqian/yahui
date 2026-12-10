@@ -85,6 +85,10 @@ public protocol ClientAPI: AnyObject, Sendable {
     /// Watches a conversation ahead of need (03.03 §8.2): the surface view, `preload: true`, `limit`
     /// view entries. It ends for good (`closed` with `evicted` or `resource_limit`) instead of watching again.
     func preloadConversation(machineId: String, conversationId: String, limit: UInt32) throws -> any ConversationHandle
+    /// What is drawn as chat now (03.03 §8.2; `OnScreen`): after a machine's connection comes back its
+    /// watches ask again in this order: `focused`'s, then `visible`'s, then the rest in the order first
+    /// watched. The last call holds, also for watches opened later; never called: the order first watched.
+    func setVisibleConversations(focused: PreloadTarget?, visible: [PreloadTarget])
     func shutdown()
     /// Every hub credential in use as a JSON array (with current address
     /// lists and the machine hubs from directories; it holds device keys:
@@ -163,6 +167,7 @@ extension ClientAPI {
     public func preloadConversation(machineId: String, conversationId: String, limit: UInt32) throws -> any ConversationHandle {
         throw ChatSendError(code: "not_supported", message: "this client does not preload conversations")
     }
+    public func setVisibleConversations(focused: PreloadTarget?, visible: [PreloadTarget]) {}
     public func setLatencyTracing(_ on: Bool) {}
     public func setTraceDevice(platform: String, build: String, network: String?) {}
     public func traceBegin(_ action: String, startedMsAgo: UInt64) -> String? { nil }

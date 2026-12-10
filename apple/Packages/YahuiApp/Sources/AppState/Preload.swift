@@ -36,7 +36,7 @@ public struct PreloadHover: Equatable, Sendable {
     public init(machineId: String, paneId: String) { self.machineId = machineId; self.paneId = paneId }
 }
 
-/// A conversation to preload.
+/// A conversation on a machine: one to preload, one on screen (`OnScreen`).
 public struct PreloadTarget: Equatable, Hashable, Sendable {
     public var machineId: String
     public var conversationId: String
@@ -49,7 +49,8 @@ public struct PreloadTarget: Equatable, Hashable, Sendable {
     }
 }
 
-/// The selected workspace as the window shows it.
+/// The selected workspace as the window shows it (each tab: `AppModel.sceneTab`; what is on screen
+/// reads only the displayed tab).
 public struct PreloadScene: Equatable, Sendable {
     public struct Pane: Equatable, Sendable {
         public var id: String
@@ -473,15 +474,14 @@ extension AppModel {
     func preloadScene() -> PreloadScene? {
         guard let ref = window.selectedWorkspace else { return nil }
         let m = ref.machineId
-        let tabs = self.tabs.map { tab in
-            PreloadScene.Tab(id: tab.id,
-                             panes: tab.paneIds.map { p in
-                                 PreloadScene.Pane(id: p, conversationId: paneMode(m, p) == .chat ? chatBinding(m, p)?.conversationId : nil)
-                             },
-                             current: window.focusedPane(in: tab))
-        }
         let reachable = (connection.machine(m)?.reachable ?? false) && catalog.catalog(m)?.stale == false
-        return PreloadScene(machineId: m, reachable: reachable, tabs: tabs, displayedTab: displayedTab?.id)
+        return PreloadScene(machineId: m, reachable: reachable, tabs: tabs.map { sceneTab(m, $0) }, displayedTab: displayedTab?.id)
+    }
+
+    /// A tab as the window shows it: its panes in order, the conversation each draws as chat, its focused pane.
+    func sceneTab(_ machineId: String, _ tab: TabInfo) -> PreloadScene.Tab {
+        PreloadScene.Tab(id: tab.id, panes: tab.paneIds.map { PreloadScene.Pane(id: $0, conversationId: chatConversation(machineId, $0)) },
+                         current: window.focusedPane(in: tab))
     }
 
     /// Reads the window into the policy and lets the store open and close
@@ -520,7 +520,7 @@ extension AppModel {
     /// The conversation a pane's chat shows, while its machine is reachable; nil otherwise.
     func reachableTarget(_ machineId: String, _ paneId: String) -> PreloadTarget? {
         guard connection.machine(machineId)?.reachable == true, catalog.catalog(machineId)?.stale == false,
-              paneMode(machineId, paneId) == .chat, let c = chatBinding(machineId, paneId)?.conversationId else { return nil }
+              let c = chatConversation(machineId, paneId) else { return nil }
         return PreloadTarget(machineId: machineId, conversationId: c)
     }
 
@@ -552,9 +552,8 @@ extension AppModel {
             guard let t = row.terminalId, let pane = c.terminal(t)?.paneIds.first else { return }
             preloads.hovered = PreloadHover(machineId: m, paneId: pane)
         case .workspace:
-            guard let w = row.workspaceId, let ws = c.workspace(w) else { return }
-            let ref = WorkspaceRef(machineId: m, workspaceId: w)
-            guard let tab = window.displayedTab(in: shownTabs(ref), workspace: ws), let pane = window.focusedPane(in: tab) else { return }
+            guard let w = row.workspaceId, c.workspace(w) != nil,
+                  let tab = displayedTab(of: WorkspaceRef(machineId: m, workspaceId: w)), let pane = window.focusedPane(in: tab) else { return }
             preloads.hovered = PreloadHover(machineId: m, paneId: pane)
         default:
             return

@@ -4446,6 +4446,23 @@ public protocol YahuiClientProtocol: AnyObject, Sendable {
     func watchAccountUsage() 
     
     /**
+     * What the user sees now, for the order in which conversation watches
+     * ask for their snapshots (03.03 §8.2): `focused`, the conversation of
+     * the pane with focus (nil: no chat pane has it); `visible`, the other
+     * conversations drawn on screen in any window (empty: none; the
+     * focused one may be among them). Every time a machine's watches ask
+     * (the first load, after the connection comes back, after the route
+     * moves) they ask in this order: the focused conversation's, the
+     * visible ones', then the rest in the order they were first watched. A
+     * class waits for each request of a higher class until that attempt
+     * has its snapshot or failed, at most 3 s. Call it whenever focus or
+     * what is on screen changes; the last call holds, also for watches
+     * opened later, and the same values again change nothing. Never
+     * called: the order of the first watches.
+     */
+    func setVisibleConversations(focused: ConversationRef?, visible: [ConversationRef]) 
+    
+    /**
      * Watches a conversation (from a terminal's `chat_binding`, or a
      * sub-agent's `child_conversation`). The state arrives with the first
      * `Snapshot` event and is kept current until `close()`. `limit`: view
@@ -5007,6 +5024,31 @@ open func watchAccountUsage()  {try! rustCall() {
         uniffiCallStatus in
     uniffi_yahui_ffi_fn_method_yahuiclient_watch_account_usage(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * What the user sees now, for the order in which conversation watches
+     * ask for their snapshots (03.03 §8.2): `focused`, the conversation of
+     * the pane with focus (nil: no chat pane has it); `visible`, the other
+     * conversations drawn on screen in any window (empty: none; the
+     * focused one may be among them). Every time a machine's watches ask
+     * (the first load, after the connection comes back, after the route
+     * moves) they ask in this order: the focused conversation's, the
+     * visible ones', then the rest in the order they were first watched. A
+     * class waits for each request of a higher class until that attempt
+     * has its snapshot or failed, at most 3 s. Call it whenever focus or
+     * what is on screen changes; the last call holds, also for watches
+     * opened later, and the same values again change nothing. Never
+     * called: the order of the first watches.
+     */
+open func setVisibleConversations(focused: ConversationRef?, visible: [ConversationRef])  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yahui_ffi_fn_method_yahuiclient_set_visible_conversations(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeConversationRef.lower(focused),
+        FfiConverterSequenceTypeConversationRef.lower(visible),uniffiCallStatus
     )
 }
 }
@@ -8008,6 +8050,63 @@ public func FfiConverterTypeConversationRecord_lift(_ buf: RustBuffer) throws ->
 #endif
 public func FfiConverterTypeConversationRecord_lower(_ value: ConversationRecord) -> RustBuffer {
     return FfiConverterTypeConversationRecord.lower(value)
+}
+
+
+/**
+ * A conversation on a machine.
+ */
+public struct ConversationRef: Equatable, Hashable {
+    public var machineId: String
+    public var conversationId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(machineId: String, conversationId: String) {
+        self.machineId = machineId
+        self.conversationId = conversationId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ConversationRef: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeConversationRef: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ConversationRef {
+        return
+            try ConversationRef(
+                machineId: FfiConverterString.read(from: &buf), 
+                conversationId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ConversationRef, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.machineId, into: &buf)
+        FfiConverterString.write(value.conversationId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeConversationRef_lift(_ buf: RustBuffer) throws -> ConversationRef {
+    return try FfiConverterTypeConversationRef.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeConversationRef_lower(_ value: ConversationRef) -> RustBuffer {
+    return FfiConverterTypeConversationRef.lower(value)
 }
 
 
@@ -19422,6 +19521,30 @@ fileprivate struct FfiConverterOptionTypeConversationRecord: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeConversationRef: FfiConverterRustBuffer {
+    typealias SwiftType = ConversationRef?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeConversationRef.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeConversationRef.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeCursor: FfiConverterRustBuffer {
     typealias SwiftType = Cursor?
 
@@ -20332,6 +20455,31 @@ fileprivate struct FfiConverterSequenceTypeConversationItem: FfiConverterRustBuf
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeConversationItem.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeConversationRef: FfiConverterRustBuffer {
+    typealias SwiftType = [ConversationRef]
+
+    public static func write(_ value: [ConversationRef], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeConversationRef.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ConversationRef] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ConversationRef]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeConversationRef.read(from: &buf))
         }
         return seq
     }
@@ -21464,6 +21612,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yahui_ffi_checksum_method_yahuiclient_watch_account_usage() != 54067) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_yahui_ffi_checksum_method_yahuiclient_set_visible_conversations() != 30963) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yahui_ffi_checksum_method_yahuiclient_watch_conversation() != 2229) {

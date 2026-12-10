@@ -113,6 +113,8 @@ public final class KeychainVault: InviteVault {
     public private(set) var invites: [InviteSummary] = []
     /// When the app last came back to the foreground (the connection sheet's note).
     public private(set) var foregroundedAt: Date?
+    /// The iPad's window is shown (regular width: PadRoot), not the iPhone's screens.
+    public var showsWindow = false
 
     /// Require Face ID (default off).
     public let lock: AppLock
@@ -181,6 +183,13 @@ public final class KeychainVault: InviteVault {
             let parts = k.split(separator: "/", maxSplits: 1).map(String.init)
             if parts.count == 2, let mode = PaneMode(rawValue: v) { model.chats.setMode(mode, machineId: parts[0], paneId: parts[1]) }
         }
+        // What is on screen as chat: the iPad's window, else the pane screen's pane.
+        model.onScreenReader = { [weak self] in self?.onScreen() ?? .nothing }
+    }
+
+    /// The chat on screen (`AppModel.onScreenReader`).
+    private func onScreen() -> OnScreen {
+        showsWindow ? model.windowOnScreen() : PhoneOnScreen.of(model, workspace: nav.workspace)
     }
 
     public var paired: Bool { !invites.isEmpty }
@@ -321,6 +330,8 @@ public final class KeychainVault: InviteVault {
     /// connections, so a short switch to another app comes back to a live
     /// screen (BackgroundTime).
     public func enteredBackground() {
+        // Nothing is on screen.
+        model.window.windowVisible = false
         // Latency traces: the actions under way are left.
         model.traces.backgrounded()
         backgroundTime.enteredBackground()
@@ -333,6 +344,8 @@ public final class KeychainVault: InviteVault {
     /// (`AppModel.resumed`); else everything is re-read.
     public func becameActive() {
         foregroundedAt = Date()
+        // On screen again, before the links are checked (`AppModel.resumed`).
+        model.window.windowVisible = true
         let fromBackground = backgroundTime.becameActive()
         if model.client == nil, paired { start(); return }
         // Latency traces: `app.foreground`, its reconnect included (begun before the links are checked).

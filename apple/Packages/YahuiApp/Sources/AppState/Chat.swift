@@ -948,6 +948,10 @@ public enum ChatPush: Equatable, Sendable {
     /// A new session's watch (machine, conversation, the ordinary watch): the handle that draws a
     /// preload of it until that watch has its snapshot (`PreloadStore.handOver`), nil without one.
     @ObservationIgnored var adoptPreload: ((String, String, any ConversationHandle) -> (any ConversationHandle)?)?
+    /// Runs before a new watch is opened, often inside a view's body: the model tells the client what
+    /// is on screen first if that changed since it was told, so the watch's first request is already
+    /// in its class (03.03 §8.2; `AppModel.tellOnScreenBeforeWatch`).
+    @ObservationIgnored var beforeWatch: (() -> Void)?
 
     public init(storage: PreferenceStorage) {
         self.storage = storage
@@ -976,6 +980,7 @@ public enum ChatPush: Equatable, Sendable {
         let k = Self.key(machineId, conversationId)
         if let s = sessions[k] { return s }
         guard let client else { return nil }
+        beforeWatch?()
         guard let watch = try? client.watchConversation(machineId: machineId, conversationId: conversationId) else { return nil }
         let h = adoptPreload?(machineId, conversationId, watch) ?? watch
         let s = ChatSession(machineId: machineId, conversationId: conversationId, handle: h)

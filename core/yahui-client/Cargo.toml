@@ -23,3 +23,7 @@ base64 = "0.22"
 vt100 = "0.15"
 # Makes this device's key pair and its self-signed TLS certificate.
 rcgen = { version = "0.13", default-features = false, features = ["ring"] }
+
+[dev-dependencies]
+# The test clock (`start_paused`).
+tokio = { version = "1", features = ["test-util"] }

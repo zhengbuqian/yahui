@@ -41,7 +41,11 @@ public struct WorkspaceRef: Equatable, Hashable, Sendable, Codable {
     /// selected workspace and what the window shows stay.
     public private(set) var sidebarFilter: SidebarFilter
     /// Whether the window is on screen (not hidden, minimized or occluded)
-    /// and the app is not hidden. Not persisted.
+    /// and the app is not hidden or in the background; the platform's shell
+    /// sets it, what is on screen (`OnScreen`) reads it first. On the Mac it
+    /// follows the window's occlusion: after a wake with the screen locked
+    /// the window stays occluded, so nothing is on screen until it shows,
+    /// and the client is told then. Not persisted.
     public var windowVisible = true
     /// The focused pane of a tab zoomed in Herdr is the zoomed pane (the
     /// split layouts of the Mac and iPad). The iPhone, which shows one pane

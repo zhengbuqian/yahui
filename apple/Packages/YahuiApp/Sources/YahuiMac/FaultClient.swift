@@ -139,6 +139,9 @@ final class FaultClient: ClientAPI, @unchecked Sendable {
     func preloadConversation(machineId: String, conversationId: String, limit: UInt32) throws -> any ConversationHandle {
         try base.preloadConversation(machineId: machineId, conversationId: conversationId, limit: limit)
     }
+    func setVisibleConversations(focused: PreloadTarget?, visible: [PreloadTarget]) {
+        base.setVisibleConversations(focused: focused, visible: visible)
+    }
     func shutdown() { base.shutdown() }
     func setLatencyTracing(_ on: Bool) { base.setLatencyTracing(on) }
     func setTraceDevice(platform: String, build: String, network: String?) {

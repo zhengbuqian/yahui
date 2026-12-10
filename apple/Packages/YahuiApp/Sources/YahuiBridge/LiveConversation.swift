@@ -180,6 +180,12 @@ extension LiveClient {
                                                              view: .surface, trace: TraceScope.id))
     }
 
+    /// What is drawn as chat (03.03 §8.2): the order in which each machine's watches ask again after a reconnect.
+    public func setVisibleConversations(focused: PreloadTarget?, visible: [PreloadTarget]) {
+        func ref(_ t: PreloadTarget) -> ConversationRef { ConversationRef(machineId: t.machineId, conversationId: t.conversationId) }
+        client.setVisibleConversations(focused: focused.map(ref), visible: visible.map(ref))
+    }
+
     /// The tallest a chat pane can be before its page is laid out: the screen's height (0: not known, off the main thread).
     static func visibleHeight() -> Double {
         guard Thread.isMainThread else { return 0 }

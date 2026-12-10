@@ -30,10 +30,11 @@ import TerminalSession
     /// clipboard writes, the Dock badge) and the menu bar acts on it. Another shell (Test Run) draws its
     /// own model and leaves those alone.
     public var ownsAppState: Bool { windowIdentifier == Self.mainWindowIdentifier }
-    /// The app is hidden (⌘H) or the window minimized or fully covered.
-    public var appHidden = false
-    public var windowOccluded = false
-    public var windowMiniaturized = false
+    /// The app is hidden (⌘H) or the window minimized or fully covered. The model's window follows
+    /// (`WindowState.windowVisible`: what is on screen, OnScreen.swift).
+    public var appHidden = false { didSet { tellWindowVisible() } }
+    public var windowOccluded = false { didSet { tellWindowVisible() } }
+    public var windowMiniaturized = false { didSet { tellWindowVisible() } }
     /// The main window is in full screen: no traffic lights to clear, no toolbar (a toolbar drew a black band
     /// over the top when the menu bar slid down).
     public var windowFullScreen = false
@@ -102,6 +103,10 @@ import TerminalSession
     }
 
     public var windowVisible: Bool { !appHidden && !windowOccluded && !windowMiniaturized }
+
+    private func tellWindowVisible() {
+        if model.window.windowVisible != windowVisible { model.window.windowVisible = windowVisible }
+    }
 
     /// Latency traces (`pane.open` ends `cached`): the pane's content is on screen without waiting, its
     /// chat page showed the conversation, or a session kept here holds its terminal's screen.

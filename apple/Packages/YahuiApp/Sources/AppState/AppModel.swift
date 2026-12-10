@@ -96,6 +96,18 @@ import Observation
     /// The hub credentials changed (new addresses, a machine's own hub
     /// added or retired): the phone saves them all (a JSON array).
     @ObservationIgnored public var onHubCredentials: ((String) -> Void)?
+    /// What the platform draws as chat (OnScreen.swift); nil: this window's plates (`windowOnScreen`).
+    /// The iPhone's screens read their pane screen.
+    @ObservationIgnored public var onScreenReader: (@MainActor () -> OnScreen)? {
+        didSet { followOnScreen() }
+    }
+    /// What the client was told is on screen (OnScreen.swift); nil: this client was not told yet.
+    /// Kept because a follow runs again on every change of the selected machine's catalog.
+    @ObservationIgnored var onScreenTold: OnScreen?
+    /// The current `followOnScreen`; an earlier one's change notice is ignored.
+    @ObservationIgnored var onScreenFollow = 0
+    /// Something the current follow read changed, and it has not read it again yet.
+    @ObservationIgnored var onScreenChanged = false
 
     @ObservationIgnored private var bridgeTask: Task<Void, Never>?
     @ObservationIgnored private let inbox = SignalInbox()
@@ -140,6 +152,7 @@ import Observation
             self?.preloads.refreshed(machineId: m, conversationId: conv)
         }
         chats.adoptPreload = { [weak self] m, conv, ordinary in self?.preloads.handOver(machineId: m, conversationId: conv, ordinary: ordinary) }
+        chats.beforeWatch = { [weak self] in self?.tellOnScreenBeforeWatch() }
         preloads.plan = { [weak self] in self?.planPreloads() }
         preferences.onReducedPreload = { [weak self] in self?.preloads.schedule() }
     }
@@ -172,6 +185,9 @@ import Observation
         }
         traces.attached(client)
         client.watchAccountUsage()
+        // A new client is told what is on screen once, nothing on screen included.
+        onScreenTold = nil
+        followOnScreen()
         connection.phase = .connecting
         let signals = client.signals()
         let inbox = inbox
@@ -392,6 +408,10 @@ import Observation
     public func resumed() {
         resumeUntil = now().addingTimeInterval(Self.resumeWindow)
         heldSince = nil
+        // What is on screen goes first when the links come back: told before they are checked. The
+        // caller (the iPhone's and iPad's return to the foreground) has set `windowVisible` already.
+        // The Mac does not call this: its window's visibility follows its occlusion (WindowState).
+        followOnScreen()
         client?.recheckConnections()
         refreshAll()
     }
@@ -471,9 +491,13 @@ import Observation
     public var tabs: [TabInfo] { window.selectedWorkspace.map { shownTabs($0) } ?? [] }
 
     /// The tab the window displays.
-    public var displayedTab: TabInfo? {
-        guard window.selectedWorkspace != nil else { return nil }
-        return window.displayedTab(in: tabs, workspace: selectedWorkspace)
+    public var displayedTab: TabInfo? { window.selectedWorkspace.flatMap { displayedTab(of: $0) } }
+
+    /// The tab the window displays for a workspace: the one it remembers while that exists, else the
+    /// source's active tab, else the first (with the panes being created here). The one derivation:
+    /// the window, preloading and what is on screen (OnScreen.swift) all read it.
+    public func displayedTab(of ref: WorkspaceRef) -> TabInfo? {
+        window.displayedTab(in: shownTabs(ref), workspace: catalog.workspace(ref))
     }
 
     public var displayedCatalog: CatalogSnapshot? { window.selectedWorkspace.flatMap { catalog.catalog($0.machineId) } }

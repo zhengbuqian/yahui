@@ -31,6 +31,8 @@
 //!   [`YahuiClient::watch_conversation`] and [`ConversationWatch`] (`state`,
 //!   `next`, `header`, `item_changes`, `item_stamps`, `items`, `load_earlier`, `load_items`, `read_content`,
 //!   `read_content_range`, `close`); items cross as JSON.
+//!   [`YahuiClient::set_visible_conversations`]: what is on screen, for the
+//!   order in which watches ask for their snapshots.
 //! - Files (read-only, docs/01-overview/01.04-files.md): `files_list`,
 //!   `files_stat`, `files_resolve`, `files_read` (one chunk),
 //!   [`YahuiClient::watch_file`] ([`FileWatch`]: change notices) and
@@ -134,7 +136,7 @@ pub use account_usage::{
 };
 pub use agent::{
     ChatBindingRecord, ContentChunk, ConversationEvent, ConversationHeader, ConversationItem,
-    ConversationRecord, ConversationWatch, ItemStamp,
+    ConversationRecord, ConversationRef, ConversationWatch, ItemStamp,
 };
 pub use attachment::{
     AttachmentHandle, AttachmentPolicyRecord, AttachmentProgressRecord, AttachmentRecord,
