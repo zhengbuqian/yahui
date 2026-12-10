@@ -208,7 +208,8 @@ async fn a_launch_through_the_hub() {
     );
     // A new launch replaces it.
     screen(&a, "term-2", PROMPT, None);
-    assert_eq!(l.launch(1, "claude", false).await.state.as_str(), "submitted");
+    let c = l.launch(1, "claude", false).await;
+    assert_eq!(c.state.as_str(), "submitted", "{c:?}");
     let again = l.until(1, "replaced", |x| x.is_some_and(|x| x.state == LaunchState::Starting)).await.unwrap();
     assert_ne!(again.id, nf.id);
     assert_eq!(typed(&a).len(), 4);

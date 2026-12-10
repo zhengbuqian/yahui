@@ -12,6 +12,10 @@
 //! ([`Backend::launch_agent`], never again). A refusal removes the launch;
 //! an unknown outcome keeps it (the screen will tell). From then the
 //! watcher reads the screen; [`crate::launch::track`] decides the state.
+//! A terminal the catalog has an agent or another program in front of
+//! (`Terminal.agent`, `Terminal.busy`: the backend's reports as last read,
+//! which can lag behind the shell) is read again until the command's
+//! deadline before the launch is refused `terminal_busy`.
 //! The launch goes when the binder binds the agent's session (in that
 //! catalog change, [`AgentService::decorate_launch`]), when the terminal
 //! ends, when the agent ends after the user declined an ask, or when a new
@@ -62,6 +66,9 @@ pub(super) const LAUNCH_EVERY: Duration = Duration::from_millis(300);
 const LAUNCH_SLOW: Duration = Duration::from_secs(1);
 /// The read of the shell before the line is typed.
 const BEFORE_READ: Duration = Duration::from_secs(1);
+/// How often a terminal the catalog has a program in front of is read
+/// again while a launch waits for its shell.
+const IDLE_RETRY: Duration = Duration::from_millis(200);
 /// How often the screen is read while an answer waits for it.
 const ANSWER_POLL: Duration = Duration::from_millis(250);
 
@@ -193,46 +200,64 @@ impl AgentService {
         if c.yolo && !def.has_yolo() {
             return Err(refused(LaunchRefusal::YoloUnsupported, "this agent has no mode that skips its approvals"));
         }
-        let Some(t) = self.engine.terminal(terminal.as_str()).filter(|t| t.lifecycle == Lifecycle::Live) else {
-            return Err(api(ApiErrorCode::TargetStale, "the terminal has ended", Retry::AfterResync));
-        };
         let id = LaunchId::from(format!("ln_{}", yahui_agents::follower::short_hash(command.as_str().as_bytes()).trim_start_matches('g')));
         let line = def.line(c.yolo);
-        {
-            let mut inner = self.inner.lock().unwrap();
-            // Before the foreground: the agent being started is that program.
-            if inner.launches.get(terminal).is_some_and(|l| !l.track.state.is_final()) {
-                return Err(refused(LaunchRefusal::LaunchActive, "an agent is already starting in this terminal"));
+        let mut reread = false;
+        loop {
+            let Some(t) = self.engine.terminal(terminal.as_str()).filter(|t| t.lifecycle == Lifecycle::Live) else {
+                return Err(api(ApiErrorCode::TargetStale, "the terminal has ended", Retry::AfterResync));
+            };
+            {
+                let mut inner = self.inner.lock().unwrap();
+                // Before the foreground: the agent being started is that program.
+                if inner.launches.get(terminal).is_some_and(|l| !l.track.state.is_final()) {
+                    return Err(refused(LaunchRefusal::LaunchActive, "an agent is already starting in this terminal"));
+                }
+                if t.agent.is_none() && t.busy != Some(true) {
+                    if inner.gates.contains_key(terminal) {
+                        return Err(refused(LaunchRefusal::TerminalBusy, "Yahui is typing into this terminal"));
+                    }
+                    let token_at_launch = inner.bindings.get(terminal).and_then(|b| b.token.clone());
+                    let now = Instant::now();
+                    inner.launches.insert(
+                        terminal.clone(),
+                        Launch {
+                            id: id.clone(),
+                            def,
+                            command: line.command.clone(),
+                            session: rt.session.clone(),
+                            native: c.terminal_id.as_str().to_owned(),
+                            track: Track::new(now, self.cfg.launch_ready_hold),
+                            token_at_launch,
+                            before: None,
+                            typed: false,
+                            away: false,
+                            busy: false,
+                            next_read: now,
+                            probing: false,
+                            next_probe: now,
+                            shown: None,
+                        },
+                    );
+                    break;
+                }
             }
-            // An agent (or another program) runs there: the line would go into it.
-            if t.agent.is_some() || t.busy == Some(true) {
+            // An agent (or another program) in the foreground as the
+            // catalog has it: the line would go into it. `Terminal.agent`
+            // and `busy` are the backend's reports as last read, which can
+            // lag behind the shell (a launch the screen alone made final):
+            // the runtime is read again until the command's deadline.
+            let pause = if reread { IDLE_RETRY } else { Duration::ZERO };
+            if Instant::now() + pause >= deadline {
                 return Err(refused(LaunchRefusal::TerminalBusy, "a program is in the terminal's foreground"));
             }
-            if inner.gates.contains_key(terminal) {
-                return Err(refused(LaunchRefusal::TerminalBusy, "Yahui is typing into this terminal"));
+            if reread {
+                tokio::time::sleep(pause).await;
+            } else {
+                debug!(terminal = %terminal, "a program is in the terminal's foreground as published; reading it again until the deadline");
             }
-            let token_at_launch = inner.bindings.get(terminal).and_then(|b| b.token.clone());
-            let now = Instant::now();
-            inner.launches.insert(
-                terminal.clone(),
-                Launch {
-                    id: id.clone(),
-                    def,
-                    command: line.command.clone(),
-                    session: rt.session.clone(),
-                    native: c.terminal_id.as_str().to_owned(),
-                    track: Track::new(now, self.cfg.launch_ready_hold),
-                    token_at_launch,
-                    before: None,
-                    typed: false,
-                    away: false,
-                    busy: false,
-                    next_read: now,
-                    probing: false,
-                    next_probe: now,
-                    shown: None,
-                },
-            );
+            self.engine.reread(&rt.session).await;
+            reread = true;
         }
         info!(terminal = %terminal, agent = def.kind(), launch = %id, yolo = c.yolo, "starting an agent");
         self.engine.republish();
@@ -799,9 +824,13 @@ mod tests {
             panic!("{what}: {:?}", self.term().await.launch);
         }
         async fn launch(&self, n: u32, agent: &str, yolo: bool) -> Result<ManagementResult, ApiError> {
+            self.launch_by(n, agent, yolo, Instant::now() + Duration::from_secs(5)).await
+        }
+        /// A launch whose command's deadline is `deadline`.
+        async fn launch_by(&self, n: u32, agent: &str, yolo: bool, deadline: Instant) -> Result<ManagementResult, ApiError> {
             let t = self.public().await;
             let c = ManagementCommand::AgentLaunch(AgentLaunch { terminal_id: TerminalId::from("term-1"), agent: agent.into(), yolo });
-            self.svc.launch_command(&CommandId::from(format!("cmd-{n}")), &self.rt(), &t, &c, Instant::now() + Duration::from_secs(5)).await
+            self.svc.launch_command(&CommandId::from(format!("cmd-{n}")), &self.rt(), &t, &c, deadline).await
         }
         /// One round of the watcher: every launch read now.
         async fn tick(&self) {
@@ -884,12 +913,36 @@ mod tests {
         // Not installed here (the probe did not find it).
         assert_eq!(code(w.launch(1, "pi", false).await), "agent_unknown");
         assert_eq!(code(w.launch(2, "nonsense", false).await), "agent_unknown");
-        // A program is in the foreground.
-        w.ctl("fake.set_terminal", json!({"busy": true}));
-        w.until("busy", |t| t.busy == Some(true)).await;
-        assert_eq!(code(w.launch(3, "claude", false).await), "terminal_busy");
         assert!(w.fb.world().exec_log.iter().all(|e| e.kind != "agent.launch"), "nothing typed");
         assert!(w.term().await.launch.is_none(), "a refused launch leaves nothing");
+    }
+
+    /// A program in the terminal's foreground as the catalog has it (the
+    /// backend's report as last read): the launch reads the terminal again
+    /// until the command's deadline (02.06 `terminal_busy`). Not back by
+    /// then: refused, nothing typed, nothing left. The shell back
+    /// meanwhile: typed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_busy_terminal_is_read_again_until_the_deadline() {
+        let w = world().await;
+        w.screen(PROMPT, None);
+        w.ctl("fake.set_terminal", json!({"busy": true}));
+        w.until("busy", |t| t.busy == Some(true)).await;
+        let from = Instant::now();
+        let e = w.launch_by(1, "claude", false, from + Duration::from_secs(1)).await.unwrap_err();
+        let waited = from.elapsed();
+        assert_eq!(e.details.unwrap()["reason"], "terminal_busy");
+        assert!(waited >= Duration::from_secs(1) - IDLE_RETRY, "refused after {waited:?}");
+        assert!(w.fb.world().exec_log.iter().all(|e| e.kind != "agent.launch"), "nothing typed");
+        assert!(w.term().await.launch.is_none(), "a refused launch leaves nothing");
+
+        let (r, ()) = tokio::join!(w.launch(2, "claude", false), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            w.ctl("fake.set_terminal", json!({"busy": false}));
+        });
+        r.expect("typed once the shell is back");
+        assert_eq!(w.fake_screen(), format!("{PROMPT} claude"), "typed after the prompt");
+        assert_eq!(w.term().await.launch.unwrap().state, LaunchState::Starting);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1094,7 +1147,8 @@ mod tests {
             l.state,
             LaunchState::NeedsTerminal { reason: LaunchReason::CommandNotFound, detail: Some("zsh: command not found: codex".into()), overridable: false, diagnosis: None }
         );
-        // A new launch replaces a final one.
+        // A new launch replaces a final one. The screen alone made the
+        // launch final; the published `busy` may still be the agent's.
         w.screen(PROMPT, None);
         w.launch(2, "codex", false).await.expect("typed again");
         let l2 = w.term().await.launch.unwrap();
