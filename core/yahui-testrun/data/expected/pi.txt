@@ -1,6 +1,11 @@
 # pi: the whole timeline (34 points)
-info {"context":{"used_tokens":4900},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}],"started_at":"2026-11-21T09:00:00.700Z","title":"notes list -…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":4900}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.title "notes list --json"
+info.usage {"cache_read_tokens":42900,"cache_write_tokens":120,"cost":{"amount":0.0582,"currency":"USD"},"input_tokens":50000,"output_tokens":1570,"total_tokens":144590}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 turn turn:372d6ec9 "ended" "completed"
@@ -43,8 +48,12 @@ assistant_message m:a3624372 {"blocks":[{"body":{"text":"Wrote PR.md with a summ
 # path steer: queued while the tests run, delivered after them (from tests)
 step 1 Send("Also cover an empty notes list") → rule at tests
 step 2 Run → - at tests-2
-info {"context":{"used_tokens":8500},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:00.700Z","value":"medium"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_rea…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":8500}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:00.700Z","value":"medium"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":25100,"cache_write_tokens":0,"cost":{"amount":0.0335,"currency":"USD"},"input_tokens":30300,"output_tokens":940,"total_tokens":56340}
 turn turn:41c2f46a "running" 
 user_message u:41c2f46a {"blocks":[{"body":{"text":"`notes list` should print JSON when asked. Add a --json flag; docs/list-table.png shows the table it prints today."},"type":"text"}]}
 reasoning r:bebd5c7d:0 {"body":{"text":"The table printer is in src/list.rs. Read it before deciding where the flag goes."},"visibility":"full"}
@@ -71,8 +80,12 @@ tool_call t:call_9233f86f6a53 {"call_id":"call_9233f86f6a53","display":{"command
 step 1 Key("alt+up") → rule at steer-edit
 step 2 Send("Also cover an empty list and a single note") → rule at steer-any-delivered
 step 3 Run → - at tests-2
-info {"context":{"used_tokens":8500},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:00.700Z","value":"medium"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_rea…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":8500}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:00.700Z","value":"medium"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":25100,"cache_write_tokens":0,"cost":{"amount":0.0335,"currency":"USD"},"input_tokens":30300,"output_tokens":940,"total_tokens":56340}
 turn turn:41c2f46a "running" 
 user_message u:41c2f46a {"blocks":[{"body":{"text":"`notes list` should print JSON when asked. Add a --json flag; docs/list-table.png shows the table it prints today."},"type":"text"}]}
 reasoning r:bebd5c7d:0 {"body":{"text":"The table printer is in src/list.rs. Read it before deciding where the flag goes."},"visibility":"full"}
@@ -102,8 +115,12 @@ step 3 Send("/thinking high") → rule at interrupt
 step 4 Run → - at switch-thinking
 step 5 Send("Run only the list tests") → rule at switch-thinking
 step 6 Run → - at final
-info {"context":{"used_tokens":9520},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_read_…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":9520}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":33900,"cache_write_tokens":120,"cost":{"amount":0.044300000000000006,"currency":"USD"},"input_tokens":39900,"output_tokens":1320,"total_tokens":75240}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 user_message u:41c2f46a {"blocks":[{"body":{"text":"`notes list` should print JSON when asked. Add a --json flag; docs/list-table.png shows the table it prints today."},"type":"text"}]}
@@ -137,8 +154,12 @@ step 1 Send("/model example/model-y") → rule at sw-model-y
 step 2 Send("/thinking low") → rule at sw-think-low
 step 3 Send("Run only the list tests") → rule at sw-think-low
 step 4 Run → - at final
-info {"context":{"used_tokens":9520},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:17.800Z","value":"example/model-y"},{"category":"effort","observed_at":"2026-11-21T09:00:18.500Z","value":"low"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_read_t…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":9520}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:17.800Z","value":"example/model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.500Z","value":"low"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":33900,"cache_write_tokens":120,"cost":{"amount":0.044300000000000006,"currency":"USD"},"input_tokens":39900,"output_tokens":1320,"total_tokens":75240}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 user_message u:41c2f46a {"blocks":[{"body":{"text":"`notes list` should print JSON when asked. Add a --json flag; docs/list-table.png shows the table it prints today."},"type":"text"}]}
@@ -173,8 +194,12 @@ step 1 Key("ctrl+v") → rule at paste-image
 step 2 Key("enter") → rule at image-reply
 step 3 Send("!git diff --stat") → rule at image-reply
 step 4 Run → - at bang
-info {"context":{"used_tokens":9600},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_read_…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":9600}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":38500,"cache_write_tokens":120,"cost":{"amount":0.04730000000000001,"currency":"USD"},"input_tokens":44900,"output_tokens":1350,"total_tokens":84870}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 turn turn:92bb7472-0 "ended" "completed"
@@ -211,8 +236,12 @@ command c:f3c10369 {"args":"git diff --stat","name":"!","output":{"text":" src/l
 step 1 Key("ctrl+v") → rule at paste-image
 step 2 Key("tab") → ignored at paste-image
 step 3 Send("Same layout for the JSON?") → rule at image-reply
-info {"context":{"used_tokens":9600},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_read_…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":9600}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":38500,"cache_write_tokens":120,"cost":{"amount":0.04730000000000001,"currency":"USD"},"input_tokens":44900,"output_tokens":1350,"total_tokens":84870}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 turn turn:de8cb08e-1 "ended" "completed"
@@ -247,8 +276,12 @@ assistant_message m:d97b0f85-1 {"blocks":[{"body":{"text":"The image shows the t
 # path a message while the second run goes on [off the script] (from tests-2)
 step 1 Send("Is the store test the slow one?") → rule at tests2-steered
 step 2 Run → - at final
-info {"context":{"used_tokens":9520},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:00.700Z","value":"medium"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_rea…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":9520}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:00.700Z","value":"medium"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":29600,"cache_write_tokens":120,"cost":{"amount":0.0396,"currency":"USD"},"input_tokens":35200,"output_tokens":1260,"total_tokens":66180}
 turn turn:41c2f46a "ended" "completed"
 user_message u:41c2f46a {"blocks":[{"body":{"text":"`notes list` should print JSON when asked. Add a --json flag; docs/list-table.png shows the table it prints today."},"type":"text"}]}
 reasoning r:bebd5c7d:0 {"body":{"text":"The table printer is in src/list.rs. Read it before deciding where the flag goes."},"visibility":"full"}
@@ -277,8 +310,12 @@ assistant_message m:4e0defcd {"blocks":[{"body":{"text":"`notes list --json` pri
 step 1 Stop → rule at tests-abort
 step 2 Send("Go on, but skip the store tests") → rule at user-again
 step 3 Run → - at tests-2
-info {"context":{"used_tokens":8500},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:00.700Z","value":"medium"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_rea…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":8500}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:00.700Z","value":"medium"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":21200,"cache_write_tokens":0,"cost":{"amount":0.028999999999999998,"currency":"USD"},"input_tokens":26100,"output_tokens":790,"total_tokens":48090}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:4acb640b-1 "running" 
 user_message u:41c2f46a {"blocks":[{"body":{"text":"`notes list` should print JSON when asked. Add a --json flag; docs/list-table.png shows the table it prints today."},"type":"text"}]}
@@ -309,8 +346,12 @@ step 5 Send("/preview") → rule at skill-answer
 step 6 Run → - at custom
 step 7 Send("/compact") → rule at custom
 step 8 Run → - at compaction
-info {"context":{"used_tokens":9900},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_read_…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":9900}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":38700,"cache_write_tokens":120,"cost":{"amount":0.0531,"currency":"USD"},"input_tokens":45000,"output_tokens":1360,"total_tokens":135180}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 turn turn:372d6ec9 "ended" "completed"
@@ -348,8 +389,12 @@ compaction k:359e28c2 {"state":"completed","summary":{"text":"## Goal\nAdd a --j
 # path error, then try again (from error)
 step 1 Send("Try again") → rule at error
 step 2 Run → - at retry-answer
-info {"context":{"used_tokens":10600},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_read…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":10600}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":48900,"cache_write_tokens":120,"cost":{"amount":0.061200000000000004,"currency":"USD"},"input_tokens":55700,"output_tokens":1450,"total_tokens":156170}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 turn turn:372d6ec9 "ended" "completed"
@@ -392,8 +437,12 @@ assistant_message m:ae73a577 {"blocks":[{"body":{"text":"Pushed notes-json. Open
 
 # path error: a message without a script [off the script] (from error)
 step 1 Send("What happened?") → unscripted at free-reply
-info {"context":{"used_tokens":100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_read_t…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":38700,"cache_write_tokens":120,"cost":{"amount":0.0531,"currency":"USD"},"input_tokens":45100,"output_tokens":1380,"total_tokens":135300}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 turn turn:372d6ec9 "ended" "completed"
@@ -445,8 +494,13 @@ step 8 Send("Write the PR description to PR.md") → rule at branch-summary
 step 9 Run → - at new-branch-answer
 step 10 Send("/name notes list --json") → rule at new-branch-answer
 step 11 Run → - at name
-info {"context":{"used_tokens":4900},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}],"started_at":"2026-11-21T09:00:00.700Z","title":"notes list -…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":4900}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.title "notes list --json"
+info.usage {"cache_read_tokens":42900,"cache_write_tokens":120,"cost":{"amount":0.0582,"currency":"USD"},"input_tokens":50000,"output_tokens":1570,"total_tokens":144590}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 turn turn:372d6ec9 "ended" "completed"
@@ -491,8 +545,13 @@ step 1 Key("enter") → rule at tree-no-summary
 step 2 Send("Leave the PR for now") → rule at branch-reply
 step 3 Send("/name notes list --json") → rule at branch-reply
 step 4 Run → - at name
-info {"context":{"used_tokens":4200},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}],"started_at":"2026-11-21T09:00:00.700Z","title":"notes list -…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":4200}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.title "notes list --json"
+info.usage {"cache_read_tokens":40600,"cache_write_tokens":120,"cost":{"amount":0.0551,"currency":"USD"},"input_tokens":47300,"output_tokens":1380,"total_tokens":139400}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 turn turn:372d6ec9 "ended" "completed"
@@ -535,8 +594,12 @@ step 1 Key("esc") → rule at tree-closed
 step 2 Send("/tree") → rule at tree-closed
 step 3 Run → - at tree
 step 4 Key("tab") → ignored at tree
-info {"context":{"used_tokens":10600},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}],"started_at":"2026-11-21T09:00:00.700Z","usage":{"cache_read…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":10600}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.usage {"cache_read_tokens":48900,"cache_write_tokens":120,"cost":{"amount":0.061200000000000004,"currency":"USD"},"input_tokens":55700,"output_tokens":1450,"total_tokens":156170}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 turn turn:372d6ec9 "ended" "completed"
@@ -579,8 +642,13 @@ assistant_message m:ae73a577 {"blocks":[{"body":{"text":"Pushed notes-json. Open
 
 # path after the end: a message without a script [off the script] (from name)
 step 1 Send("Thanks") → unscripted at free-reply
-info {"context":{"used_tokens":100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}],"started_at":"2026-11-21T09:00:00.700Z","title":"notes list --…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T09:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T09:00:18.600Z","value":"high"}
+info.started_at "2026-11-21T09:00:00.700Z"
+info.title "notes list --json"
+info.usage {"cache_read_tokens":42900,"cache_write_tokens":120,"cost":{"amount":0.0582,"currency":"USD"},"input_tokens":50100,"output_tokens":1590,"total_tokens":144710}
 turn turn:41c2f46a "ended" "interrupted"
 turn turn:b465fb0c "ended" "completed"
 turn turn:372d6ec9 "ended" "completed"

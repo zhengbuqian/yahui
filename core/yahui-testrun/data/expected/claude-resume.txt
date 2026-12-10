@@ -1,6 +1,10 @@
 # claude-resume: the whole timeline (5 points)
-info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"mode","observed_at":"2026-11-22T10:00:00.700Z","value":"default"},{"category":"model","observed_at":"2026-11-22T10:00:00.700Z","value":"model-y"}],"started_at":"2026-11-22T10:00:00.700Z"}
-facts Facts { plan: None, tasks: {"toolu_rs_agent": Task { id: TaskId("toolu_rs_agent"), kind: BackgroundAgent, state: Completed, title: Some("Check the release notes"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_rs_agent")), name: None, agent_type: Some("general-purpose") }), model: None, launched_by: Some(ItemId("t:toolu_rs_agent")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-22T10:00:02.100Z"), ended_at: Some("2026-11-22T10:00:03.500Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }}, queue: [], go…
+info.branch "main"
+info.cwd "/Users/example/demo"
+info.settings {"category":"mode","observed_at":"2026-11-22T10:00:00.700Z","value":"default"}
+info.settings {"category":"model","observed_at":"2026-11-22T10:00:00.700Z","value":"model-y"}
+info.started_at "2026-11-22T10:00:00.700Z"
+facts.tasks "toolu_rs_agent": Task { id: TaskId("toolu_rs_agent"), kind: BackgroundAgent, state: Completed, title: Some("Check the release notes"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_rs_agent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_rs_agent")), background: Some(true), started_at: Some("2026-11-22T10:00:02.100Z"), ended_at: Some("2026-11-22T10:00:03.500Z") }
 turn turn:u-rs-1 "ended" "completed"
 turn turn:u-rs-note-1 "ended" "completed"
 turn turn:u-rs-2 "ended" "completed"
@@ -20,8 +24,10 @@ assistant_message m:msg-rs-7 {"blocks":[{"body":{"text":"Passed on; it reads it 
 task_notice n:u-rs-note-2 {"launched_by":"t:toolu_rs_send","state":"completed","summary":{"text":"Agent \"Check the release notes\" completed"},"task_id":"c4e2a9"}
 assistant_message m:msg-rs-8 {"blocks":[{"body":{"text":"The release notes are complete: every entry has a date."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child c4e2a9
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T10:00:02.100Z","value":"model-y"}],"started_at":"2026-11-22T10:00:00.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T10:00:02.100Z","value":"model-y"}
+  info.started_at "2026-11-22T10:00:00.700Z"
   turn turn:s-rs-u1 "ended" "failed"
   turn turn:s-rs-a2 "ended" "completed"
   user_message u:s-rs-u1 {"blocks":[{"body":{"text":"Check that every entry in RELEASES.md has a date."},"type":"text"}]}
@@ -31,8 +37,12 @@ child c4e2a9
 
 # path a message while the resumed agent runs [off the script] (from resume)
 step 1 Send("Is it still going?") → unscripted at free-reply
-info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"mode","observed_at":"2026-11-22T10:00:00.700Z","value":"default"},{"category":"model","observed_at":"2026-11-22T10:00:00.700Z","value":"model-y"}],"started_at":"2026-11-22T10:00:00.700Z"}
-facts Facts { plan: None, tasks: {"toolu_rs_agent": Task { id: TaskId("toolu_rs_agent"), kind: BackgroundAgent, state: Running, title: Some("Check the release notes"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_rs_agent")), name: None, agent_type: Some("general-purpose") }), model: None, launched_by: Some(ItemId("t:toolu_rs_agent")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-22T10:00:02.100Z"), ended_at: None, duration_ms: None, progress: None, summary: None, output: None, last_event: None }}, queue: [], goal: None, compacting: false, r…
+info.branch "main"
+info.cwd "/Users/example/demo"
+info.settings {"category":"mode","observed_at":"2026-11-22T10:00:00.700Z","value":"default"}
+info.settings {"category":"model","observed_at":"2026-11-22T10:00:00.700Z","value":"model-y"}
+info.started_at "2026-11-22T10:00:00.700Z"
+facts.tasks "toolu_rs_agent": Task { id: TaskId("toolu_rs_agent"), kind: BackgroundAgent, state: Running, title: Some("Check the release notes"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_rs_agent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_rs_agent")), background: Some(true), started_at: Some("2026-11-22T10:00:02.100Z") }
 turn turn:u-rs-1 "ended" "completed"
 turn turn:u-rs-note-1 "ended" "completed"
 turn turn:u-rs-2 "ended" "completed"
@@ -48,8 +58,10 @@ assistant_message m:msg-rs-5 {"blocks":[{"body":{"text":"Resumed; it goes on whe
 user_message u:u-free-1 {"blocks":[{"body":{"text":"Is it still going?"},"type":"text"}]}
 assistant_message m:msg-free-1 {"blocks":[{"body":{"text":"(Test Run has no script for this message; the recording goes on from where it was.)"},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child c4e2a9
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T10:00:02.100Z","value":"model-y"}],"started_at":"2026-11-22T10:00:00.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T10:00:02.100Z","value":"model-y"}
+  info.started_at "2026-11-22T10:00:00.700Z"
   turn turn:s-rs-u1 "ended" "failed"
   turn turn:s-rs-a2 "running" 
   user_message u:s-rs-u1 {"blocks":[{"body":{"text":"Check that every entry in RELEASES.md has a date."},"type":"text"}]}

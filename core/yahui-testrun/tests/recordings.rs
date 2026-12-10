@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use yahui_agents::agents::{self, AgentDef};
 use yahui_agents::screen::pages::{self, FormWalk};
 use yahui_agents::screen::{answer_steps, arrows_for, AnswerStep, Dialog, Move, Screen, ScreenState, Walk};
-use yahui_agents::{Follower, Update};
+use yahui_agents::{Facts, Follower, Update};
 use yahui_protocol::agent::AnswerItem;
 use yahui_testrun::bundle::{self, bundle};
 use yahui_testrun::model::{Action, PathSpec, Pick};
@@ -142,17 +142,79 @@ fn short(v: &Value, max: usize) -> String {
     }
 }
 
+/// A field of a pretty `Debug` line that holds nothing: `None`, `false`,
+/// an empty list or map. A map's entries (quoted keys) and a tuple's
+/// elements are not fields.
+fn holds_nothing(line: &str) -> bool {
+    line.split_once(": ").is_some_and(|(k, v)| k.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric()) && matches!(v, "None," | "false," | "[]," | "{},"))
+}
+
+/// Appends a line of the pretty `Debug` form to `s`, folding it back into
+/// one line.
+fn fold(s: &mut String, line: &str) {
+    let closes = line.starts_with(['}', ')', ']']);
+    if closes && s.ends_with(',') {
+        s.pop();
+    }
+    if !(s.ends_with(['(', '[']) || line.starts_with([')', ']'])) {
+        s.push(' ');
+    }
+    s.push_str(line);
+}
+
+/// The facts, complete: their pretty `Debug` form (each field and each
+/// entry on a line of its own; a string never spans lines) with every field
+/// that holds nothing left out at any depth, folded back into one line per
+/// top-level field, or per entry of a top-level list or map:
+/// `facts.<field> <value>`. A field that holds nothing prints nothing, so a
+/// new field changes only the lines where it holds something.
+fn facts(f: &Facts) -> Vec<String> {
+    let text = format!("{f:#?}");
+    let mut out: Vec<String> = Vec::new();
+    let (mut field, mut list) = ("", false);
+    for line in text.lines() {
+        let depth = line.len() - line.trim_start().len();
+        let l = line.trim();
+        if depth == 0 || holds_nothing(l) {
+            continue;
+        }
+        match (depth, l.starts_with(['}', ')', ']'])) {
+            (4, false) => {
+                let (name, value) = l.split_once(": ").expect("a field");
+                (field, list) = (name, matches!(value, "{" | "["));
+                if !list {
+                    out.push(format!("facts.{field}"));
+                    fold(out.last_mut().unwrap(), value);
+                }
+            }
+            // The end of a top-level list or map.
+            (4, true) if list => {}
+            (8, false) if list => {
+                out.push(format!("facts.{field}"));
+                fold(out.last_mut().unwrap(), l);
+            }
+            _ => fold(out.last_mut().expect("a field before its value"), l),
+        }
+    }
+    out.into_iter().map(|s| s.strip_suffix(',').map(str::to_owned).unwrap_or(s)).collect()
+}
+
 /// A readable account of the conversation: one line per item, cut at
-/// `max` characters.
+/// `max` characters; the session info and the facts complete, one line per
+/// field or per entry of a list. The info is its wire form, which leaves
+/// out what holds nothing: `info.<field> <value>`.
 fn account(f: &Follower, d: &AgentDef, indent: &str, max: usize) -> Vec<String> {
     let p = f.projection();
     let mut out = Vec::new();
-    let info = serde_json::to_value(p.info()).unwrap();
-    if info.as_object().is_some_and(|o| !o.is_empty()) {
-        out.push(format!("{indent}info {}", short(&info, 300)));
+    if let Value::Object(info) = serde_json::to_value(p.info()).unwrap() {
+        for (k, v) in info {
+            match v {
+                Value::Array(a) => out.extend(a.iter().map(|e| format!("{indent}info.{k} {e}"))),
+                v => out.push(format!("{indent}info.{k} {v}")),
+            }
+        }
     }
-    let facts = format!("{:?}", p.facts());
-    out.push(format!("{indent}facts {}", if facts.len() > 600 { format!("{}…", &facts[..facts.char_indices().nth(600).map(|x| x.0).unwrap_or(facts.len())]) } else { facts }));
+    out.extend(facts(p.facts()).into_iter().map(|l| format!("{indent}{l}")));
     for t in p.turns_in_order() {
         let v = serde_json::to_value(t).unwrap();
         out.push(format!("{indent}turn {} {} {}", v["id"].as_str().unwrap_or(""), v["state"], v.get("outcome").map(|o| o.to_string()).unwrap_or_default()));

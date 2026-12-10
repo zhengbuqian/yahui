@@ -1,6 +1,15 @@
 # opencode: the whole timeline (56 points)
-info {"context":{"used_tokens":6348},"cwd":"/Users/example/tally","settings":[{"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"},{"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"},{"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":6348}
+info.cwd "/Users/example/tally"
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"}
+info.settings {"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"}
+info.settings {"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"low"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":184320,"cache_write_tokens":0,"cost":{"amount":0.06982421875,"currency":"USD"},"input_tokens":213510,"output_tokens":2290,"reasoning_tokens":160}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -69,8 +78,15 @@ assistant_message m:msg_a22:1 {"blocks":[{"body":{"text":"Per-file totals now pr
 step 1 Send("Also count headings separately") → rule at steer-own
 step 2 Send("Never mind the headings") → rule at steer-own-2
 step 3 Run → - at perm1
-info {"context":{"used_tokens":16642},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","value":"build"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tally","usage":{"cache_read_tokens":491…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("2.4.2") }
+info.context {"used_tokens":16642}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","value":"build"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":49152,"cache_write_tokens":0,"cost":{"amount":0.0419921875,"currency":"USD"},"input_tokens":57230,"output_tokens":1125,"reasoning_tokens":64}
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -105,8 +121,15 @@ tool_call t:call_sh_test {"call_id":"call_sh_test","display":{"command":"make te
 
 # path steer: Enter alone is no message [off the script] (from t1-tools)
 step 1 Key("enter") → ignored at t1-tools
-info {"context":{"used_tokens":7258},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","value":"build"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tally","usage":{"cache_read_tokens":0,"c…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("2.4.2") }
+info.context {"used_tokens":7258}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","value":"build"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":0,"cache_write_tokens":0,"cost":{"amount":0.0,"currency":"USD"},"input_tokens":0,"output_tokens":0,"reasoning_tokens":0}
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "running" 
 user_message u:msg_u01 {"blocks":[{"body":{"text":"Add a --json flag to tally that prints the counts as JSON. The current text output is described in the attached notes; [Image 1] shows a sample run."},"type":"text"},{"path":"file:///Users/example/tally/docs/outp…
 reasoning r:msg_a01:0 {"body":{"text":"The flag needs an entry in the argument parser and a second formatter next to the text one. Read the CLI entry point and find where the counts are printed."},"visibility":"full"}
@@ -118,8 +141,15 @@ tool_call t:call_read01 {"call_id":"call_read01","display":{"path":"/Users/examp
 step 1 Stop → ignored at t1-stopped
 step 2 Send("Go on, keep text as the default") → rule at t1-resume-own
 step 3 Run → - at perm1
-info {"context":{"used_tokens":16642},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","value":"build"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tally","usage":{"cache_read_tokens":491…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("2.4.2") }
+info.context {"used_tokens":16642}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","value":"build"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":49152,"cache_write_tokens":0,"cost":{"amount":0.0419921875,"currency":"USD"},"input_tokens":57230,"output_tokens":1125,"reasoning_tokens":64}
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "interrupted"
 turn turn:msg_t1resume "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
@@ -159,8 +189,16 @@ step 3 Send("Only run the unit tests") → rule at perm1-retry-own
 step 4 Run → - at perm2
 step 5 Answer(0) → rule at perm2
 step 6 Run → - at perm3
-info {"context":{"used_tokens":19116},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","value":"build"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tally","usage":{"cache_read_tokens":491…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: InProgress, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Pending, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Pending, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:20Z"), source_item: Some(ItemId("t:call_todo01")) }), tasks: {}, queue: [], goal: None, compacting: false, retry: N…
+info.context {"used_tokens":19116}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","value":"build"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":49152,"cache_write_tokens":0,"cost":{"amount":0.0419921875,"currency":"USD"},"input_tokens":57230,"output_tokens":1125,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: InProgress, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Pending, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Pending, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:20Z"), source_item: Some(ItemId("t:call_todo01")) })
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -204,8 +242,15 @@ tool_call t:call_sh_lint {"call_id":"call_sh_lint","display":{"command":"make li
 step 1 Answer(2) → rule at perm2-rejected
 step 2 Send("Run them anyway, it is fine") → rule at perm2-retry
 step 3 Answer(2) → rule at perm2-retry-rejected
-info {"context":{"used_tokens":16642},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","value":"build"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tally","usage":{"cache_read_tokens":491…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("2.4.2") }
+info.context {"used_tokens":16642}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","value":"build"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":49152,"cache_write_tokens":0,"cost":{"amount":0.0419921875,"currency":"USD"},"input_tokens":57230,"output_tokens":1125,"reasoning_tokens":64}
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -247,8 +292,16 @@ step 1 Answer(2) → rule at perm2-rejected
 step 2 Send("Run them anyway, it is fine") → rule at perm2-retry
 step 3 Answer(1) → rule at perm2-retry-ran
 step 4 Run → - at perm3
-info {"context":{"used_tokens":19116},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","value":"build"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tally","usage":{"cache_read_tokens":491…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: InProgress, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Pending, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Pending, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:20Z"), source_item: Some(ItemId("t:call_todo01")) }), tasks: {}, queue: [], goal: None, compacting: false, retry: N…
+info.context {"used_tokens":19116}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","value":"build"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":49152,"cache_write_tokens":0,"cost":{"amount":0.0419921875,"currency":"USD"},"input_tokens":57230,"output_tokens":1125,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: InProgress, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Pending, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Pending, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:20Z"), source_item: Some(ItemId("t:call_todo01")) })
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -294,8 +347,16 @@ tool_call t:call_sh_lint {"call_id":"call_sh_lint","display":{"command":"make li
 # path permission: allow once at the first prompt (from perm1)
 step 1 Answer(0) → rule at perm1-ran
 step 2 Run → - at perm3
-info {"context":{"used_tokens":19116},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","value":"build"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tally","usage":{"cache_read_tokens":491…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: InProgress, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Pending, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Pending, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:20Z"), source_item: Some(ItemId("t:call_todo01")) }), tasks: {}, queue: [], goal: None, compacting: false, retry: N…
+info.context {"used_tokens":19116}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","value":"build"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":49152,"cache_write_tokens":0,"cost":{"amount":0.0419921875,"currency":"USD"},"input_tokens":57230,"output_tokens":1125,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: InProgress, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Pending, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Pending, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:20Z"), source_item: Some(ItemId("t:call_todo01")) })
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -335,8 +396,17 @@ tool_call t:call_sh_lint {"call_id":"call_sh_lint","display":{"command":"make li
 # path permission: always allow, the next make command runs (from perm3)
 step 1 Answer(1) → rule at perm3
 step 2 Run → - at q1
-info {"context":{"used_tokens":21440},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","observed_at":"2026-12-01T10:01:38Z","value":"plan"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tal…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":21440}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:38Z","value":"plan"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":114688,"cache_write_tokens":0,"cost":{"amount":0.0587158203125,"currency":"USD"},"input_tokens":129710,"output_tokens":1625,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -389,8 +459,17 @@ tool_call t:call_q1 {"call_id":"call_q1","display":{"questions":[{"allows_text":
 step 1 Answer(0) → rule at perm3-again
 step 2 Answer(0) → rule at lint-fix-asked-ran
 step 3 Run → - at q1
-info {"context":{"used_tokens":21440},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","observed_at":"2026-12-01T10:01:38Z","value":"plan"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tal…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:26Z"), source_item: Some(ItemId("t:call_todo03")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":21440}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:38Z","value":"plan"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":114688,"cache_write_tokens":0,"cost":{"amount":0.0587158203125,"currency":"USD"},"input_tokens":129710,"output_tokens":1625,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:26Z"), source_item: Some(ItemId("t:call_todo03")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -441,8 +520,16 @@ tool_call t:call_q1 {"call_id":"call_q1","display":{"questions":[{"allows_text":
 
 # path permission: reject the linter (from perm3)
 step 1 Answer(2) → rule at perm3-rejected
-info {"context":{"used_tokens":19116},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","value":"build"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tally","usage":{"cache_read_tokens":491…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: InProgress, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Pending, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Pending, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:20Z"), source_item: Some(ItemId("t:call_todo01")) }), tasks: {}, queue: [], goal: None, compacting: false, retry: N…
+info.context {"used_tokens":19116}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","value":"build"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":49152,"cache_write_tokens":0,"cost":{"amount":0.0419921875,"currency":"USD"},"input_tokens":57230,"output_tokens":1125,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: InProgress, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Pending, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Pending, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:20Z"), source_item: Some(ItemId("t:call_todo01")) })
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -484,8 +571,15 @@ tool_call t:call_sh_lint {"call_id":"call_sh_lint","decision":{"outcome":"denied
 
 # path permission: up/down do not move a horizontal dialog [off the script] (from perm1)
 step 1 Key("down") → ignored at perm1
-info {"context":{"used_tokens":16642},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","value":"build"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tally","usage":{"cache_read_tokens":491…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("2.4.2") }
+info.context {"used_tokens":16642}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","value":"build"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":49152,"cache_write_tokens":0,"cost":{"amount":0.0419921875,"currency":"USD"},"input_tokens":57230,"output_tokens":1125,"reasoning_tokens":64}
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -518,8 +612,15 @@ tool_call t:call_sh_test {"call_id":"call_sh_test","display":{"command":"make te
 
 # path permission: a message while the dialog is open [off the script] (from perm2)
 step 1 Send("just run it") → ignored at perm2
-info {"context":{"used_tokens":16642},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","value":"build"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tally","usage":{"cache_read_tokens":491…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("2.4.2") }
+info.context {"used_tokens":16642}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","value":"build"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":49152,"cache_write_tokens":0,"cost":{"amount":0.0419921875,"currency":"USD"},"input_tokens":57230,"output_tokens":1125,"reasoning_tokens":64}
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -558,8 +659,17 @@ step 1 Answer(1) → rule at q1
 step 2 Run → - at q2
 step 3 Answer(0) → rule at q2
 step 4 Run → - at bench-run
-info {"context":{"used_tokens":23564},"cwd":"/Users/example/tally","settings":[{"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"},{"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"},{"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":23564}
+info.cwd "/Users/example/tally"
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"}
+info.settings {"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"}
+info.settings {"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"low"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":114688,"cache_write_tokens":0,"cost":{"amount":0.0587158203125,"currency":"USD"},"input_tokens":129710,"output_tokens":1625,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -621,8 +731,17 @@ step 1 Answer(0) → rule at q1-text
 step 2 Run → - at q2
 step 3 Answer(1) → rule at q2-user
 step 4 Run → - at bench-run
-info {"context":{"used_tokens":23564},"cwd":"/Users/example/tally","settings":[{"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"},{"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"},{"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":23564}
+info.cwd "/Users/example/tally"
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"}
+info.settings {"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"}
+info.settings {"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"low"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":114688,"cache_write_tokens":0,"cost":{"amount":0.0587158203125,"currency":"USD"},"input_tokens":129710,"output_tokens":1625,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -685,8 +804,17 @@ step 2 Send("Ask me again, I closed it by mistake") → rule at q1-again
 step 3 Answer(2) → rule at q1-again-markdown
 step 4 Run → - at q2
 step 5 Key("esc") → rule at q2-dismissed
-info {"context":{"used_tokens":21440},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","observed_at":"2026-12-01T10:01:38Z","value":"plan"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tal…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":21440}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:38Z","value":"plan"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":114688,"cache_write_tokens":0,"cost":{"amount":0.0587158203125,"currency":"USD"},"input_tokens":129710,"output_tokens":1625,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -741,8 +869,17 @@ tool_call t:call_q2 {"call_id":"call_q2","display":{"questions":[{"allows_text":
 
 # path question: the typed-answer option has no branch [off the script] (from q1)
 step 1 Answer(3) → ignored at q1
-info {"context":{"used_tokens":21440},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","observed_at":"2026-12-01T10:01:38Z","value":"plan"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tal…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":21440}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:38Z","value":"plan"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":114688,"cache_write_tokens":0,"cost":{"amount":0.0587158203125,"currency":"USD"},"input_tokens":129710,"output_tokens":1625,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -793,8 +930,17 @@ tool_call t:call_q1 {"call_id":"call_q1","display":{"questions":[{"allows_text":
 
 # path question: left/right do not move a vertical dialog [off the script] (from q2)
 step 1 Key("right") → ignored at q2
-info {"context":{"used_tokens":22040},"cwd":"/Users/example/tally","settings":[{"category":"model","value":"example/demo-large"},{"category":"effort","value":"medium"},{"category":"mode","observed_at":"2026-12-01T10:01:38Z","value":"plan"}],"started_at":"2026-12-01T10:00:01Z","title":"JSON output for tal…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":22040}
+info.cwd "/Users/example/tally"
+info.settings {"category":"model","value":"example/demo-large"}
+info.settings {"category":"effort","value":"medium"}
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:38Z","value":"plan"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":114688,"cache_write_tokens":0,"cost":{"amount":0.0587158203125,"currency":"USD"},"input_tokens":129710,"output_tokens":1625,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -849,8 +995,17 @@ step 1 Stop → ignored at bench-run
 step 2 Run → - at bench-interrupted
 step 3 Send("Never mind, list today's changes") → rule at int-own
 step 4 Run → - at undo-answer
-info {"context":{"used_tokens":5948},"cwd":"/Users/example/tally","settings":[{"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"},{"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"},{"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":5948}
+info.cwd "/Users/example/tally"
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"}
+info.settings {"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"}
+info.settings {"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"low"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":182272,"cache_write_tokens":0,"cost":{"amount":0.06787109375,"currency":"USD"},"input_tokens":205210,"output_tokens":2130,"reasoning_tokens":160}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -918,8 +1073,17 @@ assistant_message m:msg_a21:1 {"blocks":[{"body":{"text":"Per-file totals are pr
 # path a message while the benchmark runs: held, then steered (from bench-run)
 step 1 Send("Note that the machine was busy") → rule at bench-steer-answer
 step 2 Run → - at undo-answer
-info {"context":{"used_tokens":5948},"cwd":"/Users/example/tally","settings":[{"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"},{"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"},{"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":5948}
+info.cwd "/Users/example/tally"
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"}
+info.settings {"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"}
+info.settings {"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"low"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":114688,"cache_write_tokens":0,"cost":{"amount":0.0587158203125,"currency":"USD"},"input_tokens":129710,"output_tokens":1625,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -985,8 +1149,17 @@ assistant_message m:msg_a21:1 {"blocks":[{"body":{"text":"Per-file totals are pr
 
 # path interrupt: Enter alone does nothing [off the script] (from bench-run)
 step 1 Key("enter") → ignored at bench-run
-info {"context":{"used_tokens":23564},"cwd":"/Users/example/tally","settings":[{"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"},{"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"},{"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":23564}
+info.cwd "/Users/example/tally"
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"}
+info.settings {"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"}
+info.settings {"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"low"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":114688,"cache_write_tokens":0,"cost":{"amount":0.0587158203125,"currency":"USD"},"input_tokens":129710,"output_tokens":1625,"reasoning_tokens":64}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -1048,8 +1221,17 @@ step 1 Send("/undo") → rule at undo-answer
 step 2 Run → - at undo
 step 3 Send("Print per-file totals behind a flag") → rule at undo-commit-own
 step 4 Run → - at undo-next-answer
-info {"context":{"used_tokens":6348},"cwd":"/Users/example/tally","settings":[{"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"},{"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"},{"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":6348}
+info.cwd "/Users/example/tally"
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"}
+info.settings {"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"}
+info.settings {"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"low"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":184320,"cache_write_tokens":0,"cost":{"amount":0.06982421875,"currency":"USD"},"input_tokens":213510,"output_tokens":2290,"reasoning_tokens":160}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -1121,8 +1303,17 @@ step 3 Send("/redo") → rule at redo
 step 4 Send("/undo") → rule at undo-again
 step 5 Send("Only with a flag, please") → rule at undo-commit-own
 step 6 Run → - at undo-next-answer
-info {"context":{"used_tokens":6348},"cwd":"/Users/example/tally","settings":[{"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"},{"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"},{"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":6348}
+info.cwd "/Users/example/tally"
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"}
+info.settings {"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"}
+info.settings {"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"low"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":184320,"cache_write_tokens":0,"cost":{"amount":0.06982421875,"currency":"USD"},"input_tokens":213510,"output_tokens":2290,"reasoning_tokens":160}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -1189,8 +1380,17 @@ assistant_message m:msg_a22:1 {"blocks":[{"body":{"text":"Per-file totals now pr
 
 # path /undo: another text is no command [off the script] (from undo-answer)
 step 1 Send("/undo please") → unscripted at free-reply
-info {"context":{"used_tokens":5948},"cwd":"/Users/example/tally","settings":[{"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"},{"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"},{"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":5948}
+info.cwd "/Users/example/tally"
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"}
+info.settings {"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"}
+info.settings {"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"low"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":182272,"cache_write_tokens":0,"cost":{"amount":0.06787109375,"currency":"USD"},"input_tokens":205210,"output_tokens":2130,"reasoning_tokens":160}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"
@@ -1260,8 +1460,17 @@ assistant_message m:msg_free_reply:0 {"blocks":[{"body":{"text":"(Test Run has n
 
 # path after the end: a message without a script [off the script] (from undo-next-answer)
 step 1 Send("Thanks") → unscripted at free-reply
-info {"context":{"used_tokens":6348},"cwd":"/Users/example/tally","settings":[{"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"},{"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"},{"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Run the linter", status: Completed, id: None, priority: Some("high"), active_form: None, note: None }, PlanEntry { content: "Fix the warnings", status: Completed, id: None, priority: Some("medium"), active_form: None, note: None }], explanation: None, updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) }), tasks: {"call_task01": Task { id: TaskId("call_task01"), k…
+info.context {"used_tokens":6348}
+info.cwd "/Users/example/tally"
+info.settings {"category":"mode","observed_at":"2026-12-01T10:01:55Z","value":"build"}
+info.settings {"category":"model","observed_at":"2026-12-01T10:01:58Z","value":"example/demo-small"}
+info.settings {"category":"effort","observed_at":"2026-12-01T10:01:58Z","value":"low"}
+info.started_at "2026-12-01T10:00:01Z"
+info.title "JSON output for tally"
+info.usage {"cache_read_tokens":184320,"cache_write_tokens":0,"cost":{"amount":0.06982421875,"currency":"USD"},"input_tokens":213510,"output_tokens":2290,"reasoning_tokens":160}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Read the lint policy", status: Completed, priority: Some("high") }, PlanEntry { content: "Run the linter", status: Completed, priority: Some("high") }, PlanEntry { content: "Fix the warnings", status: Completed, priority: Some("medium") }], updated_at: Some("2026-12-01T10:01:25Z"), source_item: Some(ItemId("t:call_todo02")) })
+facts.tasks "call_task01": Task { id: TaskId("call_task01"), kind: Subagent, state: Completed, title: Some("Find docs that describe the output"), agent: Some(AgentRef { task_id: Some(TaskId("call_task01")), agent_type: Some("explore") }), model: Some("demo-small"), launched_by: Some(ItemId("t:call_task01")), started_at: Some("2026-12-01T10:01:27Z"), ended_at: Some("2026-12-01T10:01:33Z"), summary: Some(Body { text: Some("<task_result>\nREADME.md:31 and docs/usage.md:12 describe only the text output.\n</task_result>") }) }
+facts.agent_version Some("2.4.2")
 turn turn:msg_u01 "ended" "completed"
 turn turn:msg_sh01 "ended" "completed"
 turn turn:msg_u03 "ended" "completed"

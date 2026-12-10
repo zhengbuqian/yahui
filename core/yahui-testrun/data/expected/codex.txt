@@ -1,6 +1,21 @@
 # codex: the whole timeline (77 points)
-info {"branch":"main","context":{"used_tokens":13900,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-20T19:52:00Z","used_percent":3.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-24T06:…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":13900,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-20T19:52:00Z","used_percent":3.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-24T06:00:00Z","used_percent":48.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.200Z","value":"never"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.200Z","value":"danger-full-access"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":243200,"input_tokens":270100,"output_tokens":11650,"reasoning_tokens":4500,"total_tokens":281750}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.tasks "call_spawn_11": Task { id: TaskId("call_spawn_11"), kind: Subagent, state: Completed, title: Some("csv_check"), agent: Some(AgentRef { task_id: Some(TaskId("call_spawn_11")), name: Some("Wren"), agent_type: Some("explorer") }), model: Some("model-y"), launched_by: Some(ItemId("t:call_spawn_11")), started_at: Some("2026-11-20T09:00:39.900Z"), ended_at: Some("2026-11-20T09:00:42.700Z"), summary: Some(Body { text: Some("All 4 sample files export; samples/empty.csv gives a header only.") }) }
+facts.goal Some(Goal { status: Met, objective: Some("Keep the test suite green while adding a --since filter to summary."), tokens_used: Some(34200), time_used_s: Some(123), set_at: Some("2026-11-20T09:00:45.500Z") })
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -122,8 +137,15 @@ boundary b89373 {"reason":"rolled_back","turns_hidden":1}
 user_message u:item-u21 {"blocks":[{"body":{"text":"Name the flag --listen-all instead of --public."},"type":"text"}]}
 assistant_message m:msg_21 {"blocks":[{"body":{"text":"Renamed the flag to --listen-all; tests pass (20)."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
-  info {"context":{"window_tokens":258400},"cwd":"/Users/example/tasklog","settings":[{"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"},{"category":"approval_policy","observed_at":"2026-11-20T09:00:39…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("0.172.0") }
+  info.context {"window_tokens":258400}
+  info.cwd "/Users/example/tasklog"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"}
+  info.settings {"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"}
+  info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.900Z","value":"never"}
+  info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.900Z","value":"read-only"}
+  info.settings {"category":"mode","observed_at":"2026-11-20T09:00:39.900Z","value":"default"}
+  info.started_at "2026-11-20T09:41:12.000Z"
+  facts.agent_version Some("0.172.0")
   turn turn:c-turn-01 "ended" "completed"
   peer_message p1573 {"body":{"text":"Run the export on every CSV under samples/ and list the files that fail."},"from":"/root","message_type":"NEW_TASK","state":"delivered","to":"/root/csv_check"}
   tool_call t:call_check_c1 {"call_id":"call_check_c1","display":{"command":"for f in samples/*.csv; do python -m tasklog export --data \"$f\" --out /tmp/check.csv || echo \"FAIL $f\"; done","cwd":"/Users/example/tasklog","exit_code":0,"type":"shell"},"duration_ms":21…
@@ -132,8 +154,20 @@ child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
 # path steer while Codex works (from t2-view)
 step 1 Send("Keep it under 80 columns") → rule at steer-user
 step 2 Run → - at t2-long
-info {"branch":"main","context":{"used_tokens":19870,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:08.400Z","resets_at":"2026-11-20T13:40:00Z","used_percent":12.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:08.400Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {}, queue: [], goal: …
+info.branch "main"
+info.context {"used_tokens":19870,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:08.400Z","resets_at":"2026-11-20T13:40:00Z","used_percent":12.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:08.400Z","resets_at":"2026-11-24T06:00:00Z","used_percent":31.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:00.000Z","value":"model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:00.000Z","value":"low"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.000Z","value":"default"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":39424,"input_tokens":48210,"output_tokens":2310,"reasoning_tokens":896,"total_tokens":50520}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "running" 
 user_message u:item-u01 {"blocks":[{"body":{"text":"Add a `summary` command that prints how many tasks were done per day."},"type":"text"}]}
@@ -162,8 +196,21 @@ tool_call t:call_long_02 {"call_id":"call_long_02","display":{"command":"python 
 step 1 Stop → rule at int-early
 step 2 Send("Just check the week sample") → rule at turn-user
 step 3 Run → - at t3-final
-info {"branch":"main","context":{"used_tokens":33512,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:16.800Z","resets_at":"2026-11-20T13:40:00Z","used_percent":19.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:16.800Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":33512,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:16.800Z","resets_at":"2026-11-20T13:40:00Z","used_percent":19.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:16.800Z","resets_at":"2026-11-24T06:00:00Z","used_percent":34.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:00.000Z","value":"model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:00.000Z","value":"low"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.000Z","value":"default"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":80256,"input_tokens":90544,"output_tokens":4410,"reasoning_tokens":1504,"total_tokens":94954}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Running, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:14.700Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-x1 "ended" "completed"
@@ -203,8 +250,21 @@ step 1 Stop → rule at t2-long
 step 2 Run → - at t2-interrupt
 step 3 Send("Use the week sample instead") → rule at turn-user
 step 4 Run → - at t3-final
-info {"branch":"main","context":{"used_tokens":33512,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:19.600Z","resets_at":"2026-11-20T13:40:00Z","used_percent":19.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:19.600Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":33512,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:19.600Z","resets_at":"2026-11-20T13:40:00Z","used_percent":19.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:19.600Z","resets_at":"2026-11-24T06:00:00Z","used_percent":34.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:00.000Z","value":"model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:00.000Z","value":"low"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.000Z","value":"default"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":80256,"input_tokens":90544,"output_tokens":4410,"reasoning_tokens":1504,"total_tokens":94954}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Running, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-x1 "ended" "completed"
@@ -246,8 +306,20 @@ assistant_message m:msg_05 {"blocks":[{"body":{"text":"The summary is served at 
 
 # path a steer during the long command [off the script] (from t2-long)
 step 1 Send("Print the days in order") → rule at steer-user
-info {"branch":"main","context":{"used_tokens":19870,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:08.400Z","resets_at":"2026-11-20T13:40:00Z","used_percent":12.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:08.400Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {}, queue: [], goal: …
+info.branch "main"
+info.context {"used_tokens":19870,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:08.400Z","resets_at":"2026-11-20T13:40:00Z","used_percent":12.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:08.400Z","resets_at":"2026-11-24T06:00:00Z","used_percent":31.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:00.000Z","value":"model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:00.000Z","value":"low"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.000Z","value":"default"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":39424,"input_tokens":48210,"output_tokens":2310,"reasoning_tokens":896,"total_tokens":50520}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "running" 
 user_message u:item-u01 {"blocks":[{"body":{"text":"Add a `summary` command that prints how many tasks were done per day."},"type":"text"}]}
@@ -280,8 +352,21 @@ step 3 Send("/model --reasoning=high") → rule at model-switch
 step 4 Run → - at effort-switch
 step 5 Send("!git status --short") → rule at effort-switch
 step 6 Run → - at p-q1
-info {"branch":"main","context":{"used_tokens":38210,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-20T13:40:00Z","used_percent":23.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":38210,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-20T13:40:00Z","used_percent":23.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-24T06:00:00Z","used_percent":36.0,"window":"10080m"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:25.200Z","value":"medium"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:25.200Z","value":"plan"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":108800,"input_tokens":121870,"output_tokens":5630,"reasoning_tokens":2240,"total_tokens":127500}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -340,8 +425,21 @@ tool_call t:call_q1_07 {"call_id":"call_q1_07","display":{"questions":[{"allows_
 # path effort before the model [off the script] (from t3-final)
 step 1 Send("/model --reasoning=high") → rule at x-high
 step 2 Key("tab") → ignored at x-high
-info {"branch":"main","context":{"used_tokens":33512,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:19.600Z","resets_at":"2026-11-20T13:40:00Z","used_percent":19.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:19.600Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":33512,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:19.600Z","resets_at":"2026-11-20T13:40:00Z","used_percent":19.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:19.600Z","resets_at":"2026-11-24T06:00:00Z","used_percent":34.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:00.000Z","value":"model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:00.000Z","value":"low"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.000Z","value":"default"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":80256,"input_tokens":90544,"output_tokens":4410,"reasoning_tokens":1504,"total_tokens":94954}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Running, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -386,8 +484,21 @@ step 1 Answer(0) → rule at p-q1
 step 2 Run → - at p-q2
 step 3 Answer(1) → rule at a2-ask
 step 4 Run → - at p-plan
-info {"branch":"main","context":{"used_tokens":42110,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":42110,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06:00:00Z","used_percent":37.0,"window":"10080m"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:25.200Z","value":"medium"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:25.200Z","value":"plan"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":134400,"input_tokens":150212,"output_tokens":6910,"reasoning_tokens":2950,"total_tokens":157122}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -451,8 +562,21 @@ step 1 Stop → rule at q1-esc
 step 2 Send("Sorry, ask me that again") → rule at q1-again
 step 3 Answer(1) → rule at q1-again-1
 step 4 Run → - at p-q2
-info {"branch":"main","context":{"used_tokens":38210,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-20T13:40:00Z","used_percent":23.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":38210,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-20T13:40:00Z","used_percent":23.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-24T06:00:00Z","used_percent":36.0,"window":"10080m"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:25.200Z","value":"medium"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:25.200Z","value":"plan"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":108800,"input_tokens":121870,"output_tokens":5630,"reasoning_tokens":2240,"total_tokens":127500}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -515,8 +639,21 @@ tool_call t:call_q2_07 {"call_id":"call_q2_07","display":{"questions":[{"allows_
 
 # path question: None of the above (notes are typed in the terminal) [off the script] (from p-q1)
 step 1 Answer(2) → ignored at p-q1
-info {"branch":"main","context":{"used_tokens":38210,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-20T13:40:00Z","used_percent":23.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":38210,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-20T13:40:00Z","used_percent":23.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:24.500Z","resets_at":"2026-11-24T06:00:00Z","used_percent":36.0,"window":"10080m"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:25.200Z","value":"medium"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:25.200Z","value":"plan"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":108800,"input_tokens":121870,"output_tokens":5630,"reasoning_tokens":2240,"total_tokens":127500}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -581,8 +718,21 @@ step 5 Answer(2) → rule at pa-no
 step 6 Send("Keep the header row too") → rule at plan-again
 step 7 Answer(0) → rule at plan-again
 step 8 Run → - at ap-exec
-info {"branch":"main","context":{"used_tokens":42110,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":42110,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06:00:00Z","used_percent":37.0,"window":"10080m"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:33.600Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:33.600Z","value":"default"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":134400,"input_tokens":150212,"output_tokens":6910,"reasoning_tokens":2950,"total_tokens":157122}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -656,8 +806,21 @@ tool_call t:call_pip_09 {"call_id":"call_pip_09","display":{"command":"python -m
 
 # path plan: clear context and implement (no script) [off the script] (from p-plan)
 step 1 Answer(1) → ignored at p-plan
-info {"branch":"main","context":{"used_tokens":42110,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":42110,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06:00:00Z","used_percent":37.0,"window":"10080m"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:25.200Z","value":"medium"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:25.200Z","value":"plan"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":134400,"input_tokens":150212,"output_tokens":6910,"reasoning_tokens":2950,"total_tokens":157122}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -725,8 +888,22 @@ step 5 Answer(0) → rule at ap-retry
 step 6 Run → - at ap-edit
 step 7 Answer(0) → rule at ap-edit
 step 8 Run → - at sa-ask
-info {"branch":"main","context":{"used_tokens":49870,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:37.100Z","resets_at":"2026-11-20T13:40:00Z","used_percent":31.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:37.100Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":49870,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:37.100Z","resets_at":"2026-11-20T13:40:00Z","used_percent":31.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:37.100Z","resets_at":"2026-11-24T06:00:00Z","used_percent":39.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.200Z","value":"never"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.200Z","value":"danger-full-access"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":181760,"input_tokens":201844,"output_tokens":8960,"reasoning_tokens":3712,"total_tokens":210804}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.tasks "call_spawn_11": Task { id: TaskId("call_spawn_11"), kind: Subagent, state: Running, title: Some("csv_check"), agent: Some(AgentRef { task_id: Some(TaskId("call_spawn_11")), name: Some("Wren"), agent_type: Some("explorer") }), model: Some("model-y"), launched_by: Some(ItemId("t:call_spawn_11")), started_at: Some("2026-11-20T09:00:39.900Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -808,8 +985,15 @@ assistant_message m:msg_11a {"blocks":[{"body":{"text":"I'll start a helper for 
 tool_call t:call_spawn_11 {"call_id":"call_spawn_11","display":{"agent_type":"explorer","description":"csv_check","task_id":"call_spawn_11","type":"task"},"ended_at":"2026-11-20T09:00:39.900Z","input":{"text":"{\n  \"agent_type\": \"explorer\",\n  \"message\": \"Run…
 tool_call t:call_aq_11 {"call_id":"call_aq_11","display":{"questions":[{"allows_text":true,"id":"q0","options":[{"id":"q0.0","label":"Include them"},{"id":"q0.1","label":"Leave them out"}],"text":"Should the export include tasks without a due date?"}],"type":"que…
 child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
-  info {"context":{"window_tokens":258400},"cwd":"/Users/example/tasklog","settings":[{"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"},{"category":"approval_policy","observed_at":"2026-11-20T09:00:39…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("0.172.0") }
+  info.context {"window_tokens":258400}
+  info.cwd "/Users/example/tasklog"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"}
+  info.settings {"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"}
+  info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.900Z","value":"never"}
+  info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.900Z","value":"read-only"}
+  info.settings {"category":"mode","observed_at":"2026-11-20T09:00:39.900Z","value":"default"}
+  info.started_at "2026-11-20T09:41:12.000Z"
+  facts.agent_version Some("0.172.0")
   turn turn:c-turn-01 "running" 
   peer_message p1573 {"body":{"text":"Run the export on every CSV under samples/ and list the files that fail."},"from":"/root","message_type":"NEW_TASK","state":"delivered","to":"/root/csv_check"}
   tool_call t:call_check_c1 {"call_id":"call_check_c1","display":{"command":"for f in samples/*.csv; do python -m tasklog export --data \"$f\" --out /tmp/check.csv || echo \"FAIL $f\"; done","cwd":"/Users/example/tasklog","exit_code":0,"type":"shell"},"duration_ms":21…
@@ -819,8 +1003,21 @@ step 1 Stop → rule at ap-retry-denied
 step 2 Send("Fine, install it") → rule at ap-retry-again
 step 3 Answer(1) → rule at ap-retry-again-ok
 step 4 Run → - at ap-edit
-info {"branch":"main","context":{"used_tokens":42110,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":42110,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06:00:00Z","used_percent":37.0,"window":"10080m"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":134400,"input_tokens":150212,"output_tokens":6910,"reasoning_tokens":2950,"total_tokens":157122}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -899,8 +1096,21 @@ tool_call t:call_sample_10 {"call_id":"call_sample_10","display":{"files":[{"add
 # path approvals: the edit denied (from ap-edit)
 step 1 Answer(2) → rule at ae-denied
 step 2 Send("Leave my Desktop alone") → rule at ae-skip
-info {"branch":"main","context":{"used_tokens":42110,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":42110,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06:00:00Z","used_percent":37.0,"window":"10080m"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":134400,"input_tokens":150212,"output_tokens":6910,"reasoning_tokens":2950,"total_tokens":157122}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -978,8 +1188,21 @@ assistant_message m:msg-d1 {"blocks":[{"body":{"text":"Understood: no sample fil
 
 # path approval: a key the dialog does not take [off the script] (from ap-exec)
 step 1 Key("tab") → ignored at ap-exec
-info {"branch":"main","context":{"used_tokens":42110,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":42110,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-20T13:40:00Z","used_percent":26.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:28.700Z","resets_at":"2026-11-24T06:00:00Z","used_percent":37.0,"window":"10080m"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:00.000Z","value":"on-request"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:00.000Z","value":"workspace-write"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":134400,"input_tokens":150212,"output_tokens":6910,"reasoning_tokens":2950,"total_tokens":157122}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -1052,8 +1275,22 @@ tool_call t:call_pip_09 {"call_id":"call_pip_09","display":{"command":"python -m
 step 1 Key("shift+left") → rule at aq-open
 step 2 Answer(1) → rule at aq-reply-1
 step 3 Run → - at sa-final
-info {"branch":"main","context":{"used_tokens":58120,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:44.100Z","resets_at":"2026-11-20T13:40:00Z","used_percent":36.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:44.100Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":58120,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:44.100Z","resets_at":"2026-11-20T13:40:00Z","used_percent":36.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:44.100Z","resets_at":"2026-11-24T06:00:00Z","used_percent":41.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.200Z","value":"never"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.200Z","value":"danger-full-access"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":220160,"input_tokens":244310,"output_tokens":10120,"reasoning_tokens":4096,"total_tokens":254430}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.tasks "call_spawn_11": Task { id: TaskId("call_spawn_11"), kind: Subagent, state: Completed, title: Some("csv_check"), agent: Some(AgentRef { task_id: Some(TaskId("call_spawn_11")), name: Some("Wren"), agent_type: Some("explorer") }), model: Some("model-y"), launched_by: Some(ItemId("t:call_spawn_11")), started_at: Some("2026-11-20T09:00:39.900Z"), ended_at: Some("2026-11-20T09:00:43.400Z"), summary: Some(Body { text: Some("All 4 sample files export; samples/empty.csv gives a header only.") }) }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -1141,8 +1378,15 @@ task_notice n63681 {"launched_by":"t:call_spawn_11","state":"completed","task_id
 tool_call t:call_patch_11 {"call_id":"call_patch_11","display":{"files":[{"added":3,"diff":{"text":"@@ -30,0 +31,3 @@\n+## Export\n+\n+    tasklog export --out summary.csv\n"},"op":"modify","path":"/Users/example/tasklog/README.md","removed":0}],"type":"diff"},"ende…
 assistant_message m:msg_11b {"blocks":[{"body":{"text":"README.md documents the export (tasks without a due date are included). Wren checked the samples: all 4 export, empty.csv gives a header only."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
-  info {"context":{"window_tokens":258400},"cwd":"/Users/example/tasklog","settings":[{"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"},{"category":"approval_policy","observed_at":"2026-11-20T09:00:39…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("0.172.0") }
+  info.context {"window_tokens":258400}
+  info.cwd "/Users/example/tasklog"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"}
+  info.settings {"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"}
+  info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.900Z","value":"never"}
+  info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.900Z","value":"read-only"}
+  info.settings {"category":"mode","observed_at":"2026-11-20T09:00:39.900Z","value":"default"}
+  info.started_at "2026-11-20T09:41:12.000Z"
+  facts.agent_version Some("0.172.0")
   turn turn:c-turn-01 "ended" "completed"
   peer_message p1573 {"body":{"text":"Run the export on every CSV under samples/ and list the files that fail."},"from":"/root","message_type":"NEW_TASK","state":"delivered","to":"/root/csv_check"}
   tool_call t:call_check_c1 {"call_id":"call_check_c1","display":{"command":"for f in samples/*.csv; do python -m tasklog export --data \"$f\" --out /tmp/check.csv || echo \"FAIL $f\"; done","cwd":"/Users/example/tasklog","exit_code":0,"type":"shell"},"duration_ms":21…
@@ -1154,8 +1398,22 @@ step 2 Key("esc") → rule at aq-collapsed
 step 3 Key("shift+left") → rule at aq-open
 step 4 Answer(0) → rule at aq-open
 step 5 Run → - at sa-final
-info {"branch":"main","context":{"used_tokens":58120,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:45.500Z","resets_at":"2026-11-20T13:40:00Z","used_percent":36.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:45.500Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":58120,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:45.500Z","resets_at":"2026-11-20T13:40:00Z","used_percent":36.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:45.500Z","resets_at":"2026-11-24T06:00:00Z","used_percent":41.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.200Z","value":"never"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.200Z","value":"danger-full-access"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":220160,"input_tokens":244310,"output_tokens":10120,"reasoning_tokens":4096,"total_tokens":254430}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.tasks "call_spawn_11": Task { id: TaskId("call_spawn_11"), kind: Subagent, state: Completed, title: Some("csv_check"), agent: Some(AgentRef { task_id: Some(TaskId("call_spawn_11")), name: Some("Wren"), agent_type: Some("explorer") }), model: Some("model-y"), launched_by: Some(ItemId("t:call_spawn_11")), started_at: Some("2026-11-20T09:00:39.900Z"), ended_at: Some("2026-11-20T09:00:44.800Z"), summary: Some(Body { text: Some("All 4 sample files export; samples/empty.csv gives a header only.") }) }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -1243,8 +1501,15 @@ task_notice n63679 {"launched_by":"t:call_spawn_11","state":"completed","task_id
 tool_call t:call_patch_11 {"call_id":"call_patch_11","display":{"files":[{"added":3,"diff":{"text":"@@ -30,0 +31,3 @@\n+## Export\n+\n+    tasklog export --out summary.csv\n"},"op":"modify","path":"/Users/example/tasklog/README.md","removed":0}],"type":"diff"},"ende…
 assistant_message m:msg_11b {"blocks":[{"body":{"text":"README.md documents the export (tasks without a due date are included). Wren checked the samples: all 4 export, empty.csv gives a header only."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
-  info {"context":{"window_tokens":258400},"cwd":"/Users/example/tasklog","settings":[{"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"},{"category":"approval_policy","observed_at":"2026-11-20T09:00:39…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("0.172.0") }
+  info.context {"window_tokens":258400}
+  info.cwd "/Users/example/tasklog"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"}
+  info.settings {"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"}
+  info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.900Z","value":"never"}
+  info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.900Z","value":"read-only"}
+  info.settings {"category":"mode","observed_at":"2026-11-20T09:00:39.900Z","value":"default"}
+  info.started_at "2026-11-20T09:41:12.000Z"
+  facts.agent_version Some("0.172.0")
   turn turn:c-turn-01 "ended" "completed"
   peer_message p1573 {"body":{"text":"Run the export on every CSV under samples/ and list the files that fail."},"from":"/root","message_type":"NEW_TASK","state":"delivered","to":"/root/csv_check"}
   tool_call t:call_check_c1 {"call_id":"call_check_c1","display":{"command":"for f in samples/*.csv; do python -m tasklog export --data \"$f\" --out /tmp/check.csv || echo \"FAIL $f\"; done","cwd":"/Users/example/tasklog","exit_code":0,"type":"shell"},"duration_ms":21…
@@ -1253,8 +1518,22 @@ child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
 # path async question: Other (typed in the terminal) [off the script] (from sa-ask)
 step 1 Key("shift+left") → rule at aq-open
 step 2 Answer(2) → ignored at aq-open
-info {"branch":"main","context":{"used_tokens":49870,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:37.100Z","resets_at":"2026-11-20T13:40:00Z","used_percent":31.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:37.100Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":49870,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:37.100Z","resets_at":"2026-11-20T13:40:00Z","used_percent":31.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:37.100Z","resets_at":"2026-11-24T06:00:00Z","used_percent":39.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.200Z","value":"never"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.200Z","value":"danger-full-access"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":181760,"input_tokens":201844,"output_tokens":8960,"reasoning_tokens":3712,"total_tokens":210804}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.tasks "call_spawn_11": Task { id: TaskId("call_spawn_11"), kind: Subagent, state: Running, title: Some("csv_check"), agent: Some(AgentRef { task_id: Some(TaskId("call_spawn_11")), name: Some("Wren"), agent_type: Some("explorer") }), model: Some("model-y"), launched_by: Some(ItemId("t:call_spawn_11")), started_at: Some("2026-11-20T09:00:39.900Z") }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -1336,8 +1615,15 @@ assistant_message m:msg_11a {"blocks":[{"body":{"text":"I'll start a helper for 
 tool_call t:call_spawn_11 {"call_id":"call_spawn_11","display":{"agent_type":"explorer","description":"csv_check","task_id":"call_spawn_11","type":"task"},"ended_at":"2026-11-20T09:00:39.900Z","input":{"text":"{\n  \"agent_type\": \"explorer\",\n  \"message\": \"Run…
 tool_call t:call_aq_11 {"call_id":"call_aq_11","display":{"questions":[{"allows_text":true,"id":"q0","options":[{"id":"q0.0","label":"Include them"},{"id":"q0.1","label":"Leave them out"}],"text":"Should the export include tasks without a due date?"}],"type":"que…
 child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
-  info {"context":{"window_tokens":258400},"cwd":"/Users/example/tasklog","settings":[{"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"},{"category":"approval_policy","observed_at":"2026-11-20T09:00:39…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("0.172.0") }
+  info.context {"window_tokens":258400}
+  info.cwd "/Users/example/tasklog"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"}
+  info.settings {"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"}
+  info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.900Z","value":"never"}
+  info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.900Z","value":"read-only"}
+  info.settings {"category":"mode","observed_at":"2026-11-20T09:00:39.900Z","value":"default"}
+  info.started_at "2026-11-20T09:41:12.000Z"
+  facts.agent_version Some("0.172.0")
   turn turn:c-turn-01 "running" 
   peer_message p1573 {"body":{"text":"Run the export on every CSV under samples/ and list the files that fail."},"from":"/root","message_type":"NEW_TASK","state":"delivered","to":"/root/csv_check"}
   tool_call t:call_check_c1 {"call_id":"call_check_c1","display":{"command":"for f in samples/*.csv; do python -m tasklog export --data \"$f\" --out /tmp/check.csv || echo \"FAIL $f\"; done","cwd":"/Users/example/tasklog","exit_code":0,"type":"shell"},"duration_ms":21…
@@ -1347,8 +1633,23 @@ step 1 Send("/goal Keep the test suite green while adding a --since filter to su
 step 2 Run → - at goal-turn1
 step 3 Send("/goal pause") → rule at goal-pause
 step 4 Send("/goal resume") → rule at goal-resume
-info {"branch":"main","context":{"used_tokens":58120,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-20T13:40:00Z","used_percent":36.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":58120,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-20T13:40:00Z","used_percent":36.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-24T06:00:00Z","used_percent":41.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.200Z","value":"never"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.200Z","value":"danger-full-access"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":220160,"input_tokens":244310,"output_tokens":10120,"reasoning_tokens":4096,"total_tokens":254430}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.tasks "call_spawn_11": Task { id: TaskId("call_spawn_11"), kind: Subagent, state: Completed, title: Some("csv_check"), agent: Some(AgentRef { task_id: Some(TaskId("call_spawn_11")), name: Some("Wren"), agent_type: Some("explorer") }), model: Some("model-y"), launched_by: Some(ItemId("t:call_spawn_11")), started_at: Some("2026-11-20T09:00:39.900Z"), ended_at: Some("2026-11-20T09:00:42.700Z"), summary: Some(Body { text: Some("All 4 sample files export; samples/empty.csv gives a header only.") }) }
+facts.goal Some(Goal { status: Active, objective: Some("Keep the test suite green while adding a --since filter to summary."), tokens_used: Some(21400), time_used_s: Some(72), set_at: Some("2026-11-20T09:00:46.200Z") })
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -1446,8 +1747,15 @@ assistant_message m:msg_12 {"blocks":[{"body":{"text":"Added `summary --since DA
 command c:71680 {"args":"pause","name":"/goal"}
 command c:72334 {"args":"resume","name":"/goal"}
 child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
-  info {"context":{"window_tokens":258400},"cwd":"/Users/example/tasklog","settings":[{"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"},{"category":"approval_policy","observed_at":"2026-11-20T09:00:39…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("0.172.0") }
+  info.context {"window_tokens":258400}
+  info.cwd "/Users/example/tasklog"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"}
+  info.settings {"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"}
+  info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.900Z","value":"never"}
+  info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.900Z","value":"read-only"}
+  info.settings {"category":"mode","observed_at":"2026-11-20T09:00:39.900Z","value":"default"}
+  info.started_at "2026-11-20T09:41:12.000Z"
+  facts.agent_version Some("0.172.0")
   turn turn:c-turn-01 "ended" "completed"
   peer_message p1573 {"body":{"text":"Run the export on every CSV under samples/ and list the files that fail."},"from":"/root","message_type":"NEW_TASK","state":"delivered","to":"/root/csv_check"}
   tool_call t:call_check_c1 {"call_id":"call_check_c1","display":{"command":"for f in samples/*.csv; do python -m tasklog export --data \"$f\" --out /tmp/check.csv || echo \"FAIL $f\"; done","cwd":"/Users/example/tasklog","exit_code":0,"type":"shell"},"duration_ms":21…
@@ -1455,8 +1763,22 @@ child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
 
 # path goal: cleared (from goal-turn1)
 step 1 Send("/goal clear") → rule at goal-clear
-info {"branch":"main","context":{"used_tokens":58120,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-20T13:40:00Z","used_percent":36.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":58120,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-20T13:40:00Z","used_percent":36.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-24T06:00:00Z","used_percent":41.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.200Z","value":"never"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.200Z","value":"danger-full-access"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":220160,"input_tokens":244310,"output_tokens":10120,"reasoning_tokens":4096,"total_tokens":254430}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.tasks "call_spawn_11": Task { id: TaskId("call_spawn_11"), kind: Subagent, state: Completed, title: Some("csv_check"), agent: Some(AgentRef { task_id: Some(TaskId("call_spawn_11")), name: Some("Wren"), agent_type: Some("explorer") }), model: Some("model-y"), launched_by: Some(ItemId("t:call_spawn_11")), started_at: Some("2026-11-20T09:00:39.900Z"), ended_at: Some("2026-11-20T09:00:42.700Z"), summary: Some(Body { text: Some("All 4 sample files export; samples/empty.csv gives a header only.") }) }
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -1552,8 +1874,15 @@ tool_call t:call_test_12 {"call_id":"call_test_12","display":{"command":"python 
 assistant_message m:msg_12 {"blocks":[{"body":{"text":"Added `summary --since DATE`; tests pass (19). Next: the README."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 command c:71680 {"args":"clear","name":"/goal"}
 child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
-  info {"context":{"window_tokens":258400},"cwd":"/Users/example/tasklog","settings":[{"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"},{"category":"approval_policy","observed_at":"2026-11-20T09:00:39…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("0.172.0") }
+  info.context {"window_tokens":258400}
+  info.cwd "/Users/example/tasklog"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"}
+  info.settings {"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"}
+  info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.900Z","value":"never"}
+  info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.900Z","value":"read-only"}
+  info.settings {"category":"mode","observed_at":"2026-11-20T09:00:39.900Z","value":"default"}
+  info.started_at "2026-11-20T09:41:12.000Z"
+  facts.agent_version Some("0.172.0")
   turn turn:c-turn-01 "ended" "completed"
   peer_message p1573 {"body":{"text":"Run the export on every CSV under samples/ and list the files that fail."},"from":"/root","message_type":"NEW_TASK","state":"delivered","to":"/root/csv_check"}
   tool_call t:call_check_c1 {"call_id":"call_check_c1","display":{"command":"for f in samples/*.csv; do python -m tasklog export --data \"$f\" --out /tmp/check.csv || echo \"FAIL $f\"; done","cwd":"/Users/example/tasklog","exit_code":0,"type":"shell"},"duration_ms":21…
@@ -1561,8 +1890,23 @@ child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
 
 # path goal: a message the script does not know [off the script] (from goal-turn1)
 step 1 Send("How long has the goal run?") → unscripted at free-reply
-info {"branch":"main","context":{"used_tokens":58120,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-20T13:40:00Z","used_percent":36.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-24T06…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":58120,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-20T13:40:00Z","used_percent":36.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:43.400Z","resets_at":"2026-11-24T06:00:00Z","used_percent":41.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.200Z","value":"never"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.200Z","value":"danger-full-access"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":220160,"input_tokens":244310,"output_tokens":10120,"reasoning_tokens":4096,"total_tokens":254430}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.tasks "call_spawn_11": Task { id: TaskId("call_spawn_11"), kind: Subagent, state: Completed, title: Some("csv_check"), agent: Some(AgentRef { task_id: Some(TaskId("call_spawn_11")), name: Some("Wren"), agent_type: Some("explorer") }), model: Some("model-y"), launched_by: Some(ItemId("t:call_spawn_11")), started_at: Some("2026-11-20T09:00:39.900Z"), ended_at: Some("2026-11-20T09:00:42.700Z"), summary: Some(Body { text: Some("All 4 sample files export; samples/empty.csv gives a header only.") }) }
+facts.goal Some(Goal { status: Active, objective: Some("Keep the test suite green while adding a --since filter to summary."), tokens_used: Some(21400), time_used_s: Some(72), set_at: Some("2026-11-20T09:00:44.800Z") })
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -1659,8 +2003,15 @@ assistant_message m:msg_12 {"blocks":[{"body":{"text":"Added `summary --since DA
 user_message u:item-free-1 {"blocks":[{"body":{"text":"How long has the goal run?"},"type":"text"}]}
 assistant_message m:msg-free-1 {"blocks":[{"body":{"text":"(Test Run has no script for this message; the recording goes on from where it was.)"},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
-  info {"context":{"window_tokens":258400},"cwd":"/Users/example/tasklog","settings":[{"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"},{"category":"approval_policy","observed_at":"2026-11-20T09:00:39…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("0.172.0") }
+  info.context {"window_tokens":258400}
+  info.cwd "/Users/example/tasklog"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"}
+  info.settings {"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"}
+  info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.900Z","value":"never"}
+  info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.900Z","value":"read-only"}
+  info.settings {"category":"mode","observed_at":"2026-11-20T09:00:39.900Z","value":"default"}
+  info.started_at "2026-11-20T09:41:12.000Z"
+  facts.agent_version Some("0.172.0")
   turn turn:c-turn-01 "ended" "completed"
   peer_message p1573 {"body":{"text":"Run the export on every CSV under samples/ and list the files that fail."},"from":"/root","message_type":"NEW_TASK","state":"delivered","to":"/root/csv_check"}
   tool_call t:call_check_c1 {"call_id":"call_check_c1","display":{"command":"for f in samples/*.csv; do python -m tasklog export --data \"$f\" --out /tmp/check.csv || echo \"FAIL $f\"; done","cwd":"/Users/example/tasklog","exit_code":0,"type":"shell"},"duration_ms":21…
@@ -1671,8 +2022,23 @@ step 1 Send("/fork") → rule at rollback
 step 2 Run → - at fork-ask
 step 3 Answer(0) → rule at fork-ask
 step 4 Run → - at fork-done
-info {"branch":"main","context":{"used_tokens":13900,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-20T19:52:00Z","used_percent":3.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-24T06:…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":13900,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-20T19:52:00Z","used_percent":3.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-24T06:00:00Z","used_percent":48.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.200Z","value":"never"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.200Z","value":"danger-full-access"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":243200,"input_tokens":270100,"output_tokens":11650,"reasoning_tokens":4500,"total_tokens":281750}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.tasks "call_spawn_11": Task { id: TaskId("call_spawn_11"), kind: Subagent, state: Completed, title: Some("csv_check"), agent: Some(AgentRef { task_id: Some(TaskId("call_spawn_11")), name: Some("Wren"), agent_type: Some("explorer") }), model: Some("model-y"), launched_by: Some(ItemId("t:call_spawn_11")), started_at: Some("2026-11-20T09:00:39.900Z"), ended_at: Some("2026-11-20T09:00:42.700Z"), summary: Some(Body { text: Some("All 4 sample files export; samples/empty.csv gives a header only.") }) }
+facts.goal Some(Goal { status: Met, objective: Some("Keep the test suite green while adding a --since filter to summary."), tokens_used: Some(34200), time_used_s: Some(123), set_at: Some("2026-11-20T09:00:45.500Z") })
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -1794,8 +2160,15 @@ boundary b89373 {"reason":"rolled_back","turns_hidden":1}
 user_message u:item-u21 {"blocks":[{"body":{"text":"Name the flag --listen-all instead of --public."},"type":"text"}]}
 assistant_message m:msg_21 {"blocks":[{"body":{"text":"Renamed the flag to --listen-all; tests pass (20)."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
-  info {"context":{"window_tokens":258400},"cwd":"/Users/example/tasklog","settings":[{"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"},{"category":"approval_policy","observed_at":"2026-11-20T09:00:39…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("0.172.0") }
+  info.context {"window_tokens":258400}
+  info.cwd "/Users/example/tasklog"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"}
+  info.settings {"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"}
+  info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.900Z","value":"never"}
+  info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.900Z","value":"read-only"}
+  info.settings {"category":"mode","observed_at":"2026-11-20T09:00:39.900Z","value":"default"}
+  info.started_at "2026-11-20T09:41:12.000Z"
+  facts.agent_version Some("0.172.0")
   turn turn:c-turn-01 "ended" "completed"
   peer_message p1573 {"body":{"text":"Run the export on every CSV under samples/ and list the files that fail."},"from":"/root","message_type":"NEW_TASK","state":"delivered","to":"/root/csv_check"}
   tool_call t:call_check_c1 {"call_id":"call_check_c1","display":{"command":"for f in samples/*.csv; do python -m tasklog export --data \"$f\" --out /tmp/check.csv || echo \"FAIL $f\"; done","cwd":"/Users/example/tasklog","exit_code":0,"type":"shell"},"duration_ms":21…
@@ -1803,8 +2176,23 @@ child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
 
 # path fork: a new worktree (no script) [off the script] (from fork-ask)
 step 1 Answer(1) → ignored at fork-ask
-info {"branch":"main","context":{"used_tokens":13900,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-20T19:52:00Z","used_percent":3.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-24T06:…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":13900,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-20T19:52:00Z","used_percent":3.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-24T06:00:00Z","used_percent":48.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.200Z","value":"never"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.200Z","value":"danger-full-access"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":243200,"input_tokens":270100,"output_tokens":11650,"reasoning_tokens":4500,"total_tokens":281750}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.tasks "call_spawn_11": Task { id: TaskId("call_spawn_11"), kind: Subagent, state: Completed, title: Some("csv_check"), agent: Some(AgentRef { task_id: Some(TaskId("call_spawn_11")), name: Some("Wren"), agent_type: Some("explorer") }), model: Some("model-y"), launched_by: Some(ItemId("t:call_spawn_11")), started_at: Some("2026-11-20T09:00:39.900Z"), ended_at: Some("2026-11-20T09:00:42.700Z"), summary: Some(Body { text: Some("All 4 sample files export; samples/empty.csv gives a header only.") }) }
+facts.goal Some(Goal { status: Met, objective: Some("Keep the test suite green while adding a --since filter to summary."), tokens_used: Some(34200), time_used_s: Some(123), set_at: Some("2026-11-20T09:00:45.500Z") })
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -1926,8 +2314,15 @@ boundary b89373 {"reason":"rolled_back","turns_hidden":1}
 user_message u:item-u21 {"blocks":[{"body":{"text":"Name the flag --listen-all instead of --public."},"type":"text"}]}
 assistant_message m:msg_21 {"blocks":[{"body":{"text":"Renamed the flag to --listen-all; tests pass (20)."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
-  info {"context":{"window_tokens":258400},"cwd":"/Users/example/tasklog","settings":[{"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"},{"category":"approval_policy","observed_at":"2026-11-20T09:00:39…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("0.172.0") }
+  info.context {"window_tokens":258400}
+  info.cwd "/Users/example/tasklog"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"}
+  info.settings {"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"}
+  info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.900Z","value":"never"}
+  info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.900Z","value":"read-only"}
+  info.settings {"category":"mode","observed_at":"2026-11-20T09:00:39.900Z","value":"default"}
+  info.started_at "2026-11-20T09:41:12.000Z"
+  facts.agent_version Some("0.172.0")
   turn turn:c-turn-01 "ended" "completed"
   peer_message p1573 {"body":{"text":"Run the export on every CSV under samples/ and list the files that fail."},"from":"/root","message_type":"NEW_TASK","state":"delivered","to":"/root/csv_check"}
   tool_call t:call_check_c1 {"call_id":"call_check_c1","display":{"command":"for f in samples/*.csv; do python -m tasklog export --data \"$f\" --out /tmp/check.csv || echo \"FAIL $f\"; done","cwd":"/Users/example/tasklog","exit_code":0,"type":"shell"},"duration_ms":21…
@@ -1935,8 +2330,23 @@ child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
 
 # path after the end: a message without a script [off the script] (from fork-done)
 step 1 Send("Thanks") → unscripted at free-reply
-info {"branch":"main","context":{"used_tokens":13900,"window_tokens":258400},"cwd":"/Users/example/tasklog","rate_limits":[{"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-20T19:52:00Z","used_percent":3.0,"window":"300m"},{"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-24T06:…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Run the tests", status: Completed, id: None, priority: None, active_form: None, note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) }), tasks: {"call_serve_04": Tas…
+info.branch "main"
+info.context {"used_tokens":13900,"window_tokens":258400}
+info.cwd "/Users/example/tasklog"
+info.rate_limits {"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-20T19:52:00Z","used_percent":3.0,"window":"300m"}
+info.rate_limits {"observed_at":"2026-11-20T09:00:51.100Z","resets_at":"2026-11-24T06:00:00Z","used_percent":48.0,"window":"10080m"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:22.400Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:31.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:31.500Z","value":"default"}
+info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.200Z","value":"never"}
+info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.200Z","value":"danger-full-access"}
+info.started_at "2026-11-20T09:00:00.000Z"
+info.usage {"cache_read_tokens":243200,"input_tokens":270100,"output_tokens":11650,"reasoning_tokens":4500,"total_tokens":281750}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Add count_done_per_day to tasklog/stats.py", status: Completed }, PlanEntry { content: "Register the summary command in tasklog/cli.py", status: Completed }, PlanEntry { content: "Run the tests", status: Completed }], updated_at: Some("2026-11-20T09:00:07.700Z"), source_item: Some(ItemId("t:call_plan_02")) })
+facts.tasks "call_serve_04": Task { id: TaskId("session 41"), kind: BackgroundShell, state: Completed, title: Some("python -m tasklog serve --port 8765"), launched_by: Some(ItemId("t:call_serve_04")), background: Some(true), started_at: Some("2026-11-20T09:00:17.500Z"), ended_at: Some("2026-11-20T09:00:23.100Z") }
+facts.tasks "call_spawn_11": Task { id: TaskId("call_spawn_11"), kind: Subagent, state: Completed, title: Some("csv_check"), agent: Some(AgentRef { task_id: Some(TaskId("call_spawn_11")), name: Some("Wren"), agent_type: Some("explorer") }), model: Some("model-y"), launched_by: Some(ItemId("t:call_spawn_11")), started_at: Some("2026-11-20T09:00:39.900Z"), ended_at: Some("2026-11-20T09:00:42.700Z"), summary: Some(Body { text: Some("All 4 sample files export; samples/empty.csv gives a header only.") }) }
+facts.goal Some(Goal { status: Met, objective: Some("Keep the test suite green while adding a --since filter to summary."), tokens_used: Some(34200), time_used_s: Some(123), set_at: Some("2026-11-20T09:00:45.500Z") })
+facts.agent_version Some("0.172.0")
 turn turn:turn-01 "ended" "completed"
 turn turn:turn-02 "ended" "interrupted"
 turn turn:turn-03 "ended" "completed"
@@ -2061,8 +2471,15 @@ assistant_message m:msg_21 {"blocks":[{"body":{"text":"Renamed the flag to --lis
 user_message u:item-free-1 {"blocks":[{"body":{"text":"Thanks"},"type":"text"}]}
 assistant_message m:msg-free-1 {"blocks":[{"body":{"text":"(Test Run has no script for this message; the recording goes on from where it was.)"},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child 019a6f35-2b8e-7c14-a0d3-6f1e9b2c7a42
-  info {"context":{"window_tokens":258400},"cwd":"/Users/example/tasklog","settings":[{"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"},{"category":"approval_policy","observed_at":"2026-11-20T09:00:39…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: Some("0.172.0") }
+  info.context {"window_tokens":258400}
+  info.cwd "/Users/example/tasklog"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:39.900Z","value":"model-y"}
+  info.settings {"category":"effort","observed_at":"2026-11-20T09:00:39.900Z","value":"low"}
+  info.settings {"category":"approval_policy","observed_at":"2026-11-20T09:00:39.900Z","value":"never"}
+  info.settings {"category":"sandbox","observed_at":"2026-11-20T09:00:39.900Z","value":"read-only"}
+  info.settings {"category":"mode","observed_at":"2026-11-20T09:00:39.900Z","value":"default"}
+  info.started_at "2026-11-20T09:41:12.000Z"
+  facts.agent_version Some("0.172.0")
   turn turn:c-turn-01 "ended" "completed"
   peer_message p1573 {"body":{"text":"Run the export on every CSV under samples/ and list the files that fail."},"from":"/root","message_type":"NEW_TASK","state":"delivered","to":"/root/csv_check"}
   tool_call t:call_check_c1 {"call_id":"call_check_c1","display":{"command":"for f in samples/*.csv; do python -m tasklog export --data \"$f\" --out /tmp/check.csv || echo \"FAIL $f\"; done","cwd":"/Users/example/tasklog","exit_code":0,"type":"shell"},"duration_ms":21…

@@ -1,6 +1,16 @@
 # omp: the whole timeline (22 points)
-info {"context":{"used_tokens":12300},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","v…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", …
+info.context {"used_tokens":12300}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","value":"default"}
+info.settings {"category":"fast","observed_at":"2026-11-22T14:01:03.400Z","value":"default"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":41400,"cache_write_tokens":0,"cost":{"amount":0.040499999999999994,"currency":"USD"},"input_tokens":48100,"output_tokens":1370,"total_tokens":91690}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed }, PlanEntry { content: "Check how tags are parsed", status: Completed }, PlanEntry { content: "Add --tag to the list command", status: Completed }, PlanEntry { content: "Filter by tag", status: Completed }, PlanEntry { content: "Add tests for --tag", status: Completed }, PlanEntry { content: "Run the test suite", status: Cancelled }], updated_at: Some("2026-11-22T14:00:41.500Z"), source_item: Some(ItemId("t:call_bfe325a20be6")) })
+facts.tasks "call_af9595038a8b": Task { id: TaskId("call_af9595038a8b"), kind: Subagent, state: Completed, title: Some("List the notes in tests/fixtures with their tags"), launched_by: Some(ItemId("t:call_af9595038a8b")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
+facts.tasks "call_eb324434239a": Task { id: TaskId("call_eb324434239a"), kind: Subagent, state: Completed, title: Some("Find every caller of store::load and list::run"), launched_by: Some(ItemId("t:call_eb324434239a")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
 turn turn:36c1285e "ended" "completed"
 turn turn:67829f40 "ended" "completed"
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
@@ -25,15 +35,21 @@ tool_call t:call_1a74744c610b {"call_id":"call_1a74744c610b","display":{"command
 assistant_message m:bc78ce1b {"blocks":[{"body":{"text":"All 14 tests pass."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 config_change cfg15484:fast {"category":"fast","previous":"priority","value":"default"}
 child 0-Callers
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:22248160 "ended" "completed"
   user_message u:22248160 {"blocks":[{"body":{"text":"Find every caller of store::load and list::run"},"type":"text"}]}
   tool_call t:call_c2ae548888eb {"call_id":"call_c2ae548888eb","display":{"mode":"content","pattern":"store::load|list::run","root":"/Users/example/demo/src","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/src\"…
   assistant_message m:4d7f1e56 {"blocks":[{"body":{"text":"list::run is called from src/main.rs:31; store::load from src/main.rs:24 and src/sync.rs:12."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 1-Fixtures
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:1a84c771 "ended" "completed"
   user_message u:1a84c771 {"blocks":[{"body":{"text":"List the notes in tests/fixtures with their tags"},"type":"text"}]}
   tool_call t:call_4b3a19c40cc3 {"call_id":"call_4b3a19c40cc3","display":{"mode":"content","pattern":"^tags:","root":"/Users/example/demo/tests/fixtures","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/tests/fix…
@@ -51,8 +67,15 @@ step 8 Key("down") → rule at ask-1-at-3
 step 9 Key("down") → rule at ask-1-at-S
 step 10 Key("enter") → rule at ask-1-at-S
 step 11 Run → - at form
-info {"context":{"used_tokens":7000},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","va…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", statu…
+info.context {"used_tokens":7000}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","value":"plan"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":6300,"cache_write_tokens":0,"cost":{"amount":0.0101,"currency":"USD"},"input_tokens":10200,"output_tokens":350,"total_tokens":16850}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress }, PlanEntry { content: "Check how tags are parsed", status: Pending }, PlanEntry { content: "Add --tag to the list command", status: Pending }, PlanEntry { content: "Filter by tag", status: Pending }, PlanEntry { content: "Add tests for --tag", status: Pending }, PlanEntry { content: "Run the test suite", status: Pending }], updated_at: Some("2026-11-22T14:00:04.900Z"), source_item: Some(ItemId("t:call_0c9411957e9b")) })
 turn turn:36c1285e "running" 
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
 reasoning r:5c0cb4ac:0 {"body":{"text":"Plan the change in three phases."},"visibility":"full"}
@@ -73,8 +96,15 @@ step 7 Key("down") → rule at ask-1-at-3
 step 8 Key("down") → rule at ask-1-at-S
 step 9 Key("enter") → rule at ask-1-at-S
 step 10 Run → - at form
-info {"context":{"used_tokens":7000},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","va…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", statu…
+info.context {"used_tokens":7000}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","value":"plan"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":6300,"cache_write_tokens":0,"cost":{"amount":0.0101,"currency":"USD"},"input_tokens":10200,"output_tokens":350,"total_tokens":16850}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress }, PlanEntry { content: "Check how tags are parsed", status: Pending }, PlanEntry { content: "Add --tag to the list command", status: Pending }, PlanEntry { content: "Filter by tag", status: Pending }, PlanEntry { content: "Add tests for --tag", status: Pending }, PlanEntry { content: "Run the test suite", status: Pending }], updated_at: Some("2026-11-22T14:00:04.900Z"), source_item: Some(ItemId("t:call_0c9411957e9b")) })
 turn turn:36c1285e "running" 
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
 reasoning r:5c0cb4ac:0 {"body":{"text":"Plan the change in three phases."},"visibility":"full"}
@@ -91,8 +121,15 @@ step 3 Key("down") → moved at ask
 step 4 Key("enter") → rule at ask-other
 step 5 Send("Parse them from the file names") → rule at ask-result-other
 step 6 Run → - at form
-info {"context":{"used_tokens":7000},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","va…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", statu…
+info.context {"used_tokens":7000}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","value":"plan"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":6300,"cache_write_tokens":0,"cost":{"amount":0.0101,"currency":"USD"},"input_tokens":10200,"output_tokens":350,"total_tokens":16850}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress }, PlanEntry { content: "Check how tags are parsed", status: Pending }, PlanEntry { content: "Add --tag to the list command", status: Pending }, PlanEntry { content: "Filter by tag", status: Pending }, PlanEntry { content: "Add tests for --tag", status: Pending }, PlanEntry { content: "Run the test suite", status: Pending }], updated_at: Some("2026-11-22T14:00:04.900Z"), source_item: Some(ItemId("t:call_0c9411957e9b")) })
 turn turn:36c1285e "running" 
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
 reasoning r:5c0cb4ac:0 {"body":{"text":"Plan the change in three phases."},"visibility":"full"}
@@ -107,8 +144,15 @@ step 1 Key("esc") → rule at ask-cancelled
 step 2 Key("tab") → ignored at ask-cancelled
 step 3 Send("Use the index after all") → rule at user-again
 step 4 Run → - at form
-info {"context":{"used_tokens":7000},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","va…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", statu…
+info.context {"used_tokens":7000}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","value":"plan"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":9400,"cache_write_tokens":0,"cost":{"amount":0.0121,"currency":"USD"},"input_tokens":13700,"output_tokens":390,"total_tokens":23490}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress }, PlanEntry { content: "Check how tags are parsed", status: Pending }, PlanEntry { content: "Add --tag to the list command", status: Pending }, PlanEntry { content: "Filter by tag", status: Pending }, PlanEntry { content: "Add tests for --tag", status: Pending }, PlanEntry { content: "Run the test suite", status: Pending }], updated_at: Some("2026-11-22T14:00:04.900Z"), source_item: Some(ItemId("t:call_0c9411957e9b")) })
 turn turn:36c1285e "ended" "completed"
 turn turn:ee60235d-1 "running" 
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
@@ -127,8 +171,15 @@ step 2 Key("enter") → rule at form-10-sel1
 step 3 Key("tab") → rule at form-10-S
 step 4 Key("enter") → rule at form-10-S
 step 5 Run → - at propose
-info {"context":{"used_tokens":7900},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","va…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", statu…
+info.context {"used_tokens":7900}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","value":"plan"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":10000,"cache_write_tokens":0,"cost":{"amount":0.015,"currency":"USD"},"input_tokens":14400,"output_tokens":730,"total_tokens":25130}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress }, PlanEntry { content: "Check how tags are parsed", status: Pending }, PlanEntry { content: "Add --tag to the list command", status: Pending }, PlanEntry { content: "Filter by tag", status: Pending }, PlanEntry { content: "Add tests for --tag", status: Pending }, PlanEntry { content: "Run the test suite", status: Pending }], updated_at: Some("2026-11-22T14:00:04.900Z"), source_item: Some(ItemId("t:call_0c9411957e9b")) })
 turn turn:36c1285e "running" 
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
 reasoning r:5c0cb4ac:0 {"body":{"text":"Plan the change in three phases."},"visibility":"full"}
@@ -150,8 +201,15 @@ step 6 Key("tab") → rule at form-01-S
 step 7 Key("down") → ignored at form-01-S
 step 8 Key("enter") → rule at form-result-01
 step 9 Run → - at propose
-info {"context":{"used_tokens":7900},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","va…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", statu…
+info.context {"used_tokens":7900}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","value":"plan"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":10000,"cache_write_tokens":0,"cost":{"amount":0.015,"currency":"USD"},"input_tokens":14400,"output_tokens":730,"total_tokens":25130}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress }, PlanEntry { content: "Check how tags are parsed", status: Pending }, PlanEntry { content: "Add --tag to the list command", status: Pending }, PlanEntry { content: "Filter by tag", status: Pending }, PlanEntry { content: "Add tests for --tag", status: Pending }, PlanEntry { content: "Run the test suite", status: Pending }], updated_at: Some("2026-11-22T14:00:04.900Z"), source_item: Some(ItemId("t:call_0c9411957e9b")) })
 turn turn:36c1285e "running" 
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
 reasoning r:5c0cb4ac:0 {"body":{"text":"Plan the change in three phases."},"visibility":"full"}
@@ -167,8 +225,15 @@ assistant_message m:e14a8d14 {"blocks":[{"body":{"text":"The plan is in /Users/e
 step 1 Key("esc") → rule at form-cancelled
 step 2 Send("Fine, go on") → rule at user-again
 step 3 Run → - at propose
-info {"context":{"used_tokens":7900},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","va…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", statu…
+info.context {"used_tokens":7900}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","value":"plan"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":13400,"cache_write_tokens":0,"cost":{"amount":0.017,"currency":"USD"},"input_tokens":18200,"output_tokens":760,"total_tokens":32360}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress }, PlanEntry { content: "Check how tags are parsed", status: Pending }, PlanEntry { content: "Add --tag to the list command", status: Pending }, PlanEntry { content: "Filter by tag", status: Pending }, PlanEntry { content: "Add tests for --tag", status: Pending }, PlanEntry { content: "Run the test suite", status: Pending }], updated_at: Some("2026-11-22T14:00:04.900Z"), source_item: Some(ItemId("t:call_0c9411957e9b")) })
 turn turn:36c1285e "ended" "completed"
 turn turn:ee60235d-1 "running" 
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
@@ -186,8 +251,17 @@ assistant_message m:e14a8d14 {"blocks":[{"body":{"text":"The plan is in /Users/e
 # path plan review: approve and execute (from propose)
 step 1 Answer(0) → rule at propose
 step 2 Run → - at final-1
-info {"context":{"used_tokens":11500},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","v…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", …
+info.context {"used_tokens":11500}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","value":"default"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":29600,"cache_write_tokens":0,"cost":{"amount":0.033499999999999995,"currency":"USD"},"input_tokens":35700,"output_tokens":1320,"total_tokens":67440}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed }, PlanEntry { content: "Check how tags are parsed", status: Completed }, PlanEntry { content: "Add --tag to the list command", status: Completed }, PlanEntry { content: "Filter by tag", status: Completed }, PlanEntry { content: "Add tests for --tag", status: Completed }, PlanEntry { content: "Run the test suite", status: Cancelled }], updated_at: Some("2026-11-22T14:00:41.500Z"), source_item: Some(ItemId("t:call_bfe325a20be6")) })
+facts.tasks "call_af9595038a8b": Task { id: TaskId("call_af9595038a8b"), kind: Subagent, state: Completed, title: Some("List the notes in tests/fixtures with their tags"), launched_by: Some(ItemId("t:call_af9595038a8b")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
+facts.tasks "call_eb324434239a": Task { id: TaskId("call_eb324434239a"), kind: Subagent, state: Completed, title: Some("Find every caller of store::load and list::run"), launched_by: Some(ItemId("t:call_eb324434239a")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
 turn turn:36c1285e "ended" "completed"
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
 reasoning r:5c0cb4ac:0 {"body":{"text":"Plan the change in three phases."},"visibility":"full"}
@@ -206,15 +280,21 @@ tool_call t:call_8b35f6d3090c {"call_id":"call_8b35f6d3090c","display":{"files":
 tool_call t:call_bfe325a20be6 {"call_id":"call_bfe325a20be6","display":{"entries":[{"content":"Find where notes are filtered","status":"completed"},{"content":"Check how tags are parsed","status":"completed"},{"content":"Add --tag to the list command","status":"complete…
 assistant_message m:9126290c {"blocks":[{"body":{"text":"`notes list --tag t` filters by tag (repeatable, any tag matches, case ignored). Tests added; you dropped the full test run."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 0-Callers
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:22248160 "ended" "completed"
   user_message u:22248160 {"blocks":[{"body":{"text":"Find every caller of store::load and list::run"},"type":"text"}]}
   tool_call t:call_c2ae548888eb {"call_id":"call_c2ae548888eb","display":{"mode":"content","pattern":"store::load|list::run","root":"/Users/example/demo/src","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/src\"…
   assistant_message m:4d7f1e56 {"blocks":[{"body":{"text":"list::run is called from src/main.rs:31; store::load from src/main.rs:24 and src/sync.rs:12."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 1-Fixtures
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:1a84c771 "ended" "completed"
   user_message u:1a84c771 {"blocks":[{"body":{"text":"List the notes in tests/fixtures with their tags"},"type":"text"}]}
   tool_call t:call_4b3a19c40cc3 {"call_id":"call_4b3a19c40cc3","display":{"mode":"content","pattern":"^tags:","root":"/Users/example/demo/tests/fixtures","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/tests/fix…
@@ -223,8 +303,17 @@ child 1-Fixtures
 # path plan review: approve and compact (from propose)
 step 1 Answer(1) → rule at plan-compact
 step 2 Run → - at final-1
-info {"context":{"used_tokens":11500},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:26.200Z","v…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", …
+info.context {"used_tokens":11500}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:26.200Z","value":"default"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":29600,"cache_write_tokens":0,"cost":{"amount":0.033499999999999995,"currency":"USD"},"input_tokens":35700,"output_tokens":1320,"total_tokens":67440}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed }, PlanEntry { content: "Check how tags are parsed", status: Completed }, PlanEntry { content: "Add --tag to the list command", status: Completed }, PlanEntry { content: "Filter by tag", status: Completed }, PlanEntry { content: "Add tests for --tag", status: Completed }, PlanEntry { content: "Run the test suite", status: Cancelled }], updated_at: Some("2026-11-22T14:00:42.200Z"), source_item: Some(ItemId("t:call_bfe325a20be6")) })
+facts.tasks "call_af9595038a8b": Task { id: TaskId("call_af9595038a8b"), kind: Subagent, state: Completed, title: Some("List the notes in tests/fixtures with their tags"), launched_by: Some(ItemId("t:call_af9595038a8b")), started_at: Some("2026-11-22T14:00:28.000Z"), ended_at: Some("2026-11-22T14:00:36.200Z") }
+facts.tasks "call_eb324434239a": Task { id: TaskId("call_eb324434239a"), kind: Subagent, state: Completed, title: Some("Find every caller of store::load and list::run"), launched_by: Some(ItemId("t:call_eb324434239a")), started_at: Some("2026-11-22T14:00:28.000Z"), ended_at: Some("2026-11-22T14:00:36.200Z") }
 turn turn:36c1285e "ended" "completed"
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
 reasoning r:5c0cb4ac:0 {"body":{"text":"Plan the change in three phases."},"visibility":"full"}
@@ -244,15 +333,21 @@ tool_call t:call_8b35f6d3090c {"call_id":"call_8b35f6d3090c","display":{"files":
 tool_call t:call_bfe325a20be6 {"call_id":"call_bfe325a20be6","display":{"entries":[{"content":"Find where notes are filtered","status":"completed"},{"content":"Check how tags are parsed","status":"completed"},{"content":"Add --tag to the list command","status":"complete…
 assistant_message m:9126290c {"blocks":[{"body":{"text":"`notes list --tag t` filters by tag (repeatable, any tag matches, case ignored). Tests added; you dropped the full test run."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 0-Callers
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:28.000Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:28.000Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:22248160 "ended" "completed"
   user_message u:22248160 {"blocks":[{"body":{"text":"Find every caller of store::load and list::run"},"type":"text"}]}
   tool_call t:call_c2ae548888eb {"call_id":"call_c2ae548888eb","display":{"mode":"content","pattern":"store::load|list::run","root":"/Users/example/demo/src","type":"search"},"ended_at":"2026-11-22T14:00:36.200Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/src\"…
   assistant_message m:4d7f1e56 {"blocks":[{"body":{"text":"list::run is called from src/main.rs:31; store::load from src/main.rs:24 and src/sync.rs:12."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 1-Fixtures
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:28.000Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:28.000Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:1a84c771 "ended" "completed"
   user_message u:1a84c771 {"blocks":[{"body":{"text":"List the notes in tests/fixtures with their tags"},"type":"text"}]}
   tool_call t:call_4b3a19c40cc3 {"call_id":"call_4b3a19c40cc3","display":{"mode":"content","pattern":"^tags:","root":"/Users/example/demo/tests/fixtures","type":"search"},"ended_at":"2026-11-22T14:00:36.200Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/tests/fix…
@@ -263,8 +358,17 @@ step 1 Stop → rule at plan-refine
 step 2 Send("Compare tags exactly") → rule at propose-2
 step 3 Answer(0) → rule at propose-2-ok
 step 4 Run → - at final-1
-info {"context":{"used_tokens":11500},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:25.800Z","v…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", …
+info.context {"used_tokens":11500}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:25.800Z","value":"default"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":37600,"cache_write_tokens":0,"cost":{"amount":0.0385,"currency":"USD"},"input_tokens":44600,"output_tokens":1540,"total_tokens":84560}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed }, PlanEntry { content: "Check how tags are parsed", status: Completed }, PlanEntry { content: "Add --tag to the list command", status: Completed }, PlanEntry { content: "Filter by tag", status: Completed }, PlanEntry { content: "Add tests for --tag", status: Completed }, PlanEntry { content: "Run the test suite", status: Cancelled }], updated_at: Some("2026-11-22T14:00:41.800Z"), source_item: Some(ItemId("t:call_bfe325a20be6")) })
+facts.tasks "call_af9595038a8b": Task { id: TaskId("call_af9595038a8b"), kind: Subagent, state: Completed, title: Some("List the notes in tests/fixtures with their tags"), launched_by: Some(ItemId("t:call_af9595038a8b")), started_at: Some("2026-11-22T14:00:27.600Z"), ended_at: Some("2026-11-22T14:00:35.800Z") }
+facts.tasks "call_eb324434239a": Task { id: TaskId("call_eb324434239a"), kind: Subagent, state: Completed, title: Some("Find every caller of store::load and list::run"), launched_by: Some(ItemId("t:call_eb324434239a")), started_at: Some("2026-11-22T14:00:27.600Z"), ended_at: Some("2026-11-22T14:00:35.800Z") }
 turn turn:36c1285e "ended" "completed"
 turn turn:ee60235d-1 "ended" "completed"
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
@@ -288,15 +392,21 @@ tool_call t:call_8b35f6d3090c {"call_id":"call_8b35f6d3090c","display":{"files":
 tool_call t:call_bfe325a20be6 {"call_id":"call_bfe325a20be6","display":{"entries":[{"content":"Find where notes are filtered","status":"completed"},{"content":"Check how tags are parsed","status":"completed"},{"content":"Add --tag to the list command","status":"complete…
 assistant_message m:9126290c {"blocks":[{"body":{"text":"`notes list --tag t` filters by tag (repeatable, any tag matches, case ignored). Tests added; you dropped the full test run."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 0-Callers
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.600Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.600Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:22248160 "ended" "completed"
   user_message u:22248160 {"blocks":[{"body":{"text":"Find every caller of store::load and list::run"},"type":"text"}]}
   tool_call t:call_c2ae548888eb {"call_id":"call_c2ae548888eb","display":{"mode":"content","pattern":"store::load|list::run","root":"/Users/example/demo/src","type":"search"},"ended_at":"2026-11-22T14:00:35.800Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/src\"…
   assistant_message m:4d7f1e56 {"blocks":[{"body":{"text":"list::run is called from src/main.rs:31; store::load from src/main.rs:24 and src/sync.rs:12."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 1-Fixtures
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.600Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.600Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:1a84c771 "ended" "completed"
   user_message u:1a84c771 {"blocks":[{"body":{"text":"List the notes in tests/fixtures with their tags"},"type":"text"}]}
   tool_call t:call_4b3a19c40cc3 {"call_id":"call_4b3a19c40cc3","display":{"mode":"content","pattern":"^tags:","root":"/Users/example/demo/tests/fixtures","type":"search"},"ended_at":"2026-11-22T14:00:35.800Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/tests/fix…
@@ -306,8 +416,17 @@ child 1-Fixtures
 step 1 Answer(3) → rule at plan-saved
 step 2 Send("Go ahead with it") → rule at exec-mode
 step 3 Run → - at final-1
-info {"context":{"used_tokens":11500},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:25.100Z","v…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", …
+info.context {"used_tokens":11500}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:25.100Z","value":"default"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":33500,"cache_write_tokens":0,"cost":{"amount":0.0355,"currency":"USD"},"input_tokens":40000,"output_tokens":1350,"total_tokens":75670}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed }, PlanEntry { content: "Check how tags are parsed", status: Completed }, PlanEntry { content: "Add --tag to the list command", status: Completed }, PlanEntry { content: "Filter by tag", status: Completed }, PlanEntry { content: "Add tests for --tag", status: Completed }, PlanEntry { content: "Run the test suite", status: Cancelled }], updated_at: Some("2026-11-22T14:00:41.100Z"), source_item: Some(ItemId("t:call_bfe325a20be6")) })
+facts.tasks "call_af9595038a8b": Task { id: TaskId("call_af9595038a8b"), kind: Subagent, state: Completed, title: Some("List the notes in tests/fixtures with their tags"), launched_by: Some(ItemId("t:call_af9595038a8b")), started_at: Some("2026-11-22T14:00:26.900Z"), ended_at: Some("2026-11-22T14:00:35.100Z") }
+facts.tasks "call_eb324434239a": Task { id: TaskId("call_eb324434239a"), kind: Subagent, state: Completed, title: Some("Find every caller of store::load and list::run"), launched_by: Some(ItemId("t:call_eb324434239a")), started_at: Some("2026-11-22T14:00:26.900Z"), ended_at: Some("2026-11-22T14:00:35.100Z") }
 turn turn:36c1285e "ended" "completed"
 turn turn:ee60235d-1 "ended" "completed"
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
@@ -329,15 +448,21 @@ tool_call t:call_8b35f6d3090c {"call_id":"call_8b35f6d3090c","display":{"files":
 tool_call t:call_bfe325a20be6 {"call_id":"call_bfe325a20be6","display":{"entries":[{"content":"Find where notes are filtered","status":"completed"},{"content":"Check how tags are parsed","status":"completed"},{"content":"Add --tag to the list command","status":"complete…
 assistant_message m:9126290c {"blocks":[{"body":{"text":"`notes list --tag t` filters by tag (repeatable, any tag matches, case ignored). Tests added; you dropped the full test run."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 0-Callers
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:26.900Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:26.900Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:22248160 "ended" "completed"
   user_message u:22248160 {"blocks":[{"body":{"text":"Find every caller of store::load and list::run"},"type":"text"}]}
   tool_call t:call_c2ae548888eb {"call_id":"call_c2ae548888eb","display":{"mode":"content","pattern":"store::load|list::run","root":"/Users/example/demo/src","type":"search"},"ended_at":"2026-11-22T14:00:35.100Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/src\"…
   assistant_message m:4d7f1e56 {"blocks":[{"body":{"text":"list::run is called from src/main.rs:31; store::load from src/main.rs:24 and src/sync.rs:12."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 1-Fixtures
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:26.900Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:26.900Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:1a84c771 "ended" "completed"
   user_message u:1a84c771 {"blocks":[{"body":{"text":"List the notes in tests/fixtures with their tags"},"type":"text"}]}
   tool_call t:call_4b3a19c40cc3 {"call_id":"call_4b3a19c40cc3","display":{"mode":"content","pattern":"^tags:","root":"/Users/example/demo/tests/fixtures","type":"search"},"ended_at":"2026-11-22T14:00:35.100Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/tests/fix…
@@ -349,8 +474,15 @@ step 2 Send("Smaller steps") → rule at propose-2
 step 3 Stop → rule at propose-2-closed
 step 4 Send("Fine as it was") → rule at propose-2
 step 5 Answer(3) → rule at propose-2-saved
-info {"context":{"used_tokens":8200},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","va…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", statu…
+info.context {"used_tokens":8200}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:01.900Z","value":"plan"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":29900,"cache_write_tokens":0,"cost":{"amount":0.026999999999999996,"currency":"USD"},"input_tokens":36500,"output_tokens":1200,"total_tokens":67600}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress }, PlanEntry { content: "Check how tags are parsed", status: Pending }, PlanEntry { content: "Add --tag to the list command", status: Pending }, PlanEntry { content: "Filter by tag", status: Pending }, PlanEntry { content: "Add tests for --tag", status: Pending }, PlanEntry { content: "Run the test suite", status: Pending }], updated_at: Some("2026-11-22T14:00:04.900Z"), source_item: Some(ItemId("t:call_0c9411957e9b")) })
 turn turn:36c1285e "ended" "completed"
 turn turn:ee60235d-1 "ended" "completed"
 turn turn:ee60235d-2 "ended" "completed"
@@ -380,8 +512,15 @@ step 3 Send("/plan") → rule at plan-exit
 step 4 Answer(0) → rule at plan-off
 step 5 Send("Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it.") → rule at plan-off
 step 6 Run → - at ask
-info {"context":{"used_tokens":6400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:04.700Z","va…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Pending, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", statu…
+info.context {"used_tokens":6400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:04.700Z","value":"default"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":3000,"cache_write_tokens":0,"cost":{"amount":0.006699999999999999,"currency":"USD"},"input_tokens":6500,"output_tokens":230,"total_tokens":9730}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: InProgress }, PlanEntry { content: "Check how tags are parsed", status: Pending }, PlanEntry { content: "Add --tag to the list command", status: Pending }, PlanEntry { content: "Filter by tag", status: Pending }, PlanEntry { content: "Add tests for --tag", status: Pending }, PlanEntry { content: "Run the test suite", status: Pending }], updated_at: Some("2026-11-22T14:00:07.700Z"), source_item: Some(ItemId("t:call_0c9411957e9b")) })
 turn turn:36c1285e "running" 
 config_change cfg854:mode {"category":"mode","previous":"plan","value":"default"}
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
@@ -404,8 +543,18 @@ step 10 Key("enter") → rule at suggestion-taken
 step 11 Run → - at tests-run
 step 12 Send("/fast off") → rule at tests-run
 step 13 Run → - at fast-off
-info {"context":{"used_tokens":12300},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","v…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", …
+info.context {"used_tokens":12300}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","value":"default"}
+info.settings {"category":"fast","observed_at":"2026-11-22T14:01:04.100Z","value":"default"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":41400,"cache_write_tokens":0,"cost":{"amount":0.040499999999999994,"currency":"USD"},"input_tokens":48100,"output_tokens":1370,"total_tokens":91690}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed }, PlanEntry { content: "Check how tags are parsed", status: Completed }, PlanEntry { content: "Add --tag to the list command", status: Completed }, PlanEntry { content: "Filter by tag", status: Completed }, PlanEntry { content: "Add tests for --tag", status: Completed }, PlanEntry { content: "Run the test suite", status: Cancelled }], updated_at: Some("2026-11-22T14:00:41.500Z"), source_item: Some(ItemId("t:call_bfe325a20be6")) })
+facts.tasks "call_af9595038a8b": Task { id: TaskId("call_af9595038a8b"), kind: Subagent, state: Completed, title: Some("List the notes in tests/fixtures with their tags"), launched_by: Some(ItemId("t:call_af9595038a8b")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
+facts.tasks "call_eb324434239a": Task { id: TaskId("call_eb324434239a"), kind: Subagent, state: Completed, title: Some("Find every caller of store::load and list::run"), launched_by: Some(ItemId("t:call_eb324434239a")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
 turn turn:36c1285e "ended" "completed"
 turn turn:67829f40 "ended" "completed"
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
@@ -430,15 +579,21 @@ tool_call t:call_1a74744c610b {"call_id":"call_1a74744c610b","display":{"command
 assistant_message m:bc78ce1b {"blocks":[{"body":{"text":"All 14 tests pass."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 config_change cfg15484:fast {"category":"fast","previous":"priority","value":"default"}
 child 0-Callers
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:22248160 "ended" "completed"
   user_message u:22248160 {"blocks":[{"body":{"text":"Find every caller of store::load and list::run"},"type":"text"}]}
   tool_call t:call_c2ae548888eb {"call_id":"call_c2ae548888eb","display":{"mode":"content","pattern":"store::load|list::run","root":"/Users/example/demo/src","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/src\"…
   assistant_message m:4d7f1e56 {"blocks":[{"body":{"text":"list::run is called from src/main.rs:31; store::load from src/main.rs:24 and src/sync.rs:12."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 1-Fixtures
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:1a84c771 "ended" "completed"
   user_message u:1a84c771 {"blocks":[{"body":{"text":"List the notes in tests/fixtures with their tags"},"type":"text"}]}
   tool_call t:call_4b3a19c40cc3 {"call_id":"call_4b3a19c40cc3","display":{"mode":"content","pattern":"^tags:","root":"/Users/example/demo/tests/fixtures","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/tests/fix…
@@ -447,8 +602,17 @@ child 1-Fixtures
 # path effort from the chat (from final-1)
 step 1 Send("/effort high") → rule at sw-effort-high
 step 2 Send("/effort low") → rule at sw-effort-low
-info {"context":{"used_tokens":11500},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","value":"default"},{"category":"effort","observed_at":"2026-11-22T14:00:44.400Z…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", …
+info.context {"used_tokens":11500}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","value":"default"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:44.400Z","value":"low"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":29600,"cache_write_tokens":0,"cost":{"amount":0.033499999999999995,"currency":"USD"},"input_tokens":35700,"output_tokens":1320,"total_tokens":67440}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed }, PlanEntry { content: "Check how tags are parsed", status: Completed }, PlanEntry { content: "Add --tag to the list command", status: Completed }, PlanEntry { content: "Filter by tag", status: Completed }, PlanEntry { content: "Add tests for --tag", status: Completed }, PlanEntry { content: "Run the test suite", status: Cancelled }], updated_at: Some("2026-11-22T14:00:41.500Z"), source_item: Some(ItemId("t:call_bfe325a20be6")) })
+facts.tasks "call_af9595038a8b": Task { id: TaskId("call_af9595038a8b"), kind: Subagent, state: Completed, title: Some("List the notes in tests/fixtures with their tags"), launched_by: Some(ItemId("t:call_af9595038a8b")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
+facts.tasks "call_eb324434239a": Task { id: TaskId("call_eb324434239a"), kind: Subagent, state: Completed, title: Some("Find every caller of store::load and list::run"), launched_by: Some(ItemId("t:call_eb324434239a")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
 turn turn:36c1285e "ended" "completed"
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
 reasoning r:5c0cb4ac:0 {"body":{"text":"Plan the change in three phases."},"visibility":"full"}
@@ -469,15 +633,21 @@ assistant_message m:9126290c {"blocks":[{"body":{"text":"`notes list --tag t` fi
 config_change cfg13255:effort {"category":"effort","previous":"low","value":"high"}
 config_change cfg13390:effort {"category":"effort","previous":"high","value":"low"}
 child 0-Callers
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:22248160 "ended" "completed"
   user_message u:22248160 {"blocks":[{"body":{"text":"Find every caller of store::load and list::run"},"type":"text"}]}
   tool_call t:call_c2ae548888eb {"call_id":"call_c2ae548888eb","display":{"mode":"content","pattern":"store::load|list::run","root":"/Users/example/demo/src","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/src\"…
   assistant_message m:4d7f1e56 {"blocks":[{"body":{"text":"list::run is called from src/main.rs:31; store::load from src/main.rs:24 and src/sync.rs:12."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 1-Fixtures
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:1a84c771 "ended" "completed"
   user_message u:1a84c771 {"blocks":[{"body":{"text":"List the notes in tests/fixtures with their tags"},"type":"text"}]}
   tool_call t:call_4b3a19c40cc3 {"call_id":"call_4b3a19c40cc3","display":{"mode":"content","pattern":"^tags:","root":"/Users/example/demo/tests/fixtures","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/tests/fix…
@@ -485,8 +655,18 @@ child 1-Fixtures
 
 # path suggestion: another message instead [off the script] (from suggestion)
 step 1 Send("Show me the diff") → unscripted at free-reply
-info {"context":{"used_tokens":100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","val…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", …
+info.context {"used_tokens":100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","value":"default"}
+info.settings {"category":"fast","observed_at":"2026-11-22T14:00:46.800Z","value":"priority"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":29600,"cache_write_tokens":0,"cost":{"amount":0.033499999999999995,"currency":"USD"},"input_tokens":35800,"output_tokens":1340,"total_tokens":67560}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed }, PlanEntry { content: "Check how tags are parsed", status: Completed }, PlanEntry { content: "Add --tag to the list command", status: Completed }, PlanEntry { content: "Filter by tag", status: Completed }, PlanEntry { content: "Add tests for --tag", status: Completed }, PlanEntry { content: "Run the test suite", status: Cancelled }], updated_at: Some("2026-11-22T14:00:41.500Z"), source_item: Some(ItemId("t:call_bfe325a20be6")) })
+facts.tasks "call_af9595038a8b": Task { id: TaskId("call_af9595038a8b"), kind: Subagent, state: Completed, title: Some("List the notes in tests/fixtures with their tags"), launched_by: Some(ItemId("t:call_af9595038a8b")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
+facts.tasks "call_eb324434239a": Task { id: TaskId("call_eb324434239a"), kind: Subagent, state: Completed, title: Some("Find every caller of store::load and list::run"), launched_by: Some(ItemId("t:call_eb324434239a")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
 turn turn:36c1285e "ended" "completed"
 turn turn:716bd621-1 "ended" "completed"
 user_message u:36c1285e {"blocks":[{"body":{"text":"Add a --tag filter to `notes list`. Tags are parsed the way @src/store.rs does it."},"type":"text"},{"path":"src/store.rs","type":"mention"}]}
@@ -509,15 +689,21 @@ command c:438e331d {"args":"import json; print(len(json.load(open('tags.json')))
 user_message u:716bd621-1 {"blocks":[{"body":{"text":"Show me the diff"},"type":"text"}]}
 assistant_message m:360ef9d0-1 {"blocks":[{"body":{"text":"(Test Run has no script for this message; the recording goes on from where it was.)"},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 0-Callers
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:22248160 "ended" "completed"
   user_message u:22248160 {"blocks":[{"body":{"text":"Find every caller of store::load and list::run"},"type":"text"}]}
   tool_call t:call_c2ae548888eb {"call_id":"call_c2ae548888eb","display":{"mode":"content","pattern":"store::load|list::run","root":"/Users/example/demo/src","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/src\"…
   assistant_message m:4d7f1e56 {"blocks":[{"body":{"text":"list::run is called from src/main.rs:31; store::load from src/main.rs:24 and src/sync.rs:12."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 1-Fixtures
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:1a84c771 "ended" "completed"
   user_message u:1a84c771 {"blocks":[{"body":{"text":"List the notes in tests/fixtures with their tags"},"type":"text"}]}
   tool_call t:call_4b3a19c40cc3 {"call_id":"call_4b3a19c40cc3","display":{"mode":"content","pattern":"^tags:","root":"/Users/example/demo/tests/fixtures","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/tests/fix…
@@ -525,8 +711,18 @@ child 1-Fixtures
 
 # path after the end: a message without a script [off the script] (from fast-off)
 step 1 Send("Thanks") → unscripted at free-reply
-info {"context":{"used_tokens":100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"},{"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"},{"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","val…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Check how tags are parsed", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add --tag to the list command", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Filter by tag", status: Completed, id: None, priority: None, active_form: None, note: None }, PlanEntry { content: "Add tests for --tag", …
+info.context {"used_tokens":100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-22T14:00:00.700Z","value":"example/model-o"}
+info.settings {"category":"effort","observed_at":"2026-11-22T14:00:00.700Z","value":"low"}
+info.settings {"category":"mode","observed_at":"2026-11-22T14:00:25.500Z","value":"default"}
+info.settings {"category":"fast","observed_at":"2026-11-22T14:01:03.400Z","value":"default"}
+info.started_at "2026-11-22T14:00:00.700Z"
+info.title "notes list --tag"
+info.usage {"cache_read_tokens":41400,"cache_write_tokens":0,"cost":{"amount":0.040499999999999994,"currency":"USD"},"input_tokens":48200,"output_tokens":1390,"total_tokens":91810}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find where notes are filtered", status: Completed }, PlanEntry { content: "Check how tags are parsed", status: Completed }, PlanEntry { content: "Add --tag to the list command", status: Completed }, PlanEntry { content: "Filter by tag", status: Completed }, PlanEntry { content: "Add tests for --tag", status: Completed }, PlanEntry { content: "Run the test suite", status: Cancelled }], updated_at: Some("2026-11-22T14:00:41.500Z"), source_item: Some(ItemId("t:call_bfe325a20be6")) })
+facts.tasks "call_af9595038a8b": Task { id: TaskId("call_af9595038a8b"), kind: Subagent, state: Completed, title: Some("List the notes in tests/fixtures with their tags"), launched_by: Some(ItemId("t:call_af9595038a8b")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
+facts.tasks "call_eb324434239a": Task { id: TaskId("call_eb324434239a"), kind: Subagent, state: Completed, title: Some("Find every caller of store::load and list::run"), launched_by: Some(ItemId("t:call_eb324434239a")), started_at: Some("2026-11-22T14:00:27.300Z"), ended_at: Some("2026-11-22T14:00:35.500Z") }
 turn turn:36c1285e "ended" "completed"
 turn turn:67829f40 "ended" "completed"
 turn turn:716bd621-1 "ended" "completed"
@@ -554,15 +750,21 @@ config_change cfg15484:fast {"category":"fast","previous":"priority","value":"de
 user_message u:716bd621-1 {"blocks":[{"body":{"text":"Thanks"},"type":"text"}]}
 assistant_message m:360ef9d0-1 {"blocks":[{"body":{"text":"(Test Run has no script for this message; the recording goes on from where it was.)"},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 0-Callers
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:22248160 "ended" "completed"
   user_message u:22248160 {"blocks":[{"body":{"text":"Find every caller of store::load and list::run"},"type":"text"}]}
   tool_call t:call_c2ae548888eb {"call_id":"call_c2ae548888eb","display":{"mode":"content","pattern":"store::load|list::run","root":"/Users/example/demo/src","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/src\"…
   assistant_message m:4d7f1e56 {"blocks":[{"body":{"text":"list::run is called from src/main.rs:31; store::load from src/main.rs:24 and src/sync.rs:12."},"type":"text"}],"final":true,"model":"model-o","phase":"answer"}
 child 1-Fixtures
-  info {"context":{"used_tokens":2100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}],"started_at":"2026-11-22T14:00:27.300Z","usage":{"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"cur…
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.context {"used_tokens":2100}
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-22T14:00:27.300Z","value":"example/model-o"}
+  info.started_at "2026-11-22T14:00:27.300Z"
+  info.usage {"cache_read_tokens":800,"cache_write_tokens":0,"cost":{"amount":0.0021999999999999997,"currency":"USD"},"input_tokens":2200,"output_tokens":100,"total_tokens":3100}
   turn turn:1a84c771 "ended" "completed"
   user_message u:1a84c771 {"blocks":[{"body":{"text":"List the notes in tests/fixtures with their tags"},"type":"text"}]}
   tool_call t:call_4b3a19c40cc3 {"call_id":"call_4b3a19c40cc3","display":{"mode":"content","pattern":"^tags:","root":"/Users/example/demo/tests/fixtures","type":"search"},"ended_at":"2026-11-22T14:00:35.500Z","input":{"text":"{\n  \"path\": \"/Users/example/demo/tests/fix…

@@ -1,6 +1,9 @@
 # agy: the whole timeline (80 points)
-info {"context":{"used_tokens":38700},"settings":[{"category":"model","observed_at":"2026-11-20T09:02:06Z","value":"Model Beta (Low)"}],"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":38700}
+info.settings {"category":"model","observed_at":"2026-11-20T09:02:06Z","value":"Model Beta (Low)"}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -91,8 +94,8 @@ step 3 Answer(1) → rule at edit-retry-denied
 step 4 Send("Fine, go ahead") → rule at edit-retry2
 step 5 Answer(0) → rule at edit-retry2-ok
 step 6 Run → - at test
-info {"context":{"used_tokens":24000},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":24000}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "interrupted"
 turn turn:8 "ended" "interrupted"
 turn turn:11 "running" 
@@ -121,8 +124,8 @@ step 4 Send("Still not right") → rule at edit-retry2
 step 5 Answer(1) → rule at edit-retry2-denied
 step 6 Send("Leave it then") → rule at edit-giveup
 step 7 Run → - at q1
-info {"context":{"used_tokens":25000},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":25000}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "interrupted"
 turn turn:8 "ended" "interrupted"
 turn turn:11 "ended" "interrupted"
@@ -150,8 +153,8 @@ tool_call t:31.0 {"call_id":"t:31.0","display":{"questions":[{"allows_text":true
 
 # path edit permission: Esc does not dismiss an edit [off the script] (from edit)
 step 1 Key("esc") → ignored at edit
-info {"context":{"used_tokens":23700},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":23700}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "running" 
 user_message u:0 {"blocks":[{"body":{"text":"Add a --verbose flag to the notes CLI."},"type":"text"}]}
 reasoning r:1 {"body":{"text":"The flag belongs to the option parser. Find where the options are declared before editing anything."},"visibility":"full"}
@@ -165,8 +168,8 @@ tool_call t:6.0 {"call_id":"t:6.0","display":{"files":[{"added":1,"diff":{"text"
 # path command permission: allow make for this conversation (from test)
 step 1 Answer(1) → rule at test
 step 2 Run → - at q1
-info {"context":{"used_tokens":25000},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":25000}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "running" 
 user_message u:0 {"blocks":[{"body":{"text":"Add a --verbose flag to the notes CLI."},"type":"text"}]}
@@ -188,8 +191,8 @@ tool_call t:31.0 {"call_id":"t:31.0","display":{"questions":[{"allows_text":true
 step 1 Answer(3) → rule at cmd-denied
 step 2 Send("Skip the tests for now") → rule at cmd-denied-answer
 step 3 Run → - at q1
-info {"context":{"used_tokens":25000},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":25000}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "interrupted"
 turn turn:19 "ended" "completed"
 turn turn:30 "running" 
@@ -211,8 +214,8 @@ tool_call t:31.0 {"call_id":"t:31.0","display":{"questions":[{"allows_text":true
 
 # path command permission: tab (amend) has no script [off the script] (from test)
 step 1 Key("tab") → ignored at test
-info {"context":{"used_tokens":24000},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":24000}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "running" 
 user_message u:0 {"blocks":[{"body":{"text":"Add a --verbose flag to the notes CLI."},"type":"text"}]}
 reasoning r:1 {"body":{"text":"The flag belongs to the option parser. Find where the options are declared before editing anything."},"visibility":"full"}
@@ -230,8 +233,8 @@ step 1 Answer(0) → rule at q1
 step 2 Run → - at q2
 step 3 Answer(0) → rule at q2
 step 4 Run → - at create
-info {"context":{"used_tokens":25400},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":25400}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "running" 
 user_message u:0 {"blocks":[{"body":{"text":"Add a --verbose flag to the notes CLI."},"type":"text"}]}
@@ -256,8 +259,8 @@ tool_call t:35.0 {"call_id":"t:35.0","display":{"files":[{"added":9,"diff":{"tex
 step 1 Answer(2) → rule at q1-which
 step 2 Answer(1) → rule at qf-a1
 step 3 Run → - at create
-info {"context":{"used_tokens":25400},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":25400}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "running" 
 user_message u:0 {"blocks":[{"body":{"text":"Add a --verbose flag to the notes CLI."},"type":"text"}]}
@@ -284,8 +287,8 @@ step 1 Answer(1) → rule at q1-stdout
 step 2 Run → - at q2
 step 3 Answer(1) → rule at q2-no
 step 4 Run → - at create
-info {"context":{"used_tokens":25400},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":25400}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "running" 
 user_message u:0 {"blocks":[{"body":{"text":"Add a --verbose flag to the notes CLI."},"type":"text"}]}
@@ -308,8 +311,8 @@ tool_call t:35.0 {"call_id":"t:35.0","display":{"files":[{"added":9,"diff":{"tex
 
 # path question: Write-in has no script (typed in the terminal) [off the script] (from q1)
 step 1 Answer(3) → ignored at q1
-info {"context":{"used_tokens":25000},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":25000}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "running" 
 user_message u:0 {"blocks":[{"body":{"text":"Add a --verbose flag to the notes CLI."},"type":"text"}]}
@@ -331,8 +334,8 @@ tool_call t:31.0 {"call_id":"t:31.0","display":{"questions":[{"allows_text":true
 step 1 Answer(1) → rule at create-denied
 step 2 Send("Put it in cli.py instead") → rule at create-denied-answer
 step 3 Run → - at mq1
-info {"context":{"used_tokens":26200},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":26200}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "interrupted"
 turn turn:37 "ended" "completed"
@@ -362,8 +365,8 @@ tool_call t:41.0 {"call_id":"t:41.0","display":{"questions":[{"allows_text":true
 
 # path file creation: Esc denies (from create)
 step 1 Key("esc") → rule at create-denied
-info {"context":{"used_tokens":25400},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":25400}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "interrupted"
 user_message u:0 {"blocks":[{"body":{"text":"Add a --verbose flag to the notes CLI."},"type":"text"}]}
@@ -386,8 +389,8 @@ tool_call t:35.0 {"call_id":"t:35.0","decision":{"outcome":"denied"},"display":{
 
 # path file creation: a message while the dialog shows [off the script] (from create)
 step 1 Send("hello") → ignored at create
-info {"context":{"used_tokens":25400},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":25400}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "running" 
 user_message u:0 {"blocks":[{"body":{"text":"Add a --verbose flag to the notes CLI."},"type":"text"}]}
@@ -413,8 +416,8 @@ step 1 Answer(0) → rule at mq1
 step 2 Run → - at mq2
 step 3 Answer(0) → rule at mq2
 step 4 Run → - at check-run
-info {"context":{"used_tokens":27000},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":27000}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -449,8 +452,8 @@ tool_call t:51.0 {"call_id":"t:51.0","display":{"command":"make check","cwd":"/U
 step 1 Answer(1) → rule at mq2-b
 step 2 Answer(1) → rule at mq-ans-11
 step 3 Run → - at check-run
-info {"context":{"used_tokens":27000},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":27000}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -483,8 +486,8 @@ tool_call t:51.0 {"call_id":"t:51.0","display":{"command":"make check","cwd":"/U
 
 # path two questions: Esc (skip) has no script [off the script] (from mq1)
 step 1 Key("esc") → ignored at mq1
-info {"context":{"used_tokens":26200},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":26200}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "running" 
@@ -515,8 +518,8 @@ step 1 Send("Also list the slowest test.") → rule at check-run
 step 2 Run → - at held
 step 3 Key("alt+m") → rule at held
 step 4 Run → - at fix
-info {"context":{"used_tokens":30300},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":30300}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -570,8 +573,8 @@ step 6 Key("ctrl+u") → rule at q-cleared
 step 7 Send("Also list the three slowest tests.") → rule at q-held-edited
 step 8 Key("alt+m") → rule at q-edited-steer
 step 9 Run → - at fix
-info {"context":{"used_tokens":30300},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":30300}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -621,8 +624,8 @@ step 2 Key("ctrl+u") → rule at q-cleared
 step 3 Send("Also list the slowest test.") → rule at q-held-again
 step 4 Key("alt+m") → rule at q-held-again
 step 5 Run → - at fix
-info {"context":{"used_tokens":30300},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":30300}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -668,8 +671,8 @@ tool_call t:64.0 {"call_id":"t:64.0","display":{"files":[{"added":1,"diff":{"tex
 
 # path queue: alt+m with nothing held [off the script] (from check-run)
 step 1 Key("alt+m") → ignored at check-run
-info {"context":{"used_tokens":27000},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":27000}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -704,8 +707,10 @@ tool_call t:51.0 {"call_id":"t:51.0","display":{"command":"make check","cwd":"/U
 step 1 Answer(1) → rule at fix-denied
 step 2 Send("Leave it for now") → rule at fix-denied-answer
 step 3 Run → - at integration-run
-info {"context":{"used_tokens":33900},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:21Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":33900}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:21Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -773,8 +778,8 @@ tool_call t:91.0 {"call_id":"t:91.0","display":{"command":"make integration","cw
 
 # path multi-replace edit: f (full diff) has no script [off the script] (from fix)
 step 1 Key("f") → ignored at fix
-info {"context":{"used_tokens":30300},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":30300}
+info.started_at "2026-11-20T09:00:01Z"
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -821,8 +826,10 @@ tool_call t:64.0 {"call_id":"t:64.0","display":{"files":[{"added":1,"diff":{"tex
 # path background tasks: start, timer fires, kill (from fix)
 step 1 Answer(0) → rule at fix
 step 2 Run → - at integration-run
-info {"context":{"used_tokens":33900},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":33900}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -891,8 +898,10 @@ step 1 Stop → rule at integration-run
 step 2 Run → - at interrupted
 step 3 Send("Just list what changed today.") → rule at int-user
 step 4 Run → - at error
-info {"context":{"used_tokens":34700},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":34700}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -966,8 +975,10 @@ notice e:103 {"level":"error","text":"The model is overloaded (503). Try again l
 # path interrupt: the recorded follow-up (from interrupted)
 step 1 Send("Skip the integration tests; summarise the session instead.") → rule at interrupted
 step 2 Run → - at error
-info {"context":{"used_tokens":34700},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":34700}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1040,8 +1051,10 @@ notice e:103 {"level":"error","text":"The model is overloaded (503). Try again l
 
 # path interrupt: Esc while agy is idle [off the script] (from interrupted)
 step 1 Stop → ignored at interrupted
-info {"context":{"used_tokens":33900},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":33900}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1108,8 +1121,10 @@ tool_call t:91.0 {"call_id":"t:91.0","display":{"command":"make integration","cw
 # path error: try again (from error)
 step 1 Send("Try again.") → rule at error
 step 2 Run → - at changelog
-info {"context":{"used_tokens":35200},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":35200}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1188,8 +1203,10 @@ step 1 Send("Retry with a shorter log") → rule at err-again
 step 2 Send("Once more, please") → rule at err-ok
 step 3 Send("/model") → rule at err-ok
 step 4 Run → - at picker
-info {"context":{"used_tokens":35200},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":35200}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1268,8 +1285,10 @@ assistant_message m:107 {"blocks":[{"body":{"text":"Changelog entry:\n- Added `-
 
 # path error: Esc at the prompt does nothing [off the script] (from error)
 step 1 Stop → ignored at error
-info {"context":{"used_tokens":34700},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":34700}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1345,8 +1364,10 @@ step 1 Send("/model") → rule at changelog
 step 2 Run → - at picker
 step 3 Key("enter") → rule at picker
 step 4 Run → - at model-set
-info {"context":{"used_tokens":35200},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":35200}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1424,8 +1445,10 @@ assistant_message m:105 {"blocks":[{"body":{"text":"Changelog entry:\n- Added `-
 step 1 Key("esc") → rule at picker-closed
 step 2 Send("/model") → rule at picker-closed
 step 3 Run → - at picker
-info {"context":{"used_tokens":35200},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":35200}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1501,8 +1524,10 @@ assistant_message m:105 {"blocks":[{"body":{"text":"Changelog entry:\n- Added `-
 
 # path model: arrows in the picker have no script [off the script] (from picker)
 step 1 Key("down") → ignored at picker
-info {"context":{"used_tokens":35200},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":35200}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1579,8 +1604,11 @@ assistant_message m:105 {"blocks":[{"body":{"text":"Changelog entry:\n- Added `-
 # path image: a message with an attached image (from model-set)
 step 1 Send("Why is this cramped?\n\n/Users/example/Pictures/cramped.png") → rule at img-user
 step 2 Run → - at img-answer
-info {"context":{"used_tokens":38700},"settings":[{"category":"model","observed_at":"2026-11-20T09:02:04Z","value":"Model Beta (Low)"}],"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":38700}
+info.settings {"category":"model","observed_at":"2026-11-20T09:02:04Z","value":"Model Beta (Low)"}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1663,8 +1691,10 @@ assistant_message m:115 {"blocks":[{"body":{"text":"Widen the option column to 2
 
 # path image: a message without an image [off the script] (from model-set)
 step 1 Send("What now?") → unscripted at free-reply
-info {"context":{"used_tokens":35200},"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":35200}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1744,8 +1774,11 @@ assistant_message m:9101 {"blocks":[{"body":{"text":"(Test Run has no script for
 # path compaction: /compact (from img-answer)
 step 1 Send("/compact") → rule at img-answer
 step 2 Run → - at checkpoint
-info {"context":{"used_tokens":38700},"settings":[{"category":"model","observed_at":"2026-11-20T09:02:06Z","value":"Model Beta (Low)"}],"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":38700}
+info.settings {"category":"model","observed_at":"2026-11-20T09:02:06Z","value":"Model Beta (Low)"}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1831,8 +1864,11 @@ compaction k:121 {"state":"completed","summary":{"text":"# Conversation summary\
 
 # path compaction: Esc at the prompt does nothing [off the script] (from img-answer)
 step 1 Stop → ignored at img-answer
-info {"context":{"used_tokens":38700},"settings":[{"category":"model","observed_at":"2026-11-20T09:02:06Z","value":"Model Beta (Low)"}],"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":38700}
+info.settings {"category":"model","observed_at":"2026-11-20T09:02:06Z","value":"Model Beta (Low)"}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"
@@ -1916,8 +1952,11 @@ assistant_message m:115 {"blocks":[{"body":{"text":"Widen the option column to 2
 # path after the end: two messages without a script [off the script] (from checkpoint)
 step 1 Send("Thanks") → unscripted at free-reply
 step 2 Send("Bye for now") → unscripted at free-reply
-info {"context":{"used_tokens":38700},"settings":[{"category":"model","observed_at":"2026-11-20T09:02:06Z","value":"Model Beta (Low)"}],"started_at":"2026-11-20T09:00:01Z"}
-facts Facts { plan: None, tasks: {"t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), agent: None, model: None, launched_by: Some(ItemId("t:71.0")), parent_task_id: None, child_conversation: None, background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z"), duration_ms: None, progress: None, summary: None, output: None, last_event: None }, "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Som…
+info.context {"used_tokens":38700}
+info.settings {"category":"model","observed_at":"2026-11-20T09:02:06Z","value":"Model Beta (Low)"}
+info.started_at "2026-11-20T09:00:01Z"
+facts.tasks "t:71.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-72"), kind: BackgroundShell, state: Stopped, title: Some("make serve"), launched_by: Some(ItemId("t:71.0")), background: Some(true), started_at: Some("2026-11-20T09:01:22Z"), ended_at: Some("2026-11-20T09:01:37Z") }
+facts.tasks "t:73.0": Task { id: TaskId("5b1e2c3d-7a4f-4e21-9c8d-1f2a3b4c5d6e/task-74"), kind: BackgroundShell, state: Completed, title: Some("Check the server in 30 s"), launched_by: Some(ItemId("t:73.0")), background: Some(true), started_at: Some("2026-11-20T09:01:24Z"), ended_at: Some("2026-11-20T09:01:28Z") }
 turn turn:0 "ended" "completed"
 turn turn:30 "ended" "completed"
 turn turn:40 "ended" "completed"

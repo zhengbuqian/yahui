@@ -1,6 +1,20 @@
 # claude: the whole timeline (129 points)
-info {"branch":"verbose-flag","context":{"used_tokens":23400},"cwd":"/Users/example/demo","links":[{"kind":"pull_request","label":"#42","url":"https://git.example.com/example/demo/pull/42"}],"settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "verbose-flag"
+info.context {"used_tokens":23400}
+info.cwd "/Users/example/demo"
+info.links {"kind":"pull_request","label":"#42","url":"https://git.example.com/example/demo/pull/42"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Verbose and quiet flags"
+info.usage {"cache_read_tokens":692000,"cache_write_tokens":47100,"cost":{"amount":1.9314,"currency":"USD"},"input_tokens":27500,"output_tokens":6510,"reasoning_tokens":2420}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
+facts.goal Some(Goal { status: Met, objective: Some("A pull request with the flag changes is open"), tokens_used: Some(4100), set_at: Some("2026-11-20T09:01:28.400Z") })
+facts.schedules Schedule { id: "cron_4b1", kind: Cron, label: Some("Every Monday at 09:00"), recurring: Some(true), expression: Some("0 9 * * 1") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -163,15 +177,19 @@ tool_call t:toolu_pr {"call_id":"toolu_pr","display":{"server":"forge","tool":"c
 assistant_message m:msg-75 {"blocks":[{"body":{"text":"Pull request #42 is open: https://git.example.com/example/demo/pull/42"},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 command c:s-rename {"args":"Verbose and quiet flags","name":"/rename","output":{"text":"Session renamed to: Verbose and quiet flags"}}
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -186,8 +204,11 @@ step 5 Answer(1) → rule at ask2-tab2
 step 6 Run → - at ask2-review
 step 7 Answer(0) → rule at ask2-review
 step 8 Run → - at edit
-info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"},{"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}],"started_at":"2026-11-20T09:00:00.700Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.cwd "/Users/example/demo"
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}
+info.started_at "2026-11-20T09:00:00.700Z"
 turn turn:u-hello "running" 
 user_message u:u-hello {"blocks":[{"body":{"text":"Add a --verbose flag to the demo CLI"},"type":"text"}]}
 reasoning r:a-think:0 {"body":{"text":"The parser lives in src/cli.rs; read it before choosing the flag's form."},"duration_ms":2000,"visibility":"full"}
@@ -200,8 +221,11 @@ tool_call t:toolu_edit {"call_id":"toolu_edit","display":{"files":[{"added":3,"d
 # path question: the other option (from ask)
 step 1 Answer(1) → rule at ask-long
 step 2 Run → - at ask2
-info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"},{"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}],"started_at":"2026-11-20T09:00:00.700Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.cwd "/Users/example/demo"
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}
+info.started_at "2026-11-20T09:00:00.700Z"
 turn turn:u-hello "running" 
 user_message u:u-hello {"blocks":[{"body":{"text":"Add a --verbose flag to the demo CLI"},"type":"text"}]}
 reasoning r:a-think:0 {"body":{"text":"The parser lives in src/cli.rs; read it before choosing the flag's form."},"duration_ms":2000,"visibility":"full"}
@@ -214,8 +238,11 @@ tool_call t:toolu_ask2 {"call_id":"toolu_ask2","display":{"questions":[{"allows_
 step 1 Key("esc") → rule at ask-esc
 step 2 Send("Go with both forms") → rule at ask-esc-go
 step 3 Run → - at edit
-info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"},{"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}],"started_at":"2026-11-20T09:00:00.700Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.cwd "/Users/example/demo"
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}
+info.started_at "2026-11-20T09:00:00.700Z"
 turn turn:u-hello "ended" "interrupted"
 turn turn:u-again-1 "running" 
 user_message u:u-hello {"blocks":[{"body":{"text":"Add a --verbose flag to the demo CLI"},"type":"text"}]}
@@ -230,8 +257,11 @@ tool_call t:toolu_edit {"call_id":"toolu_edit","display":{"files":[{"added":3,"d
 # path two questions: both answered in the chat in one action (from ask2)
 step 1 Answers([0, 1]) → rule at ask2-review
 step 2 Run → - at edit
-info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"},{"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}],"started_at":"2026-11-20T09:00:00.700Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.cwd "/Users/example/demo"
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}
+info.started_at "2026-11-20T09:00:00.700Z"
 turn turn:u-hello "running" 
 user_message u:u-hello {"blocks":[{"body":{"text":"Add a --verbose flag to the demo CLI"},"type":"text"}]}
 reasoning r:a-think:0 {"body":{"text":"The parser lives in src/cli.rs; read it before choosing the flag's form."},"duration_ms":2000,"visibility":"full"}
@@ -245,8 +275,11 @@ tool_call t:toolu_edit {"call_id":"toolu_edit","display":{"files":[{"added":3,"d
 step 1 Answer(1) → rule at ask2-esc
 step 2 Send("Use stderr and a single level") → rule at ask-esc-go
 step 3 Run → - at edit
-info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"},{"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}],"started_at":"2026-11-20T09:00:00.700Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.cwd "/Users/example/demo"
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}
+info.started_at "2026-11-20T09:00:00.700Z"
 turn turn:u-hello "ended" "interrupted"
 turn turn:u-again-1 "running" 
 user_message u:u-hello {"blocks":[{"body":{"text":"Add a --verbose flag to the demo CLI"},"type":"text"}]}
@@ -261,8 +294,11 @@ tool_call t:toolu_edit {"call_id":"toolu_edit","display":{"files":[{"added":3,"d
 
 # path question: a key the dialog does not take [off the script] (from ask)
 step 1 Key("tab") → ignored at ask
-info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"},{"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}],"started_at":"2026-11-20T09:00:00.700Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.cwd "/Users/example/demo"
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}
+info.started_at "2026-11-20T09:00:00.700Z"
 turn turn:u-hello "running" 
 user_message u:u-hello {"blocks":[{"body":{"text":"Add a --verbose flag to the demo CLI"},"type":"text"}]}
 reasoning r:a-think:0 {"body":{"text":"The parser lives in src/cli.rs; read it before choosing the flag's form."},"duration_ms":2000,"visibility":"full"}
@@ -272,8 +308,11 @@ tool_call t:toolu_ask {"call_id":"toolu_ask","display":{"questions":[{"allows_te
 
 # path two questions: an option without a branch [off the script] (from ask2)
 step 1 Answer(1) → ignored at ask2
-info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"},{"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}],"started_at":"2026-11-20T09:00:00.700Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.cwd "/Users/example/demo"
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}
+info.started_at "2026-11-20T09:00:00.700Z"
 turn turn:u-hello "running" 
 user_message u:u-hello {"blocks":[{"body":{"text":"Add a --verbose flag to the demo CLI"},"type":"text"}]}
 reasoning r:a-think:0 {"body":{"text":"The parser lives in src/cli.rs; read it before choosing the flag's form."},"duration_ms":2000,"visibility":"full"}
@@ -284,8 +323,11 @@ tool_call t:toolu_ask2 {"call_id":"toolu_ask2","display":{"questions":[{"allows_
 
 # path two questions in one action: the first tab does not move on (the walk stops, nothing sent) [off the script] (from ask2)
 step 1 Answers([1, 0]) → ignored at ask2
-info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"},{"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}],"started_at":"2026-11-20T09:00:00.700Z"}
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.cwd "/Users/example/demo"
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:00.700Z","value":"default"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:02.100Z","value":"model-x"}
+info.started_at "2026-11-20T09:00:00.700Z"
 turn turn:u-hello "running" 
 user_message u:u-hello {"blocks":[{"body":{"text":"Add a --verbose flag to the demo CLI"},"type":"text"}]}
 reasoning r:a-think:0 {"body":{"text":"The parser lives in src/cli.rs; read it before choosing the flag's form."},"duration_ms":2000,"visibility":"full"}
@@ -301,8 +343,15 @@ step 3 Answer(2) → rule at edit-retry-denied
 step 4 Send("Fine, go ahead") → rule at edit-retry
 step 5 Answer(0) → rule at edit-retry-ok
 step 6 Run → - at mention-reply
-info {"branch":"main","context":{"used_tokens":27700},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:14.100Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:14.800Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:15…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":27700}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:14.100Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:14.800Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:15.500Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "interrupted"
 turn turn:u-again-1 "ended" "interrupted"
 turn turn:u-again-2 "ended" "completed"
@@ -335,8 +384,15 @@ step 1 Key("ctrl+v") → rule at mention-reply
 step 2 Run → - at paste-image
 step 3 Send("The help output wraps badly in a narrow terminal. The usage notes are attached.") → rule at paste-image
 step 4 Run → - at bash-perm
-info {"branch":"main","context":{"used_tokens":50100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":50100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -385,8 +441,15 @@ tool_call t:toolu_rm {"call_id":"toolu_rm","display":{"command":"rm -rf target",
 step 1 Key("enter") → rule at image-reply-any
 step 2 Send("Look up how other command-line tools describe a verbose flag, then run the tests and the linter") → rule at image-reply-any
 step 3 Run → - at bash-perm
-info {"branch":"main","context":{"used_tokens":50100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":50100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -433,8 +496,15 @@ tool_call t:toolu_rm {"call_id":"toolu_rm","display":{"command":"rm -rf target",
 
 # path image: another message with the image (from paste-image)
 step 1 Send("Make it wrap at 60 columns") → rule at image-reply-any
-info {"branch":"main","context":{"used_tokens":34500},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":34500}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -464,8 +534,15 @@ assistant_message m:msg-image-1 {"blocks":[{"body":{"text":"Added src/help.rs: t
 # path image: the next request without pasting (from mention-reply)
 step 1 Send("Look up how other command-line tools describe a verbose flag, then run the tests and the linter") → rule at mention-reply
 step 2 Run → - at bash-perm
-info {"branch":"main","context":{"used_tokens":50100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":50100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -508,8 +585,15 @@ tool_call t:toolu_rm {"call_id":"toolu_rm","display":{"command":"rm -rf target",
 
 # path image: a key the box with the image has no script for [off the script] (from paste-image)
 step 1 Key("tab") → ignored at paste-image
-info {"branch":"main","context":{"used_tokens":27700},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":27700}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -541,8 +625,15 @@ step 5 Stop → rule at bench-run
 step 6 Run → - at bench-int
 step 7 Send("Skip the benchmarks; they take too long") → rule at bench-int
 step 8 Run → - at q-run
-info {"branch":"main","context":{"used_tokens":48000},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":48000}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -600,8 +691,15 @@ tool_call t:toolu_release {"call_id":"toolu_release","display":{"command":"make 
 # path Bash: allow (from bash-perm)
 step 1 Answer(0) → rule at bash-rm-go
 step 2 Run → - at bench-run
-info {"branch":"main","context":{"used_tokens":50100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":50100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -652,8 +750,15 @@ tool_call t:toolu_bench {"call_id":"toolu_bench","display":{"command":"make benc
 step 1 Send("Just the benchmarks, please") → rule at deny-go
 step 2 Run → - at bench-run
 step 3 Send("Print the slowest one first") → rule at held-any
-info {"branch":"main","context":{"used_tokens":50100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":50100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -705,8 +810,15 @@ user_message q:q-any-2 {"blocks":[{"body":{"text":"Print the slowest one first"}
 
 # path Bash permission: Tab (amend) has no script [off the script] (from bash-perm)
 step 1 Key("tab") → ignored at bash-perm
-info {"branch":"main","context":{"used_tokens":50100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":50100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -753,8 +865,15 @@ tool_call t:toolu_rm {"call_id":"toolu_rm","display":{"command":"rm -rf target",
 
 # path interrupted: Esc while idle [off the script] (from bench-int)
 step 1 Stop → ignored at bench-int
-info {"branch":"main","context":{"used_tokens":50100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":50100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -820,8 +939,19 @@ step 14 Send("Also run the linter, then list the changed files") → rule at q-b
 step 15 Run → - at q-held3
 step 16 Key("ctrl+enter") → rule at q-held3
 step 17 Run → - at plan-1
-info {"branch":"main","context":{"used_tokens":68400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:49…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":68400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:49.800Z","value":"plan"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -909,15 +1039,19 @@ user_message u:u-plan {"blocks":[{"body":{"text":"Plan a --quiet flag that silen
 tool_call t:toolu_plan_read {"call_id":"toolu_plan_read","display":{"end_line":31,"media":"text","path":"/Users/example/demo/src/main.rs","start_line":1,"total_lines":31,"type":"read"},"ended_at":"2026-11-20T09:00:51.200Z","input":{"text":"{\n  \"file_path\": \"/Users…
 tool_call t:toolu_plan1 {"call_id":"toolu_plan1","display":{"body":{"text":"## Context\n-q/--quiet silences everything except errors.\n\n## Steps\n1. Add `quiet: bool` to Args.\n2. Make log() drop every level below Error when quiet is set.\n\n## Verification\n- ma…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -928,8 +1062,19 @@ step 1 Send("Then list the changed files") → rule at q-held1
 step 2 Run → - at q-held2
 step 3 Key("ctrl+enter") → rule at q-steer-ab
 step 4 Run → - at plan-1
-info {"branch":"main","context":{"used_tokens":68400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:49…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.700Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":68400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:49.600Z","value":"plan"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.700Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.500Z"), ended_at: Some("2026-11-20T09:00:41.200Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.300Z"), ended_at: Some("2026-11-20T09:00:48.200Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:41.900Z"), ended_at: Some("2026-11-20T09:00:48.900Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -1018,15 +1163,19 @@ user_message u:u-plan {"blocks":[{"body":{"text":"Plan a --quiet flag that silen
 tool_call t:toolu_plan_read {"call_id":"toolu_plan_read","display":{"end_line":31,"media":"text","path":"/Users/example/demo/src/main.rs","start_line":1,"total_lines":31,"type":"read"},"ended_at":"2026-11-20T09:00:51.000Z","input":{"text":"{\n  \"file_path\": \"/Users…
 tool_call t:toolu_plan1 {"call_id":"toolu_plan1","display":{"body":{"text":"## Context\n-q/--quiet silences everything except errors.\n\n## Steps\n1. Add `quiet: bool` to Args.\n2. Make log() drop every level below Error when quiet is set.\n\n## Verification\n- ma…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.500Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.500Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.500Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.500Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.100Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.300Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.100Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.300Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -1035,8 +1184,19 @@ child b71c04
 # path queue: steer one held message (from q-held1)
 step 1 Key("ctrl+enter") → rule at q-steer-a
 step 2 Run → - at plan-1
-info {"branch":"main","context":{"used_tokens":68400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:49…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.500Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":68400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:49.400Z","value":"plan"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.500Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.300Z"), ended_at: Some("2026-11-20T09:00:41.000Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.100Z"), ended_at: Some("2026-11-20T09:00:48.000Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:41.700Z"), ended_at: Some("2026-11-20T09:00:48.700Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -1124,15 +1284,19 @@ user_message u:u-plan {"blocks":[{"body":{"text":"Plan a --quiet flag that silen
 tool_call t:toolu_plan_read {"call_id":"toolu_plan_read","display":{"end_line":31,"media":"text","path":"/Users/example/demo/src/main.rs","start_line":1,"total_lines":31,"type":"read"},"ended_at":"2026-11-20T09:00:50.800Z","input":{"text":"{\n  \"file_path\": \"/Users…
 tool_call t:toolu_plan1 {"call_id":"toolu_plan1","display":{"body":{"text":"## Context\n-q/--quiet silences everything except errors.\n\n## Steps\n1. Add `quiet: bool` to Args.\n2. Make log() drop every level below Error when quiet is set.\n\n## Verification\n- ma…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.300Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.300Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.300Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:45.900Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.100Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:45.900Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.100Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -1140,8 +1304,15 @@ child b71c04
 
 # path queue: steer with nothing held [off the script] (from q-run)
 step 1 Key("ctrl+enter") → ignored at q-run
-info {"branch":"main","context":{"used_tokens":48000},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":48000}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -1198,8 +1369,17 @@ tool_call t:toolu_release {"call_id":"toolu_release","display":{"command":"make 
 
 # path queue: another message while two are held [off the script] (from q-held2)
 step 1 Send("Use the debug profile") → rule at held-any
-info {"branch":"main","context":{"used_tokens":48000},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:13…
-facts Facts { plan: None, tasks: {}, queue: [QueueEntry { id: "q40963", text: Body { text: Some("Also run the linter"), content: None, preview: None, truncated: None }, delivery: Some(Queued), command_id: None }, QueueEntry { id: "q41224", text: Body { text: Some("Then list the changed files"), content: None, preview: None, truncated: None }, delivery: Some(Queued), command_id: None }], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.branch "main"
+info.context {"used_tokens":48000}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:13.200Z","value":"acceptEdits"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.queue QueueEntry { id: "q40963", text: Body { text: Some("Also run the linter") }, delivery: Some(Queued) }
+facts.queue QueueEntry { id: "q41224", text: Body { text: Some("Then list the changed files") }, delivery: Some(Queued) }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -1262,8 +1442,19 @@ step 3 Send("Keep -q and -v mutually exclusive") → rule at plan-feedback
 step 4 Run → - at plan-2
 step 5 Answer(0) → rule at plan-2
 step 6 Run → - at elicit
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -1359,15 +1550,19 @@ assistant_message m:msg-48 {"blocks":[{"body":{"text":"-q/--quiet is in; -q -v i
 user_message u:u-issue {"blocks":[{"body":{"text":"File an issue for the -vv debug output"},"type":"text"}]}
 tool_call t:toolu_issue {"call_id":"toolu_issue","display":{"server":"tracker","tool":"create_issue","type":"mcp"},"input":{"text":"{\n  \"repo\": \"example/demo\",\n  \"title\": \"Debug output for -vv\"\n}"},"name":"mcp__tracker__create_issue","started_at":"2026-…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -1378,8 +1573,19 @@ step 1 Key("esc") → rule at plan1-esc
 step 2 Send("Also cover -q in the help text") → rule at plan-retry
 step 3 Answer(1) → rule at plan-retry-ok-manual
 step 4 Run → - at elicit
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:56…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:56.000Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -1477,15 +1683,19 @@ assistant_message m:msg-48 {"blocks":[{"body":{"text":"-q/--quiet is in; -q -v i
 user_message u:u-issue {"blocks":[{"body":{"text":"File an issue for the -vv debug output"},"type":"text"}]}
 tool_call t:toolu_issue {"call_id":"toolu_issue","display":{"server":"tracker","tool":"create_issue","type":"mcp"},"input":{"text":"{\n  \"repo\": \"example/demo\",\n  \"title\": \"Debug output for -vv\"\n}"},"name":"mcp__tracker__create_issue","started_at":"2026-…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -1498,8 +1708,19 @@ step 3 Key("esc") → rule at plan-retry-esc
 step 4 Send("Fine as it is") → rule at plan-retry
 step 5 Answer(0) → rule at plan-retry-ok-auto
 step 6 Run → - at elicit
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:55…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:55.900Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -1599,15 +1820,19 @@ assistant_message m:msg-48 {"blocks":[{"body":{"text":"-q/--quiet is in; -q -v i
 user_message u:u-issue {"blocks":[{"body":{"text":"File an issue for the -vv debug output"},"type":"text"}]}
 tool_call t:toolu_issue {"call_id":"toolu_issue","display":{"server":"tracker","tool":"create_issue","type":"mcp"},"input":{"text":"{\n  \"repo\": \"example/demo\",\n  \"title\": \"Debug output for -vv\"\n}"},"name":"mcp__tracker__create_issue","started_at":"2026-…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -1617,8 +1842,19 @@ child b71c04
 step 1 Key("esc") → rule at plan2-esc
 step 2 Send("Start over") → rule at plan-retry
 step 3 Answer(2) → ignored at plan-retry
-info {"branch":"main","context":{"used_tokens":68400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:49…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":68400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:49.800Z","value":"plan"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -1710,15 +1946,19 @@ tool_call t:toolu_plan2 {"call_id":"toolu_plan2","decision":{"label":"user-rejec
 user_message u:u-again-1 {"blocks":[{"body":{"text":"Start over"},"type":"text"}]}
 tool_call t:toolu_plan_r1 {"call_id":"toolu_plan_r1","display":{"body":{"text":"## Context\n-q/--quiet silences everything except errors; -q and -v exclude each other.\n\n## Steps\n1. Add `quiet: bool` to Args with conflicts_with = \"verbose\".\n2. Make log() drop e…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -1727,8 +1967,19 @@ child b71c04
 # path MCP form: submit (from elicit)
 step 1 Key("enter") → rule at elicit
 step 2 Run → - at ms
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -1828,15 +2079,19 @@ assistant_message m:msg-50 {"blocks":[{"body":{"text":"Filed #18: Debug output f
 user_message u:u-ci {"blocks":[{"body":{"text":"Add a CI config that runs the checks"},"type":"text"}]}
 tool_call t:toolu_ms {"call_id":"toolu_ms","display":{"questions":[{"allows_text":true,"header":"CI checks","id":"q0","multi_select":true,"options":[{"description":"Check formatting","id":"q0o0","label":"fmt"},{"description":"Run the linter","id":"q0o1","label"…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -1845,8 +2100,19 @@ child b71c04
 # path MCP form: decline (from elicit)
 step 1 Key("esc") → rule at elicit-declined-reply
 step 2 Run → - at ms
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -1946,15 +2212,19 @@ assistant_message m:msg-50b {"blocks":[{"body":{"text":"Not filed: the form was 
 user_message u:u-ci {"blocks":[{"body":{"text":"Add a CI config that runs the checks"},"type":"text"}]}
 tool_call t:toolu_ms {"call_id":"toolu_ms","display":{"questions":[{"allows_text":true,"header":"CI checks","id":"q0","multi_select":true,"options":[{"description":"Check formatting","id":"q0o0","label":"fmt"},{"description":"Run the linter","id":"q0o1","label"…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -1962,8 +2232,19 @@ child b71c04
 
 # path MCP form: a message while the form is open [off the script] (from elicit)
 step 1 Send("Use the label bug") → rule at elicit
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -2059,15 +2340,19 @@ assistant_message m:msg-48 {"blocks":[{"body":{"text":"-q/--quiet is in; -q -v i
 user_message u:u-issue {"blocks":[{"body":{"text":"File an issue for the -vv debug output"},"type":"text"}]}
 tool_call t:toolu_issue {"call_id":"toolu_issue","display":{"server":"tracker","tool":"create_issue","type":"mcp"},"input":{"text":"{\n  \"repo\": \"example/demo\",\n  \"title\": \"Debug output for -vv\"\n}"},"name":"mcp__tracker__create_issue","started_at":"2026-…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -2082,8 +2367,20 @@ step 5 Key("tab") → rule at ms-t2
 step 6 Run → - at ms-review
 step 7 Answer(0) → rule at ms-review
 step 8 Run → - at wakeup-fire
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
+facts.schedules Schedule { id: "cron_4b1", kind: Cron, label: Some("Every Monday at 09:00"), recurring: Some(true), expression: Some("0 9 * * 1") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -2211,15 +2508,19 @@ unsupported u98817 {"label":"system:scheduled_task_fire","preview":"{\n  \"conte
 tool_call t:toolu_nightly {"call_id":"toolu_nightly","display":{"server":"tracker","tool":"get_build","type":"mcp"},"ended_at":"2026-11-20T09:01:09.700Z","input":{"text":"{\n  \"name\": \"nightly\"\n}"},"name":"mcp__tracker__get_build","output":{"text":"nightly #311…
 assistant_message m:msg-67 {"blocks":[{"body":{"text":"Nightly build: passed (build 311)."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -2228,8 +2529,20 @@ child b71c04
 # path multi-select: ticked and sent from the chat in one action (from ms)
 step 1 Answers([{options: [0, 2]}]) → rule at ms-review
 step 2 Run → - at wakeup-fire
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
+facts.schedules Schedule { id: "cron_4b1", kind: Cron, label: Some("Every Monday at 09:00"), recurring: Some(true), expression: Some("0 9 * * 1") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -2357,15 +2670,19 @@ unsupported u98817 {"label":"system:scheduled_task_fire","preview":"{\n  \"conte
 tool_call t:toolu_nightly {"call_id":"toolu_nightly","display":{"server":"tracker","tool":"get_build","type":"mcp"},"ended_at":"2026-11-20T09:01:09.700Z","input":{"text":"{\n  \"name\": \"nightly\"\n}"},"name":"mcp__tracker__get_build","output":{"text":"nightly #311…
 assistant_message m:msg-67 {"blocks":[{"body":{"text":"Nightly build: passed (build 311)."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -2373,8 +2690,19 @@ child b71c04
 
 # path multi-select in one action: a tick without a branch (the walk stops, nothing sent) [off the script] (from ms)
 step 1 Answers([{options: [1]}]) → ignored at ms
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -2474,15 +2802,19 @@ assistant_message m:msg-50 {"blocks":[{"body":{"text":"Filed #18: Debug output f
 user_message u:u-ci {"blocks":[{"body":{"text":"Add a CI config that runs the checks"},"type":"text"}]}
 tool_call t:toolu_ms {"call_id":"toolu_ms","display":{"questions":[{"allows_text":true,"header":"CI checks","id":"q0","multi_select":true,"options":[{"description":"Check formatting","id":"q0o0","label":"fmt"},{"description":"Run the linter","id":"q0o1","label"…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -2492,8 +2824,20 @@ child b71c04
 step 1 Key("esc") → rule at ms-esc
 step 2 Send("Just fmt and test") → rule at ms-esc-go
 step 3 Run → - at wakeup-fire
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
+facts.schedules Schedule { id: "cron_4b1", kind: Cron, label: Some("Every Monday at 09:00"), recurring: Some(true), expression: Some("0 9 * * 1") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -2624,15 +2968,19 @@ unsupported u100085 {"label":"system:scheduled_task_fire","preview":"{\n  \"cont
 tool_call t:toolu_nightly {"call_id":"toolu_nightly","display":{"server":"tracker","tool":"get_build","type":"mcp"},"ended_at":"2026-11-20T09:01:11.100Z","input":{"text":"{\n  \"name\": \"nightly\"\n}"},"name":"mcp__tracker__get_build","output":{"text":"nightly #311…
 assistant_message m:msg-67 {"blocks":[{"body":{"text":"Nightly build: passed (build 311)."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -2642,8 +2990,21 @@ child b71c04
 step 1 Send("Check the nightly build again in 30 minutes") → rule at wakeup-again
 step 2 Send("Run the full test suite once more") → rule at wakeup-again
 step 3 Run → - at auth
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
+facts.auth Some(AuthState { state: SignedOut, detail: Some("Please run /login · API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth token has expired.\"}}") })
+facts.schedules Schedule { id: "cron_4b1", kind: Cron, label: Some("Every Monday at 09:00"), recurring: Some(true), expression: Some("0 9 * * 1") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -2790,15 +3151,19 @@ notice e:a-limit {"level":"error","text":"Usage limit reached ∙ resets 3pm"}
 user_message u:u-again-2 {"blocks":[{"body":{"text":"Continue with the README"},"type":"text"}]}
 notice e:a-401 {"level":"error","text":"Please run /login · API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth token has expired.\"}}"}
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -2806,8 +3171,20 @@ child b71c04
 
 # path wakeup: a message without a script [off the script] (from wakeup-fire)
 step 1 Send("Is the cron still set?") → unscripted at free-reply
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
+facts.schedules Schedule { id: "cron_4b1", kind: Cron, label: Some("Every Monday at 09:00"), recurring: Some(true), expression: Some("0 9 * * 1") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -2938,15 +3315,19 @@ assistant_message m:msg-67 {"blocks":[{"body":{"text":"Nightly build: passed (bu
 user_message u:u-free-1 {"blocks":[{"body":{"text":"Is the cron still set?"},"type":"text"}]}
 assistant_message m:msg-free-1 {"blocks":[{"body":{"text":"(Test Run has no script for this message; the recording goes on from where it was.)"},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -2954,8 +3335,19 @@ child b71c04
 
 # path multi-select: an option without a branch [off the script] (from ms)
 step 1 Answer(1) → ignored at ms
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -3055,15 +3447,19 @@ assistant_message m:msg-50 {"blocks":[{"body":{"text":"Filed #18: Debug output f
 user_message u:u-ci {"blocks":[{"body":{"text":"Add a CI config that runs the checks"},"type":"text"}]}
 tool_call t:toolu_ms {"call_id":"toolu_ms","display":{"questions":[{"allows_text":true,"header":"CI checks","id":"q0","multi_select":true,"options":[{"description":"Check formatting","id":"q0o0","label":"fmt"},{"description":"Run the linter","id":"q0o1","label"…
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -3074,8 +3470,22 @@ step 1 Send("/login") → rule at auth
 step 2 Run → - at login
 step 3 Paste("code-7Q2X-91LM") → rule at login
 step 4 Run → - at cost-end
-info {"branch":"verbose-flag","context":{"used_tokens":23400},"cwd":"/Users/example/demo","links":[{"kind":"pull_request","label":"#42","url":"https://git.example.com/example/demo/pull/42"}],"settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "verbose-flag"
+info.context {"used_tokens":23400}
+info.cwd "/Users/example/demo"
+info.links {"kind":"pull_request","label":"#42","url":"https://git.example.com/example/demo/pull/42"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Verbose and quiet flags"
+info.usage {"cache_read_tokens":692000,"cache_write_tokens":47100,"cost":{"amount":1.9314,"currency":"USD"},"input_tokens":27500,"output_tokens":6510,"reasoning_tokens":2420}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
+facts.goal Some(Goal { status: Met, objective: Some("A pull request with the flag changes is open"), tokens_used: Some(4100), set_at: Some("2026-11-20T09:01:28.400Z") })
+facts.schedules Schedule { id: "cron_4b1", kind: Cron, label: Some("Every Monday at 09:00"), recurring: Some(true), expression: Some("0 9 * * 1") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -3238,15 +3648,19 @@ tool_call t:toolu_pr {"call_id":"toolu_pr","display":{"server":"forge","tool":"c
 assistant_message m:msg-75 {"blocks":[{"body":{"text":"Pull request #42 is open: https://git.example.com/example/demo/pull/42"},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 command c:s-rename {"args":"Verbose and quiet flags","name":"/rename","output":{"text":"Session renamed to: Verbose and quiet flags"}}
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -3254,8 +3668,21 @@ child b71c04
 
 # path login: a message before /login [off the script] (from auth)
 step 1 Send("Continue") → rule at auth-fail-again
-info {"branch":"main","context":{"used_tokens":74400},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"},{"category":"mode","observed_at":"2026-11-20T09:00:53…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "main"
+info.context {"used_tokens":74400}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Add a verbose flag to the CLI"
+info.usage {"cache_read_tokens":52000,"cache_write_tokens":6100,"cost":{"amount":0.0842,"currency":"USD"},"input_tokens":3400,"output_tokens":910,"reasoning_tokens":120}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
+facts.auth Some(AuthState { state: SignedOut, detail: Some("Please run /login · API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth token has expired.\"}}") })
+facts.schedules Schedule { id: "cron_4b1", kind: Cron, label: Some("Every Monday at 09:00"), recurring: Some(true), expression: Some("0 9 * * 1") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -3401,15 +3828,19 @@ user_message u:u-again-2 {"blocks":[{"body":{"text":"Continue with the README"},
 notice e:a-401 {"level":"error","text":"Please run /login · API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth token has expired.\"}}"}
 notice e:a-401-1 {"level":"error","text":"Please run /login · API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth token has expired.\"}}"}
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…
@@ -3417,8 +3848,22 @@ child b71c04
 
 # path after the end: a message without a script [off the script] (from cost-end)
 step 1 Send("Thanks") → unscripted at free-reply
-info {"branch":"verbose-flag","context":{"used_tokens":23400},"cwd":"/Users/example/demo","links":[{"kind":"pull_request","label":"#42","url":"https://git.example.com/example/demo/pull/42"}],"settings":[{"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"},{"category":"effort","…
-facts Facts { plan: Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, id: None, priority: None, active_form: Some("Finding print calls"), note: None }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, id: None, priority: None, active_form: Some("Adding the Level enum"), note: None }, PlanEntry { content: "Replace the print calls", status: Completed, id: None, priority: None, active_form: Some("Replacing the print calls"), note: None }], explanation: None, updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("…
+info.branch "verbose-flag"
+info.context {"used_tokens":23400}
+info.cwd "/Users/example/demo"
+info.links {"kind":"pull_request","label":"#42","url":"https://git.example.com/example/demo/pull/42"}
+info.settings {"category":"model","observed_at":"2026-11-20T09:00:11.800Z","value":"model-y"}
+info.settings {"category":"effort","observed_at":"2026-11-20T09:00:12.500Z","value":"high"}
+info.settings {"category":"mode","observed_at":"2026-11-20T09:00:53.200Z","value":"auto"}
+info.started_at "2026-11-20T09:00:00.700Z"
+info.title "Verbose and quiet flags"
+info.usage {"cache_read_tokens":692000,"cache_write_tokens":47100,"cost":{"amount":1.9314,"currency":"USD"},"input_tokens":27500,"output_tokens":6510,"reasoning_tokens":2420}
+facts.plan Some(Plan { kind: Todo, entries: [PlanEntry { content: "Find every print call", status: Completed, active_form: Some("Finding print calls") }, PlanEntry { content: "Add a Level enum to src/log.rs", status: Completed, active_form: Some("Adding the Level enum") }, PlanEntry { content: "Replace the print calls", status: Completed, active_form: Some("Replacing the print calls") }], updated_at: Some("2026-11-20T09:00:44.900Z"), source_item: Some(ItemId("t:toolu_todo2")) })
+facts.tasks "toolu_agent": Task { id: TaskId("toolu_agent"), kind: Subagent, state: Completed, title: Some("Find print calls"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_agent")), agent_type: Some("Explore") }), launched_by: Some(ItemId("t:toolu_agent")), started_at: Some("2026-11-20T09:00:40.700Z"), ended_at: Some("2026-11-20T09:00:41.400Z") }
+facts.tasks "toolu_bgagent": Task { id: TaskId("toolu_bgagent"), kind: BackgroundAgent, state: Completed, title: Some("Draft a changelog entry"), agent: Some(AgentRef { task_id: Some(TaskId("toolu_bgagent")), agent_type: Some("general-purpose") }), launched_by: Some(ItemId("t:toolu_bgagent")), background: Some(true), started_at: Some("2026-11-20T09:00:43.500Z"), ended_at: Some("2026-11-20T09:00:48.400Z") }
+facts.tasks "toolu_watch": Task { id: TaskId("bash_7"), kind: BackgroundShell, state: Stopped, title: Some("make watch-tests"), launched_by: Some(ItemId("t:toolu_watch")), background: Some(true), started_at: Some("2026-11-20T09:00:42.100Z"), ended_at: Some("2026-11-20T09:00:49.100Z") }
+facts.goal Some(Goal { status: Met, objective: Some("A pull request with the flag changes is open"), tokens_used: Some(4100), set_at: Some("2026-11-20T09:01:28.400Z") })
+facts.schedules Schedule { id: "cron_4b1", kind: Cron, label: Some("Every Monday at 09:00"), recurring: Some(true), expression: Some("0 9 * * 1") }
 turn turn:u-hello "ended" "completed"
 turn turn:s-model "ended" "completed"
 turn turn:s-effort "ended" "completed"
@@ -3584,15 +4029,19 @@ command c:s-rename {"args":"Verbose and quiet flags","name":"/rename","output":{
 user_message u:u-free-1 {"blocks":[{"body":{"text":"Thanks"},"type":"text"}]}
 assistant_message m:msg-free-1 {"blocks":[{"body":{"text":"(Test Run has no script for this message; the recording goes on from where it was.)"},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child a3f9e1
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}],"started_at":"2026-11-20T09:00:40.700Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:40.700Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:40.700Z"
   turn turn:s1-u "ended" "completed"
   user_message u:s1-u {"blocks":[{"body":{"text":"List every eprintln! and println! call outside src/log.rs, with file and line."},"type":"text"}]}
   tool_call t:toolu_s1_grep {"call_id":"toolu_s1_grep","display":{"files":3,"matches":5,"mode":"content","pattern":"e?println!","root":"src","type":"search"},"ended_at":"2026-11-20T09:00:40.700Z","input":{"text":"{\n  \"-n\": true,\n  \"output_mode\": \"content\",\n  …
   assistant_message m:msg-s1-2 {"blocks":[{"body":{"text":"Five print calls outside src/log.rs: src/main.rs:9, src/main.rs:14, src/help.rs:6, src/cli.rs:30, src/cli.rs:41."},"type":"text"}],"final":true,"model":"model-y","phase":"answer"}
 child b71c04
-  info {"branch":"main","cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}],"started_at":"2026-11-20T09:00:43.500Z"}
-  facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+  info.branch "main"
+  info.cwd "/Users/example/demo"
+  info.settings {"category":"model","observed_at":"2026-11-20T09:00:46.300Z","value":"model-y"}
+  info.started_at "2026-11-20T09:00:43.500Z"
   turn turn:s2-u "ended" "completed"
   user_message u:s2-u {"blocks":[{"body":{"text":"Draft an Unreleased entry in CHANGELOG.md for -v, -vv and the log levels."},"type":"text"}]}
   tool_call t:toolu_s2_edit {"call_id":"toolu_s2_edit","display":{"files":[{"added":3,"diff":{"text":"--- a/Users/example/demo/CHANGELOG.md\n+++ b/Users/example/demo/CHANGELOG.md\n@@\n+\n+- -v / --verbose, -vv for debug output\n+- Log levels\n"},"op":"modify","path":"…

@@ -1,6 +1,10 @@
 # pi-fork: the whole timeline (3 points)
-info {"context":{"used_tokens":8600},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T11:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T11:00:00.700Z","value":"medium"}],"started_at":"2026-11-21T11:00:00.700Z","usage":{"cache_rea…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":8600}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T11:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T11:00:00.700Z","value":"medium"}
+info.started_at "2026-11-21T11:00:00.700Z"
+info.usage {"cache_read_tokens":14700,"cache_write_tokens":0,"cost":{"amount":0.0177,"currency":"USD"},"input_tokens":18100,"output_tokens":430,"total_tokens":33230}
 turn turn:b2029b8a "ended" "interrupted"
 turn turn:6b2b8bc5 "ended" "completed"
 boundary b0 {"reason":"forked"}
@@ -17,8 +21,12 @@ assistant_message m:114630e9 {"blocks":[{"body":{"text":"The json and list tests
 # path fork: send the restored message (from forked)
 step 1 Key("enter") → rule at forked
 step 2 Run → - at fork-answer
-info {"context":{"used_tokens":8600},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T11:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T11:00:00.700Z","value":"medium"}],"started_at":"2026-11-21T11:00:00.700Z","usage":{"cache_rea…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":8600}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T11:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T11:00:00.700Z","value":"medium"}
+info.started_at "2026-11-21T11:00:00.700Z"
+info.usage {"cache_read_tokens":14700,"cache_write_tokens":0,"cost":{"amount":0.0177,"currency":"USD"},"input_tokens":18100,"output_tokens":430,"total_tokens":33230}
 turn turn:b2029b8a "ended" "interrupted"
 turn turn:6b2b8bc5 "ended" "completed"
 boundary b0 {"reason":"forked"}
@@ -34,8 +42,12 @@ assistant_message m:114630e9 {"blocks":[{"body":{"text":"The json and list tests
 
 # path fork: another message instead [off the script] (from forked)
 step 1 Send("Run the doc tests instead") → rule at fork-reply
-info {"context":{"used_tokens":100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T11:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T11:00:00.700Z","value":"medium"}],"started_at":"2026-11-21T11:00:00.700Z","usage":{"cache_read…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T11:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T11:00:00.700Z","value":"medium"}
+info.started_at "2026-11-21T11:00:00.700Z"
+info.usage {"cache_read_tokens":6600,"cache_write_tokens":0,"cost":{"amount":0.010700000000000001,"currency":"USD"},"input_tokens":9500,"output_tokens":380,"total_tokens":16480}
 turn turn:b2029b8a "ended" "interrupted"
 turn turn:0542724a-1 "ended" "completed"
 boundary b0 {"reason":"forked"}
@@ -50,8 +62,12 @@ assistant_message m:d1609426-1 {"blocks":[{"body":{"text":"(Test Run has no scri
 
 # path fork: after the end, a message without a script [off the script] (from fork-answer)
 step 1 Send("Thanks") → unscripted at fork-reply
-info {"context":{"used_tokens":100},"cwd":"/Users/example/demo","settings":[{"category":"model","observed_at":"2026-11-21T11:00:00.700Z","value":"example/model-x"},{"category":"effort","observed_at":"2026-11-21T11:00:00.700Z","value":"medium"}],"started_at":"2026-11-21T11:00:00.700Z","usage":{"cache_read…
-facts Facts { plan: None, tasks: {}, queue: [], goal: None, compacting: false, retry: None, limit: None, auth: None, schedules: [], agent_version: None }
+info.context {"used_tokens":100}
+info.cwd "/Users/example/demo"
+info.settings {"category":"model","observed_at":"2026-11-21T11:00:00.700Z","value":"example/model-x"}
+info.settings {"category":"effort","observed_at":"2026-11-21T11:00:00.700Z","value":"medium"}
+info.started_at "2026-11-21T11:00:00.700Z"
+info.usage {"cache_read_tokens":14700,"cache_write_tokens":0,"cost":{"amount":0.0177,"currency":"USD"},"input_tokens":18200,"output_tokens":440,"total_tokens":33340}
 turn turn:b2029b8a "ended" "interrupted"
 turn turn:6b2b8bc5 "ended" "completed"
 turn turn:0542724a-1 "ended" "completed"
