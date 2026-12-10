@@ -70,3 +70,4 @@ Timing problems (for example "how long after delivery the record appears") canno
 - Observe real agents only with test sessions in a test directory. **Never read anyone's real session files**, and no session content goes into the repository, fixtures or reports. Fixture text is written by hand or comes from synthetic test sessions.
 - No real host names, user names, domains, addresses or credentials in the repository. Examples use `relay.example.com`, `/Users/example`, `machine-a`.
 - Never change a user's agent configuration, and never log in to or out of any account on their behalf.
+- Every CLI process launched directly by Yahui must honor the system proxy settings of the machine where it runs. Never bypass those settings or fall back to a direct connection when the configured proxy fails. CLI processes running inside Herdr panes are outside this rule.
