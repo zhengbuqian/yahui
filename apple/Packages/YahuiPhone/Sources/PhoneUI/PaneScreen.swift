@@ -834,7 +834,7 @@ struct PaneBody: View {
                     ComposerBoxView(app: model, link: controller.composerLink, interactive: active)
                 }
             } else {
-                TerminalPane(env: env, machineId: machineId, tab: tab, paneId: paneId, active: active, previewing: previewing)
+                TerminalPane(env: env, machineId: machineId, tab: tab, paneId: paneId, active: active, previewing: previewing, slot: slot)
             }
         }
         .id("\(machineId)/\(paneId)")

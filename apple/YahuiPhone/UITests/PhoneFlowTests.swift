@@ -1019,6 +1019,85 @@ final class PhoneFlowTests: XCTestCase {
         XCTAssertTrue(el("pane.tabCapsule").isHittable)
     }
 
+    /// The app's terminal views of tabs (PhoneDebugBridge's geometry): the shown one, the hidden ones and those
+    /// opening in the background, each as its tab and its own identity; and how many views the app closed.
+    func views() -> (shown: [String: String]?, hidden: [[String: String]], warming: [[String: String]], closed: Int) {
+        let v = geometryJSON()["views"] as? [String: Any] ?? [:]
+        return (v["shown"] as? [String: String], v["hidden"] as? [[String: String]] ?? [], v["warming"] as? [[String: String]] ?? [],
+                v["closed"] as? Int ?? -1)
+    }
+
+    // 8d. A tab has a terminal view only while the pane shown of it is drawn as a terminal: picking the tab's chat
+    // pane in the switcher closes the shell's view (none of the tab is kept hidden); the agent pane's Show Terminal
+    // opens one and Show Chat closes it; a held drag toward a chat tab opens no view; a swipe to the chat tab hides
+    // the shell's view and a swipe back shows that same view again.
+    func test8dTabViewFollowsTheShownPane() throws {
+        launch()
+        openChatWorkspace()
+        select(tab: "rich")
+        let tiles = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'switcher.tile.'"))
+        func pick(claude: Bool) throws {
+            openSwitcher()
+            try XCTUnwrap(tiles.allElementsBoundByIndex.first { $0.label.contains("Claude") == claude }, "the tile").tap()
+        }
+        func none(of tab: String) -> Bool {
+            let v = views()
+            return v.shown == nil && !(v.hidden + v.warming).contains { $0["tab"] == tab }
+        }
+        try pick(claude: false)
+        wait(el("terminal.surface"), 30, "the shell pane's terminal")
+        XCTAssertTrue(waitFor(15) { self.views().shown?["tab"] != nil }, "the shell's view shown: \(views())")
+        let rich = try XCTUnwrap(views().shown?["tab"])
+        print("VIEWS8D shell \(Date())")
+
+        try pick(claude: true)
+        wait(app.webViews.firstMatch, 15, "the rich tab's chat")
+        XCTAssertTrue(waitFor(5) { none(of: rich) }, "the chat pane picked: no view of the tab: \(views())")
+        print("VIEWS8D chat-picked \(Date())")
+
+        for _ in 0..<3 {
+            if app.buttons["Show Terminal"].exists { break }
+            if !el("switcher.done").exists { openSwitcher() }
+            let tile = try XCTUnwrap(tiles.allElementsBoundByIndex.first { $0.label.contains("Claude") })
+            tile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(forDuration: 1.5)
+            _ = app.buttons["Show Terminal"].waitForExistence(timeout: 3)
+        }
+        wait(app.buttons["Show Terminal"], 5).tap()
+        wait(el("terminal.surface"), 20, "the agent's terminal")
+        XCTAssertTrue(waitFor(15) { self.views().shown?["tab"] == rich }, "Show Terminal: the tab's view shown: \(views())")
+        print("VIEWS8D show-terminal \(Date())")
+        menu("toGUI")
+        wait(app.webViews.firstMatch, 10, "the chat again")
+        XCTAssertTrue(waitFor(5) { none(of: rich) }, "Show Chat: no view of the tab: \(views())")
+        print("VIEWS8D show-chat \(Date())")
+
+        try pick(claude: false)
+        wait(el("terminal.surface"), 30, "the shell pane's terminal again")
+        XCTAssertTrue(waitFor(15) { self.views().shown?["tab"] == rich }, "the shell's view shown: \(views())")
+        let shell = try XCTUnwrap(views().shown?["id"])
+        let closed = views().closed
+        print("VIEWS8D shell-again \(Date())")
+        dragCapsule(from: 0.9, dx: -150, hold: 1.2)
+        XCTAssertTrue(waitFor(3) { self.tabTitle() == "rich" }, "held short: rich")
+        let held = views()
+        XCTAssertTrue(held.hidden.isEmpty && held.warming.isEmpty && held.closed == closed, "a held drag toward long (a chat) opened no view: \(held)")
+        print("VIEWS8D held-drag \(Date())")
+
+        dragCapsule(from: 0.95, dx: -300, hold: 0.2)
+        XCTAssertTrue(waitFor(5) { self.tabTitle() == "long" }, "the next tab")
+        XCTAssertTrue(waitFor(5) { let v = self.views(); return v.shown == nil && v.hidden.contains { $0["id"] == shell } },
+                      "on long: the shell's view hidden, not closed: \(views())")
+        print("VIEWS8D swiped-away \(Date())")
+        dragCapsule(from: 0.05, dx: 300, hold: 0.2)
+        XCTAssertTrue(waitFor(5) { self.tabTitle() == "rich" }, "back on the rich tab")
+        wait(el("terminal.surface"), 10, "its terminal")
+        XCTAssertTrue(waitFor(5) { self.views().shown?["id"] == shell }, "back: the same view shown again: \(views())")
+        print("VIEWS8D swiped-back \(Date())")
+        // Back to its chat pane for the later tests.
+        try pick(claude: true)
+        wait(app.webViews.firstMatch, 15, "the rich tab's chat")
+    }
+
     // 9. The terminal key bar: a latched ⌃ keeps its glyph (white on the
     // link fill); the row scrolls so the arrows are reachable; ••• opens the
     // more keys in a grid above the row and closes it again; hide keyboard

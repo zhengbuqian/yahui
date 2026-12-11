@@ -4,6 +4,7 @@ import ChatHost
 import Foundation
 import PaneLayout
 import PhoneState
+import TerminalSession
 import UIKit
 
 /// The UI tests' window into the shown chat page (debug builds only; the
@@ -89,6 +90,13 @@ import UIKit
                 surf.append(d)
             }
             out["surfaces"] = surf
+        }
+        // The tab views the app keeps: the shown one, the hidden ones and those opening in the background, each as
+        // its tab and its own identity (a view shown again is the same one); and how many views it closed.
+        if let p = env.terminals.pool {
+            let view = { (s: TabTerminalSession) -> [String: Any] in ["tab": s.tabId, "id": "\(ObjectIdentifier(s).hashValue)"] }
+            out["views"] = ["shown": p.current.map { view($0) as Any } ?? NSNull(), "hidden": p.hidden.map(view), "warming": p.warming.map(view),
+                            "closed": p.closedSessions] as [String: Any]
         }
         // The shown chat page's web view (to find where the chat's empty space comes from).
         if let c = shownChat(env) {

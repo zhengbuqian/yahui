@@ -856,6 +856,23 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         closedSessions += 1
     }
 
+    /// Closes every view of a tab, shown, hidden or still opening, with any size it waits to claim
+    /// (the window draws none of the tab's terminals). Closed, not hidden: a hidden view keeps the
+    /// tab's size in the runtime; a closed one leaves it to the clients still viewing the tab.
+    public func closeTab(machineId: String, tabId: String) {
+        func same(_ s: TabTerminalSession) -> Bool { s.machineId == machineId && s.tabId == tabId }
+        if let c = current, same(c) { closeCurrent() }
+        let gone = hidden.filter(same) + warming.filter(same)
+        guard !gone.isEmpty else { return }
+        hidden.removeAll(where: same)
+        warming.removeAll(where: same)
+        for s in gone {
+            s.onOpen = nil
+            s.close()
+            closedSessions += 1
+        }
+    }
+
     /// Closes every view, shown and hidden (the client changed or went away).
     public func closeAll() {
         closeCurrent()

@@ -19,10 +19,11 @@ import UIKit
 /// class change swaps them without a second runtime or pool. The pane screen
 /// shows one tab's view; leaving it, or the app going to the background,
 /// hides that view (kept connected) or closes it, as the Mac does for a
-/// hidden window.
+/// hidden window. A displayed tab whose shown pane is not drawn as a terminal
+/// has no view at all (`OnePaneViews`).
 @MainActor @Observable public final class PhoneTerminals: SessionScreen {
     @ObservationIgnored private let model: AppModel
-    @ObservationIgnored private var made: (runtime: GhosttyRuntime, surfaces: SurfaceRegistry, sessions: SharedSessionPool)?
+    @ObservationIgnored private var made: (runtime: GhosttyRuntime, surfaces: SurfaceRegistry, sessions: SharedSessionPool, views: OnePaneViews)?
     @ObservationIgnored private var windowShell: Shell?
     /// The window shows, not the iPhone's screens (`windowShown`).
     @ObservationIgnored private var windowOn = false
@@ -55,7 +56,7 @@ import UIKit
         return s
     }
 
-    private var parts: (runtime: GhosttyRuntime, surfaces: SurfaceRegistry, sessions: SharedSessionPool)? {
+    private var parts: (runtime: GhosttyRuntime, surfaces: SurfaceRegistry, sessions: SharedSessionPool, views: OnePaneViews)? {
         if let made { return made }
         guard !failed else { return nil }
         do {
@@ -65,7 +66,7 @@ import UIKit
             let t = Shell.terminals(model: model, runtime: runtime)
             t.surfaces.keep = 8
             t.sessions.pool.maxHidden = 4
-            made = (runtime, t.surfaces, t.sessions)
+            made = (runtime, t.surfaces, t.sessions, OnePaneViews(model: model, sessions: t.sessions, on: !windowOn))
             return made
         } catch {
             failed = true
@@ -78,6 +79,7 @@ import UIKit
     func windowShown(_ on: Bool) {
         windowOn = on
         windowShell?.shown = on
+        made?.views.on = !on
     }
 
     /// A tap put the keyboard in the shown pane's terminal.
@@ -87,14 +89,15 @@ import UIKit
 
     /// Shows one tab's terminal view (the pane screen shows a terminal), or
     /// none (nil: the screen left, the app went to the background; the
-    /// window's view, if it shows one by now, stays).
+    /// window's view, if it shows one by now, stays). The view left is
+    /// closed, not hidden, when the displayed tab's pane now shows its chat.
     @discardableResult
     func display(machineId: String?, tabId: String?, terminalId: String?, theme: Theme) -> TabTerminalSession? {
         guard let parts else { return nil }
         let sessions = parts.sessions
         sessions.follow(model.client)
         guard let machineId, let tabId else {
-            sessions.leave(self)
+            parts.views.leave(self)
             return nil
         }
         apply(theme)
@@ -123,10 +126,17 @@ import UIKit
     }
 
     /// Opens a neighbouring tab's view in the background (the tab pager
-    /// draws its real terminal during a drag), hidden once open.
-    func warm(machineId: String, tabId: String, cols: Int, rows: Int) {
+    /// draws its real terminal during a drag), hidden once open; only for a
+    /// direct neighbour (`slot` ±1), not for a pane that shows its chat
+    /// (`OnePaneViews.warm`).
+    func warm(machineId: String, tabId: String, paneId: String, slot: Int, cols: Int, rows: Int) {
         guard let parts, model.connection.machine(machineId)?.readOnly != true else { return }
-        parts.sessions.pool.warm(client: model.client, machineId: machineId, tabId: tabId, cols: cols, rows: rows)
+        parts.views.warm(client: model.client, machineId: machineId, tabId: tabId, paneId: paneId, slot: slot, cols: cols, rows: rows)
+    }
+
+    /// A kept page moved to `slot`: two away, its view stops opening, if it still does (`OnePaneViews.moved`).
+    func moved(machineId: String, tabId: String, slot: Int) {
+        made?.views.moved(machineId: machineId, tabId: tabId, slot: slot)
     }
 
     /// The tab left the pager (quick swipes moved past it): its view stops opening, if it still does.
@@ -164,6 +174,9 @@ struct TerminalPane: View {
     var active = true
     /// The pager is moving: a neighbour's surface is drawn.
     var previewing = false
+    /// The page's slot in the tab pager (0: the shown tab's; `TabPagerPages`): only a direct neighbour's
+    /// view opens in the background (`OnePaneViews.warms`).
+    var slot = 0
     @State private var caption: String?
     @State private var area: CGSize = .zero
     @State private var token = UUID()
@@ -201,6 +214,12 @@ struct TerminalPane: View {
             }
         }
         .onChange(of: previewing) { _, on in if !active, let tid { terminals.preview(tid, on) } }
+        // A neighbour moved two away: its view stops opening; back beside the shown tab: it opens again.
+        .onChange(of: slot) { _, s in
+            guard !active else { return }
+            terminals.moved(machineId: machineId, tabId: tab.id, slot: s)
+            warm(tid)
+        }
         .onChange(of: model.client.map { ObjectIdentifier($0) }) { _, _ in if active { show(tid) } }
         .onChange(of: theme.id) { _, _ in terminals.apply(theme) }
         .onChange(of: model.terminalSettings.value) { _, _ in
@@ -224,14 +243,15 @@ struct TerminalPane: View {
         }
     }
 
-    /// A neighbour: its tab's view opens in the background at the size it
-    /// would have when shown, unless the terminal has a surface already.
+    /// A direct neighbour: its tab's view opens in the background at the
+    /// size it would have when shown, unless the terminal has a surface
+    /// already; a page two away opens none (`OnePaneViews.warm`).
     private func warm(_ tid: String?) {
         guard !active, let tid, env.terminals.surface(tid) == nil, area.width > 100, area.height > 60 else { return }
         let cell = env.terminals.cellSize
         let s = PaneGeometry.phoneViewSize(tab.layout, paneId: paneId, width: area.width, height: area.height,
                                            cellWidth: cell.width, cellHeight: cell.height)
-        env.terminals.warm(machineId: machineId, tabId: tab.id, cols: s.cols, rows: s.rows)
+        env.terminals.warm(machineId: machineId, tabId: tab.id, paneId: paneId, slot: slot, cols: s.cols, rows: s.rows)
     }
 
     @ViewBuilder private func content(tid: String, session: TabTerminalSession?) -> some View {

@@ -89,6 +89,60 @@ struct SharedSessionPoolTests {
         #expect(window.focused == ["x2", "x3"] && phone.focused == ["x1"])
     }
 
+    /// A tab the window draws no terminal of: every view of it closes, the shown one, a hidden one
+    /// and one still opening, and a size claim waiting for the layout's rest goes with it. Hiding is
+    /// not enough (a hidden view keeps the tab's size in the runtime). Other tabs' views stay.
+    @Test func releaseClosesEveryViewOfTheTab() async {
+        let c = FakeViewClient()
+        c.mode = .rendered
+        c.visibility = true
+        let clock = RestClock()
+        let rest = LayoutRest(schedule: clock.schedule)
+        let pool = TerminalSessionPool(makeSurface: surf.factory)
+        pool.rest = rest
+        let shared = SharedSessionPool(pool: pool)
+        let window = FakeScreen()
+        shared.follow(c)
+        let a = shared.display(for: window, client: c, machineId: "m", tabId: "t1")!
+        a.open(cols: 80, rows: 24)
+        clock.advance()
+        await waitFor { a.phase == .open }
+        let b = shared.display(for: window, client: c, machineId: "m", tabId: "t2")!
+        b.open(cols: 80, rows: 24)
+        clock.advance()
+        await waitFor { b.phase == .open }
+        #expect(a.hidden && pool.hidden.map(\.tabId) == ["t1"])
+
+        // A hidden view closes; the shown tab's stays.
+        shared.release(machineId: "m", tabId: "t1")
+        #expect(pool.hidden.isEmpty && pool.current === b)
+        await waitFor { c.views[0].closed }
+        #expect(c.views[0].inputs == ["visibility false"], "never shown again")
+        #expect(!c.views[1].closed)
+
+        // The shown view closes.
+        shared.release(machineId: "m", tabId: "t2")
+        #expect(pool.current == nil && shared.current(for: window) == nil)
+        await waitFor { c.views[1].closed }
+
+        // A neighbour warming and a shown tab, both waiting for the layout's rest to open: both stop,
+        // their claims go, and nothing opens once the layout rests.
+        let spring = rest.hold()
+        pool.warm(client: c, machineId: "m", tabId: "t3", cols: 80, rows: 24)
+        let d = shared.display(for: window, client: c, machineId: "m", tabId: "t4")!
+        d.open(cols: 90, rows: 30)
+        #expect(rest.waitingReports == 2 && pool.warming.map(\.tabId) == ["t3"])
+        shared.release(machineId: "m", tabId: "t3")
+        shared.release(machineId: "m", tabId: "t4")
+        #expect(rest.waitingReports == 0, "their size claims went with them")
+        #expect(pool.warming.isEmpty && pool.hidden.isEmpty && pool.current == nil)
+        spring.release()
+        clock.advance(.seconds(1))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(c.opened.map(\.tab) == ["t1", "t2"], "no view opened for them")
+        #expect(d.phase == .idle)
+    }
+
     /// A new client closes every view once, and the kept surfaces with them, whichever screen
     /// sees it first; the other screen seeing the same client closes nothing more.
     @Test func aNewClientClosesEveryViewOnce() async {

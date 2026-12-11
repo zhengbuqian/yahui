@@ -41,6 +41,33 @@ extension AppModel {
         return remedies.compactMap(\.command).first
     }
 
+    /// Whether a pane is drawn as a terminal: it is in its terminal mode. A shell pane always is, and
+    /// so is a pane being created, unless it draws its agent's starting chat; a pane of another kind
+    /// has no terminal.
+    public func drawsTerminal(_ machineId: String, paneId: String) -> Bool {
+        if case .other(_)? = catalog.catalog(machineId)?.pane(paneId)?.content { return false }
+        return paneMode(machineId, paneId) == .terminal
+    }
+
+    /// Whether the window draws a terminal of `tab`: a pane it shows is drawn as a terminal. It
+    /// shows the pane shown alone (its maximize, Herdr's zoom), else every pane, folded ones too (a
+    /// folded pane's header is in the grid and a tap unfolds it). False: the window holds no view of
+    /// the tab and writes no size or focus to it (architecture §11.8).
+    public func drawsTerminal(in tab: TabInfo, machineId: String? = nil) -> Bool {
+        let m = machineId ?? window.selectedWorkspace?.machineId ?? ""
+        let shown = maximize(in: tab, machineId: m).shown.map { [$0] } ?? tab.paneIds
+        return shown.contains { drawsTerminal(m, paneId: $0) }
+    }
+
+    /// The displayed tab, when a screen that shows one pane of it, its focused pane (the iPhone's
+    /// screens), draws no terminal of it: the screen holds no view of the tab (architecture §11.8).
+    /// Nil while that pane is drawn as a terminal, or no tab is displayed.
+    public var onePaneTabWithoutTerminal: String? {
+        guard let m = window.selectedWorkspace?.machineId, let tab = displayedTab, let pane = window.focusedPane(in: tab),
+              !drawsTerminal(m, paneId: pane) else { return nil }
+        return tab.id
+    }
+
     public func togglePaneMode(_ machineId: String, _ paneId: String) {
         guard canToggleChat(machineId, paneId).isEnabled else { return }
         chats.setMode(paneMode(machineId, paneId) == .chat ? .terminal : .chat, machineId: machineId, paneId: paneId)

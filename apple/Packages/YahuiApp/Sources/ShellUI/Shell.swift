@@ -16,7 +16,8 @@ import TerminalSession
 /// the surfaces it draws, the displayed tab's terminal session, the gap
 /// drag, and whether the window can be seen. The displayed tab's view is
 /// shown only while the window is visible and the app is not hidden;
-/// otherwise it is hidden (kept connected) or closed.
+/// otherwise it is hidden (kept connected) or closed. A tab the window draws
+/// no terminal of has no view at all (`AppModel.drawsTerminal`).
 ///
 /// The Mac's window has surfaces and a session pool of its own. On iOS the
 /// iPad's window shares the app's one runtime, surfaces and pool with the
@@ -169,21 +170,25 @@ import TerminalSession
         return pool.drawn(machineId: machineId, tabId: pane.tabId, terminalId: tid)
     }
 
-    /// The displayed tab and whether its view should be open.
+    /// The displayed tab, whether its view should be open, and whether the window draws a terminal of it.
     struct DisplayKey: Equatable {
         var client: ObjectIdentifier?
         var machineId: String?
         var tabId: String?
         var visible: Bool
+        /// A pane the window shows in the tab shows its terminal (`AppModel.drawsTerminal`).
+        var terminal: Bool
     }
 
     var displayKey: DisplayKey {
-        DisplayKey(client: model.client.map { ObjectIdentifier($0) }, machineId: model.window.selectedWorkspace?.machineId,
-                   // A read-only device opens no view (the hub refuses it): the plates say so. A
-                   // tab being created here (pending) has no view until the catalog lists it.
-                   tabId: model.selectedMachine?.readOnly == true ? nil
-                       : model.displayedTab.flatMap { model.displayedCatalog?.tab($0.id) }?.id,
-                   visible: windowVisible && shown)
+        let tab = model.displayedTab
+        return DisplayKey(client: model.client.map { ObjectIdentifier($0) }, machineId: model.window.selectedWorkspace?.machineId,
+                          // A read-only device opens no view (the hub refuses it): the plates say so. A
+                          // tab being created here (pending) has no view until the catalog lists it.
+                          tabId: model.selectedMachine?.readOnly == true ? nil
+                              : tab.flatMap { model.displayedCatalog?.tab($0.id) }?.id,
+                          visible: windowVisible && shown,
+                          terminal: tab.map { model.drawsTerminal(in: $0) } ?? false)
     }
 
     /// Opens the displayed tab's session (closing any other) or closes it.
@@ -193,12 +198,18 @@ import TerminalSession
         // Kept surfaces and hidden views belong to the client that made them:
         // a new client (or none, disconnected) closes them all.
         sessions.follow(model.client)
+        // A tab the window draws no terminal of (each pane it shows shows its chat) has no view:
+        // none opens, and every one of it closes, shown, hidden or opening. Opening or showing a view
+        // takes the tab's size and focus in the runtime and a hidden one keeps the size; only a close
+        // leaves them to the clients still viewing the tab. Not while the iPhone's screens show in the
+        // window's place: they have their own rule.
+        if shown, !k.terminal, let m = k.machineId, let t = k.tabId { sessions.release(machineId: m, tabId: t) }
         guard k.visible else {
             // Hidden (kept connected) or closed; not when another screen shows the shared pool's view by now.
             sessions.leave(self)
             return
         }
-        let s = sessions.display(for: self, client: model.client, machineId: k.machineId, tabId: k.tabId)
+        let s = sessions.display(for: self, client: model.client, machineId: k.machineId, tabId: k.terminal ? k.tabId : nil)
         if let s, s !== before, let terminalTheme { s.setTheme(terminalTheme) }
         // A session made or shown here opens (or is sized) at once. The grid
         // does the same when its session changes, but SwiftUI skips an

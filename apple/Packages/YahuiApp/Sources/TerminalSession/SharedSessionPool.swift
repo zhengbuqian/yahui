@@ -67,6 +67,13 @@ import Observation
         pool.display(client: nil, machineId: nil, tabId: nil)
     }
 
+    /// The screen draws none of the tab's terminals (each pane it shows shows its chat): every view
+    /// of the tab closes, shown, hidden or still opening, so the runtime's size and focus of the tab
+    /// are left to the clients still viewing it (`TerminalSessionPool.closeTab`).
+    public func release(machineId: String, tabId: String) {
+        pool.closeTab(machineId: machineId, tabId: tabId)
+    }
+
     /// A terminal took the keyboard: the screen that shows it hears of it.
     public func terminalFocused(_ terminalId: String) {
         screen?.terminalFocused(terminalId)
