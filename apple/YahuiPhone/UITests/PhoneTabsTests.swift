@@ -2,7 +2,8 @@ import UIKit
 import XCTest
 
 // Home's tab bar on the debug build's made-up fleet (YAHUI_UITEST_DEMO, DemoClient:
-// no hub, no gateway): the five tabs (Settings detached at the end), each list's search field, Needs you by project with "pane · tab" titles, rows that open in
+// no hub, no gateway): the five tabs (Settings detached at the end; Projects only while Settings › Appearance ›
+// Group matching projects across machines is on), each list's search field, Needs you by project with "pane · tab" titles, rows that open in
 // place, the machine order dragged in Settings › Machines and followed by the Machines tab, the status
 // slot above the tab bar; a screenshot of every tab, light and dark (YAHUI_SHOTS, tabs-*.png).
 
@@ -38,13 +39,14 @@ final class PhoneTabsTests: XCTestCase {
 
     func text(_ s: String) -> XCUIElement { app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", s)).firstMatch }
 
-    /// The five tabs, Settings detached at the trailing end, each screen in light and dark; the Machines
+    /// The five tabs, Settings detached at the trailing end, each screen in light and dark; the Projects
+    /// tab only while projects are grouped across machines (the setting set here, both ways); the Machines
     /// list's search field.
     func test1EveryTab() {
         for dark in [false, true] {
             let mode = dark ? "dark" : "light"
             launch(dark: dark)
-            for name in ["Needs you", "Projects", "Machines", "Settings"] {
+            for name in ["Needs you", "Machines", "Groups", "Settings"] {
                 XCTAssertTrue(app.homeTabButton(name).waitForExistence(timeout: 15), "the \(name) tab")
             }
             XCTAssertFalse(app.tabBars.buttons["Search"].exists, "no search tab: each list has its field")
@@ -60,6 +62,19 @@ final class PhoneTabsTests: XCTestCase {
             XCTAssertFalse(app.navigationBars["Yahui"].exists, "no title above the list")
             XCTAssertFalse(el("home.settings").exists, "no settings button above the list")
             XCTAssertFalse(app.searchFields.firstMatch.exists && app.searchFields.firstMatch.isHittable, "the search field hides until pulled down")
+
+            // Projects not grouped: no Projects tab. The bar is read from Needs you, not from Settings.
+            setGroupProjects(false)
+            app.showHomeTab("Needs you")
+            XCTAssertTrue(app.homeTabButton("Machines").waitForExistence(timeout: 5), "the tab bar")
+            XCTAssertFalse(app.homeTabButton("Projects").exists, "no Projects tab while projects are not grouped")
+            // Grouped: the Projects tab, between Needs you and Machines.
+            setGroupProjects(true)
+            app.showHomeTab("Needs you")
+            let projects = app.homeTabButton("Projects")
+            XCTAssertTrue(projects.waitForExistence(timeout: 15), "the Projects tab")
+            XCTAssertLessThan(app.homeTabButton("Needs you").frame.midX, projects.frame.midX, "Projects after Needs you")
+            XCTAssertLessThan(projects.frame.midX, app.homeTabButton("Machines").frame.midX, "Projects before Machines")
 
             app.showHomeTab("Projects")
             let carousel = wait(el("home.row.carousel"), 10, "the project on two machines")
@@ -165,6 +180,23 @@ final class PhoneTabsTests: XCTestCase {
         XCTAssertTrue(el("home.row.Tab bar · review").waitForNonExistence(timeout: 5), "only what matches")
         shot("tabs-9-needs-you-search")
         app.terminate()
+    }
+
+    /// Settings › Appearance › Group matching projects across machines set to `on`, then back on the Settings list.
+    func setGroupProjects(_ on: Bool) {
+        app.showHomeTab("Settings")
+        wait(el("settings.appearance"), 10, "Settings › Appearance").tap()
+        // The list makes its rows as they scroll in: the switch is the last row and can start below the screen.
+        let toggle = el("settings.groupProjects")
+        for _ in 0..<6 where !toggle.waitForExistence(timeout: 1) || !toggle.isHittable { app.swipeUp() }
+        wait(toggle, 5, "Group matching projects across machines")
+        let want = on ? "1" : "0"
+        if (toggle.value as? String) != want {
+            if toggle.switches.firstMatch.exists { toggle.switches.firstMatch.tap() } else { toggle.tap() }
+        }
+        XCTAssertTrue(waitFor(5) { (toggle.value as? String) == want }, "Group matching projects across machines \(on ? "on" : "off")")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        wait(el("settings.machines"), 5, "back in Settings")
     }
 
     func waitFor(_ t: TimeInterval = 15, _ cond: () -> Bool) -> Bool {

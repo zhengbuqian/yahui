@@ -1,6 +1,6 @@
 import XCTest
 
-// Home's tab bar: Needs you, Projects, Machines, Groups (with a group) in the capsule, and Settings
+// Home's tab bar: Needs you, Projects (while projects are grouped across machines), Machines, Groups (with a group) in the capsule, and Settings
 // detached at the trailing end; each list's search field. Shared by the flows.
 extension XCUIApplication {
     /// The tab bar's button of tab `name` ("Needs you", "Projects", "Machines", "Groups", "Settings").
