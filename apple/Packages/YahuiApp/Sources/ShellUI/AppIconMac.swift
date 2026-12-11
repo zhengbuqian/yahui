@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import AppState
+import DesignSystem
 import SwiftUI
 
 /// The chosen app icon on the Mac (three icons, default Cursor).
@@ -14,12 +15,13 @@ import SwiftUI
 ///
 /// Dark: the Mac designs have a dark variant. The Dock does not ask a
 /// running app for an appearance-specific icon, so the image set here
-/// follows the system's appearance (light or dark Dock) and is set again
-/// when it changes.
+/// follows the system's appearance (light or dark Dock, whatever the theme:
+/// `AppAppearance.systemIsDark`) and is set again when it changes.
 @MainActor public enum AppIconMac {
     /// The choice now shown in the Dock (checks).
     public private(set) static var applied: (choice: AppIconChoice, dark: Bool)?
     private static var observation: NSKeyValueObservation?
+    private static var systemChange: NSObjectProtocol?
     private static var current = AppIconChoice.default
 
     /// The design's PNG in the bundle (`Contents/Resources/AppIcons`).
@@ -30,14 +32,10 @@ import SwiftUI
         return url.flatMap(NSImage.init(contentsOf:))
     }
 
-    static var systemIsDark: Bool {
-        NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    }
-
     /// Sets the Dock icon for `choice` (and keeps it in step with the appearance).
     public static func apply(_ choice: AppIconChoice) {
         current = choice
-        let dark = systemIsDark
+        let dark = AppAppearance.systemIsDark
         if let img = image(choice, dark: dark) {
             NSApp.applicationIconImage = img
             applied = (choice, dark)
@@ -49,6 +47,9 @@ import SwiftUI
         if observation == nil {
             observation = NSApp.observe(\.effectiveAppearance, options: [.new]) { _, _ in
                 DispatchQueue.main.async { MainActor.assumeIsolated { apply(current) } }
+            }
+            systemChange = NotificationCenter.default.addObserver(forName: AppAppearance.systemDidChange, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { apply(current) }
             }
         }
     }

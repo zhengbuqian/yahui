@@ -272,6 +272,11 @@ struct YahuiMacApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var control: AnyObject?
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // The theme's appearance before any window shows; it follows the preference from here on.
+        AppAppearance.start()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let env = AppEnvironment.shared
         #if DEBUG

@@ -470,11 +470,9 @@ import TerminalSession
             }
             return ok()
         case "appearance":
-            switch req["name"] as? String {
-            case "light": NSApp.appearance = NSAppearance(named: .aqua)
-            case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
-            default: NSApp.appearance = nil
-            }
+            // A stand-in for the system's appearance ("light", "dark"; anything else: the system's
+            // own): System resolves to it, an explicit theme stays (`AppAppearance.fakedSystem`).
+            AppAppearance.fakedSystem = (req["name"] as? String).flatMap(ThemeAppearance.init(rawValue:))
             return ok()
         case "panel_png":
             // The toast panel's content rendered by the app itself (evidence): the

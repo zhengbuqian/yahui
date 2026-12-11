@@ -12,16 +12,19 @@ public enum ThemePreference {
         Theme.named(preference) ?? Theme.system(for: colorScheme)
     }
 
-    /// The scheme a window must adopt for the preference; nil follows the system.
-    public static func preferredColorScheme(for preference: String) -> ColorScheme? {
-        Theme.named(preference)?.appearance.colorScheme
+    /// The appearance the app takes for the preference: an explicit theme's;
+    /// System: `system` when given (a check's stand-in for the system's
+    /// appearance), else nil, which follows the system.
+    public static func appearance(for preference: String, system: ThemeAppearance? = nil) -> ThemeAppearance? {
+        Theme.named(preference)?.appearance ?? system
     }
 }
 
-/// Resolves the stored preferences, injects the theme, the glass appearance
-/// level and the pane background, and pins the window's color scheme to an
-/// explicit theme's appearance. A change of any of them reaches every window
-/// at once (each root observes the stored values).
+/// Resolves the stored preferences and injects the theme, the glass
+/// appearance level and the pane background. A change of any of them reaches
+/// every window at once (each root observes the stored values). The theme's
+/// light or dark appearance: on the Mac the app's own (`AppAppearance`, which
+/// every window inherits); on iOS each root's color scheme.
 struct ThemeRoot: ViewModifier {
     @AppStorage(ThemePreference.storageKey) private var preference = ThemePreference.system
     @AppStorage(GlassAppearance.storageKey) private var glassAppearance = GlassAppearance.default
@@ -34,7 +37,9 @@ struct ThemeRoot: ViewModifier {
             .environment(\.theme, ThemePreference.theme(for: preference, colorScheme: colorScheme))
             .environment(\.glassAppearance, glassAppearance)
             .environment(\.paneBackground, PaneBackground(paneBackground, opacity: paneOpacity))
-            .preferredColorScheme(ThemePreference.preferredColorScheme(for: preference))
+            #if os(iOS)
+            .preferredColorScheme(ThemePreference.appearance(for: preference)?.colorScheme)
+            #endif
     }
 }
 
