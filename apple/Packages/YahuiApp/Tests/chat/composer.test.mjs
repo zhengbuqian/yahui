@@ -61,7 +61,7 @@ async function setUp({engine = 'chromium', phone = false, width = 1000} = {}) {
     return {h: r.height, taLeft: r.left, taRight: r.right, textLeft: r.left + parseFloat(cs.paddingLeft), boxLeft: b.left, boxRight: b.right, boxBottom: b.bottom,
       boxH: b.height, ctlLeft: k.left, ctlTop: k.top, ctlBottom: k.bottom, sendRight: send.right, taBottom: r.bottom,
       sw: el.scrollWidth, cw: el.clientWidth, sh: el.scrollHeight, ch: el.clientHeight, sl: el.scrollLeft, max: parseFloat(cs.maxHeight),
-      len: el.value.length, below: box.classList.contains('below'), last, lineH: parseFloat(cs.lineHeight)};
+      len: el.value.length, below: box.classList.contains('below'), last, lineH: parseFloat(box.style.getPropertyValue('--mc-line'))};
   });
   return Object.assign(t, {ta, set, m});
 }

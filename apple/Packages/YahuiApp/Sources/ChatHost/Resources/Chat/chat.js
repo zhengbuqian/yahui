@@ -2937,6 +2937,31 @@
   // box. Narrow on touch the text has its own row anyway (chat.css).
   const CTL_GAP = 12;
   let mirror = null, composerRO = null, composerWidths = '';
+  /** The composer's line height as laid out, in CSS px. The Mac's is `normal` (chat.css: the font's own line,
+   *  so the caret is as tall as the text on every line), which no computed style gives as a number: it is the
+   *  height of a line of a probe in the textarea's font. Measured again when the font changes, and when the
+   *  text size changes (the probe's height changes: the composer is sized again). Touch's is a number. */
+  let lineProbe = null, lineFont = '', lineUsed = 0;
+  function lineHeightOf(cs) {
+    const n = parseFloat(cs.lineHeight);
+    if (n > 0) return n;
+    if (!lineProbe) {
+      lineProbe = document.createElement('div');
+      lineProbe.setAttribute('aria-hidden', 'true');
+      lineProbe.style.cssText = 'position:absolute;left:-100000px;top:0;visibility:hidden;white-space:pre;padding:0;border:0;';
+      lineProbe.textContent = 'Hg';
+      document.body.appendChild(lineProbe);
+      new ResizeObserver(() => requestAnimationFrame(() => {
+        lineUsed = 0;
+        const t = $('#composer-input');
+        if (t) autosize(t);
+      })).observe(lineProbe);
+    }
+    const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    if (font !== lineFont) { lineFont = font; lineProbe.style.font = font; lineUsed = 0; }
+    if (!lineUsed) lineUsed = css(lineProbe.getBoundingClientRect().height);
+    return lineUsed;
+  }
   /** Where the last line of `text` ends, laid out as the textarea lays it out in `width`, the textarea
    *  showing `lines` lines. A marker after the text gives the end, unless it lands past the last of those
    *  lines: a space hanging at the end of a full line stays on that line in the textarea, the marker after
@@ -2957,7 +2982,7 @@
     const end = document.createElement('span');
     end.textContent = '​';
     mirror.appendChild(end);
-    const m = mirror.getBoundingClientRect(), e = end.getBoundingClientRect(), lh = parseFloat(cs.lineHeight);
+    const m = mirror.getBoundingClientRect(), e = end.getBoundingClientRect(), lh = lineHeightOf(cs) * boxScale();
     const lineOf = r => Math.floor(((r.top + r.bottom) / 2 - m.top) / lh);
     if (!(lh > 0) || lineOf(e) < lines) return e.left - m.left;
     const range = document.createRange();
@@ -3028,14 +3053,16 @@
     const max = parseFloat(getComputedStyle(ta).maxHeight) || 200;   // 200px, 30vh narrow on touch
     // Empty: one line whatever the placeholder (a long or squeezed placeholder wraps; it never grows the box).
     const csh = getComputedStyle(ta);
-    const one = Math.ceil(parseFloat(csh.lineHeight) + parseFloat(csh.paddingTop) + parseFloat(csh.paddingBottom));
+    const one = Math.ceil(lineHeightOf(csh) + parseFloat(csh.paddingTop) + parseFloat(csh.paddingBottom));
     const sh = ta.value === '' && one > 0 ? one : ta.scrollHeight;
     const scrolls = sh > max + 1;
     // Whole lines exactly (line height × lines + padding, not the engine's rounded scroll height), so
     // the box's rows add up the same in every engine (composer-rows test; WebKit's rounding differed).
-    const lh = parseFloat(csh.lineHeight), pv = parseFloat(csh.paddingTop) + parseFloat(csh.paddingBottom);
+    const lh = lineHeightOf(csh), pv = parseFloat(csh.paddingTop) + parseFloat(csh.paddingBottom);
     const lines = ta.value === '' ? 1 : Math.max(1, Math.round((Math.min(sh, max) - pv) / lh));
     ta.style.height = (scrolls ? max : lines * lh + pv) + 'px';
+    // The rows in chat.css (`.multi`) count in this line.
+    if (box) box.style.setProperty('--mc-line', lh + 'px');
     ta.style.overflowY = scrolls ? '' : 'hidden';
     const done = () => { if (key != null) sized = { key, on: SIZED.map(c => box.classList.contains(c)) }; };
     if (!wide) { if (box) box.classList.remove('below', 'multi'); done(); return; }

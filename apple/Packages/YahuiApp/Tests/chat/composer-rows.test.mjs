@@ -38,7 +38,8 @@ async function geometry(t) {
   return t.page.locator('#composer-input').evaluate(el => {
     const box = el.closest('#composer'), b = box.getBoundingClientRect(), cs = getComputedStyle(el);
     const k = box.querySelector('.mc-ctl').getBoundingClientRect(), s = box.querySelector('#composer-send').getBoundingClientRect();
-    const r = el.getBoundingClientRect(), lh = parseFloat(cs.lineHeight);
+    // The line as laid out (chat.js autosize measures it: the Mac's line height is `normal`).
+    const r = el.getBoundingClientRect(), lh = parseFloat(box.style.getPropertyValue('--mc-line'));
     const lines = Math.round((el.scrollHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)) / lh);
     // The last text line's box (inside the textarea's content box).
     const lastTop = r.top + parseFloat(cs.paddingTop) + (lines - 1) * lh;

@@ -135,7 +135,7 @@ a.mdimg-r { text-decoration: none; cursor: pointer; }
 /* Any character may end a line: a long URL or token wraps and grows the box, never a horizontal scroll. */
 #composer textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: 13px/1.45 var(--font-sans); padding: 7px 0; margin: 0; box-sizing: border-box; max-height: 200px;
   white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; overflow-x: hidden; }
-/* One line is 46px (the design's 40px felt cramped). The text takes the box's full
+/* One line is 47px (the design's 40px felt cramped). The text takes the box's full
  * width; the controls sit at the bottom right, on the text's last line while it ends before them,
  * else on a row of their own (`.below`, set by chat.js autosize). Empty: the placeholder, one line,
  * stops before them (`.mc-empty`) when it fits there, else they go below it (chat.js autosize). */
@@ -151,6 +151,13 @@ a.mdimg-r { text-decoration: none; cursor: pointer; }
 #composer { --mc-ctl-row: 26px; }
 #composer.below:not(.ro) { padding-bottom: calc(6px + var(--mc-ctl-row)); }
 #composer.multi:not(.below):not(.ro) { padding-bottom: calc(6px + var(--mc-ctl-row) - 13px * 1.45); }
+/* The Mac: a line is the font's own line (`normal`: 16px at 13px, and the font's at every text size). WebKit
+ * draws the caret on every line after the first from the text of the line above down to this line's
+ * text, so any space between the lines makes it taller than the text. 8px above keeps the placeholder where
+ * it was; 9px below keeps one line at 47px with the text centred on the controls. The rows count in the
+ * line as laid out (`--mc-line`, measured by chat.js autosize). Touch keeps its own. */
+html:not([data-input="touch"]) #composer textarea { line-height: normal; padding-top: 8px; padding-bottom: 9px; }
+html:not([data-input="touch"]) #composer.multi:not(.below):not(.ro) { padding-bottom: calc(6px + var(--mc-ctl-row) - var(--mc-line)); }
 #composer .mc-ctl { position: absolute; right: 9px; bottom: 9px; height: 28px; display: flex; align-items: center; gap: 10px; }
 #composer .mc-add { margin-bottom: 1px; }
 #composer .chips-c { height: 28px; align-items: center; }

@@ -50,7 +50,7 @@ const composerFacts = page => page.evaluate(() => {
   const r = ta.getBoundingClientRect(), k = box.querySelector('.mc-ctl').getBoundingClientRect();
   const left = r.left + ta.clientLeft + parseFloat(cs.paddingLeft);
   const room = ta.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-  const lh = parseFloat(cs.lineHeight);
+  const lh = parseFloat(box.style.getPropertyValue('--mc-line'));   // the line as laid out (chat.js autosize)
   return {placeholder: ta.placeholder, need, room, below: box.classList.contains('below'), boxH: box.getBoundingClientRect().height,
     // The first text row's middle, a little in from the text's start: where a click to type goes.
     click: {x: left + 8, y: r.top + parseFloat(cs.paddingTop) + lh / 2},
