@@ -133,12 +133,14 @@ private struct Countdown: View {
 @MainActor final class ToastPanel {
     private(set) var panel: NSPanel?
     private weak var parent: NSWindow?
+    private weak var center: ToastCenter?
     private var size: CGSize = .zero
     private var observers: [NSObjectProtocol] = []
 
     func attach(to window: NSWindow, center: ToastCenter) {
         guard parent !== window else { return }
         parent = window
+        self.center = center
         let p = ToastNSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -147,7 +149,12 @@ private struct Countdown: View {
         p.hidesOnDeactivate = true
         p.isReleasedWhenClosed = false
         p.identifier = NSUserInterfaceItemIdentifier("yahui-toasts")
-        let host = NSHostingView(rootView: ToastStack(center: center) { [weak self] s in self?.resize(s) }.yahuiThemeRoot())
+        // The panel is never key, so every click in it is a first click: the hosting view takes it
+        // and the buttons act on it (with neither, a click only offered to activate the panel and
+        // no button ever ran).
+        let host = ToastHostingView(rootView: ToastStack(center: center) { [weak self] s in self?.resize(s) }
+            .allowsWindowActivationEvents(true)
+            .yahuiThemeRoot())
         host.sizingOptions = []
         p.contentView = host
         self.host = host
@@ -190,18 +197,15 @@ private struct Countdown: View {
         fit()
     }
 
+    /// Lays the stack out, so it reports its size (`sized`). The hosting view has no sizing
+    /// options, so its `fittingSize` is always zero: never read as the stack's size, which it
+    /// would overwrite.
     private func fit() {
         guard let host else { return }
         host.layoutSubtreeIfNeeded()
-        let s = host.fittingSize
-        resize(s)
         // Once more after the insertion animation settled.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, let h = self.host else { return }
-                h.layoutSubtreeIfNeeded()
-                self.resize(h.fittingSize)
-            }
+            MainActor.assumeIsolated { self?.host?.layoutSubtreeIfNeeded() }
         }
     }
 
@@ -212,15 +216,9 @@ private struct Countdown: View {
 
     private func place() {
         guard let p = panel, let w = parent else { return }
-        // The reported size can lag the content (an insertion animating in):
-        // never place by a zero width while the stack shows toasts, or the panel
-        // lands beside the window instead of in its corner.
-        if let h = host, size.width < 1 || size.height < 1 {
-            let f = h.fittingSize
-            if f.width >= 1 && f.height >= 1 { size = f }
-        }
-        let empty = size.width < 1 || size.height < 1
-        p.ignoresMouseEvents = empty
+        // Clicks reach the panel only while it shows notices; empty, the corner
+        // of the window under it takes them.
+        p.ignoresMouseEvents = center?.toasts.isEmpty ?? true
         let f = w.frame
         p.setFrame(NSRect(x: f.maxX - size.width, y: f.minY, width: max(1, size.width), height: max(1, size.height)), display: true)
         if p.parent == nil { w.addChildWindow(p, ordered: .above) }
@@ -229,6 +227,11 @@ private struct Countdown: View {
         // in use (a toast that changes then hid Settings behind the main window).
         p.order(.above, relativeTo: w.windowNumber)
     }
+}
+
+/// The toast panel's content: it takes the first click (the panel is never key).
+final class ToastHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 /// The toast panel never takes the key window: after a click on a toast's
