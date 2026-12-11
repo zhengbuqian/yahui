@@ -657,7 +657,7 @@ public enum DesignTokens {
         public static let selectionFade: TimeInterval = 0.14
         /// Hover and press feedback; chip value swaps. Skipped with Reduce Motion.
         public static let durInstant: TimeInterval = 0.08
-        /// Fold row expand/collapse, tooltip in. Skipped with Reduce Motion.
+        /// Fold row expand/collapse, tooltip in, the sidebar's hover capsule in and out. Skipped with Reduce Motion.
         public static let durFast: TimeInterval = 0.14
         /// Ticker line change in a folded work row; a notice settling into history. Skipped with Reduce Motion.
         public static let durBase: TimeInterval = 0.22
@@ -928,6 +928,8 @@ public enum ColorToken: String, CaseIterable, Sendable {
     case nativeRowSelectedFill = "native-row-selected-fill"
     /// Tint of the sidebar's selection capsule glass: the colour of `native-row-selected-fill`.
     case nativeRowSelectedGlassTint = "native-row-selected-glass-tint"
+    /// Tint of the sidebar's hover capsule glass, so the capsule is weaker than the selection capsule and still seen: in light the hover fill's colour (`native-hover-fill`), half the selection capsule's tint; in dark black at 30%, as clear glass alone is brighter there than the selection capsule.
+    case nativeRowHoverGlassTint = "native-row-hover-glass-tint"
     /// Fill of a small floating glass control at rest (`.primary` at 5%).
     case nativeGlassControlFill = "native-glass-control-fill"
     /// Fill of a small floating glass control on hover (`.primary` at 12%).
@@ -1195,6 +1197,8 @@ public enum SurfaceToken: String, CaseIterable, Sendable {
     case tabSelected = "surface-tab-selected"
     /// The sidebar's selection capsule: one Liquid Glass capsule over the selected row, tinted with the selection colour.
     case sidebarSelection = "surface-sidebar-selection"
+    /// The sidebar's hover capsule: the selection capsule's shape under the row the pointer is over, weaker than it (clear glass, its own tint, no shadow).
+    case sidebarHover = "surface-sidebar-hover"
     /// The focused pane plate behind the workspace web view: more opaque than unfocused plates.
     case plateFocused = "surface-plate-focused"
     /// Unfocused pane plates behind the workspace web view, and the file viewer's plate.
@@ -1210,6 +1214,7 @@ public enum SurfaceToken: String, CaseIterable, Sendable {
         case .roundButton: .glass(.regular, tint: nil, fill: nil, interactive: true)
         case .tabSelected: .material(.regular)
         case .sidebarSelection: .glass(.regular, tint: .nativeRowSelectedGlassTint, fill: nil, interactive: false)
+        case .sidebarHover: .glass(.clear, tint: .nativeRowHoverGlassTint, fill: nil, interactive: false)
         case .plateFocused:
             switch appearance {
             case .light: .glass(.clear, tint: nil, fill: .nativePlateFillLightFocused, interactive: false)
@@ -1239,6 +1244,7 @@ public enum SurfaceToken: String, CaseIterable, Sendable {
         case .roundButton: nil
         case .tabSelected: nil
         case .sidebarSelection: nil
+        case .sidebarHover: nil
         case .plateFocused: .flat(fill: .nativeCanvas, opacity: .pane(lift: 0.08))
         case .plate: .flat(fill: .nativeCanvas, opacity: .pane(lift: 0))
         case .sidebarPeek: .flat(fill: .nativeCanvas, opacity: .solid)
@@ -1319,6 +1325,7 @@ extension Theme {
             .nativeHoverFill: .system(.label, opacity: 0.055),
             .nativeRowSelectedFill: .system(.label, opacity: 0.11),
             .nativeRowSelectedGlassTint: .system(.label, opacity: 0.11),
+            .nativeRowHoverGlassTint: .system(.label, opacity: 0.055),
             .nativeGlassControlFill: .system(.label, opacity: 0.05),
             .nativeGlassControlHoverFill: .system(.label, opacity: 0.12),
             .nativePlateFillLightFocused: .system(.textBackground, opacity: 0.35),
@@ -1421,6 +1428,7 @@ extension Theme {
             .nativeHoverFill: .system(.label, opacity: 0.055),
             .nativeRowSelectedFill: .system(.label, opacity: 0.11),
             .nativeRowSelectedGlassTint: .system(.label, opacity: 0.11),
+            .nativeRowHoverGlassTint: .hex(0x0000004D),
             .nativeGlassControlFill: .system(.label, opacity: 0.05),
             .nativeGlassControlHoverFill: .system(.label, opacity: 0.12),
             .nativePlateFillLightFocused: .system(.textBackground, opacity: 0.35),

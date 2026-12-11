@@ -32,11 +32,13 @@ struct SidebarView: View {
     @State private var picked = SidebarPicked()
     /// The list's scroll bar (its scroll position: only the thumb reads it).
     @State private var scrollbar = SidebarScrollbar()
+    /// What keeps the hover capsule away (only the capsule reads it).
+    @State private var hover = SidebarHover()
 
     var body: some View {
         let _ = PerfProbe.count("SidebarView")
         let _ = picked.set(onPick)
-        SidebarContent(shell: shell, floating: floating, picked: picked, scrollbar: scrollbar)
+        SidebarContent(shell: shell, floating: floating, picked: picked, scrollbar: scrollbar, hover: hover)
             .modifier(SidebarGlass(shell: shell, visibility: $visibility, floating: floating))
             // In the column the panel is the split view's own (its glass, its inset): the content
             // fills it. Floating over the panes (the peek), it is inset like one; no trailing
@@ -53,6 +55,64 @@ struct SidebarView: View {
     func set(_ action: (() -> Void)?) { self.action = action }
 }
 
+/// What keeps the list's hover capsule away (`SidebarHoverRule`): a drag in flight or an open
+/// menu. The lines know only that the pointer is over them. The Mac watches the application's
+/// events while the list is on screen (`watch`, `menu(open:)`); touch holds it while a pane or a
+/// tab is carried.
+@MainActor @Observable final class SidebarHover {
+    /// A button held down moved past `SidebarPointerDrag.slop`: a row or a pane dragged, the
+    /// scroll thumb, the window's strip.
+    private(set) var dragging = false
+    /// A menu is open: a row's context menu, the menu bar's.
+    private(set) var menuOpen = false
+
+    /// A drag in flight or a menu open: no hover capsule.
+    var held: Bool {
+        #if os(macOS)
+        dragging || menuOpen
+        #else
+        TouchLift.shared.carried != nil
+        #endif
+    }
+
+    @ObservationIgnored private var drag = SidebarPointerDrag()
+    @ObservationIgnored private var monitor: Any?
+
+    func menu(open: Bool) {
+        if menuOpen != open { menuOpen = open }
+    }
+
+    #if os(macOS)
+    /// The pointer's presses and moves, while the list is on screen. They are only read: every
+    /// event goes on to the views.
+    func watch(_ on: Bool) {
+        if on, monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .mouseMoved]) { [weak self] event in
+                MainActor.assumeIsolated { _ = self?.take(event) }
+                return event
+            }
+        } else if !on, let m = monitor {
+            NSEvent.removeMonitor(m)
+            monitor = nil
+            drag = SidebarPointerDrag()
+            if dragging { dragging = false }
+            menu(open: false)
+        }
+    }
+
+    private func take(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown: drag.take(.down(event.locationInWindow))
+        case .leftMouseDragged: drag.take(.dragged(event.locationInWindow))
+        case .leftMouseUp: drag.take(.up)
+        case .mouseMoved: drag.take(.moved)
+        default: return
+        }
+        if dragging != drag.dragging { dragging = drag.dragging }
+    }
+    #endif
+}
+
 /// The list and the footer (inputs: references and a flag, so the window's own evaluations
 /// pass it by).
 private struct SidebarContent: View {
@@ -60,6 +120,7 @@ private struct SidebarContent: View {
     let floating: Bool
     let picked: SidebarPicked
     let scrollbar: SidebarScrollbar
+    let hover: SidebarHover
     /// Rows continue under the footer (scrolled): a hairline marks its edge.
     @State private var contentUnderFooter = false
     @FocusState private var listFocused: Bool
@@ -96,6 +157,14 @@ private struct SidebarContent: View {
                             // `listKey` names the list shown (the filter and the search): a new one
                             // places the capsule without travel.
                             SidebarSelectionCapsule(target: target, listKey: listKey)
+                        }
+                    }
+                    // The hover capsule: under the line the pointer is over (`SidebarRowHover`), below
+                    // the selection capsule.
+                    .backgroundPreferenceValue(SidebarHoverAnchorKey.self) { anchor in
+                        GeometryReader { proxy in
+                            let line = anchor.map { SidebarHoverCapsule.Line(id: $0.lineId, row: proxy[$0.bounds], selected: $0.selected) }
+                            SidebarHoverCapsule(line: line, listWidth: proxy.size.width, hover: hover)
                         }
                     }
                     .padding(.bottom, 6)
@@ -153,6 +222,13 @@ private struct SidebarContent: View {
                     }
                 }
         }
+        // What keeps the hover capsule away: a drag in flight, a menu open.
+        #if os(macOS)
+        .onAppear { hover.watch(true) }
+        .onDisappear { hover.watch(false) }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in hover.menu(open: true) }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in hover.menu(open: false) }
+        #endif
     }
 
     /// A row clicked (or reached with the arrow keys): selected. A click that switches to another
@@ -251,8 +327,7 @@ private struct SidebarLine: View {
         case .needsYouHeader:
             header(item.text ?? "", id: "needs-header:\(item.id)")
         case .row:
-            // A row the pointer rests on is about to be clicked: its pane is preloaded first.
-            if let row = item.row { rowLine(row).onHover { if $0 { model.hoverPreload(row: row) } } }
+            if let row = item.row { rowLine(row) }
         case .needsYou:
             if let entry = item.needs { needsLine(entry, row: item.row) }
         case .runtimeHeader:
@@ -388,6 +463,8 @@ private struct SidebarLine: View {
         // In a group's list the menu also offers Remove from that group.
         .contextMenu { RowMenu(model: model, row: row, inGroupList: item.section == .group) }
         .modifier(WorkspaceDragDrop(model: model, ref: ref, dropBefore: $dropBefore, dragged: $dragged))
+        // A row the pointer rests on is about to be clicked: its pane is preloaded first.
+        .modifier(SidebarRowHover(lineId: item.id, selected: selected) { model.hoverPreload(row: row) })
     }
 
     /// A Needs You line: "pane · tab", then the workspace (when it is not the project's own) and
@@ -418,6 +495,7 @@ private struct SidebarLine: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { if let row { pick(row) } }
         .contextMenu { if let row { AgentMenu(model: model, row: row) } }
+        .modifier(SidebarRowHover(lineId: item.id, selected: selected))
         .debugFrame("needs:\(e.agentRowId)")
     }
 
@@ -462,6 +540,7 @@ private struct SidebarLine: View {
                 Task { await model.removeTerminal(machineId, t.id) }
             }
         }
+        .modifier(SidebarRowHover(lineId: item.id, selected: false))
         .debugFrame("unplaced:\(t.id)")
     }
 
@@ -486,6 +565,27 @@ private struct SidebarLine: View {
     private func workspaceRef(_ row: SidebarRow) -> WorkspaceRef? {
         guard row.kind == .workspace, let m = row.machineId, let w = row.workspaceId else { return nil }
         return WorkspaceRef(machineId: m, workspaceId: w)
+    }
+}
+
+/// A line the pointer is over publishes its bounds for the list's hover capsule
+/// (`SidebarHoverAnchorKey`); `entered` runs as the pointer comes in. Touch never hovers.
+private struct SidebarRowHover: ViewModifier {
+    let lineId: String
+    /// The line shows the selected row.
+    let selected: Bool
+    var entered: (() -> Void)? = nil
+    @State private var inside = false
+
+    func body(content: Content) -> some View {
+        content
+            .anchorPreference(key: SidebarHoverAnchorKey.self, value: .bounds) {
+                inside ? SidebarHoverAnchor(lineId: lineId, bounds: $0, selected: selected) : nil
+            }
+            .onHover { on in
+                inside = on
+                if on { entered?() }
+            }
     }
 }
 
@@ -730,6 +830,9 @@ private struct SidebarLabel: View {
     /// In a group's list, the member's machine (first on line 2, `SidebarCaption.of`).
     var machine: String? = nil
 
+    /// The title, line 2: cut off where they are drawn (`TruncationProbe`); the help tag then has them in full.
+    @State private var titleCut = false
+    @State private var captionCut = false
     @Environment(\.theme) private var theme
 
     /// `row` (from the sidebar's shape) with the status and attention it shows (observed per row):
@@ -800,6 +903,8 @@ private struct SidebarLabel: View {
         model.dialogs.rename.map { $0.object == .workspace && $0.id == row.workspaceId && $0.machineId == row.machineId } ?? false
     }
 
+    private var title: String { row.title.isEmpty ? L10n.t("common.untitled") : row.title }
+
     private var mark: StatusMark? {
         if let need { return StatusMark(state: .blocked, attention: max(live.attentionCount, 1), reason: live.status?.reason, need: need) }
         // A watched conversation whose live activity says it works reads working, not the backend's idle.
@@ -813,17 +918,23 @@ private struct SidebarLabel: View {
     var body: some View {
         let _ = PerfProbe.count("SidebarLabel")
         let busy = target.map { model.commands.busy($0) } ?? false
+        let caption = self.caption
+        let renaming = self.renaming
         Label {
             HStack(spacing: DesignTokens.Layout.macSidebarAttentionSpacing) {
                 VStack(alignment: .leading, spacing: DesignTokens.Layout.macSidebarStatusSpacing) {
                     if renaming {
                         InlineRenameField(model: model, placeholder: L10n.t("rename.placeholder.workspace"), font: .yahui(.macBody))
                     } else {
-                        Text(row.title.isEmpty ? L10n.t("common.untitled") : row.title).font(.yahui(.macBody)).lineLimit(1)
+                        let line1 = Text(title).font(.yahui(.macBody))
+                        line1.lineLimit(1)
                             .foregroundStyle(theme.color(row.disabled ? .nativeSecondary : .nativeText))
+                            .modifier(TruncationProbe(text: line1, cut: $titleCut))
                     }
                     if let caption {
-                        Text(caption).font(.yahui(.macCaption)).foregroundStyle(theme.color(.nativeSecondary)).lineLimit(1)
+                        let line2 = Text(caption).font(.yahui(.macCaption))
+                        line2.foregroundStyle(theme.color(.nativeSecondary)).lineLimit(1)
+                            .modifier(TruncationProbe(text: line2, cut: $captionCut))
                     } else if row.kind == .machine, row.machineId.flatMap({ connection.machine($0) })?.isUpdating == true {
                         // A quiet note while Yahui's own gateway there is replaced.
                         Text(L10n.t("machines.updating")).font(.yahui(.macCaption)).foregroundStyle(theme.color(.nativeSecondary))
@@ -846,7 +957,9 @@ private struct SidebarLabel: View {
             icon
         }
         .opacity(row.disabled || (busy && row.kind == .workspace) ? 0.55 : 1)
-        .help(stateText ?? "")
+        // The state's reason first; a title or line 2 cut off adds both in full.
+        .help(SidebarRowHelp.text(state: stateText, title: title, caption: caption,
+                                  titleCut: !renaming && titleCut, captionCut: captionCut) ?? "")
         .accessibilityValue(need?.text ?? (live.status?.attention == true ? L10n.t("sidebar.needsYou") : (stateText ?? "")))
         .debugFrame("row:\(row.id)")
     }
@@ -873,6 +986,38 @@ private struct SidebarLabel: View {
             } else {
                 Image(systemName: symbol).foregroundStyle(theme.color(row.disabled ? .nativeTertiary : .nativeSecondary))
             }
+    }
+}
+
+/// Whether a one-line text is cut off where it is laid out: its laid-out width against its ideal
+/// width, the same text unconstrained measured hidden behind it (`SidebarRowHelp.isCut`).
+private struct TruncationProbe: ViewModifier {
+    /// The text as drawn (its font).
+    let text: Text
+    @Binding var cut: Bool
+    /// The two widths, once measured.
+    @State private var laidOut: CGFloat?
+    @State private var ideal: CGFloat?
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+                laidOut = w
+                report(laidOut: w, ideal: ideal)
+            }
+            .background(alignment: .leading) {
+                text.lineLimit(1).fixedSize().hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+                        ideal = w
+                        report(laidOut: laidOut, ideal: w)
+                    }
+            }
+    }
+
+    private func report(laidOut: CGFloat?, ideal: CGFloat?) {
+        guard let laidOut, let ideal else { return }
+        let now = SidebarRowHelp.isCut(laidOut: Double(laidOut), ideal: Double(ideal))
+        if now != cut { cut = now }
     }
 }
 

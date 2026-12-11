@@ -4,8 +4,9 @@ import Testing
 @testable import ShellUI
 
 /// The sidebar's selection capsule: its frame at every depth, how it follows the selection, and
-/// the motion it runs (lift, travel, settle; a fade with Reduce Motion). The look and the motion
-/// on screen are checked by real clicks, not here.
+/// the motion it runs (lift, travel, settle; a fade with Reduce Motion); the hover capsule's rule,
+/// what counts as a drag, and its surface. The look and the motion on screen are checked by real
+/// clicks, not here.
 @Suite("Sidebar selection capsule")
 struct SidebarSelectionCapsuleTests {
     private let listWidth: CGFloat = 260
@@ -113,5 +114,111 @@ struct SidebarSelectionCapsuleTests {
         }
         #expect(tint == .nativeRowSelectedGlassTint)
         #expect(fill == nil)
+    }
+
+    // MARK: Hover capsule
+
+    private func hover(_ id: String, depth: Int = 0, y: CGFloat = 56, selected: Bool = false, held: Bool = false) -> SidebarSelectionTarget? {
+        SidebarHoverRule.target(line: id, row: row(depth: depth, y: y), listWidth: listWidth, selected: selected, held: held)
+    }
+
+    /// The selection capsule's shape at the hovered line's own frame, keyed by the line: moving to
+    /// another line gives another capsule (it fades there), never the same one travelling.
+    @Test func aHoveredLineGetsOneCapsuleOfTheSelectionsShapeAtItsOwnFrame() {
+        let lines: [(id: String, depth: Int, y: CGFloat)] = [("a", 0, 0), ("b", 3, 84), ("c", 1, 140)]
+        for (id, depth, y) in lines {
+            let frame = SidebarSelectionGeometry.frame(row: row(depth: depth, y: y), listWidth: listWidth)
+            #expect(hover(id, depth: depth, y: y) == SidebarSelectionTarget(rowId: id, frame: frame))
+        }
+        #expect(hover("a", y: 0)?.rowId != hover("b", y: 84)?.rowId)
+    }
+
+    @Test func theSelectedRowGetsNoHoverCapsule() {
+        #expect(hover("a", selected: true) == nil)
+        #expect(hover("a", selected: true, held: true) == nil)
+    }
+
+    @Test func noHoverCapsuleWhileADragIsInFlightOrAMenuIsOpen() {
+        #expect(hover("a", held: true) == nil)
+        #expect(hover("a") != nil, "the same line once the drag or the menu ended")
+    }
+
+    /// A press that moves past the slop is a drag until its release; a system drag takes the
+    /// release from the app, and the first move with no button held ends it.
+    @Test func aDragIsAPressMovedPastTheSlopUntilTheButtonIsUp() {
+        var drag = SidebarPointerDrag()
+        #expect(!drag.dragging)
+        drag.take(.down(CGPoint(x: 40, y: 20)))
+        drag.take(.dragged(CGPoint(x: 41, y: 21)))
+        #expect(!drag.dragging, "a click that shakes is no drag")
+        drag.take(.dragged(CGPoint(x: 40, y: 20 + SidebarPointerDrag.slop)))
+        #expect(drag.dragging)
+        drag.take(.dragged(CGPoint(x: 41, y: 21)))
+        #expect(drag.dragging, "back near where it began: still the drag")
+        drag.take(.up)
+        #expect(!drag.dragging)
+
+        drag.take(.down(CGPoint(x: 40, y: 20)))
+        drag.take(.dragged(CGPoint(x: 90, y: 20)))
+        #expect(drag.dragging)
+        drag.take(.moved)
+        #expect(!drag.dragging, "a row dragged: its release went to the system drag")
+    }
+
+    @Test func aPressBeforeTheEventsWereWatchedThatMovesIsADrag() {
+        var drag = SidebarPointerDrag()
+        drag.take(.dragged(CGPoint(x: 40, y: 20)))
+        #expect(drag.dragging)
+    }
+
+    @Test func theHoverCapsuleFadesExceptWithReduceMotion() {
+        #expect(SidebarHoverRule.fade(reduceMotion: false) != nil)
+        #expect(SidebarHoverRule.fade(reduceMotion: true) == nil)
+        #expect(DesignTokens.Motion.durFast == 0.14)
+    }
+
+    /// Clear glass with no shadow of its own, weaker than the selection capsule against the sidebar
+    /// and still seen, in both appearances, and the same with every pane background and glass
+    /// appearance (small glass, as the selection capsule). How strong a glass looks is not in the
+    /// tokens (clear glass alone is brighter in dark than the selection capsule), so the tint per
+    /// appearance is what is held here; the look itself is measured on screen. Light: the
+    /// selection's colour at no more than half its alpha. Dark: black, which takes the clear glass
+    /// down to a little above the sidebar (at 30% it measured about a third of the selection's
+    /// contrast; label-coloured, as in light, it measured more than twice the selection's).
+    @Test func theHoverCapsuleIsWeakerThanTheSelectionInBothThemes() {
+        guard case .glass(let hoverGlass, let hoverTint?, nil, false) = SurfaceToken.sidebarHover.style(.standard),
+              case .glass(let selectionGlass, let selectionTint?, nil, false) = SurfaceToken.sidebarSelection.style(.standard) else {
+            Issue.record("the hover or the selection capsule is not tinted glass")
+            return
+        }
+        #expect(hoverGlass == .clear && selectionGlass == .regular)
+        #expect(hoverTint == .nativeRowHoverGlassTint)
+        #expect(Set(Theme.all.map(\.appearance)) == [.light, .dark])
+        for theme in Theme.all {
+            let (h, s) = (theme.value(hoverTint), theme.value(selectionTint))
+            switch theme.appearance {
+            case .light:
+                guard case .system(let hk, let ha) = h, case .system(let sk, let sa) = s else {
+                    Issue.record("\(theme.id): the tints are not the label colour")
+                    continue
+                }
+                #expect(hk == sk, "\(theme.id): the selection's colour")
+                #expect(ha > 0 && ha <= sa / 2 + 1e-9, "\(theme.id): hover \(ha), selection \(sa)")
+            case .dark:
+                guard case .hex(let rgba) = h else {
+                    Issue.record("\(theme.id): the hover tint is not a fixed colour")
+                    continue
+                }
+                #expect(rgba >> 8 == 0, "\(theme.id): black")
+                let a = Double(rgba & 0xFF) / 255
+                #expect(a >= 0.25 && a <= 0.35, "\(theme.id): \(a)")
+            }
+        }
+        for option in PaneBackground.Option.allCases {
+            let background = PaneBackground(option, opacity: 0.8, hasBehindWindowLayer: true)
+            for level in GlassAppearance.allCases {
+                #expect(SurfaceToken.sidebarHover.style(level, background) == SurfaceToken.sidebarHover.style(.standard), "\(option) \(level)")
+            }
+        }
     }
 }

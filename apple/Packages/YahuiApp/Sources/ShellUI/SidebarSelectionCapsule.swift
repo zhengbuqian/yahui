@@ -7,6 +7,10 @@ import SwiftUI
 /// to another row of the same list the capsule lifts, travels on a spring and settles there.
 /// With Reduce Motion it fades out at the old row and in at the new. A list change (filter,
 /// search) or a row that comes back into view places it without travel. Mac and iPad alike.
+///
+/// The hover capsule (01.08 › Hover capsule): the same shape, lighter, under the line the pointer
+/// is over, laid under the selection capsule. One per line: it fades in and out where it is and
+/// never travels.
 
 /// The selected row's bounds, published by the row for the capsule (`anchorPreference`).
 struct SidebarSelectionAnchor {
@@ -214,5 +218,116 @@ struct SidebarSelectionCapsule: View {
         var t = Transaction()
         t.disablesAnimations = true
         withTransaction(t, body)
+    }
+}
+
+// MARK: - Hover capsule
+
+/// The line the pointer is over, published by the line for the hover capsule (`anchorPreference`).
+struct SidebarHoverAnchor {
+    /// The line's id in the list (`SidebarItem.id`).
+    let lineId: String
+    let bounds: Anchor<CGRect>
+    /// The line shows the selected row: the selection capsule is under it.
+    let selected: Bool
+}
+
+struct SidebarHoverAnchorKey: PreferenceKey {
+    static var defaultValue: SidebarHoverAnchor? { nil }
+    static func reduce(value: inout SidebarHoverAnchor?, nextValue: () -> SidebarHoverAnchor?) {
+        value = value ?? nextValue()
+    }
+}
+
+enum SidebarHoverRule {
+    /// The hover capsule under the line the pointer is over: the selection capsule's frame for its
+    /// row (`SidebarSelectionGeometry`), keyed by the line. None on the selected row, none while
+    /// `held` (a drag in flight, a menu open).
+    static func target(line: String, row: CGRect, listWidth: CGFloat, selected: Bool, held: Bool) -> SidebarSelectionTarget? {
+        guard !selected, !held else { return nil }
+        return SidebarSelectionTarget(rowId: line, frame: SidebarSelectionGeometry.frame(row: row, listWidth: listWidth))
+    }
+
+    /// Its fade in and out: `dur-fast`; none with Reduce Motion.
+    static func fade(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .timingCurve(DesignTokens.Easing.easeStandard, duration: DesignTokens.Motion.durFast)
+    }
+}
+
+/// A pointer drag as the application's mouse events show it (the Mac): a press, then moves with
+/// the button held past `slop` (a click that shakes is no drag), until the release or a move with
+/// no button held (a system drag, a row dragged, takes its release from the app's events).
+struct SidebarPointerDrag: Equatable, Sendable {
+    enum Event: Equatable, Sendable {
+        /// The button went down at the point (the window's space).
+        case down(CGPoint)
+        /// The pointer moved with the button held.
+        case dragged(CGPoint)
+        /// The button went up.
+        case up
+        /// The pointer moved with no button held.
+        case moved
+    }
+
+    static let slop: CGFloat = 3
+
+    private(set) var dragging = false
+    private var downAt: CGPoint?
+
+    mutating func take(_ event: Event) {
+        switch event {
+        case .down(let p):
+            downAt = p
+            dragging = false
+        case .dragged(let p):
+            guard !dragging else { return }
+            // Pressed before the events were watched: a drag already.
+            guard let start = downAt else { dragging = true; return }
+            let (dx, dy) = (p.x - start.x, p.y - start.y)
+            dragging = dx * dx + dy * dy >= Self.slop * Self.slop
+        case .up, .moved:
+            downAt = nil
+            dragging = false
+        }
+    }
+}
+
+/// The hover capsule, laid under the list's rows and the selection capsule, in the list's space.
+/// Its identity is the line's: moving to another line fades this one out where it is and the
+/// next one in (each in its own `GlassEffectContainer`, so two side by side never merge).
+struct SidebarHoverCapsule: View {
+    /// The line the pointer is over, its row's frame in the list.
+    struct Line: Equatable {
+        var id: String
+        var row: CGRect
+        var selected: Bool
+    }
+
+    let line: Line?
+    let listWidth: CGFloat
+    let hover: SidebarHover
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let target = line.flatMap {
+            SidebarHoverRule.target(line: $0.id, row: $0.row, listWidth: listWidth, selected: $0.selected, held: hover.held)
+        }
+        ZStack(alignment: .topLeading) {
+            if let target {
+                GlassEffectContainer {
+                    Color.clear
+                        .frame(width: target.frame.width, height: target.frame.height)
+                        .yahuiSurface(.sidebarHover, in: Capsule())
+                }
+                .offset(x: target.frame.minX, y: target.frame.minY)
+                .debugFrame("sidebar-hover-capsule")
+                .id(target.rowId)
+                .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .animation(SidebarHoverRule.fade(reduceMotion: reduceMotion), value: target?.rowId)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

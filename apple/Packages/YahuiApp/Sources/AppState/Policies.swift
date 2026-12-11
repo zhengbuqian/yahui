@@ -347,6 +347,28 @@ public enum SidebarCaption {
     }
 }
 
+// MARK: - Row help tags
+
+public enum SidebarRowHelp {
+    /// A sidebar row's help tag: the reason the row offers no actions (`state`) first; then, when
+    /// the title or line 2 is cut off where it is drawn, the full title and the full line 2, one
+    /// per line. Nil when there is nothing to say (no tag).
+    public static func text(state: String?, title: String, caption: String?, titleCut: Bool, captionCut: Bool) -> String? {
+        var lines: [String] = []
+        if let state = state?.nilIfEmpty { lines.append(state) }
+        let caption = caption?.nilIfEmpty
+        if titleCut || (caption != nil && captionCut) {
+            lines.append(title)
+            if let caption { lines.append(caption) }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    /// A one-line text is cut off when its ideal width (the text unconstrained) is wider than the
+    /// width it is laid out at; half a point is rounding, not a cut.
+    public static func isCut(laidOut: Double, ideal: Double) -> Bool { ideal - laidOut > 0.5 }
+}
+
 // MARK: - Maximize in two layers
 
 /// What a tab shows alone in one window.
