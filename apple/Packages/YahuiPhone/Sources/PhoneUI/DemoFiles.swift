@@ -14,7 +14,7 @@ extension DemoClient: FilesAPI, GitAPI {
     }
 
     func fileTree(machineId: String, scope: FileScope) -> (any FileTreeHandle)? {
-        demoFiles(machineId, scope.workspaceId) ? DemoTree(scope: scope) : nil
+        DemoTree(scope: scope, listed: demoFiles(machineId, scope.workspaceId))
     }
 
     func filesResolve(machineId: String, link: String, workspaceId: String?, terminalId: String?,
@@ -38,7 +38,7 @@ extension DemoClient: FilesAPI, GitAPI {
     func watchFile(machineId: String, scope: FileScope, path: String) -> (any FileWatchHandle)? { nil }
 
     func changes(machineId: String, workspaceId: String) -> (any ChangesHandle)? {
-        demoFiles(machineId, workspaceId) ? DemoChanges() : nil
+        DemoChanges(listed: demoFiles(machineId, workspaceId))
     }
 
     func readSide(machineId: String, workspaceId: String, side: GitSide) async throws -> SideContent {
@@ -79,20 +79,26 @@ private final class DemoTree: FileTreeHandle, @unchecked Sendable {
     ]
 
     private let scope: FileScope
+    /// The meadow checkout; any other workspace's tree only answers `protocol_unavailable`.
+    private let listed: Bool
     private let cont: AsyncStream<FileTreeEvent>.Continuation
     private var it: AsyncStream<FileTreeEvent>.Iterator
 
-    init(scope: FileScope) {
+    init(scope: FileScope, listed: Bool) {
         self.scope = scope
+        self.listed = listed
         let (s, c) = AsyncStream<FileTreeEvent>.makeStream()
         cont = c
         it = s.makeAsyncIterator()
-        // The root is known with its first listing.
-        c.yield(.loaded([""]))
+        // The root is known with its first answer.
+        c.yield(listed ? .loaded([""]) : .failed(path: "", code: "protocol_unavailable", message: ""))
     }
 
     func root() -> FileRoot? { FileRoot(scope: scope, dir: Self.dir) }
-    func dir(_ path: String) -> FileDir? { Self.dirs[path].map { FileDir(path: path, revision: "r1", entries: $0) } }
+    func dir(_ path: String) -> FileDir? {
+        guard listed else { return nil }
+        return Self.dirs[path].map { FileDir(path: path, revision: "r1", entries: $0) }
+    }
     func loading(_ path: String) -> Bool { false }
     func expand(_ path: String) -> FileDir? { dir(path) }
     func collapse(_ path: String) {}
@@ -136,25 +142,30 @@ private final class DemoChanges: ChangesHandle, @unchecked Sendable {
 
     private let lock = NSLock()
     private var comparison = "uncommitted"
+    /// The meadow checkout; any other workspace's changes only answer `protocol_unavailable`.
+    private let listed: Bool
     private let cont: AsyncStream<ChangesEvent>.Continuation
     private var it: AsyncStream<ChangesEvent>.Iterator
 
-    init() {
+    init(listed: Bool) {
+        self.listed = listed
         let (s, c) = AsyncStream<ChangesEvent>.makeStream()
         cont = c
         it = s.makeAsyncIterator()
     }
 
-    func status() -> GitStatus? { lock.withLock { Self.status(comparison) } }
+    private var answer: ChangesEvent { listed ? .loaded : .failed(code: "protocol_unavailable", message: "") }
+
+    func status() -> GitStatus? { listed ? lock.withLock { Self.status(comparison) } : nil }
     func loading() -> Bool { false }
-    func load() { cont.yield(.loaded) }
+    func load() { cont.yield(answer) }
     func setComparison(_ comparison: String, base: String?) {
         lock.withLock { self.comparison = comparison }
-        cont.yield(.loaded)
+        cont.yield(answer)
     }
 
     func file(section: String, path: String) -> FileLoad? {
-        guard let f = (Self.uncommitted + Self.branch).first(where: { $0.section == section && $0.path == path }) else { return nil }
+        guard listed, let f = (Self.uncommitted + Self.branch).first(where: { $0.section == section && $0.path == path }) else { return nil }
         let text = DemoTree.texts[path] ?? ""
         let old: SideState = f.old == nil ? .absent : .loaded(SideContent(text: Self.before(text), revision: "r0"))
         let new: SideState = f.new == nil ? .absent : .loaded(SideContent(text: text, revision: "r1"))

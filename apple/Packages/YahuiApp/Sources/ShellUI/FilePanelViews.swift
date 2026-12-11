@@ -38,6 +38,8 @@ extension Shell {
     /// row that was collapsed for that owner.
     public func syncFiles() {
         let p = model.filePanel
+        // The viewer's reads and watches: the client's (it reads its waiting tabs once one is attached).
+        viewerStorage?.followClient()
         guard let ref = model.window.selectedWorkspace else {
             fileTree?.close(); fileTree = nil
             changes = nil
@@ -53,17 +55,22 @@ extension Shell {
         }
         // The viewer shows the shown owner's row (also after the ownership setting changed).
         viewerStorage?.show(key: p.key)
-        // The Changes of the selected workspace while the right sidebar shows (its tab's count).
+        // The Changes of the selected workspace while the right sidebar shows (its tab's count), as the
+        // tree below: the client's (none without a git API; another client's go).
+        if let c = changes, c.api !== model.gitAPI { changes = nil }
         if model.window.inspectorVisible {
             if changes?.machineId != ref.machineId || changes?.workspaceId != ref.workspaceId {
                 changes = model.changesModel(machineId: ref.machineId, workspaceId: ref.workspaceId)
             }
         }
-        // The tree: only while the Files tab shows; a new one per root.
+        // The tree: only while the Files tab shows; a new one per root and per files API (a new client).
+        // None without an API (no client yet): the pane waits, and the client's attach runs this again.
         let wantTree = p.treeOpen && model.window.inspectorVisible
-        if wantTree, fileTree?.machineId != ref.machineId || fileTree?.scope != .workspace(ref.workspaceId) {
+        let api = model.filesAPI
+        if let t = fileTree, t.api !== api { t.close(); fileTree = nil }
+        if wantTree, let api, fileTree?.machineId != ref.machineId || fileTree?.scope != .workspace(ref.workspaceId) {
             fileTree?.close()
-            fileTree = FileTreeModel(api: model.filesAPI, machineId: ref.machineId, scope: .workspace(ref.workspaceId))
+            fileTree = FileTreeModel(api: api, machineId: ref.machineId, scope: .workspace(ref.workspaceId))
         }
     }
 
@@ -158,23 +165,26 @@ struct FileTreePane: View {
         Group {
             if model.window.selectedWorkspace == nil {
                 line(L10n.t("files.noWorkspace"))
-            } else if let tree = shell.fileTree {
+            } else if let tree = shell.fileTree, !tree.rootLoading {
                 content(tree)
             } else {
-                Color.clear.onAppear { shell.syncFiles() }
+                // No tree yet (none before the client's files API is there) or the root's first listing on its way.
+                loading.onAppear { if shell.fileTree == nil { shell.syncFiles() } }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .debugFrame("file-tree")
     }
 
+    /// The wait: shown only when it is really waited for.
+    private var loading: some View {
+        Group { if showLoading { ProgressView(L10n.t("files.loading")).controlSize(.small).padding(.top, 24) } else { Color.clear } }
+            .task { showLoading = false; try? await Task.sleep(for: .milliseconds(250)); showLoading = true }
+            .debugFrame("file-tree-loading")
+    }
+
     @ViewBuilder private func content(_ tree: FileTreeModel) -> some View {
-        if tree.rootLoading {
-            // Loading shows only when it is really waited for.
-            Group { if showLoading { ProgressView(L10n.t("files.loading")).controlSize(.small).padding(.top, 24) } else { Color.clear } }
-                .task { showLoading = false; try? await Task.sleep(for: .milliseconds(250)); showLoading = true }
-                .debugFrame("file-tree-loading")
-        } else if let f = tree.rootFailure {
+        if let f = tree.rootFailure {
             line(message(f, tree)).debugFrame("file-tree-failure")
         } else if tree.rows.isEmpty {
             line(L10n.t("files.empty"))

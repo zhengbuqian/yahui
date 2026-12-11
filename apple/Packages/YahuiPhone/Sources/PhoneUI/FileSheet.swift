@@ -50,6 +50,8 @@ struct PhoneFileSheet: View {
             v.open(open)
         }
         .onDisappear { env.viewer.closeAll() }
+        // The viewer's reads follow the client (a reconnect makes a new one).
+        .onChange(of: env.model.client.map { ObjectIdentifier($0) }) { _, _ in env.viewer.followClient() }
     }
 }
 

@@ -348,7 +348,8 @@ private struct ShellSync: ViewModifier {
         content
             .onChange(of: shell.displayKey, initial: true) { _, _ in shell.syncDisplay() }
             .onChange(of: FilesKey(ws: model.window.selectedWorkspace, tab: model.displayedTab?.id, tree: model.filePanel.sidebarTab,
-                                   inspector: model.window.inspectorVisible, ownership: model.filePanel.ownership), initial: true) { old, new in
+                                   inspector: model.window.inspectorVisible, ownership: model.filePanel.ownership,
+                                   client: model.client.map { ObjectIdentifier($0) }), initial: true) { old, new in
                 if old.inspector != new.inspector { shell.inspectorVisibilityChanged(new.inspector) } else { shell.syncFiles() }
             }
             .onChange(of: shell.focusKey, initial: true) { _, _ in shell.syncFocusedTerminal() }
@@ -418,13 +419,16 @@ public enum ColumnDebug {
     }
 }
 
-/// What the file panel follows: the selected workspace and Herdr tab, the Files tab, the right sidebar.
+/// What the file panel follows: the selected workspace and Herdr tab, the Files tab, the right sidebar,
+/// the client (none until one is attached; another one after a reconnect), whose files and git APIs
+/// the tree and the Changes are made with.
 private struct FilesKey: Equatable {
     var ws: WorkspaceRef?
     var tab: String?
     var tree: SidebarTab
     var inspector: Bool
     var ownership: FileTabsOwnership
+    var client: ObjectIdentifier?
 }
 
 /// The Mac's window around the shell: transparent or opaque as the pane

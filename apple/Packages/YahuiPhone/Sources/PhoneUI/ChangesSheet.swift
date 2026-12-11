@@ -23,7 +23,8 @@ struct PhoneChangesSheet: View {
     var body: some View {
         NavigationStack(path: $path) {
             Group {
-                if let c = changes { list(c) } else { Text(L10n.t("changes.unavailable")).foregroundStyle(.secondary).padding() }
+                // No model yet (none before the client's git API is there): a wait, not "too old".
+                if let c = changes { list(c) } else { ProgressView(L10n.t("changes.loading")).padding() }
             }
             .navigationTitle(L10n.t("changes.sheetTitle"))
             .navigationBarTitleDisplayMode(.inline)

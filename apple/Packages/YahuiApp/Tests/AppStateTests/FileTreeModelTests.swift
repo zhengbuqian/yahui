@@ -17,9 +17,26 @@ final class FakeTree: FileTreeHandle, @unchecked Sendable {
     func close() {}
 }
 
+/// A tree that knows nothing until the test answers for the far side.
+final class AnsweredTree: FileTreeHandle, @unchecked Sendable {
+    var dirs: [String: FileDir] = [:]
+    let cont: AsyncStream<FileTreeEvent>.Continuation
+    private var it: AsyncStream<FileTreeEvent>.Iterator
+    init() { let (s, c) = AsyncStream<FileTreeEvent>.makeStream(); it = s.makeAsyncIterator(); cont = c }
+    func root() -> FileRoot? { FileRoot(scope: .workspace("w"), dir: "/Users/example/proj") }
+    func dir(_ path: String) -> FileDir? { dirs[path] }
+    func loading(_ path: String) -> Bool { false }
+    func expand(_ path: String) -> FileDir? { dirs[path] }
+    func collapse(_ path: String) {}
+    func refresh() {}
+    func loadMore(_ path: String) async throws -> FileDir? { nil }
+    func next() async -> FileTreeEvent? { await it.next() }
+    func close() { cont.finish() }
+}
+
 final class FakeTreeFiles: FilesAPI, @unchecked Sendable {
-    let tree: FakeTree
-    init(_ tree: FakeTree) { self.tree = tree }
+    let tree: (any FileTreeHandle)?
+    init(_ tree: (any FileTreeHandle)?) { self.tree = tree }
     func fileTree(machineId: String, scope: FileScope) -> (any FileTreeHandle)? { tree }
     func filesResolve(machineId: String, link: String, workspaceId: String?, terminalId: String?,
                       conversationId: String?) async throws -> ResolvedFile { throw FilesError(code: "not_found") }
@@ -78,5 +95,44 @@ final class FakeTreeFiles: FilesAPI, @unchecked Sendable {
         m.toggle("src")
         #expect(m.selection == "README.md")
         #expect(model().selection == nil, "another workspace's tree")
+    }
+
+    func settle() async { for _ in 0..<20 { await Task.yield() } }
+
+    /// A tree made before anything answered said the machine's Yahui was too old to show files, for
+    /// good (the Mac restored the Files tab before its own hub was up). Nothing answered is a wait.
+    @Test func nothingAnsweredIsAWaitNotAFailure() {
+        let m = FileTreeModel(api: FakeTreeFiles(nil), machineId: "m", scope: .workspace("w"))
+        #expect(m.rootLoading)
+        #expect(m.rootFailure == nil)
+    }
+
+    /// The upgrade line is the far side's answer: a hub or source that negotiated no `files` version
+    /// says `protocol_unavailable`.
+    @Test func protocolUnavailableOnlyAsAnswered() async {
+        let tree = AnsweredTree()
+        let m = FileTreeModel(api: FakeTreeFiles(tree), machineId: "m", scope: .workspace("w"))
+        #expect(m.rootLoading && m.rootFailure == nil, "waiting for the answer")
+        tree.cont.yield(.failed(path: "", code: "protocol_unavailable", message: "the files protocol was not negotiated on this connection"))
+        await settle()
+        #expect(!m.rootLoading)
+        #expect(m.rootFailure?.code == "protocol_unavailable")
+        m.close()
+    }
+
+    /// A machine reached after the panel showed: its offline answer goes once its listing arrives
+    /// (the client library loads a failed root again when the machine is back).
+    @Test func aMachineReachedLaterListsItsRoot() async {
+        let tree = AnsweredTree()
+        let m = FileTreeModel(api: FakeTreeFiles(tree), machineId: "m", scope: .workspace("w"))
+        tree.cont.yield(.failed(path: "", code: "no_route", message: "no hub reaches machine m"))
+        await settle()
+        #expect(m.rootFailure?.code == "no_route")
+        tree.dirs[""] = FileDir(path: "", entries: [FileEntry(name: "src", kind: "dir"), FileEntry(name: "README.md", kind: "file", size: 40)])
+        tree.cont.yield(.loaded([""]))
+        await settle()
+        #expect(m.rootFailure == nil)
+        #expect(m.rows.map(\.id) == ["src", "README.md"])
+        m.close()
     }
 }

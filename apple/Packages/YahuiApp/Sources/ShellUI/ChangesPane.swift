@@ -34,10 +34,9 @@ struct ChangesPane: View {
                     header(c)
                     content(c)
                 }
-            } else if model.gitAPI == nil {
-                line(L10n.t("changes.unavailable"))
             } else {
-                Color.clear.onAppear { shell.syncFiles() }
+                // No model yet (none before the client's git API is there): the list's wait.
+                loading(nil).onAppear { shell.syncFiles() }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -104,14 +103,19 @@ struct ChangesPane: View {
         if let f = c.failure, ChangesModelFatal.codes.contains(f.code) || c.status == nil {
             line(message(f, c)).debugFrame("changes-failure")
         } else if c.loading {
-            Group { if showLoading { ProgressView(L10n.t("changes.loading")).controlSize(.small).padding(.top, 24) } else { Color.clear } }
-                .task(id: c.comparison) { showLoading = false; try? await Task.sleep(for: .milliseconds(250)); showLoading = true }
-                .debugFrame("changes-loading")
+            loading(c.comparison)
         } else if c.files.isEmpty {
             empty(c).debugFrame("changes-empty")
         } else {
             list(c)
         }
+    }
+
+    /// The wait (for `comparison`'s status): shown only when it is really waited for.
+    private func loading(_ comparison: String?) -> some View {
+        Group { if showLoading { ProgressView(L10n.t("changes.loading")).controlSize(.small).padding(.top, 24) } else { Color.clear } }
+            .task(id: comparison) { showLoading = false; try? await Task.sleep(for: .milliseconds(250)); showLoading = true }
+            .debugFrame("changes-loading")
     }
 
     @ViewBuilder private func empty(_ c: ChangesModel) -> some View {

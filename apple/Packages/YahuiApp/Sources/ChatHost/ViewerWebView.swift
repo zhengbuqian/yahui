@@ -21,7 +21,15 @@ import WebKit
     private var ready = false
     private var theme: String?
     private var reads: [String: Task<Void, Never>] = [:]
-    private var watches: [String: (path: String, handle: any FileWatchHandle, task: Task<Void, Never>)] = [:]
+    /// A tab's watched file (`fileChanged`) and the revision last seen; with no client no handle: the
+    /// next client's watch goes on from that revision (`followClient`).
+    private struct Watch { var path: String; var seen: String?; var handle: (any FileWatchHandle)? = nil; var task: Task<Void, Never>? = nil }
+    private var watches: [String: Watch] = [:]
+    /// The client's APIs the reads and watches run with (`followClient`).
+    private var apis: (files: (any FilesAPI)?, git: (any GitAPI)?) = (nil, nil)
+    /// File tabs whose read has not been answered yet (tab → readId): with no client they wait for one,
+    /// the page showing them loading, and a new client reads them again (`followClient`).
+    private var fileWaiting: [String: String] = [:]
     private var lastServed: Int = -1
     /// An open asked for before the page was ready.
     private var queued: FilePanelStore.PendingOpen?
@@ -35,7 +43,8 @@ import WebKit
     /// Diff tabs waiting for their sides (tab → readId), and what each one shows.
     private var diffWaiting: [String: String] = [:]
     private var diffSent: [String: DiffSent] = [:]
-    private struct DiffSent { var section: String; var path: String; var old: String?; var new: String?; var workspace: String }
+    /// `reopen`: shown before a new client; its file is opened in that client's Changes once they list it.
+    private struct DiffSent { var section: String; var path: String; var old: String?; var new: String?; var workspace: String; var reopen = false }
     /// The Changes models whose events this viewer follows (diff tabs live-update).
     private var followed: [String: (model: ChangesModel, id: UUID)] = [:]
     private var openedAt: Date?
@@ -51,6 +60,7 @@ import WebKit
     public init(model: AppModel, platform: String) {
         self.model = model
         self.platform = platform
+        apis = (model.filesAPI, model.gitAPI)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(images, forURLScheme: "yahui-file")
@@ -101,8 +111,12 @@ import WebKit
     // MARK: - Host → page
 
     private func call(_ js: String) {
-        if ready { webView.evaluateJavaScript(js, completionHandler: nil) }
+        guard ready else { return }
+        if let evaluated { evaluated(js) } else { webView.evaluateJavaScript(js, completionHandler: nil) }
     }
+
+    /// Tests: receives what `call` sends to the page instead of the web view (nil: the web view).
+    var evaluated: ((String) -> Void)?
 
     private func send(_ fn: String, _ v: [String: Any]) {
         call("yahuiViewer.\(fn)(\(ChatWebController.jsonAny(v)))")
@@ -130,7 +144,7 @@ import WebKit
     private func restore() {
         // The phone's sheet shows one file at a time: nothing to restore.
         guard ready, let panel, platform != "phone" else { return }
-        for (id, w) in watches where panel.file(id) == nil { w.task.cancel(); w.handle.close(); watches[id] = nil }
+        for (id, w) in watches where panel.file(id) == nil { w.task?.cancel(); w.handle?.close(); watches[id] = nil }
         let (tabs, active) = panel.current.pageTabs()
         var o: [String: Any] = ["tabs": tabs]
         if let active { o["active"] = active }
@@ -200,16 +214,20 @@ import WebKit
         case "prefs":
             if let l = m["diffLayout"] as? String { panel?.diffLayout = l }
         case "cancelRead":
-            if let tab = m["tabId"] as? String { reads[tab]?.cancel(); reads[tab] = nil }
+            if let tab = m["tabId"] as? String {
+                reads[tab]?.cancel(); reads[tab] = nil
+                if fileWaiting[tab] == m["readId"] as? String { fileWaiting[tab] = nil }
+            }
         case "tabsChanged":
             var o: [String: Any] = ["tabs": m["tabs"] ?? []]
             if let a = m["active"] { o["active"] = a }
             if let d = try? JSONSerialization.data(withJSONObject: o) { panel?.pageTabsChanged(String(decoding: d, as: UTF8.self)) }
             // Closed tabs stop being watched.
             let ids = Set(((m["tabs"] as? [[String: Any]]) ?? []).compactMap { $0["tabId"] as? String })
-            for (id, w) in watches where !ids.contains(id) { w.task.cancel(); w.handle.close(); watches[id] = nil; reads[id]?.cancel() }
+            for (id, w) in watches where !ids.contains(id) { w.task?.cancel(); w.handle?.close(); watches[id] = nil; reads[id]?.cancel() }
             for id in diffSent.keys where !ids.contains(id) { diffSent[id] = nil }
             for id in diffWaiting.keys where !ids.contains(id) { diffWaiting[id] = nil; reads[id]?.cancel() }
+            for id in fileWaiting.keys where !ids.contains(id) { fileWaiting[id] = nil; reads[id]?.cancel() }
         case "closeRequested":
             onCloseRequested?(m["how"] as? String ?? "")
         case "toggleMaximize":
@@ -328,11 +346,16 @@ import WebKit
 
     private func read(tab: String, readId: String) {
         reads[tab]?.cancel()
-        guard let f = panel?.file(tab), let api = model?.filesAPI else {
+        reads[tab] = nil
+        guard let f = panel?.file(tab) else {
+            fileWaiting[tab] = nil
             send("fileState", ["tabId": tab, "readId": readId, "state": "error",
                                "detail": "This file is no longer known here. Open it again."])
             return
         }
+        // Waiting for its answer; with no client yet, for the client (`followClient` runs it).
+        fileWaiting[tab] = readId
+        guard let api = model?.filesAPI else { return }
         watch(tab: tab, f)
         reads[tab] = Task { [weak self] in
             var offset: UInt64 = 0
@@ -346,7 +369,11 @@ import WebKit
                                                     maxBytes: 256 * 1024, revision: revision)
                     guard let self, !Task.isCancelled else { return }
                     if first {
+                        // The first answer: shown only from the client the read ran with (after a replaced
+                        // one's, the read runs again with the new one).
+                        guard self.model?.filesAPI === api else { return }
                         first = false
+                        self.fileWaiting[tab] = nil
                         revision = c.revision
                         var meta: [String: Any] = ["tabId": tab, "readId": readId, "size": c.size,
                                                    "kind": c.kind == "image" ? "image" : "text"]
@@ -377,6 +404,10 @@ import WebKit
                 self.reads[tab] = nil
             } catch {
                 guard let self, !Task.isCancelled else { return }
+                if first {
+                    guard self.model?.filesAPI === api else { return }
+                    self.fileWaiting[tab] = nil
+                }
                 let e = error as? FilesError ?? FilesError(code: "failed", message: "\(error)")
                 var s: [String: Any] = ["tabId": tab, "readId": readId, "state": Self.state(e.code)]
                 if let d = Self.detail(e) { s["detail"] = d }
@@ -388,21 +419,28 @@ import WebKit
 
     private func watch(tab: String, _ f: FileRef) {
         if f.diff != nil { return }
-        if let w = watches[tab], w.path == f.path { return }
-        watches[tab]?.task.cancel(); watches[tab]?.handle.close()
-        guard let h = model?.filesAPI?.watchFile(machineId: f.machineId, scope: f.scope, path: f.path) else { return }
         var seen: String?
+        if let w = watches[tab] {
+            if w.path == f.path, w.handle != nil { return }
+            w.task?.cancel(); w.handle?.close()
+            if w.path == f.path { seen = w.seen }
+        }
+        guard let h = model?.filesAPI?.watchFile(machineId: f.machineId, scope: f.scope, path: f.path) else {
+            watches[tab] = Watch(path: f.path, seen: seen)
+            return
+        }
         let task = Task { [weak self] in
             while let e = await h.next() {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 switch e {
                 case .changed(let st):
+                    let seen = self.watches[tab]?.seen
                     guard let st else {
                         if seen != nil { self.send("fileState", ["tabId": tab, "state": "deleted"]) }
                         continue
                     }
                     if let s = seen, s != st.revision { self.send("fileChanged", ["tabId": tab]) }
-                    seen = st.revision
+                    self.watches[tab]?.seen = st.revision
                 case .closed(let reason):
                     if reason == "root_gone" { self.send("fileState", ["tabId": tab, "state": "rootGone"]) }
                     return
@@ -411,7 +449,7 @@ import WebKit
                 }
             }
         }
-        watches[tab] = (f.path, h, task)
+        watches[tab] = Watch(path: f.path, seen: seen, handle: h, task: task)
     }
 
     // MARK: - Diff tabs (the Changes tab)
@@ -437,14 +475,13 @@ import WebKit
         reads[tab]?.cancel()
         reads[tab] = nil
         guard let f = panel?.file(tab), let d = f.diff, let ws = f.scope.workspaceId else {
+            diffWaiting[tab] = nil
             send("fileState", ["tabId": tab, "readId": readId, "state": "error", "detail": "This change is no longer known here. Open it again."])
             return
         }
-        guard let c = changes(f) else {
-            send("fileState", ["tabId": tab, "readId": readId, "state": "error", "detail": "This machine's Yahui is too old to show changes."])
-            return
-        }
         diffWaiting[tab] = readId
+        // No client yet: the tab waits for one (`followClient` runs it).
+        guard let c = changes(f) else { return }
         if c.comparison == d.comparison {
             if let s = c.status, s.comparison == d.comparison {
                 guard let file = s.file(section: d.section, path: f.path) else {
@@ -482,14 +519,17 @@ import WebKit
             }
             let o = await side(d.old)
             let n = await side(d.new)
-            guard let self, !Task.isCancelled else { return }
+            // Sides from a replaced client are not shown: the tab reads again with the new one.
+            guard let self, !Task.isCancelled, self.model?.gitAPI === api else { return }
             self.reads[tab] = nil
             self.sendDiff(tab: tab, readId: readId, diff: FileDiff(file: file, old: o, new: n), workspace: ws)
         }
     }
 
     private func changesEvent(_ c: ChangesModel, _ e: ChangesEvent) {
-        guard let panel else { return }
+        // A model a replaced client's API made: its events are that client's end, not answers (the tabs
+        // read again with the new one, `followClient`).
+        guard let panel, c.api === model?.gitAPI else { return }
         switch e {
         case .loaded, .lagged, .reset, .failed:
             // Tabs waiting for this workspace's status; open tabs whose file is no longer changed.
@@ -500,7 +540,12 @@ import WebKit
             guard let s = c.status, s.comparison == c.comparison else { return }
             for (tab, sent) in diffSent where sent.workspace == c.workspaceId {
                 guard let f = panel.file(tab), f.machineId == c.machineId, f.diff?.comparison == s.comparison else { continue }
-                if s.file(section: sent.section, path: sent.path) == nil { send("fileState", ["tabId": tab, "state": "clean"]) }
+                guard let file = s.file(section: sent.section, path: sent.path) else { send("fileState", ["tabId": tab, "state": "clean"]); continue }
+                // Shown before a new client: its file opened in that client's Changes, so its sides follow.
+                if sent.reopen {
+                    diffSent[tab]?.reopen = false
+                    if c.fileLoad(file) == nil { _ = c.open(file) }
+                }
             }
         case .fileLoaded(let section, let path), .fileFailed(let section, let path, _, _):
             for (tab, readId) in diffWaiting {
@@ -613,8 +658,33 @@ import WebKit
     public func closeAll() {
         for (_, r) in reads { r.cancel() }
         reads = [:]
-        for (_, w) in watches { w.task.cancel(); w.handle.close() }
+        fileWaiting = [:]
+        for (_, w) in watches { w.task?.cancel(); w.handle?.close() }
         watches = [:]
+    }
+
+    /// Follows the client (`Shell.syncFiles` runs this on its attach and replacement, the phone's file
+    /// sheet too). Another one: what ran with the old one ends; the reads not answered yet run again
+    /// with the new one (with none they wait, the page showing them loading); the watched files are
+    /// watched with it from the revision last seen, so a change made meanwhile still shows; the shown
+    /// diffs follow its Changes.
+    public func followClient() {
+        let files = model?.filesAPI, git = model?.gitAPI
+        guard files !== apis.files || git !== apis.git else { return }
+        apis = (files, git)
+        for (_, r) in reads { r.cancel() }
+        reads = [:]
+        for (tab, w) in watches {
+            w.task?.cancel(); w.handle?.close()
+            watches[tab] = Watch(path: w.path, seen: w.seen)
+            if let f = panel?.file(tab), f.path == w.path { watch(tab: tab, f) } else { watches[tab] = nil }
+        }
+        for (tab, readId) in fileWaiting { read(tab: tab, readId: readId) }
+        for (tab, readId) in diffWaiting { readDiff(tab: tab, readId: readId) }
+        for tab in diffSent.keys {
+            diffSent[tab]?.reopen = true
+            if let f = panel?.file(tab) { _ = changes(f) }
+        }
     }
 
     // MARK: - Navigation

@@ -5,7 +5,7 @@ import Observation
 /// client library's `FileTree` (prefetched three levels; expanding loads
 /// further; a heavy directory only when expanded; reloads on changes) as rows
 /// to draw. A workspace switch drops it and makes a new one, so an answer for
-/// the previous root never paints here.
+/// the previous root never paints here; so does a new client (`api`).
 @MainActor @Observable public final class FileTreeModel {
     public struct Row: Identifiable, Equatable {
         /// The path relative to the root.
@@ -20,13 +20,15 @@ import Observation
         public var more: Bool
     }
 
+    /// The files API the tree was made with (the client's): another one makes another tree.
+    public let api: any FilesAPI
     public let machineId: String
     public let scope: FileScope
     public private(set) var dirs: [String: FileDir] = [:]
     public private(set) var expanded: Set<String> = [""]
     /// The root's directory once known.
     public private(set) var root: FileRoot?
-    /// Why the root (or a directory) could not be listed: `no_route`,
+    /// Why the root (or a directory) could not be listed, as answered: `no_route`,
     /// `runtime_offline`, `root_gone`, `permission_denied`, `not_found`, `protocol_unavailable`, …
     public private(set) var failures: [String: FilesError] = [:]
     /// Rows to draw (directories first; expanded ones followed by their entries).
@@ -41,15 +43,14 @@ import Observation
     @ObservationIgnored nonisolated(unsafe) private let handle: (any FileTreeHandle)?
     @ObservationIgnored nonisolated(unsafe) private var task: Task<Void, Never>?
 
-    public init(api: (any FilesAPI)?, machineId: String, scope: FileScope) {
+    public init(api: any FilesAPI, machineId: String, scope: FileScope) {
+        self.api = api
         self.machineId = machineId
         self.scope = scope
-        handle = api?.fileTree(machineId: machineId, scope: scope)
-        guard let handle else {
-            failures[""] = FilesError(code: "protocol_unavailable")
-            firstPaint = Date()
-            return
-        }
+        handle = api.fileTree(machineId: machineId, scope: scope)
+        // No tree from the API: the root waits. A failure is only ever an answer (`protocol_unavailable`
+        // too: the far side's, from the versions it negotiated).
+        guard let handle else { return }
         if let d = handle.expand("") { dirs[""] = d }
         task = Task { [weak self] in
             while let e = await handle.next() {

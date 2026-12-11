@@ -236,6 +236,8 @@ public struct DiffRef: Hashable, Codable, Sendable {
 /// The Changes list of one workspace: the status (a watch keeps it current),
 /// the comparison shown, the files opened in the viewer.
 @MainActor @Observable public final class ChangesModel {
+    /// The git API the model was made with (the client's): another one makes another model.
+    public let api: any GitAPI
     public let machineId: String
     public let workspaceId: String
     public private(set) var status: GitStatus?
@@ -258,16 +260,15 @@ public struct DiffRef: Hashable, Codable, Sendable {
     /// Waiting for the comparison's first answer (`answered()`).
     @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    public init(api: (any GitAPI)?, machineId: String, workspaceId: String, comparison: String = "uncommitted") {
+    public init(api: any GitAPI, machineId: String, workspaceId: String, comparison: String = "uncommitted") {
+        self.api = api
         self.machineId = machineId
         self.workspaceId = workspaceId
         self.comparison = comparison
-        handle = api?.changes(machineId: machineId, workspaceId: workspaceId)
-        guard let handle else {
-            failure = FilesError(code: "protocol_unavailable")
-            firstPaint = Date()
-            return
-        }
+        handle = api.changes(machineId: machineId, workspaceId: workspaceId)
+        // No handle from the API: the list waits. A failure is only ever an answer (`protocol_unavailable`
+        // too: the far side's, from the versions it negotiated).
+        guard let handle else { return }
         if comparison != "uncommitted" { handle.setComparison(comparison, base: nil) }
         handle.load()
         if let s = handle.status(), s.comparison == comparison { status = s; firstPaint = Date() }
@@ -394,9 +395,9 @@ public struct DiffRef: Hashable, Codable, Sendable {
         }
     }
 
-    public func patch(_ f: ChangedFile) async throws -> GitPatch {
-        guard let handle else { throw FilesError(code: "protocol_unavailable") }
-        return try await handle.patch(section: f.section, path: f.path)
+    /// The file's patch; none without a handle (an API that gave none, as only test fakes do).
+    public func patch(_ f: ChangedFile) async throws -> GitPatch? {
+        try await handle?.patch(section: f.section, path: f.path)
     }
 }
 
@@ -405,14 +406,21 @@ extension AppModel {
     public var gitAPI: (any GitAPI)? { gitOverride ?? client as? any GitAPI }
 
     /// The Changes model of a workspace: kept for the few workspaces last
-    /// shown (their watches stop when they fall out).
+    /// shown (their watches stop when they fall out), made with the client's
+    /// git API. None without one (no client yet); those an earlier client's
+    /// API made go (their watches ended with that client).
     public func changesModel(machineId: String, workspaceId: String) -> ChangesModel? {
+        guard let api = gitAPI else { return nil }
+        for (k, c) in changesModels where c.api !== api {
+            c.close()
+            changesModels[k] = nil
+            changesOrder.removeAll { $0 == k }
+        }
         let key = machineId + "/" + workspaceId
         if let c = changesModels[key] {
             changesOrder.removeAll { $0 == key }; changesOrder.append(key)
             return c
         }
-        guard let api = gitAPI else { return nil }
         let c = ChangesModel(api: api, machineId: machineId, workspaceId: workspaceId,
                              comparison: filePanel.comparison(machineId: machineId, workspaceId: workspaceId))
         changesModels[key] = c

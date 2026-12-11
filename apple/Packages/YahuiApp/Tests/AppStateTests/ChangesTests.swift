@@ -14,6 +14,7 @@ import Testing
         var it: AsyncStream<ChangesEvent>.Iterator
         let cont: AsyncStream<ChangesEvent>.Continuation
         var statuses: [String: GitStatus] = [:]
+        var closed = false
         init() { let (s, c) = AsyncStream<ChangesEvent>.makeStream(); it = s.makeAsyncIterator(); cont = c }
         func status() -> GitStatus? { current }
         func loading() -> Bool { false }
@@ -24,12 +25,14 @@ import Testing
         func prefetch(_ count: UInt32) { prefetched.append(count) }
         func patch(section: String, path: String) async throws -> GitPatch { GitPatch(patch: "") }
         func next() async -> ChangesEvent? { await it.next() }
-        func close() { cont.finish() }
+        func close() { closed = true; cont.finish() }
     }
 
     final class FakeGit: GitAPI, @unchecked Sendable {
         let handle = FakeChanges()
-        func changes(machineId: String, workspaceId: String) -> (any ChangesHandle)? { handle }
+        /// False: the API has no handle to give (nothing can answer yet).
+        var gives = true
+        func changes(machineId: String, workspaceId: String) -> (any ChangesHandle)? { gives ? handle : nil }
         func readSide(machineId: String, workspaceId: String, side: GitSide) async throws -> SideContent { SideContent(text: "") }
         func gitDiff(machineId: String, workspaceId: String, file: ChangedFile, mergeBase: String?) async throws -> GitPatch { GitPatch(patch: "") }
     }
@@ -100,6 +103,64 @@ import Testing
         await settle()
         #expect(c.status == nil && c.failure?.code == "not_a_repository")
         c.close()
+    }
+
+    /// The list said this machine's Yahui was too old to show changes before anything had answered.
+    /// Nothing answered is a wait; the upgrade line is the far side's answer (`protocol_unavailable`
+    /// from a hub or source that negotiated no `git` version).
+    @Test func nothingAnsweredIsAWaitProtocolUnavailableOnlyAsAnswered() async {
+        let none = FakeGit()
+        none.gives = false
+        let waiting = ChangesModel(api: none, machineId: "m", workspaceId: "w")
+        #expect(waiting.loading)
+        #expect(waiting.failure == nil)
+
+        let git = FakeGit()
+        let c = ChangesModel(api: git, machineId: "m", workspaceId: "w")
+        #expect(c.loading && c.failure == nil, "waiting for the answer")
+        git.handle.cont.yield(.failed(code: "protocol_unavailable", message: "the git protocol was not negotiated on this connection"))
+        await settle()
+        #expect(!c.loading)
+        #expect(c.failure?.code == "protocol_unavailable")
+        c.close()
+    }
+
+    /// A model whose API gave no handle (only test fakes do) has no patch to give; it made up a
+    /// `protocol_unavailable` answer for one before.
+    @Test func noHandleNoPatchAndNoMadeUpAnswer() async {
+        let none = FakeGit()
+        none.gives = false
+        let c = ChangesModel(api: none, machineId: "m", workspaceId: "w")
+        do {
+            let p = try await c.patch(ChangedFile(path: "a.rs", section: "unstaged", status: "modified"))
+            #expect(p == nil)
+        } catch {
+            Issue.record("an answer was made up: \(error)")
+        }
+    }
+
+    /// A reconnect makes a new client: the Changes models its predecessor's API made were still handed
+    /// out, their watches gone with that client. They follow the client's API as the Files tree does:
+    /// none without one, and a new one from a new API (the old ones closed).
+    @Test func changesModelsFollowTheClientsAPI() {
+        let m = AppModel(storage: MemoryStorage())
+        #expect(m.changesModel(machineId: "m", workspaceId: "w1") == nil, "no client: none")
+        let old = FakeGit(), new = FakeGit()
+        m.gitOverride = old
+        let a = m.changesModel(machineId: "m", workspaceId: "w1")
+        _ = m.changesModel(machineId: "m", workspaceId: "w2")
+        #expect(a != nil)
+        #expect(m.changesModel(machineId: "m", workspaceId: "w1") === a, "kept while the API is the same")
+        #expect(!old.handle.closed)
+
+        m.gitOverride = new
+        let b = m.changesModel(machineId: "m", workspaceId: "w1")
+        #expect(b != nil && b !== a, "a new model from the new API")
+        #expect(old.handle.closed, "the old API's models closed")
+        #expect(m.changesModel(machineId: "m", workspaceId: "w1") === b)
+
+        m.gitOverride = nil
+        #expect(m.changesModel(machineId: "m", workspaceId: "w1") == nil, "the client gone: none")
     }
 
     @Test func comparisonAndSidebarRememberedDiffTabsBesideFileTabs() {
