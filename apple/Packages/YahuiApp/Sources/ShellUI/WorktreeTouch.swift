@@ -7,9 +7,9 @@ import SwiftUI
 
 // New Worktree and Open Worktree on iPhone and iPad: the Mac sheets' models (`NewWorktreeForm`,
 // `OpenWorktreeList`) and flows, drawn for touch. Both are form sheets on iPad; ✕, Esc and ⌘.
-// cancel; a swipe down cancels too unless a branch, base or folder was typed (then it asks).
+// cancel; a swipe down cancels too unless a branch, base, folder or name was typed (then it asks).
 
-/// New Worktree: the branch (focused), the base and folder under Options, the agent tiles when
+/// New Worktree: the branch (focused), the base, name and folder under Options, the agent tiles when
 /// Settings asks for a choice, Create in the navigation bar and at the foot with the reason it is
 /// off under it.
 struct NewWorktreeTouchSheet: View {
@@ -62,6 +62,13 @@ struct NewWorktreeTouchSheet: View {
                                   text: Binding(get: { model.dialogs.newWorktree?.base ?? "" },
                                                 set: { model.dialogs.newWorktree?.base = $0 }))
                             .multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent(L10n.t("sheet.newWorkspace.name")) {
+                        TextField(L10n.t("sheet.newWorktree.namePlaceholder"),
+                                  text: Binding(get: { model.dialogs.newWorktree?.name ?? "" },
+                                                set: { model.dialogs.newWorktree?.name = $0 }))
+                            .multilineTextAlignment(.trailing)
+                            .accessibilityIdentifier("newWorktree.name")
                     }
                     LabeledContent(L10n.t("sheet.newWorktree.folder")) {
                         TextField(L10n.t("sheet.newWorktree.folderPlaceholder"),

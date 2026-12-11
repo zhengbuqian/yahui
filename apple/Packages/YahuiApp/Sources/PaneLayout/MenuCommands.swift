@@ -58,7 +58,9 @@ extension AppModel {
         switch command {
         // File and Workspace
         case .newWorkspace:
-            return CommandEntry(canNewWorkspace) { self.openNewWorkspace(machineId: t.machineId, from: ws) }
+            // A machine's row: that machine's, disabled while it is offline.
+            let on = ws == nil ? t.machineId.map { canNewWorkspace(on: $0) } : nil
+            return CommandEntry(on ?? canNewWorkspace) { self.openNewWorkspace(machineId: t.machineId, from: ws) }
         case .newTab:
             guard let ws else { return CommandEntry(noSelection) }
             // ⌥ read as the command runs: the key that ran it is gone once the task starts.

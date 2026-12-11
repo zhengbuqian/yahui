@@ -45,6 +45,19 @@ struct TouchDialogRulesTests {
         var g = NewWorktreeForm(machineId: "m1", runtimeId: "r1", sourceWorkspaceId: "w1")
         g.folder = "/Users/example/wt"
         #expect(g.edited)
+        var h = NewWorktreeForm(machineId: "m1", runtimeId: "r1", sourceWorkspaceId: "w1")
+        h.name = "review"
+        #expect(h.edited, "a name")
+    }
+
+    /// The optional name is the new workspace's label; blank: none sent (the backend names it).
+    @Test func newWorktreeSendsItsNameAsTheLabel() {
+        var f = NewWorktreeForm(machineId: "m1", runtimeId: "r1", sourceWorkspaceId: "w1")
+        f.editBranch("feat-b")
+        f.name = "  "
+        #expect(f.input == .object(["workspace_id": .string("w1"), "branch": .string("feat-b")]))
+        f.name = " review "
+        #expect(f.input == .object(["workspace_id": .string("w1"), "branch": .string("feat-b"), "label": .string("review")]))
     }
 
     @Test func anchorIsARecentTouchInsideTheView() {

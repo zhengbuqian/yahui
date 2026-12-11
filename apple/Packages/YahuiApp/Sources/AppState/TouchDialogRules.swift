@@ -46,9 +46,9 @@ extension NewWorkspaceForm {
 }
 
 extension NewWorktreeForm {
-    /// The user typed a branch, a base or a folder.
+    /// The user typed a branch, a base, a folder or a name.
     public var edited: Bool {
-        [branch, base, folder].contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        [branch, base, folder, name].contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 }
 

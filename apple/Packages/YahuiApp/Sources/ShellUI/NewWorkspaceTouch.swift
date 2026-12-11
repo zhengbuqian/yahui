@@ -5,7 +5,8 @@ import SharedUI
 import SwiftUI
 
 /// New Workspace on iPhone and iPad (design: New workspace › iPhone): one inset-grouped form over
-/// the Mac sheet's model (`NewWorkspaceForm`, the same validation and submit): machine, folder (the
+/// the Mac sheet's model (`NewWorkspaceForm`, the same validation and submit): machine (when there
+/// is more than one to choose), folder (the
 /// path's crumbs and the recent folders fill it in one tap), name, agent and YOLO, worktree; Create
 /// in the navigation bar and at the foot, disabled with the reason under it. The iPhone shows it
 /// as its sheet, the iPad as a form sheet. ✕, Esc and ⌘. cancel; a swipe down cancels too unless
@@ -35,7 +36,10 @@ public struct NewWorkspaceTouchSheet: View {
         let recent = model.newWorkspaceRecentFolders(machineId: f.machineId, runtimeId: f.runtimeId)
         let tiles = model.newWorkspaceAgentTiles(f)
         return Form {
-            Section(L10n.t("sheet.newWorkspace.machine")) { machines(f) }
+            // Only a choice to make: one machine (and runtime) is not asked about.
+            if model.newWorkspaceTargets.count > 1 {
+                Section(L10n.t("sheet.newWorkspace.machine")) { machines(f) }
+            }
             Section {
                 TextField(L10n.t("sheet.newWorkspace.folderPlaceholder", machine),
                           text: Binding(get: { model.dialogs.newWorkspace?.folder ?? "" },

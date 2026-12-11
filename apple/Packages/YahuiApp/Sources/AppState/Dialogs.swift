@@ -163,6 +163,8 @@ public struct NewWorktreeForm: Equatable, Sendable, Identifiable {
     public var branch = ""
     public var base = ""
     public var folder = ""
+    /// The workspace's name; empty: the backend names it.
+    public var name = ""
     public var optionsExpanded = false
     public var branchTouched = false
     public var submitAttempted = false
@@ -214,7 +216,8 @@ public struct NewWorktreeForm: Equatable, Sendable, Identifiable {
         let b = base.trimmingCharacters(in: .whitespaces), f = folder.trimmingCharacters(in: .whitespaces)
         if !b.isEmpty { o["base"] = .string(b) }
         if !f.isEmpty { o["path"] = .string(f) }
-
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !n.isEmpty { o["label"] = .string(n) }
         return .object(o)
     }
 

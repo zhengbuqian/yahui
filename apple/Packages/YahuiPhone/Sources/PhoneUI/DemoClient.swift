@@ -11,7 +11,8 @@ import Foundation
 /// makes them (rules 1–5 of `yahui_client::sidebar`, machine order included,
 /// so a drag in Settings › Machines reorders the Machines tab). One
 /// conversation (DemoConversation: kingfish's agent, and fix-sync's Antigravity CLI) and each repository's
-/// checkouts (Open Worktree); commands and views fail. All names are made up.
+/// checkouts (Open Worktree); Home's workspace commands (create, rename, close) change the catalog and
+/// the projection follows; other commands and views fail. All names are made up.
 final class DemoClient: ClientAPI, @unchecked Sendable {
     /// `chat`: the pane's terminal is bound to a demo conversation (DemoConversation: the chat page and the
     /// native message box, PhoneComposerTests); `conversation` is its id, each with its own made-up transcript.
@@ -29,6 +30,8 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
         var split: Set<String> = []
         /// The second pane of a split tab (chat: the iPad's pane drags carry a chat plate and a terminal plate).
         var second = Pane(title: "Scratch")
+        /// The workspace's id when it is not the fleet's place (`current`).
+        var id: String? = nil
     }
     private struct Machine { let id, label: String; let reachable: Bool; let route: MachineRouteKind?; let work: [Work] }
 
@@ -150,7 +153,25 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
         catalogs = out
     }
 
-    private static func workspaceId(_ m: Machine, _ i: Int) -> String { "\(m.id)-w\(i)" }
+    private static func workspaceId(_ m: Machine, _ i: Int) -> String { m.work[i].id ?? "\(m.id)-w\(i)" }
+
+    /// A machine's work as its catalog has it now: a workspace closed here gone, a renamed one under its new
+    /// name, one made here after the others.
+    private static func current(_ m: Machine, _ c: CatalogSnapshot?) -> Machine {
+        guard let c else { return m }
+        var work: [Work] = []
+        for (i, w) in m.work.enumerated() {
+            let id = workspaceId(m, i)
+            guard let info = c.workspace(id) else { continue }
+            work.append(Work(label: info.label, repo: w.repo, linked: w.linked, home: w.home, tabs: w.tabs, split: w.split,
+                             second: w.second, id: id))
+        }
+        let fleet = Set(m.work.indices.map { workspaceId(m, $0) })
+        for info in c.workspaces where !fleet.contains(info.id) {
+            work.append(Work(label: info.label, tabs: [("1", Pane())], id: info.id))
+        }
+        return Machine(id: m.id, label: m.label, reachable: m.reachable, route: m.route, work: work)
+    }
 
     // MARK: - The projection
 
@@ -158,6 +179,8 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
         // Rule 4: the saved order first, the others after them in the fleet's order.
         var machines = preferences.machineOrder.compactMap { id in Self.fleet.first { $0.id == id } }
         machines += Self.fleet.filter { m in !machines.contains { $0.id == m.id } }
+        let cats = lock.withLock { catalogs }
+        machines = machines.map { Self.current($0, cats[$0.id]) }
         // Rule 1: a linked worktree is in its main workspace's project.
         func project(_ m: Machine, _ w: Work) -> String {
             guard w.linked else { return w.label }
@@ -226,7 +249,7 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
         // Workspace Groups: "Release" kept on studio, members on two machines and one on a machine not in
         // the list; "Lab" kept on pi-lab, which is offline (its last snapshot).
         func member(_ machine: String, _ label: String) -> SidebarRow? {
-            guard let m = Self.fleet.first(where: { $0.id == machine }), let i = m.work.firstIndex(where: { $0.label == label }) else { return nil }
+            guard let m = machines.first(where: { $0.id == machine }), let i = m.work.firstIndex(where: { $0.label == label }) else { return nil }
             return node(m, i)
         }
         let groups = [
@@ -262,7 +285,8 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
 
     /// `pane.swap` and `pane.move` change the catalog as far as the runtime's entries (`dropEntries`) allow (the
     /// iPad's pane drags); what they do not allow is refused as a runtime refuses it. `tab.move` reorders the tabs
-    /// (the iPad's tab strip); `tab.create` adds a shell tab at the end (the strip's room by touch). Other commands fail.
+    /// (the iPad's tab strip); `tab.create` adds a shell tab at the end (the strip's room by touch); `workspace.create`,
+    /// `workspace.rename` and `workspace.close` change the workspaces (`manageWorkspace`). Other commands fail.
     func submit(machineId: String, kind: String, inputJSON: String, runtimeId: String?, timeoutMs: UInt32) async throws -> SubmitOutcome {
         if kind == "pane.rename", let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
            let pane = input["pane_id"] as? String, let title = input["title"] as? String {
@@ -275,6 +299,10 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
         if kind == "tab.create", let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
            let workspace = input["workspace_id"] as? String {
             return try createTab(machineId, workspace)
+        }
+        if ["workspace.create", "workspace.rename", "workspace.close"].contains(kind),
+           let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any] {
+            return try manageWorkspace(machineId, kind, input)
         }
         guard kind == "pane.swap" || kind == "pane.move",
               let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
@@ -347,6 +375,47 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
         guard let signal else { throw Unavailable() }
         signal.yield(.catalogs([machineId]))
         return SubmitOutcome(commandId: "demo-tab.move", status: .accepted)
+    }
+
+    /// `workspace.create`: a workspace with one shell tab in the folder, named by `label` or the folder, after the
+    /// others (the ids it made in the result); `workspace.rename`: its new name; `workspace.close`: it goes, with
+    /// its tabs, panes and terminals.
+    private func manageWorkspace(_ machineId: String, _ kind: String, _ input: [String: Any]) throws -> SubmitOutcome {
+        let made: (String?, AsyncStream<ClientSignal>.Continuation)? = lock.withLock {
+            guard var c = catalogs[machineId], let continuation else { return nil }
+            var result: String?
+            switch kind {
+            case "workspace.create":
+                guard let folder = input["folder"] as? String, let rt = c.runtimes.first?.id else { return nil }
+                var n = 0
+                while c.workspaces.contains(where: { $0.id == "\(machineId)-new\(n)" }) { n += 1 }
+                let wid = "\(machineId)-new\(n)", tid = "\(wid)-t0", pid = "\(tid)-p", xid = "\(tid)-x"
+                let label = input["label"] as? String ?? (folder as NSString).lastPathComponent
+                c.tabs.append(TabInfo(id: tid, workspaceId: wid, runtimeId: rt, label: "1", order: 0, paneIds: [pid], layout: .pane(pid)))
+                c.panes.append(PaneInfo(id: pid, runtimeId: rt, workspaceId: wid, tabId: tid, title: nil, content: .terminal(xid)))
+                c.terminals.append(TerminalInfo(id: xid, runtimeId: rt, label: "zsh", cwd: folder, agentKind: nil, status: nil,
+                                                paneIds: [pid], workspaceId: wid))
+                c.workspaces.append(WorkspaceInfo(id: wid, runtimeId: rt, label: label, order: c.workspaces.count, tabIds: [tid],
+                                                  activeTabId: tid))
+                result = #"{"workspace_id":"\#(wid)","tab_id":"\#(tid)","pane_id":"\#(pid)","terminal_id":"\#(xid)"}"#
+            case "workspace.rename":
+                guard let id = input["workspace_id"] as? String, let label = input["label"] as? String,
+                      let i = c.workspaces.firstIndex(where: { $0.id == id }) else { return nil }
+                c.workspaces[i].label = label
+            default:
+                guard let id = input["workspace_id"] as? String, c.workspace(id) != nil else { return nil }
+                c.workspaces.removeAll { $0.id == id }
+                c.tabs.removeAll { $0.workspaceId == id }
+                c.panes.removeAll { $0.workspaceId == id }
+                c.terminals.removeAll { $0.workspaceId == id }
+            }
+            c.revision = String((Int(c.revision) ?? 1) + 1)
+            catalogs[machineId] = c
+            return (result, continuation)
+        }
+        guard let (result, signal) = made else { throw Unavailable() }
+        signal.yield(.catalogs([machineId]))
+        return SubmitOutcome(commandId: "demo-\(kind)", status: .accepted, resultJSON: result)
     }
 
     /// `tab.create`: a shell tab at the end of the workspace, named by its number; the ids it made in the result.

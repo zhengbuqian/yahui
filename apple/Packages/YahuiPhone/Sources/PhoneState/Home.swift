@@ -312,4 +312,14 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
 
     /// Where a Needs-you row leads (`NeedsYou.focusAgent`).
     public static func focusAgent(model: AppModel, rowId: String) { NeedsYou.focusAgent(model: model, rowId: rowId) }
+
+    /// The workspaces a screen may stay on (`PhoneNavigation.prune`): the catalogs', and of `open`
+    /// (the screens' workspaces) one the catalog does not list yet while its new panes show (a
+    /// workspace just made opens before the catalog lists it).
+    public static func knownWorkspaces(model: AppModel, open: [WorkspaceRef]) -> Set<WorkspaceRef> {
+        var known = Set<WorkspaceRef>()
+        for (m, c) in model.catalog.catalogs { for w in c.workspaces { known.insert(WorkspaceRef(machineId: m, workspaceId: w.id)) } }
+        for r in open where !known.contains(r) && !model.shownTabs(r).isEmpty { known.insert(r) }
+        return known
+    }
 }

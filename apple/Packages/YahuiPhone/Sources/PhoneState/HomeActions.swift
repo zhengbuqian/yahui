@@ -18,7 +18,9 @@ public enum HomeRowMenu: Equatable, Sendable {
 public enum HomeSwipe: Equatable, Sendable {
     /// Close Workspace… (it confirms).
     case close
-    /// The menu's other commands as an action sheet.
+    /// Remove Worktree… (it confirms).
+    case remove
+    /// The menu's other commands as an action sheet (the iPad's sidebar).
     case more
 }
 
@@ -66,10 +68,18 @@ public enum HomeSwipe: Equatable, Sendable {
         moreCommands.filter { availability($0).isEnabled }
     }
 
-    /// A left swipe: only on workspace rows; Close Workspace… while the source can close it now
-    /// (the long-press menu says why it can't), then More (its items are read when it opens).
-    public static func swipes(_ menu: HomeRowMenu, close: Availability) -> [HomeSwipe] {
+    /// A left swipe: only on workspace rows, each action only while the source can carry it out now
+    /// (the long-press menu says why it can't). On iPhone the destructive ones alone: Close
+    /// Workspace…, and on a linked worktree Remove Worktree… beside it. In the iPad's sidebar
+    /// (`sidebar`) Close Workspace…, then More (its items are read when it opens).
+    public static func swipes(_ menu: HomeRowMenu, close: Availability, remove: Availability, sidebar: Bool) -> [HomeSwipe] {
         guard case .workspace = menu else { return [] }
-        return close.isEnabled ? [.close, .more] : [.more]
+        let closing: [HomeSwipe] = close.isEnabled ? [.close] : []
+        if sidebar { return closing + [.more] }
+        return closing + (remove.isEnabled ? [.remove] : [])
     }
+
+    /// The iPhone Home lists with New Workspace… ("+") in the navigation bar: Machines and Projects.
+    /// Needs you lists agents and Groups a group's members; the iPad's sidebar has it over every list.
+    public static func offersNewWorkspace(on tab: HomeTab) -> Bool { tab == .machines || tab == .projects }
 }

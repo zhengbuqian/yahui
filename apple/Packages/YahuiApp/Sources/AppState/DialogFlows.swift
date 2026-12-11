@@ -123,6 +123,13 @@ extension AppModel {
 
     public var canNewWorkspace: Availability { newWorkspaceTargets.isEmpty ? .hidden : .enabled }
 
+    /// New Workspace… on one machine (its row's menu): hidden when none of its runtimes takes
+    /// `workspace.create`, disabled with the reason while none can carry it out now (offline).
+    public func canNewWorkspace(on machineId: String) -> Availability {
+        let each = catalog.runtimes(machineId).map { availability("workspace.create", machineId: machineId, runtimeId: $0.id) }
+        return each.first { $0.isEnabled } ?? each.first { !$0.isHidden } ?? .hidden
+    }
+
     /// ⌘N, the footer, the machine row (`machineId`) or a workspace row (`from`: its machine and folder).
     public func openNewWorkspace(machineId: String? = nil, from: WorkspaceRef? = nil) {
         let targets = newWorkspaceTargets
@@ -416,7 +423,7 @@ extension AppModel {
         if let w = entry.workspaceId, catalog.catalog(l.machineId)?.workspace(w) != nil {
             dialogs.openWorktree = nil
             dialogs.closed(.succeeded)
-            select(workspace: WorkspaceRef(machineId: l.machineId, workspaceId: w))
+            openWorkspace(WorkspaceRef(machineId: l.machineId, workspaceId: w))
             return
         }
         l.opening = entry.path

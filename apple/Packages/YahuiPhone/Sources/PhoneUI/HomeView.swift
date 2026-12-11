@@ -76,6 +76,8 @@ struct HomeTabs: View {
         // What Home's row actions and New Workspace… open.
         .modifier(HomeDialogs(env: env, phone: true))
         .onChange(of: model.preferences.groupProjects, initial: true) { _, on in nav.followProjects(grouped: on) }
+        // A workspace made or opened from Home (or a notice's Show) opens, as the iPad's window follows it.
+        .onChange(of: model.window.openRequest) { _, r in if let r { nav.followWindow(r.workspace, sidebarTab: env.sidebarTab) } }
     }
 
     private func stack(_ tab: HomeTab, status: StatusSlot) -> some View {
@@ -246,7 +248,7 @@ struct HomeList: View {
         .modifier(HomeListStyle(metrics: model.preferences.rowDensity.metrics))
         // In the iPad's sidebar the system sidebar's material shows through.
         .scrollContentBackground(sidebarPick == nil ? .automatic : .hidden)
-        .toolbar { NewWorkspaceButton(model: model) }
+        .toolbar { NewWorkspaceButton(model: model, shown: sidebarPick != nil || HomeActions.offersNewWorkspace(on: tab)) }
         .overlay {
             if case .ready = model.connection.phase, sections.isEmpty { empty }
         }
@@ -338,7 +340,7 @@ struct HomeRowLink: View {
         .opacity(row.disabled ? 0.5 : 1)
         .accessibilityIdentifier("home.row.\(row.title)")
         .modifier(PickedRow(picked: sidebarPick?.isPicked(row) == true))
-        // The long-press menu and the left swipe (Close Workspace…, More).
+        // The long-press menu and the left swipe (HomeActions.swipes).
         .modifier(HomeRowActions(env: env, row: row, listGroup: listGroup))
     }
 

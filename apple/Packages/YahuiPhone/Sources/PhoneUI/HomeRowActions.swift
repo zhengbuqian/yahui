@@ -66,7 +66,9 @@ struct HomeRowActions: ViewModifier {
         if case .workspace(let ref) = menu {
             let model = env.model
             let t = MenuTarget(ref)
-            ForEach(HomeActions.swipes(menu, close: model.entry(.closeWorkspace, on: t).availability), id: \.self) { s in
+            ForEach(HomeActions.swipes(menu, close: model.entry(.closeWorkspace, on: t).availability,
+                                       remove: model.entry(.removeWorktree, on: t).availability, sidebar: sidebarPick != nil),
+                    id: \.self) { s in
                 switch s {
                 case .close:
                     // Not the destructive role: the row stays until the confirmation is answered.
@@ -76,6 +78,13 @@ struct HomeRowActions: ViewModifier {
                     }
                     .tint(theme.color(.danger))
                     .accessibilityIdentifier("home.swipe.close")
+                case .remove:
+                    // Not the destructive role either: the row stays until the question is answered.
+                    Button { model.perform(.removeWorktree, on: t) } label: {
+                        Label(ShortcutCommand.removeWorktree.title, systemImage: ShortcutCommand.removeWorktree.symbol)
+                    }
+                    .tint(theme.color(.danger))
+                    .accessibilityIdentifier("home.swipe.remove")
                 case .more:
                     Button { showsMore = true } label: { Label(PL10n.t("home.more"), systemImage: "ellipsis") }
                         .tint(.gray)
@@ -110,13 +119,15 @@ struct HomeRowActions: ViewModifier {
     }
 }
 
-/// New Workspace… at the top of Home's lists, while some machine takes `workspace.create`.
+/// New Workspace… at the top of a Home list that offers it (`shown`), while some machine takes
+/// `workspace.create`.
 struct NewWorkspaceButton: ToolbarContent {
     let model: AppModel
+    let shown: Bool
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            if !model.canNewWorkspace.isHidden {
+            if shown, !model.canNewWorkspace.isHidden {
                 Button { model.openNewWorkspace() } label: {
                     Label(ShortcutCommand.newWorkspace.title, systemImage: "plus")
                 }
@@ -138,7 +149,7 @@ struct MachineHeader: View {
     let machineId: String?
 
     var body: some View {
-        if let machineId, !model.canNewWorkspace.isHidden {
+        if let machineId, !model.entry(.newWorkspace, on: MenuTarget(machineId: machineId)).availability.isHidden {
             label.contextMenu { CommandItem(.newWorkspace, model, on: MenuTarget(machineId: machineId)) }
         } else {
             label

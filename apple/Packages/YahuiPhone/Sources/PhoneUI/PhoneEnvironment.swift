@@ -372,8 +372,8 @@ public final class KeychainVault: InviteVault {
         let catalogs = model.catalog.catalogs
         let current = model.connection.discoverySettled && !catalogs.isEmpty
             && model.catalog.watched.allSatisfy { catalogs[$0].map { !$0.stale } ?? false }
-        var known = Set<WorkspaceRef>()
-        for (m, c) in catalogs { for w in c.workspaces { known.insert(WorkspaceRef(machineId: m, workspaceId: w.id)) } }
+        let open = nav.paths.values.flatMap { $0.compactMap { r -> WorkspaceRef? in if case .workspace(let w) = r { return w }; return nil } }
+        let known = HomeModel.knownWorkspaces(model: model, open: open)
         nav.prune(knownWorkspaces: known, knownRows: Set(model.sidebar.tree.allRows.map(\.id)), current: current)
         nav.followGroups(tabGroups.map(\.id), current: current)
     }

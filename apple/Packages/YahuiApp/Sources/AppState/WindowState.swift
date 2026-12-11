@@ -61,6 +61,16 @@ public struct WorkspaceRef: Equatable, Hashable, Sendable, Codable {
     /// split layouts of the Mac and iPad). The iPhone, which shows one pane
     /// at a time, keeps its own. Not persisted.
     public var followsSharedZoom = true
+    /// The last workspace the user was taken into: one New Workspace or New Worktree made, one Open
+    /// Worktree opened, or a notice's Show. A layout that shows one workspace at a time (the
+    /// iPhone) opens it; a window shows its selection anyway. A selection that moves for another
+    /// reason (the shown workspace closed) asks nothing. Not persisted.
+    public private(set) var openRequest: OpenRequest? = nil
+    /// `number` tells two requests for the same workspace apart.
+    public struct OpenRequest: Equatable, Sendable {
+        public let workspace: WorkspaceRef
+        public let number: Int
+    }
     /// The tab to show again when a drag that sprang tabs open ends without a drop taken
     /// (`springOpen`, PaneDrops.swift). Not persisted.
     struct SpringReturn: Equatable { var workspaceId: String; var tabId: String? }
@@ -97,6 +107,11 @@ public struct WorkspaceRef: Equatable, Hashable, Sendable, Codable {
         selectedRowId = row?.id
         selectedWorkspace = workspace
         save()
+    }
+
+    /// Asks the layout to open `ref` (`openRequest`).
+    func requestOpen(_ ref: WorkspaceRef) {
+        openRequest = OpenRequest(workspace: ref, number: (openRequest?.number ?? 0) + 1)
     }
 
     public func selectTab(_ tabId: String, in workspaceId: String) {

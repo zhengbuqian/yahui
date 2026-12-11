@@ -1035,13 +1035,20 @@ extension AppModel {
     func selectCreated(_ machineId: String, _ r: CommandResolution, runtimeId: String, launch: AgentLaunchRequest? = nil) {
         guard case .done = r else { return }
         showCreatedWorkspace(machineId, runtimeId: runtimeId, r, launch: launch)
-        if let w = r.resultField("workspace_id") { select(workspace: WorkspaceRef(machineId: machineId, workspaceId: w)) }
+        if let w = r.resultField("workspace_id") { openWorkspace(WorkspaceRef(machineId: machineId, workspaceId: w)) }
         guard let ws = r.resultField("workspace_id") ?? window.selectedWorkspace?.workspaceId else { return }
         if let t = r.resultField("tab_id") {
             window.selectTab(t, in: ws)
             if let p = r.resultField("pane_id") { window.focusPane(p, in: t) }
         }
         focusArea = .panes
+    }
+
+    /// The user is taken into `ref`: it becomes the selection, and a layout that shows one
+    /// workspace at a time opens it (`WindowState.openRequest`).
+    func openWorkspace(_ ref: WorkspaceRef) {
+        select(workspace: ref)
+        window.requestOpen(ref)
     }
 
     func isShown(_ machineId: String, _ kind: TargetKind, _ id: String) -> Bool {
@@ -1058,14 +1065,14 @@ extension AppModel {
         guard let c = catalog.catalog(machineId) else { return }
         switch kind {
         case .workspace:
-            select(workspace: WorkspaceRef(machineId: machineId, workspaceId: id))
+            openWorkspace(WorkspaceRef(machineId: machineId, workspaceId: id))
         case .tab:
             guard let t = c.tab(id) else { return }
-            select(workspace: WorkspaceRef(machineId: machineId, workspaceId: t.workspaceId))
+            openWorkspace(WorkspaceRef(machineId: machineId, workspaceId: t.workspaceId))
             window.selectTab(id, in: t.workspaceId)
         case .pane:
             guard let p = c.pane(id) else { return }
-            select(workspace: WorkspaceRef(machineId: machineId, workspaceId: p.workspaceId))
+            openWorkspace(WorkspaceRef(machineId: machineId, workspaceId: p.workspaceId))
             window.selectTab(p.tabId, in: p.workspaceId)
             window.focusPane(id, in: p.tabId)
         case .terminal, .machine:

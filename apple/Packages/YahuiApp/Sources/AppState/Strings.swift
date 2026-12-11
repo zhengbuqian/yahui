@@ -190,6 +190,7 @@ public enum L10n {
         "sheet.newWorktree.folder": "Folder",
         "sheet.newWorktree.folderPlaceholder": "Default location",
         "sheet.newWorktree.folderTaken": "That folder is already used.",
+        "sheet.newWorktree.namePlaceholder": "Default name",
         "sheet.newWorktree.create": "Create Worktree",
         "sheet.newWorktree.parentClosed": "Open the repository’s main checkout first",
 
