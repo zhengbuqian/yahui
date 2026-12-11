@@ -22,11 +22,15 @@ use yahui_source::backend::NativeSnapshot;
 /// and starting them (`agent.launch` through `agent.start`, with the
 /// source's `launch.answer` and `launch.send`).
 /// The only option suffixes are the worktree-group ones (`workspace.close
-/// {group}`, `workspace.move {group}` → `workspace.move_block`): Herdr cannot
+/// {group}`, `workspace.move {group}` → `workspace.move_block`) and the
+/// composed `pane.move` ones (Herdr itself places a moved pane only right of
+/// or below a pane of another tab; the rest is several of its commands,
+/// [`crate::commands::pane_move`]): Herdr cannot
 /// keep terminals when closing, cannot place an existing terminal, has no
 /// unplaced terminals (`terminal.remove` and `terminal.unplace` do not
-/// apply), cannot remove a checkout that is not open (`worktree.remove:path`)
-/// and keeps an empty label as empty (no `*.rename:auto`).
+/// apply), cannot remove a checkout that is not open (`worktree.remove:path`),
+/// keeps an empty label as empty (no `*.rename:auto`) and swaps panes only
+/// within one tab (no `pane.swap:cross_tab`).
 pub const CAPABILITIES: &[&str] = &[
     "workspace.create",
     "workspace.rename",
@@ -42,6 +46,9 @@ pub const CAPABILITIES: &[&str] = &[
     "pane.close",
     "pane.rename",
     "pane.move",
+    "pane.move:composed_left_up",
+    "pane.move:composed_same_tab",
+    "pane.move:composed_same_tab_left_up",
     "pane.swap",
     "pane.zoom",
     "layout.set_ratio",
@@ -477,12 +484,64 @@ pub fn split_path(path: &[SplitBranch]) -> Result<Vec<bool>, ApiError> {
         .collect()
 }
 
+/// `pane.split`'s direction: Herdr puts a new pane right of or below its
+/// pane only.
 pub fn split_direction(d: &PaneDirection) -> Result<SplitDirection, ApiError> {
     match d {
         PaneDirection::Right => Ok(SplitDirection::Right),
         PaneDirection::Down => Ok(SplitDirection::Down),
+        PaneDirection::Left | PaneDirection::Up => Err(invalid_input(format!(
+            "pane.split takes right or down, not {d}"
+        ))),
         PaneDirection::Unknown(w) => Err(invalid_input(format!("unknown direction {w:?}"))),
     }
+}
+
+/// The side of `beside_pane_id` a moved pane lands on, as Herdr's split
+/// direction and whether the pane comes first (left, up). Herdr places a
+/// moved pane second (right of, below its target); first is that, then a
+/// swap of the two.
+pub fn move_side(d: &PaneDirection) -> Result<(SplitDirection, bool), ApiError> {
+    match d {
+        PaneDirection::Right => Ok((SplitDirection::Right, false)),
+        PaneDirection::Down => Ok((SplitDirection::Down, false)),
+        PaneDirection::Left => Ok((SplitDirection::Right, true)),
+        PaneDirection::Up => Ok((SplitDirection::Down, true)),
+        PaneDirection::Unknown(w) => Err(invalid_input(format!("unknown direction {w:?}"))),
+    }
+}
+
+/// `details.placed` of a composed `pane.move` that stopped after it had
+/// moved the pane (`layout_conflict`): where the pane is.
+pub mod placed {
+    /// Right of / below the target pane: the swap that would have put it
+    /// left of / above did not happen.
+    pub const RIGHT: &str = "right";
+    pub const DOWN: &str = "down";
+    /// Back in its own tab, where Herdr placed it (its old cell is gone).
+    pub const OWN_TAB: &str = "own_tab";
+    /// Alone in a new tab of its workspace.
+    pub const NEW_TAB: &str = "new_tab";
+}
+
+/// A composed `pane.move` that moved the pane but not to where it was asked
+/// (`place`, one of [`placed`]): `layout_conflict`, with what stopped it as
+/// the message and its Herdr code kept.
+pub fn partial_move(place: &str, why: &ApiError) -> ApiError {
+    let at = match place {
+        placed::RIGHT => "right of the target pane",
+        placed::DOWN => "below the target pane",
+        placed::OWN_TAB => "back in its tab, where Herdr placed it",
+        _ => "alone in a new tab",
+    };
+    let mut d = why.details.clone().unwrap_or_default();
+    d.insert("placed".into(), Value::String(place.to_owned()));
+    ApiError::new(
+        ApiErrorCode::LayoutConflict,
+        format!("the pane was moved, but it is {at}: {}", why.message),
+        Retry::AfterResync,
+    )
+    .with_details(d)
 }
 
 /// A ratio a command may carry: inside (0, 1).

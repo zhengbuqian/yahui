@@ -540,11 +540,35 @@ pub fn swap_panes(doc: &mut Document, a: &str, b: &str) -> EditResult<((String, 
     Ok((ids_b, ids_a))
 }
 
+/// Where a moved pane lands next to the pane it is moved beside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Right,
+    Down,
+    Left,
+    Up,
+}
+
+impl Side {
+    pub fn axis(self) -> Axis {
+        match self {
+            Side::Right | Side::Left => Axis::Row,
+            Side::Down | Side::Up => Axis::Column,
+        }
+    }
+
+    /// Whether the moved pane comes first (left of or above the other).
+    pub fn before(self) -> bool {
+        matches!(self, Side::Left | Side::Up)
+    }
+}
+
 /// Where `pane.move` puts a pane.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Destination {
-    /// Beside a pane of the tab (`axis`, after it), or after its last pane.
-    Tab { tab: String, beside: Option<String>, axis: Axis },
+    /// Beside a pane of the tab (on `side` of it), or after its last pane
+    /// (no `beside`: `side` is not used). The tab may be the pane's own.
+    Tab { tab: String, beside: Option<String>, side: Side },
     /// A new tab at the end of a space.
     NewTab { space: String, tab: String },
     /// A new space at the end.
@@ -580,15 +604,20 @@ pub fn move_pane(doc: &mut Document, pane: &str, dest: &Destination, container_i
     let mut node = remove_pane(&mut work, pane)?.node;
     node.size = None;
     let landed = match dest {
-        Destination::Tab { tab, beside, axis } => {
+        Destination::Tab { tab, beside, side } => {
             let at = tab_index(&work, tab).ok_or_else(|| EditError::Invalid(format!("moving the pane closes tab {tab:?}")))?;
             let ids = ids_at(&work, at);
             let root = root_mut(tab_mut(&mut work, at));
             let target = beside.clone().or_else(|| tree::panes(root).last().map(|p| tree::id(p).to_owned()));
-            let axis = if beside.is_some() { *axis } else { Axis::Row };
+            let side = if beside.is_some() { *side } else { Side::Right };
             match target {
                 Some(t) => {
-                    tree::split(root, &t, axis, node, container_id, None);
+                    // herdr-app `Model::move_pane`: placed after the target,
+                    // then the two swap places for left and above.
+                    tree::split(root, &t, side.axis(), node, container_id, None);
+                    if side.before() {
+                        tree::swap(root, pane, &t);
+                    }
                 }
                 None => {
                     tree::push_child(root, node);

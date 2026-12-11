@@ -463,6 +463,18 @@ fn layout_paths_and_directions() {
         split_direction(&PaneDirection::Down).unwrap(),
         SplitDirection::Down
     );
+    // A new pane goes right of or below its pane only.
+    for d in [PaneDirection::Left, PaneDirection::Up] {
+        let e = split_direction(&d).unwrap_err();
+        assert_eq!(e.code, ApiErrorCode::Unknown("invalid_input".into()));
+    }
+    // A moved pane lands on any side: left and up are Herdr's right and
+    // down with the pane first.
+    assert_eq!(move_side(&PaneDirection::Right).unwrap(), (SplitDirection::Right, false));
+    assert_eq!(move_side(&PaneDirection::Down).unwrap(), (SplitDirection::Down, false));
+    assert_eq!(move_side(&PaneDirection::Left).unwrap(), (SplitDirection::Right, true));
+    assert_eq!(move_side(&PaneDirection::Up).unwrap(), (SplitDirection::Down, true));
+    assert!(move_side(&PaneDirection::Unknown("back".into())).is_err());
     assert_eq!(axis_of(&SplitDirection::Right), Axis::Horizontal);
     assert_eq!(axis_of(&SplitDirection::Down), Axis::Vertical);
     assert!(
@@ -546,11 +558,24 @@ fn capability_list_has_no_unsupported_options() {
         "worktree.remove:path",
         "workspace.rename:auto",
         "tab.rename:auto",
+        // Herdr itself moves a pane only right of or below a pane of
+        // another tab, and swaps only within one tab.
+        "pane.move:same_tab",
+        "pane.move:left_up",
+        "pane.swap:cross_tab",
     ] {
         assert!(!caps.iter().any(|c| c == absent), "{absent}");
     }
-    // The worktree-group options (workspace.move_block, close_group).
-    for present in ["workspace.close:group", "workspace.move:group", "pane.zoom"] {
+    // The worktree-group options (workspace.move_block, close_group) and
+    // the moves composed from several Herdr commands.
+    for present in [
+        "workspace.close:group",
+        "workspace.move:group",
+        "pane.zoom",
+        "pane.move:composed_left_up",
+        "pane.move:composed_same_tab",
+        "pane.move:composed_same_tab_left_up",
+    ] {
         assert!(caps.iter().any(|c| c == present), "{present}");
     }
     // Every entry is a known management kind (with an option, its bare kind

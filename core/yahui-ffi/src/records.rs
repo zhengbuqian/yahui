@@ -1083,6 +1083,9 @@ pub struct CommandRecord {
     pub error_overridable: bool,
     /// A refusal for a screen not recognised (`error.details.diagnosis`).
     pub error_diagnosis: Option<crate::agent::ScreenDiagnosisRecord>,
+    /// Where a composed `pane.move` that stopped part-way left the pane
+    /// (`error.details.placed`: `right`, `down`, `own_tab`, `new_tab`).
+    pub error_placed: Option<String>,
     /// The runtime the command was addressed to.
     pub runtime_id: Option<String>,
     /// The objects the command acts on (what to mark pending), from its
@@ -1109,6 +1112,7 @@ impl From<&yahui_protocol::command::Command> for CommandRecord {
             error_reason: c.error.as_ref().and_then(refusal_reason),
             error_overridable: c.error.as_ref().is_some_and(refusal_overridable),
             error_diagnosis: c.error.as_ref().and_then(refusal_diagnosis),
+            error_placed: c.error.as_ref().and_then(error_placed),
             runtime_id: c.target.runtime_id.as_ref().map(|x| x.to_string()),
             workspace_id: c.target.workspace_id.as_ref().map(|x| x.to_string()),
             tab_id: c.target.tab_id.as_ref().map(|x| x.to_string()),
@@ -1142,6 +1146,12 @@ pub(crate) fn refusal_diagnosis(e: &yahui_protocol::error::ApiError) -> Option<c
     serde_json::from_value::<yahui_protocol::agent::ScreenDiagnosis>(v.clone()).ok().as_ref().map(Into::into)
 }
 
+/// Where a composed `pane.move` that stopped part-way left the pane
+/// (`error.details.placed`), if the error says.
+pub(crate) fn error_placed(e: &yahui_protocol::error::ApiError) -> Option<String> {
+    e.details.as_ref()?.get("placed")?.as_str().map(str::to_owned)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SubmitResult {
     pub command_id: String,
@@ -1160,11 +1170,67 @@ pub struct SubmitResult {
     pub error_overridable: bool,
     /// The refusal's diagnosis of a screen not recognised.
     pub error_diagnosis: Option<crate::agent::ScreenDiagnosisRecord>,
+    /// Where a composed `pane.move` that stopped part-way left the pane
+    /// (`error.details.placed`: `right`, `down`, `own_tab`, `new_tab`).
+    pub error_placed: Option<String>,
     /// The submission returned before the record was final (status
     /// `OutcomeUnknown`, code `timeout`): the library keeps following the
     /// command and ends it with exactly one `ClientEvent::CommandResolved`
     /// (final record) or `ClientEvent::CommandUnconfirmed` (gave up).
     pub tracked: bool,
+}
+
+impl SubmitResult {
+    /// How a submission ended: `command`, the last record seen; `err`, a
+    /// code and message of the library's own (else the record's); `api`,
+    /// the RPC error of a refusal, whose details go before the record's.
+    pub(crate) fn new(
+        command_id: String,
+        runtime_id: String,
+        status: SubmitStatus,
+        command: Option<CommandRecord>,
+        err: Option<(String, String)>,
+        api: Option<yahui_protocol::error::ApiError>,
+    ) -> Self {
+        // Only a timeout is followed by the library
+        // (`Client::submit_params` → `follow_command`),
+        // which ends it with exactly one
+        // `CommandResolved` or `CommandUnconfirmed`.
+        let tracked = err.as_ref().is_some_and(|(c, _)| c == "timeout");
+        let (error_code, error_message) = match err {
+            Some((c, m)) => (Some(c), Some(m)),
+            None => (
+                command.as_ref().and_then(|c| c.error_code.clone()),
+                command.as_ref().and_then(|c| c.error_message.clone()),
+            ),
+        };
+        // The refusal's details: the RPC error's, else the record's.
+        let (error_reason, error_overridable, error_diagnosis, error_placed) = match &api {
+            Some(a) => (refusal_reason(a), refusal_overridable(a), refusal_diagnosis(a), error_placed(a)),
+            None => match &command {
+                Some(c) => (
+                    c.error_reason.clone(),
+                    c.error_overridable,
+                    c.error_diagnosis.clone(),
+                    c.error_placed.clone(),
+                ),
+                None => (None, false, None, None),
+            },
+        };
+        SubmitResult {
+            command_id,
+            status,
+            runtime_id,
+            command,
+            error_code,
+            error_message,
+            error_reason,
+            error_overridable,
+            error_diagnosis,
+            error_placed,
+            tracked,
+        }
+    }
 }
 
 /// One checkout of a workspace's repository (`worktree.list`).
@@ -2014,5 +2080,58 @@ mod launch_tests {
         let mut plain = c.clone();
         plain.error.as_mut().unwrap().details = None;
         assert_eq!(CommandRecord::from(&plain).error_reason, None);
+    }
+}
+
+#[cfg(test)]
+mod placed_tests {
+    //! `error.details.placed` of a composed `pane.move` that stopped part-way
+    //! (protocol/workspace-management.md, "Moving and swapping panes").
+    use super::*;
+    use serde_json::{json, Value};
+
+    /// A failed `pane.move` record whose error has these details.
+    fn failed_move(details: Option<Value>) -> yahui_protocol::command::Command {
+        let mut error = json!({"code": "layout_conflict",
+            "message": "the pane was moved, but it is back in its tab, where Herdr placed it: refused",
+            "retry": "after_resync"});
+        if let Some(d) = details {
+            error["details"] = d;
+        }
+        serde_json::from_value(json!({"id": "cmd-1", "kind": "pane.move", "state": "failed",
+            "created_at": "2026-01-01T00:00:00Z", "dispatch_deadline": "2026-01-01T00:00:05Z",
+            "updated_at": "2026-01-01T00:00:01Z", "target": {"runtime_id": "rt-herdr"},
+            "result": null, "error": error}))
+        .unwrap()
+    }
+
+    fn submitted(command: Option<CommandRecord>, api: Option<yahui_protocol::error::ApiError>) -> SubmitResult {
+        SubmitResult::new("cmd-1".into(), "rt-herdr".into(), SubmitStatus::Rejected, command, None, api)
+    }
+
+    #[test]
+    fn a_record_carries_where_a_stopped_move_left_the_pane() {
+        let c = failed_move(Some(json!({"placed": "own_tab", "herdr_code": "pane_not_found"})));
+        let r = CommandRecord::from(&c);
+        assert_eq!((r.error_code.as_deref(), r.error_placed.as_deref()), (Some("layout_conflict"), Some("own_tab")));
+        assert_eq!(submitted(Some(r), None).error_placed.as_deref(), Some("own_tab"));
+    }
+
+    #[test]
+    fn an_rpc_refusal_carries_where_the_pane_was_left() {
+        let e = failed_move(Some(json!({"placed": "right"}))).error.unwrap();
+        assert_eq!(submitted(None, Some(e)).error_placed.as_deref(), Some("right"));
+    }
+
+    #[test]
+    fn an_error_without_placed_has_none() {
+        for details in [None, Some(json!({"herdr_code": "pane_not_found"}))] {
+            let r = CommandRecord::from(&failed_move(details));
+            assert_eq!(r.error_placed, None);
+            assert_eq!(submitted(Some(r), None).error_placed, None);
+        }
+        let plain = failed_move(None).error.unwrap();
+        assert_eq!(submitted(None, Some(plain)).error_placed, None);
+        assert_eq!(submitted(None, None).error_placed, None);
     }
 }

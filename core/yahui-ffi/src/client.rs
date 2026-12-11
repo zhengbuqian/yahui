@@ -316,42 +316,7 @@ impl YahuiClient {
                               command: Option<CommandRecord>,
                               err: Option<(String, String)>,
                               api: Option<yahui_protocol::error::ApiError>| {
-                    // Only a timeout is followed by the library
-                    // (`Client::submit_params` → `follow_command`),
-                    // which ends it with exactly one
-                    // `CommandResolved` or `CommandUnconfirmed`.
-                    let tracked = err.as_ref().is_some_and(|(c, _)| c == "timeout");
-                    let (error_code, error_message) = match err {
-                        Some((c, m)) => (Some(c), Some(m)),
-                        None => (
-                            command.as_ref().and_then(|c| c.error_code.clone()),
-                            command.as_ref().and_then(|c| c.error_message.clone()),
-                        ),
-                    };
-                    // The refusal's details: the RPC error's, else the record's.
-                    let (error_reason, error_overridable, error_diagnosis) = match &api {
-                        Some(a) => (
-                            crate::records::refusal_reason(a),
-                            crate::records::refusal_overridable(a),
-                            crate::records::refusal_diagnosis(a),
-                        ),
-                        None => match &command {
-                            Some(c) => (c.error_reason.clone(), c.error_overridable, c.error_diagnosis.clone()),
-                            None => (None, false, None),
-                        },
-                    };
-                    SubmitResult {
-                        command_id: id.clone(),
-                        status,
-                        runtime_id: rt.id.to_string(),
-                        command,
-                        error_code,
-                        error_message,
-                        error_reason,
-                        error_overridable,
-                        error_diagnosis,
-                        tracked,
-                    }
+                    SubmitResult::new(id.clone(), rt.id.to_string(), status, command, err, api)
                 };
                 use yahui_protocol::command::CommandState as S;
                 match c.submit_params(params, timeout).await {

@@ -27,6 +27,8 @@
   {"kind": "pane.rename", "input": {"pane_id": "pane-1", "title": ""}, "result": {}},
   {"kind": "pane.move", "input": {"pane_id": "pane-1", "destination": {"tab_id": "tab-2", "beside_pane_id": "pane-3", "direction": "right"}},
    "result": {"pane_id": "pane-16"}},
+  {"kind": "pane.move", "input": {"pane_id": "pane-1", "destination": {"tab_id": "tab-1", "beside_pane_id": "pane-2", "direction": "left"}},
+   "result": {"pane_id": "pane-1"}},
   {"kind": "pane.move", "input": {"pane_id": "pane-1", "destination": {"tab_id": "tab-2"}}, "result": {"pane_id": "pane-1"}},
   {"kind": "pane.move", "input": {"pane_id": "pane-1", "destination": {"new_tab_in": "ws-2"}}, "result": {"pane_id": "pane-17"}},
   {"kind": "pane.move", "input": {"pane_id": "pane-1", "destination": {"new_workspace": true}}, "result": {"pane_id": "pane-18"}},

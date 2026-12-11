@@ -23,12 +23,12 @@ use std::time::Duration;
 use herdr_app_doc::Document;
 use serde_json::{Value, json};
 use yahui_protocol::command::*;
-use yahui_protocol::{ApiError, ApiErrorCode, Retry};
+use yahui_protocol::{ApiError, ApiErrorCode, PaneId, Retry, TabId};
 
 use crate::arrange::{Arrangement, Workspace};
 use crate::backend::{Backend, DOC_NAME};
 use crate::document::{self, DocKind, DocState};
-use crate::edit::{self, Destination, EditError, EditResult, Reconciled, SPACE_LABEL, TAB_LABEL, fresh_id};
+use crate::edit::{self, Destination, EditError, EditResult, Reconciled, SPACE_LABEL, Side, TAB_LABEL, fresh_id};
 use crate::error;
 use crate::repo;
 use crate::terminals::{Terminals, is_local, is_live};
@@ -74,7 +74,11 @@ pub const TIER2: &[&str] = &[
     "pane.close:keep",
     "pane.rename",
     "pane.move",
+    // A destination in the pane's own tab; left of and above a pane.
+    "pane.move:same_tab",
+    "pane.move:left_up",
     "pane.swap",
+    "pane.swap:cross_tab",
     "layout.set_ratio",
     "worktree.remove",
     "worktree.remove:path",
@@ -90,12 +94,35 @@ pub fn capabilities(doc: &DocKind) -> Vec<String> {
     v
 }
 
-fn axis(d: &PaneDirection) -> Result<Axis, ApiError> {
+/// `pane.split` puts the new pane right of or below its pane only.
+fn split_axis(d: &PaneDirection) -> Result<Axis, ApiError> {
     match d {
         PaneDirection::Right => Ok(Axis::Row),
         PaneDirection::Down => Ok(Axis::Column),
+        PaneDirection::Left | PaneDirection::Up => Err(error::invalid(format!("pane.split takes right or down, not {d}"))),
         PaneDirection::Unknown(w) => Err(error::invalid(format!("unknown direction {w:?}"))),
     }
+}
+
+/// The side of `beside_pane_id` a moved pane lands on.
+fn move_side(d: &PaneDirection) -> Result<Side, ApiError> {
+    match d {
+        PaneDirection::Right => Ok(Side::Right),
+        PaneDirection::Down => Ok(Side::Down),
+        PaneDirection::Left => Ok(Side::Left),
+        PaneDirection::Up => Ok(Side::Up),
+        PaneDirection::Unknown(w) => Err(error::invalid(format!("unknown direction {w:?}"))),
+    }
+}
+
+/// The document destination of `pane.move` into a tab (the tab may be the
+/// pane's own); the direction defaults to right.
+fn tab_destination(tab: &TabId, beside: Option<&PaneId>, direction: Option<&PaneDirection>) -> Result<Destination, ApiError> {
+    Ok(Destination::Tab {
+        tab: tab.as_str().to_owned(),
+        beside: beside.map(|b| b.as_str().to_owned()),
+        side: move_side(direction.unwrap_or(&PaneDirection::Right))?,
+    })
 }
 
 /// What a document write produced.
@@ -493,7 +520,7 @@ impl Backend {
         self.require_writable()?;
         let a = self.arrangement();
         let (w, t, p) = a.pane(c.pane_id.as_str()).ok_or_else(|| error::conflict(format!("no pane {:?}", c.pane_id.as_str())))?;
-        let axis = axis(&c.direction)?;
+        let axis = split_axis(&c.direction)?;
         if let Some(r) = c.ratio
             && !(r > 0.0 && r < 1.0)
         {
@@ -576,11 +603,7 @@ impl Backend {
         let (w, _, p) = a.pane(c.pane_id.as_str()).ok_or_else(|| error::conflict(format!("no pane {:?}", c.pane_id.as_str())))?;
         let terminal = p.content.terminal().map(str::to_owned);
         let dest = match &c.destination {
-            PaneDestination::Tab { tab_id, beside_pane_id, direction } => Destination::Tab {
-                tab: tab_id.as_str().to_owned(),
-                beside: beside_pane_id.as_ref().map(|b| b.as_str().to_owned()),
-                axis: axis(direction.as_ref().unwrap_or(&PaneDirection::Right))?,
-            },
+            PaneDestination::Tab { tab_id, beside_pane_id, direction } => tab_destination(tab_id, beside_pane_id.as_ref(), direction.as_ref())?,
             PaneDestination::NewTab { new_tab_in } => Destination::NewTab { space: new_tab_in.as_str().to_owned(), tab: fresh_id("tb") },
             PaneDestination::NewWorkspace { .. } => {
                 let folder = terminal
@@ -914,5 +937,119 @@ fn tolerate_gone(r: EditResult<()>) -> EditResult<()> {
     match r {
         Err(EditError::NotFound(_)) => Ok(()),
         r => r,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree;
+    use herdr_app_doc::Node;
+
+    /// Tab t1: p1 | (p2 over p3); tab t2: p4 | p5.
+    fn before() -> Value {
+        let p = |id: &str| json!({"id": id, "type": "block", "content": {"terminal": format!("a-{id}")}});
+        json!({"spaces": [{"id": "s1", "name": "", "folder": "/Users/example", "tabs": [
+            {"id": "t1", "name": "", "root": {"id": "t1", "type": "row", "children": [
+                {"id": "p1", "type": "block", "content": {"terminal": "a-p1"}, "size": {"weight": 0.5}},
+                {"id": "c1", "type": "column", "size": {"weight": 0.5}, "children": [p("p2"), p("p3")]}]}},
+            {"id": "t2", "name": "", "root": {"id": "t2", "type": "row", "children": [p("p4"), p("p5")]}}]}]})
+    }
+
+    fn shape(n: &Node) -> String {
+        if tree::is_container(n) {
+            format!("{}[{}]", n.kind, n.children().iter().map(shape).collect::<Vec<_>>().join(", "))
+        } else {
+            tree::id(n).to_owned()
+        }
+    }
+
+    fn outline(d: &Document) -> Vec<String> {
+        d.spaces()
+            .iter()
+            .flat_map(edit::tabs)
+            .map(|t| format!("{}: {}", t.id.as_deref().unwrap_or(""), t.root.as_ref().map(shape).unwrap_or_default()))
+            .collect()
+    }
+
+    /// `pane.move` into a tab as `pane_move` writes it: the protocol input,
+    /// then the document edit.
+    fn moved(input: Value) -> Result<Document, ApiError> {
+        let Some(ManagementCommand::PaneMove(c)) = ManagementCommand::parse("pane.move", &input).unwrap() else { panic!("{input}") };
+        let PaneDestination::Tab { tab_id, beside_pane_id, direction } = &c.destination else { panic!("{input}") };
+        let dest = tab_destination(tab_id, beside_pane_id.as_ref(), direction.as_ref())?;
+        let mut doc: Document = serde_json::from_value(before()).unwrap();
+        edit::move_pane(&mut doc, c.pane_id.as_str(), &dest, "sx").map_err(error::edit)?;
+        Ok(doc)
+    }
+
+    fn beside(pane: &str, tab: &str, target: &str, direction: &str) -> Value {
+        json!({"pane_id": pane, "destination": {"tab_id": tab, "beside_pane_id": target, "direction": direction}})
+    }
+
+    #[test]
+    fn pane_move_lands_on_each_side_in_its_own_tab_and_in_another() {
+        let other = "t2: row[p5]";
+        let cases: &[(&str, Value, [&str; 2])] = &[
+            // Another tab.
+            ("other tab, right", beside("p4", "t1", "p1", "right"), ["t1: row[p1, p4, column[p2, p3]]", other]),
+            ("other tab, left", beside("p4", "t1", "p1", "left"), ["t1: row[p4, p1, column[p2, p3]]", other]),
+            ("other tab, down", beside("p4", "t1", "p2", "down"), ["t1: row[p1, column[p2, p4, p3]]", other]),
+            ("other tab, up", beside("p4", "t1", "p2", "up"), ["t1: row[p1, column[p4, p2, p3]]", other]),
+            ("other tab, below across the axis", beside("p4", "t1", "p1", "down"), ["t1: row[column[p1, p4], column[p2, p3]]", other]),
+            ("other tab, above across the axis", beside("p4", "t1", "p1", "up"), ["t1: row[column[p4, p1], column[p2, p3]]", other]),
+            ("other tab, left across the axis", beside("p4", "t1", "p3", "left"), ["t1: row[p1, column[p2, row[p4, p3]]]", other]),
+            // The pane's own tab.
+            ("same tab, right", beside("p2", "t1", "p1", "right"), ["t1: row[p1, p2, p3]", "t2: row[p4, p5]"]),
+            ("same tab, left", beside("p3", "t1", "p1", "left"), ["t1: row[p3, p1, p2]", "t2: row[p4, p5]"]),
+            ("same tab, down", beside("p1", "t1", "p2", "down"), ["t1: row[column[p2, p1, p3]]", "t2: row[p4, p5]"]),
+            ("same tab, up", beside("p1", "t1", "p3", "up"), ["t1: row[column[p2, p1, p3]]", "t2: row[p4, p5]"]),
+            ("same tab, left in a row", beside("p5", "t2", "p4", "left"), ["t1: row[p1, column[p2, p3]]", "t2: row[p5, p4]"]),
+            // Already there: the structure stays as it was.
+            ("own sibling, down", beside("p3", "t1", "p2", "down"), ["t1: row[p1, column[p2, p3]]", "t2: row[p4, p5]"]),
+            ("own sibling, up", beside("p2", "t1", "p3", "up"), ["t1: row[p1, column[p2, p3]]", "t2: row[p4, p5]"]),
+            ("own sibling, right", beside("p5", "t2", "p4", "right"), ["t1: row[p1, column[p2, p3]]", "t2: row[p4, p5]"]),
+            ("own sibling, left", beside("p4", "t2", "p5", "left"), ["t1: row[p1, column[p2, p3]]", "t2: row[p4, p5]"]),
+        ];
+        for (name, input, after) in cases {
+            let d = moved(input.clone()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(outline(&d), after, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_pane_moved_left_takes_the_first_half_of_the_target_place() {
+        let d = moved(beside("p4", "t1", "p1", "left")).unwrap();
+        let v = serde_json::to_value(&d).unwrap();
+        let row = &v["spaces"][0]["tabs"][0]["root"]["children"];
+        assert_eq!((row[0]["id"].as_str(), row[0]["size"]["weight"].as_f64()), (Some("p4"), Some(0.25)));
+        assert_eq!((row[1]["id"].as_str(), row[1]["size"]["weight"].as_f64()), (Some("p1"), Some(0.25)));
+        assert_eq!(row[2]["size"]["weight"].as_f64(), Some(0.5));
+        assert_eq!(row[0]["content"]["terminal"], "a-p4", "the whole node moves");
+    }
+
+    #[test]
+    fn directions_pane_move_and_pane_split_refuse() {
+        fn code<T>(r: Result<T, ApiError>) -> Option<String> {
+            r.err().map(|e| e.code.as_str().to_owned())
+        }
+        assert_eq!(code(moved(beside("p4", "t1", "p1", "diagonal"))), Some("invalid_input".into()));
+        assert_eq!(code(moved(beside("p1", "t1", "p1", "left"))), Some("invalid_input".into()), "beside itself");
+        for d in ["left", "up", "diagonal"] {
+            assert_eq!(code(split_axis(&PaneDirection::from(d))), Some("invalid_input".into()), "pane.split {d}");
+        }
+        assert_eq!(split_axis(&PaneDirection::Right).unwrap(), Axis::Row);
+        assert_eq!(split_axis(&PaneDirection::Down).unwrap(), Axis::Column);
+    }
+
+    #[test]
+    fn capability_list_names_the_direct_moves_and_swaps() {
+        let caps = capabilities(&DocKind::Understood);
+        for c in ["pane.move:same_tab", "pane.move:left_up", "pane.swap:cross_tab"] {
+            assert!(caps.iter().any(|x| x == c), "{c}");
+        }
+        assert!(!caps.iter().any(|x| x.contains(":composed_")), "herdr-core composes nothing");
+        let read_only = capabilities(&DocKind::NotUnderstood("x".into()));
+        assert!(!read_only.iter().any(|x| x.starts_with("pane.move") || x.starts_with("pane.swap")));
     }
 }

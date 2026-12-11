@@ -10,16 +10,15 @@
 //! `pane.swap` focuses the swapped pane).
 
 use herdr_client::wire::api::schema::{
-    LayoutSetSplitRatioParams, PaneInfo, PaneMoveDestination, PaneMoveReason, PaneSplitParams,
-    PaneSwapParams, PaneSwapReason, PaneZoomMode, PaneZoomParams, PaneZoomReason, ResponseResult,
-    SessionSnapshot, SplitDirection, TabCreateParams, TabInfo, WorkspaceCreateParams,
-    WorktreeCreateParams, WorktreeOpenParams, WorktreeRemoveParams,
+    LayoutSetSplitRatioParams, PaneInfo, PaneSplitParams, PaneSwapParams, PaneSwapReason,
+    PaneZoomMode, PaneZoomParams, PaneZoomReason, ResponseResult, SessionSnapshot, SplitDirection,
+    TabCreateParams, TabInfo, WorkspaceCreateParams, WorktreeCreateParams, WorktreeOpenParams,
+    WorktreeRemoveParams,
 };
 use herdr_client::ApiClient;
 use yahui_protocol::command::{
-    ManagementCommand as M, ManagementResult as R, PaneDestination, PaneMoved, PaneSplitResult,
-    SplitTerminal, TabCreated, TerminalCreated, TerminalDisposition, WorkspaceCreated,
-    WorktreeOpened,
+    ManagementCommand as M, ManagementResult as R, PaneSplitResult, SplitTerminal, TabCreated,
+    TerminalCreated, TerminalDisposition, WorkspaceCreated, WorktreeOpened,
 };
 use yahui_protocol::{ApiError, ApiErrorCode, Retry};
 
@@ -27,6 +26,8 @@ use crate::mapping::{
     check_ratio, insert_index, invalid_input, map_transport_error, not_supported, split_direction,
     split_path, target_stale,
 };
+
+pub mod pane_move;
 
 /// `trust_repository` for Herdr's worktree API: never set. It makes Herdr
 /// run git with `-c safe.directory=<repo>`, overriding git's protection
@@ -321,81 +322,7 @@ pub async fn run(api: &ApiClient, s: &SessionSnapshot, cmd: M) -> Result<R, ApiE
                 .map_err(h)?;
             Ok(R::Empty)
         }
-        M::PaneMove(c) => {
-            let src = pane(s, c.pane_id.as_str())?;
-            let destination = match &c.destination {
-                PaneDestination::Tab {
-                    tab_id,
-                    beside_pane_id,
-                    direction,
-                } => {
-                    tab(s, tab_id.as_str())?;
-                    if src.tab_id == tab_id.as_str() {
-                        return Err(not_supported(
-                            "Herdr cannot move a pane within its own tab (pane.move reports same_tab)",
-                        ));
-                    }
-                    if let Some(b) = beside_pane_id {
-                        let bp = pane(s, b.as_str())?;
-                        if bp.tab_id != tab_id.as_str() {
-                            return Err(invalid_input(
-                                "beside_pane_id is not in the destination tab",
-                            ));
-                        }
-                    }
-                    let split = match direction {
-                        Some(d) => split_direction(d)?,
-                        None => SplitDirection::Right,
-                    };
-                    PaneMoveDestination::Tab {
-                        tab_id: tab_id.as_str().to_owned(),
-                        target_pane_id: beside_pane_id.as_ref().map(|b| b.as_str().to_owned()),
-                        split,
-                        ratio: None,
-                    }
-                }
-                PaneDestination::NewTab { new_tab_in } => {
-                    ws(s, new_tab_in.as_str())?;
-                    PaneMoveDestination::NewTab {
-                        workspace_id: Some(new_tab_in.as_str().to_owned()),
-                        label: None,
-                    }
-                }
-                PaneDestination::NewWorkspace { new_workspace } => {
-                    if !new_workspace {
-                        return Err(invalid_input("new_workspace must be true"));
-                    }
-                    PaneMoveDestination::NewWorkspace {
-                        label: None,
-                        tab_label: None,
-                    }
-                }
-            };
-            let r = api
-                .pane_move(c.pane_id.as_str(), destination, false)
-                .await
-                .map_err(h)?;
-            if !r.changed {
-                return Err(match r.reason {
-                    Some(PaneMoveReason::SameTab) => {
-                        not_supported("Herdr cannot move a pane within its own tab")
-                    }
-                    Some(PaneMoveReason::ZoomedTab) => ApiError::new(
-                        ApiErrorCode::LayoutConflict,
-                        "a tab involved is zoomed; Herdr does not move panes into or out of a zoomed tab",
-                        Retry::AfterResync,
-                    ),
-                    None => ApiError::new(
-                        ApiErrorCode::LayoutConflict,
-                        "Herdr did not move the pane",
-                        Retry::AfterResync,
-                    ),
-                });
-            }
-            Ok(R::PaneMoved(PaneMoved {
-                pane_id: r.pane.pane_id.clone().into(),
-            }))
-        }
+        M::PaneMove(c) => pane_move::run(api, s, c).await,
         M::PaneSwap(c) => {
             let a = pane(s, c.pane_id.as_str())?;
             let b = pane(s, c.with_pane_id.as_str())?;

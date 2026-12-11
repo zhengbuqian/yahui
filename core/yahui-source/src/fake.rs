@@ -78,7 +78,10 @@ pub const FULL_CAPS: &[&str] = &[
     "pane.close:keep",
     "pane.rename",
     "pane.move",
+    "pane.move:same_tab",
+    "pane.move:left_up",
     "pane.swap",
+    "pane.swap:cross_tab",
     "layout.set_ratio",
     "terminal.create",
     "terminal.create:unplaced",
@@ -97,7 +100,10 @@ pub const FULL_CAPS: &[&str] = &[
     LAUNCH_CAPABILITIES[2],
 ];
 
-/// What Herdr supports (02.06 "后端映射"): no options, no unplace/remove.
+/// What Herdr supports (02.06 "后端映射"): no options, no unplace/remove;
+/// moves beside a pane of the own tab, and left of or above a pane, only
+/// composed of several runtime commands (the fake carries them out in one
+/// step); swaps within one tab only.
 pub const LITE_CAPS: &[&str] = &[
     "workspace.create",
     "workspace.rename",
@@ -113,6 +119,9 @@ pub const LITE_CAPS: &[&str] = &[
     "pane.close",
     "pane.rename",
     "pane.move",
+    "pane.move:composed_left_up",
+    "pane.move:composed_same_tab",
+    "pane.move:composed_same_tab_left_up",
     "pane.swap",
     "pane.zoom",
     "layout.set_ratio",
@@ -393,13 +402,27 @@ fn take_leaf(layout: Option<FLayout>, pane: &str) -> (Option<FLayout>, Option<FP
     }
 }
 
-/// Splits leaf `target`, putting `new` second. Returns false if `target` is absent.
+/// The split of `old` and `new` along `axis`, `new` first when `before`.
+fn pair(axis: &str, ratio: f64, old: FLayout, new: FPane, before: bool) -> FLayout {
+    let new = FLayout::Pane(new);
+    let (first, second) = if before { (new, old) } else { (old, new) };
+    FLayout::Split {
+        axis: axis.to_owned(),
+        ratio,
+        first: Box::new(first),
+        second: Box::new(second),
+    }
+}
+
+/// Splits leaf `target`, putting `new` second (first when `before`).
+/// Returns false if `target` is absent.
 fn insert_beside(
     l: &mut FLayout,
     target: &str,
     new: &mut Option<FPane>,
     axis: &str,
     ratio: f64,
+    before: bool,
 ) -> bool {
     match l {
         FLayout::Pane(p) if p.id == target => {
@@ -412,41 +435,52 @@ fn insert_beside(
                     panel: None,
                 }),
             );
-            *l = FLayout::Split {
-                axis: axis.to_owned(),
-                ratio,
-                first: Box::new(old),
-                second: Box::new(FLayout::Pane(new.take().expect("inserted once"))),
-            };
+            *l = pair(axis, ratio, old, new.take().expect("inserted once"), before);
             true
         }
         FLayout::Pane(_) => false,
         FLayout::Split { first, second, .. } => {
-            insert_beside(first, target, new, axis, ratio)
-                || insert_beside(second, target, new, axis, ratio)
+            insert_beside(first, target, new, axis, ratio, before)
+                || insert_beside(second, target, new, axis, ratio, before)
         }
     }
 }
 
-/// Adds `new` to a tab: as the root of an empty tab, else split off the root.
-fn insert_root(layout: &mut Option<FLayout>, new: FPane, axis: &str) {
+/// Adds `new` to a tab: as the root of an empty tab, else split off the
+/// root (first when `before`).
+fn insert_root(layout: &mut Option<FLayout>, new: FPane, axis: &str, before: bool) {
     *layout = Some(match layout.take() {
         None => FLayout::Pane(new),
-        Some(l) => FLayout::Split {
-            axis: axis.to_owned(),
-            ratio: 0.5,
-            first: Box::new(l),
-            second: Box::new(FLayout::Pane(new)),
-        },
+        Some(l) => pair(axis, 0.5, l, new, before),
     });
 }
 
-fn axis_of(d: &PaneDirection) -> Result<&'static str, ApiError> {
+/// `pane.split` puts the new pane right of or below its pane only.
+fn split_axis(d: &PaneDirection) -> Result<&'static str, ApiError> {
     match d {
         PaneDirection::Right => Ok("horizontal"),
         PaneDirection::Down => Ok("vertical"),
+        PaneDirection::Left | PaneDirection::Up => {
+            Err(invalid(format!("pane.split takes right or down, not {d}")))
+        }
         PaneDirection::Unknown(w) => Err(invalid(format!("unknown direction {w:?}"))),
     }
+}
+
+/// `pane.move`: the axis, and whether the moved pane comes first (left of
+/// or above the pane it is moved beside).
+fn move_side(d: &PaneDirection) -> Result<(&'static str, bool), ApiError> {
+    match d {
+        PaneDirection::Right => Ok(("horizontal", false)),
+        PaneDirection::Down => Ok(("vertical", false)),
+        PaneDirection::Left => Ok(("horizontal", true)),
+        PaneDirection::Up => Ok(("vertical", true)),
+        PaneDirection::Unknown(w) => Err(invalid(format!("unknown direction {w:?}"))),
+    }
+}
+
+fn not_supported(msg: impl Into<String>) -> ApiError {
+    ApiError::new(ApiErrorCode::CommandNotSupported, msg, Retry::Never)
 }
 
 fn basename(path: &str) -> String {
@@ -856,7 +890,7 @@ impl SessionWorld {
             }
             M::PaneSplit(c) => {
                 let (wi, ti) = self.pane_pos(c.pane_id.as_str())?;
-                let axis = axis_of(&c.direction)?;
+                let axis = split_axis(&c.direction)?;
                 let ratio = c.ratio.unwrap_or(0.5);
                 if !(ratio > 0.0 && ratio < 1.0) {
                     return Err(invalid("ratio must be in (0, 1)"));
@@ -894,7 +928,7 @@ impl SessionWorld {
                     .layout
                     .as_mut()
                     .expect("pane_pos found a leaf");
-                insert_beside(layout, c.pane_id.as_str(), &mut pane, axis, ratio);
+                insert_beside(layout, c.pane_id.as_str(), &mut pane, axis, ratio, false);
                 Ok(R::PaneSplit(PaneSplitResult {
                     pane_id: pane_id.into(),
                     terminal_id: term.into(),
@@ -939,10 +973,15 @@ impl SessionWorld {
             M::PaneSwap(c) => {
                 let a = c.pane_id.as_str();
                 let b = c.with_pane_id.as_str();
-                self.pane_pos(a)?;
-                self.pane_pos(b)?;
+                let at_a = self.pane_pos(a)?;
+                let at_b = self.pane_pos(b)?;
                 if a == b {
                     return Ok(R::Empty);
+                }
+                if at_a != at_b && !self.has("pane.swap:cross_tab") {
+                    return Err(not_supported(
+                        "this runtime swaps panes only within one tab (cross_tab)",
+                    ));
                 }
                 let find = |w: &SessionWorld, id: &str| -> FPane {
                     w.workspaces
@@ -1017,7 +1056,12 @@ impl SessionWorld {
                     None => {}
                     Some((wi, Some(ti))) => {
                         let pane = Self::pane_for(ids, &term);
-                        insert_root(&mut self.workspaces[wi].tabs[ti].layout, pane, "horizontal");
+                        insert_root(
+                            &mut self.workspaces[wi].tabs[ti].layout,
+                            pane,
+                            "horizontal",
+                            false,
+                        );
                     }
                     Some((wi, None)) => {
                         let pane = Self::pane_for(ids, &term);
@@ -1168,6 +1212,38 @@ impl SessionWorld {
         }
     }
 
+    fn has(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|c| c == capability)
+    }
+
+    /// Refuses a move into a tab the capability list does not cover, as the
+    /// real backends do. A composed entry covers a move beside a pane; the
+    /// fake carries it out in one step.
+    fn check_move(&self, same_tab: bool, left_up: bool, beside: bool) -> Result<(), ApiError> {
+        let direct_left_up = self.has("pane.move:left_up");
+        let ok = match (same_tab, left_up) {
+            (false, false) => true,
+            (false, true) => direct_left_up || (beside && self.has("pane.move:composed_left_up")),
+            (true, false) => {
+                self.has("pane.move:same_tab")
+                    || (beside && self.has("pane.move:composed_same_tab"))
+            }
+            (true, true) => {
+                (self.has("pane.move:same_tab") && direct_left_up)
+                    || (beside && self.has("pane.move:composed_same_tab_left_up"))
+            }
+        };
+        match (ok, same_tab) {
+            (true, _) => Ok(()),
+            (false, true) => Err(not_supported(
+                "this runtime cannot move a pane within its own tab (same_tab)",
+            )),
+            (false, false) => Err(not_supported(
+                "this runtime places a moved pane only right of or below another",
+            )),
+        }
+    }
+
     fn pane_move(
         &mut self,
         ids: &mut Ids,
@@ -1177,7 +1253,7 @@ impl SessionWorld {
         let (swi, sti) = self.pane_pos(id)?;
         // Validate the destination before changing anything.
         enum Dest {
-            Tab(Option<String>, &'static str),
+            Tab(Option<String>, &'static str, bool),
             NewTab(usize),
             NewWorkspace,
         }
@@ -1197,11 +1273,17 @@ impl SessionWorld {
                         return Err(invalid("beside_pane_id is not in the destination tab"));
                     }
                 }
-                let axis = match direction {
-                    Some(d) => axis_of(d)?,
-                    None => "horizontal",
+                let (axis, before) = match direction {
+                    Some(d) => move_side(d)?,
+                    None => ("horizontal", false),
                 };
-                Dest::Tab(beside_pane_id.as_ref().map(|b| b.as_str().to_owned()), axis)
+                let same_tab = self.workspaces[swi].tabs[sti].id == tab_id.as_str();
+                self.check_move(same_tab, before, beside_pane_id.is_some())?;
+                Dest::Tab(
+                    beside_pane_id.as_ref().map(|b| b.as_str().to_owned()),
+                    axis,
+                    before,
+                )
             }
             PaneDestination::NewTab { new_tab_in } => {
                 Dest::NewTab(self.ws_idx(new_tab_in.as_str())?)
@@ -1226,7 +1308,7 @@ impl SessionWorld {
             }
         };
         match dest {
-            Dest::Tab(beside, axis) => {
+            Dest::Tab(beside, axis, before) => {
                 let PaneDestination::Tab { tab_id, .. } = &c.destination else {
                     unreachable!()
                 };
@@ -1237,11 +1319,11 @@ impl SessionWorld {
                 match (beside, layout.as_mut()) {
                     (Some(b), Some(l)) => {
                         let mut p = Some(pane);
-                        if !insert_beside(l, &b, &mut p, axis, 0.5) {
+                        if !insert_beside(l, &b, &mut p, axis, 0.5, before) {
                             return Err(invalid("beside_pane_id is not in the destination tab"));
                         }
                     }
-                    _ => insert_root(layout, pane, axis),
+                    _ => insert_root(layout, pane, axis, before),
                 }
                 Ok(R::PaneMoved(PaneMoved {
                     pane_id: new_id.into(),
@@ -2615,6 +2697,179 @@ mod tests {
             "workspace.close",
             json!({"workspace_id": "ws-2", "terminals": "keep"}),
         );
+    }
+
+    /// A tab's layout: `h(a, b)` side by side, `v(a, b)` stacked.
+    fn shape(l: &Option<FLayout>) -> String {
+        fn one(l: &FLayout) -> String {
+            match l {
+                FLayout::Pane(p) => p.id.clone(),
+                FLayout::Split {
+                    axis,
+                    first,
+                    second,
+                    ..
+                } => format!("{}({}, {})", &axis[..1], one(first), one(second)),
+            }
+        }
+        l.as_ref().map(one).unwrap_or_default()
+    }
+
+    fn tab_shape(s: &SessionWorld, tab: &str) -> String {
+        let (wi, ti) = s.tab_pos(tab).unwrap();
+        shape(&s.workspaces[wi].tabs[ti].layout)
+    }
+
+    fn apply_with(s: &mut SessionWorld, next: &mut u64, k: &str, v: Value) -> Result<R, ApiError> {
+        let r = s.apply(&mut Ids(next), &cmd(k, v));
+        check(s);
+        r
+    }
+
+    /// One command on a world built by the test (new IDs from 500 on).
+    fn apply(s: &mut SessionWorld, k: &str, v: Value) -> Result<R, ApiError> {
+        apply_with(s, &mut 500, k, v)
+    }
+
+    fn mv(s: &mut SessionWorld, pane: &str, tab: &str, beside: &str, dir: &str) -> Result<R, ApiError> {
+        apply(
+            s,
+            "pane.move",
+            json!({"pane_id": pane, "destination":
+                {"tab_id": tab, "beside_pane_id": beside, "direction": dir}}),
+        )
+    }
+
+    fn code(r: Result<R, ApiError>) -> String {
+        r.err().map(|e| e.code.as_str().to_owned()).unwrap_or_default()
+    }
+
+    /// The full list: every side, in the pane's own tab and in another;
+    /// swaps across tabs.
+    #[test]
+    fn full_capabilities_move_to_every_side_and_swap_across_tabs() {
+        let main = || FakeWorld::seed().sessions["main"].clone();
+        // tab-1: h(pane-1, pane-2); tab-2: pane-3; tab-3 (ws-2): v(pane-4, pane-5).
+        let mut s = main();
+        mv(&mut s, "pane-3", "tab-1", "pane-1", "left").unwrap();
+        assert_eq!(tab_shape(&s, "tab-1"), "h(h(pane-3, pane-1), pane-2)");
+        let mut s = main();
+        let R::PaneMoved(m) = mv(&mut s, "pane-4", "tab-1", "pane-2", "up").unwrap() else {
+            panic!()
+        };
+        assert_ne!(m.pane_id.as_str(), "pane-4", "another workspace: a new pane ID");
+        assert_eq!(
+            tab_shape(&s, "tab-1"),
+            format!("h(pane-1, v({}, pane-2))", m.pane_id.as_str())
+        );
+        let mut s = main();
+        mv(&mut s, "pane-2", "tab-1", "pane-1", "left").unwrap();
+        assert_eq!(tab_shape(&s, "tab-1"), "h(pane-2, pane-1)");
+        let mut s = main();
+        mv(&mut s, "pane-1", "tab-1", "pane-2", "down").unwrap();
+        assert_eq!(tab_shape(&s, "tab-1"), "v(pane-2, pane-1)");
+        let mut s = main();
+        mv(&mut s, "pane-5", "tab-3", "pane-4", "up").unwrap();
+        assert_eq!(tab_shape(&s, "tab-3"), "v(pane-5, pane-4)");
+        let mut s = main();
+        apply(
+            &mut s,
+            "pane.swap",
+            json!({"pane_id": "pane-1", "with_pane_id": "pane-3"}),
+        )
+        .unwrap();
+        assert_eq!(tab_shape(&s, "tab-1"), "h(pane-3, pane-2)");
+        assert_eq!(tab_shape(&s, "tab-2"), "pane-1");
+        // pane.split stays right and down.
+        for d in ["left", "up"] {
+            let r = apply(
+                &mut s,
+                "pane.split",
+                json!({"pane_id": "pane-1", "direction": d, "terminal": {}}),
+            );
+            assert_eq!(code(r), "invalid_input", "split {d}");
+        }
+    }
+
+    /// The lite list (Herdr's): composed moves land in one step; what no
+    /// entry covers is refused as Herdr's backend refuses it.
+    #[test]
+    fn lite_capabilities_compose_moves_and_refuse_the_rest() {
+        // tab-1: h(pane-1, p2); another tab of the workspace: other.
+        let (seed, p2, tab, other) = {
+            let mut s = FakeWorld::seed().sessions["lite"].clone();
+            let mut next = 100;
+            let Ok(R::PaneSplit(p2)) = apply_with(
+                &mut s,
+                &mut next,
+                "pane.split",
+                json!({"pane_id": "pane-1", "direction": "right", "terminal": {}}),
+            ) else {
+                panic!()
+            };
+            let Ok(R::TabCreated(t)) =
+                apply_with(&mut s, &mut next, "tab.create", json!({"workspace_id": "ws-1"}))
+            else {
+                panic!()
+            };
+            let ids = (p2.pane_id.to_string(), t.tab_id.to_string(), t.pane_id.to_string());
+            (s, ids.0, ids.1, ids.2)
+        };
+        let lite = || seed.clone();
+        let p2 = p2.as_str();
+        // Composed: own tab right/down and left/up, other tab left/up.
+        let mut s = lite();
+        mv(&mut s, "pane-1", "tab-1", p2, "right").unwrap();
+        assert_eq!(tab_shape(&s, "tab-1"), format!("h({p2}, pane-1)"));
+        let mut s = lite();
+        mv(&mut s, p2, "tab-1", "pane-1", "up").unwrap();
+        assert_eq!(tab_shape(&s, "tab-1"), format!("v({p2}, pane-1)"));
+        let mut s = lite();
+        mv(&mut s, &other, "tab-1", p2, "left").unwrap();
+        assert_eq!(tab_shape(&s, "tab-1"), format!("h(pane-1, h({other}, {p2}))"));
+        assert_eq!(tab_shape(&s, &tab), "");
+        // Direct: other tab right/down.
+        let mut s = lite();
+        mv(&mut s, &other, "tab-1", "pane-1", "down").unwrap();
+        assert_eq!(tab_shape(&s, "tab-1"), format!("h(v(pane-1, {other}), {p2})"));
+        // Not covered.
+        let mut s = lite();
+        let r = apply(
+            &mut s,
+            "pane.swap",
+            json!({"pane_id": "pane-1", "with_pane_id": other}),
+        );
+        assert_eq!(code(r), "command_not_supported", "swap across tabs");
+        let r = apply(
+            &mut s,
+            "pane.move",
+            json!({"pane_id": "pane-1", "destination": {"tab_id": "tab-1"}}),
+        );
+        assert_eq!(code(r), "command_not_supported", "own tab, beside no pane");
+        assert_eq!(
+            code(mv(&mut s, "pane-1", "tab-1", p2, "diagonal")),
+            "invalid_input"
+        );
+        assert_eq!(
+            code(apply(
+                &mut s,
+                "pane.split",
+                json!({"pane_id": "pane-1", "direction": "left", "terminal": {}}),
+            )),
+            "invalid_input"
+        );
+        assert_eq!(s, lite(), "refusals change nothing");
+        // Without the composed entries only Herdr's direct moves remain.
+        s.capabilities.retain(|c| !c.contains(":composed_"));
+        for (pane, beside, dir) in [
+            ("pane-1", p2, "right"),
+            ("pane-1", p2, "left"),
+            (other.as_str(), p2, "up"),
+        ] {
+            let r = mv(&mut s, pane, "tab-1", beside, dir);
+            assert_eq!(code(r), "command_not_supported", "{pane} {dir} of {beside}");
+        }
+        mv(&mut s, &other, "tab-1", p2, "right").unwrap();
     }
 }
 

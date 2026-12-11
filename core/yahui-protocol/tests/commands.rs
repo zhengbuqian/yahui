@@ -105,11 +105,22 @@ fn typed_variants_decode_as_expected() {
     // Unknown open-vocabulary words decode and are kept.
     let ManagementCommand::PaneSplit(s) = p(
         "pane.split",
-        json!({"pane_id": "p", "direction": "left", "terminal": {}}),
+        json!({"pane_id": "p", "direction": "diagonal", "terminal": {}}),
     ) else {
         panic!()
     };
-    assert_eq!(s.direction, PaneDirection::Unknown("left".into()));
+    assert_eq!(s.direction, PaneDirection::Unknown("diagonal".into()));
+    let ManagementCommand::PaneMove(PaneMove {
+        destination: PaneDestination::Tab { direction, .. },
+        ..
+    }) = p(
+        "pane.move",
+        json!({"pane_id": "p", "destination": {"tab_id": "t", "beside_pane_id": "q", "direction": "up"}}),
+    )
+    else {
+        panic!()
+    };
+    assert_eq!(direction, Some(PaneDirection::Up));
     // Unknown input fields are ignored.
     assert!(matches!(
         p(

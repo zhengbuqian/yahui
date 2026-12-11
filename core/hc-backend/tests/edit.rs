@@ -17,7 +17,7 @@ mod model;
 use std::collections::HashSet;
 
 use common::*;
-use hc_backend::edit::{self, Destination, EditError};
+use hc_backend::edit::{self, Destination, EditError, Side};
 use hc_backend::tree::Axis;
 use herdr_app_doc::Document;
 use serde_json::{Value, json};
@@ -158,9 +158,11 @@ fn every_edit_keeps_unknown_fields_and_stays_readable_upstream() {
         ("close a space", Box::new(|d| edit::remove_space(d, "s2").map(|_| ())), vec!["s1/t1: p1,p2,p3", "s1/t2: p4"]),
         ("swap in a tab", Box::new(|d| edit::swap_panes(d, "p1", "p3").map(|_| ())), vec!["s1/t1: p3,p2,p1", "s1/t2: p4", "s2/t3: p5"]),
         ("swap across tabs", Box::new(|d| edit::swap_panes(d, "p1", "p5").map(|_| ())), vec!["s1/t1: p5,p2,p3", "s1/t2: p4", "s2/t3: p1"]),
-        ("move beside a pane", Box::new(|d| edit::move_pane(d, "p4", &Destination::Tab { tab: "t1".into(), beside: Some("p2".into()), axis: Axis::Row }, "sx").map(|_| ())),
+        ("move beside a pane", Box::new(|d| edit::move_pane(d, "p4", &Destination::Tab { tab: "t1".into(), beside: Some("p2".into()), side: Side::Right }, "sx").map(|_| ())),
             vec!["s1/t1: p1,p2,p4,p3", "s2/t3: p5"]),
-        ("move to a tab's end", Box::new(|d| edit::move_pane(d, "p2", &Destination::Tab { tab: "t3".into(), beside: None, axis: Axis::Row }, "sx").map(|_| ())),
+        ("move above a pane", Box::new(|d| edit::move_pane(d, "p4", &Destination::Tab { tab: "t1".into(), beside: Some("p2".into()), side: Side::Up }, "sx").map(|_| ())),
+            vec!["s1/t1: p1,p4,p2,p3", "s2/t3: p5"]),
+        ("move to a tab's end", Box::new(|d| edit::move_pane(d, "p2", &Destination::Tab { tab: "t3".into(), beside: None, side: Side::Right }, "sx").map(|_| ())),
             vec!["s1/t1: p1,p3", "s1/t2: p4", "s2/t3: p5,p2"]),
         ("move to a new tab", Box::new(|d| edit::move_pane(d, "p1", &Destination::NewTab { space: "s2".into(), tab: "t9".into() }, "sx").map(|_| ())),
             vec!["s1/t1: p2,p3", "s1/t2: p4", "s2/t3: p5", "s2/t9: p1"]),
@@ -225,7 +227,7 @@ fn edit_details() {
     assert_eq!(outline(&d), ["s1/t1: p1,p2,p3", "s1/t9: p4", "s2/t3: p5"]);
     // ... but not into a tab its own departure closes.
     let mut d = parse(rich());
-    assert!(edit::move_pane(&mut d, "p4", &Destination::Tab { tab: "t2".into(), beside: None, axis: Axis::Row }, "sx").is_err());
+    assert!(edit::move_pane(&mut d, "p4", &Destination::Tab { tab: "t2".into(), beside: None, side: Side::Right }, "sx").is_err());
     assert_eq!(json_of(&d), rich());
 }
 

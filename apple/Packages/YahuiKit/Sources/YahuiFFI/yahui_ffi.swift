@@ -7458,6 +7458,11 @@ public struct CommandRecord: Equatable, Hashable {
      */
     public var errorDiagnosis: ScreenDiagnosisRecord?
     /**
+     * Where a composed `pane.move` that stopped part-way left the pane
+     * (`error.details.placed`: `right`, `down`, `own_tab`, `new_tab`).
+     */
+    public var errorPlaced: String?
+    /**
      * The runtime the command was addressed to.
      */
     public var runtimeId: String?
@@ -7490,6 +7495,10 @@ public struct CommandRecord: Equatable, Hashable {
          * A refusal for a screen not recognised (`error.details.diagnosis`).
          */errorDiagnosis: ScreenDiagnosisRecord?, 
         /**
+         * Where a composed `pane.move` that stopped part-way left the pane
+         * (`error.details.placed`: `right`, `down`, `own_tab`, `new_tab`).
+         */errorPlaced: String?, 
+        /**
          * The runtime the command was addressed to.
          */runtimeId: String?, 
         /**
@@ -7509,6 +7518,7 @@ public struct CommandRecord: Equatable, Hashable {
         self.errorReason = errorReason
         self.errorOverridable = errorOverridable
         self.errorDiagnosis = errorDiagnosis
+        self.errorPlaced = errorPlaced
         self.runtimeId = runtimeId
         self.workspaceId = workspaceId
         self.tabId = tabId
@@ -7543,6 +7553,7 @@ public struct FfiConverterTypeCommandRecord: FfiConverterRustBuffer {
                 errorReason: FfiConverterOptionString.read(from: &buf), 
                 errorOverridable: FfiConverterBool.read(from: &buf), 
                 errorDiagnosis: FfiConverterOptionTypeScreenDiagnosisRecord.read(from: &buf), 
+                errorPlaced: FfiConverterOptionString.read(from: &buf), 
                 runtimeId: FfiConverterOptionString.read(from: &buf), 
                 workspaceId: FfiConverterOptionString.read(from: &buf), 
                 tabId: FfiConverterOptionString.read(from: &buf), 
@@ -7563,6 +7574,7 @@ public struct FfiConverterTypeCommandRecord: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.errorReason, into: &buf)
         FfiConverterBool.write(value.errorOverridable, into: &buf)
         FfiConverterOptionTypeScreenDiagnosisRecord.write(value.errorDiagnosis, into: &buf)
+        FfiConverterOptionString.write(value.errorPlaced, into: &buf)
         FfiConverterOptionString.write(value.runtimeId, into: &buf)
         FfiConverterOptionString.write(value.workspaceId, into: &buf)
         FfiConverterOptionString.write(value.tabId, into: &buf)
@@ -12596,6 +12608,11 @@ public struct SubmitResult: Equatable, Hashable {
      */
     public var errorDiagnosis: ScreenDiagnosisRecord?
     /**
+     * Where a composed `pane.move` that stopped part-way left the pane
+     * (`error.details.placed`: `right`, `down`, `own_tab`, `new_tab`).
+     */
+    public var errorPlaced: String?
+    /**
      * The submission returned before the record was final (status
      * `OutcomeUnknown`, code `timeout`): the library keeps following the
      * command and ends it with exactly one `ClientEvent::CommandResolved`
@@ -12624,6 +12641,10 @@ public struct SubmitResult: Equatable, Hashable {
          * The refusal's diagnosis of a screen not recognised.
          */errorDiagnosis: ScreenDiagnosisRecord?, 
         /**
+         * Where a composed `pane.move` that stopped part-way left the pane
+         * (`error.details.placed`: `right`, `down`, `own_tab`, `new_tab`).
+         */errorPlaced: String?, 
+        /**
          * The submission returned before the record was final (status
          * `OutcomeUnknown`, code `timeout`): the library keeps following the
          * command and ends it with exactly one `ClientEvent::CommandResolved`
@@ -12638,6 +12659,7 @@ public struct SubmitResult: Equatable, Hashable {
         self.errorReason = errorReason
         self.errorOverridable = errorOverridable
         self.errorDiagnosis = errorDiagnosis
+        self.errorPlaced = errorPlaced
         self.tracked = tracked
     }
 
@@ -12666,6 +12688,7 @@ public struct FfiConverterTypeSubmitResult: FfiConverterRustBuffer {
                 errorReason: FfiConverterOptionString.read(from: &buf), 
                 errorOverridable: FfiConverterBool.read(from: &buf), 
                 errorDiagnosis: FfiConverterOptionTypeScreenDiagnosisRecord.read(from: &buf), 
+                errorPlaced: FfiConverterOptionString.read(from: &buf), 
                 tracked: FfiConverterBool.read(from: &buf)
         )
     }
@@ -12680,6 +12703,7 @@ public struct FfiConverterTypeSubmitResult: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.errorReason, into: &buf)
         FfiConverterBool.write(value.errorOverridable, into: &buf)
         FfiConverterOptionTypeScreenDiagnosisRecord.write(value.errorDiagnosis, into: &buf)
+        FfiConverterOptionString.write(value.errorPlaced, into: &buf)
         FfiConverterBool.write(value.tracked, into: &buf)
     }
 }

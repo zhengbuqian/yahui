@@ -156,10 +156,14 @@ open_enum! {
 }
 
 open_enum! {
-    /// Direction of a new or moved pane relative to its neighbour.
+    /// Direction of a new or moved pane relative to its neighbour. `pane.move`
+    /// accepts all four (the pane lands on that side of `beside_pane_id`);
+    /// `pane.split` only `right` and `down` (`left`/`up` are invalid input).
     pub enum PaneDirection {
         Right => "right",
         Down => "down",
+        Left => "left",
+        Up => "up",
     }
 }
 
@@ -849,4 +853,55 @@ pub struct WorktreeListResult {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pane_move_directions_roundtrip() {
+        for (word, dir) in [
+            ("right", PaneDirection::Right),
+            ("down", PaneDirection::Down),
+            ("left", PaneDirection::Left),
+            ("up", PaneDirection::Up),
+        ] {
+            let input = json!({"pane_id": "p", "destination":
+                {"tab_id": "t", "beside_pane_id": "q", "direction": word}});
+            let cmd = ManagementCommand::parse("pane.move", &input)
+                .unwrap()
+                .unwrap();
+            let ManagementCommand::PaneMove(PaneMove {
+                destination: PaneDestination::Tab { direction, .. },
+                ..
+            }) = &cmd
+            else {
+                panic!("{word}: not a move into a tab")
+            };
+            assert_eq!(direction.as_ref(), Some(&dir), "{word}");
+            assert_eq!(cmd.input(), input, "{word} re-encodes exactly");
+        }
+        // Words this version does not know are kept verbatim.
+        assert_eq!(
+            PaneDirection::from("diagonal"),
+            PaneDirection::Unknown("diagonal".into())
+        );
+    }
+
+    #[test]
+    fn pane_move_capability_entries_are_not_required_by_the_command() {
+        // Whether a runtime takes left/up or a same-tab destination depends on
+        // where the panes are; the backend decides, the bare kind admits it.
+        let mv = ManagementCommand::parse(
+            "pane.move",
+            &json!({"pane_id": "p", "destination":
+                {"tab_id": "t", "beside_pane_id": "q", "direction": "left"}}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(mv.required_capabilities(), ["pane.move"]);
+        assert!(mv.supported_by(&["pane.move"]));
+    }
 }

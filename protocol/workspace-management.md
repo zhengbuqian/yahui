@@ -1,6 +1,6 @@
 # Workspace management
 
-> **Partly historical.** Written for the Go gateway (since removed). The Rust source implements the commands through `command.submit` / `command.get` / `command.resolve` (kinds such as `tab.create`, `tab.close`, `pane.split`, `worktree.list`; docs/02-gateway/02.06). Not in the Rust protocol: `agent.get`, `agent.start` (replaced by `agent.launch`: [agent-launch.md](agent-launch.md)), `tab.split`, `rpc.cancel`, `workspace.directories`, `preconditions.*` and the `*.manage` / `worktree.read` capability names.
+> **Partly historical.** Written for the Go gateway (since removed). The Rust source implements the commands through `command.submit` / `command.get` / `command.resolve` (kinds such as `tab.create`, `tab.close`, `pane.split`, `worktree.list`; docs/02-gateway/02.06). Not in the Rust protocol: `agent.get`, `agent.start` (replaced by `agent.launch`: [agent-launch.md](agent-launch.md)), `tab.split`, `rpc.cancel`, `workspace.directories`, `preconditions.*` and the `*.manage` / `worktree.read` capability names. The last section, [Moving and swapping panes](#moving-and-swapping-panes), describes the Rust source.
 
 All writes use `command.submit` and its durable `command_id` journal. Responses are `Command` objects; `command.get` reads the original outcome. Existing authorization, runtime epoch, target revision, dispatch deadline and unknown-outcome acknowledgement rules apply. Public IDs are opaque and scoped to the selected runtime epoch. Native Herdr IDs never enter results.
 
@@ -86,3 +86,25 @@ Only runtime_id is accepted in target. The runtime must be live with the given e
 Each request reads one directory level, keeps at most limit+1 names in memory, and stops with `directory_scan_limit` if that directory contains more than 100000 entries. It never recurses. Page boundaries use the last name instead of an index, so a directory changing between pages can be refreshed from its first page; there is no directory snapshot guarantee. Response size is bounded by the page limit and path limits. `next_cursor` is always present as null or a string.
 
 Local completion uses the selected Endpoint's trusted home. Remote completion starts a separate ephemeral helper over that Endpoint's existing trusted SSH configuration; request paths travel only in framed JSON stdin and never enter shell text. This does not widen transcript Reader roots. Missing runtime, stale epoch, permission denial, missing parent, unsupported remote helper and disconnection return explicit sanitized errors (`target_stale`, `runtime_offline`, `directory_permission_denied`, `directory_not_found`, `directory_unavailable`). A missing Python 3 helper runtime returns directory_unavailable; Gateway does not install anything or fall back to its local filesystem. Authorization and runtime identity/freshness are checked again before returning a result. Clients must also discard an old request after the user changes machine or input.
+
+## Moving and swapping panes
+
+`pane.move` and `pane.swap` are management commands (`command.submit`, docs/02-gateway/02.06-management-commands.md). Inputs:
+
+```json
+{"kind": "pane.move", "input": {"pane_id": "pane-1", "destination": {"tab_id": "tab-2", "beside_pane_id": "pane-3", "direction": "left"}}}
+{"kind": "pane.swap", "input": {"pane_id": "pane-1", "with_pane_id": "pane-4"}}
+```
+
+`direction` is `right`, `down`, `left` or `up` (default `right`): the side of `beside_pane_id` the moved pane lands on. The other destinations are `{"tab_id"}` (the backend places the pane), `{"new_tab_in": workspace_id}` and `{"new_workspace": true}`. `pane.split` takes `right` and `down` only; `left` and `up` there are `invalid_input`.
+
+Whether a runtime accepts a destination in the pane's own tab, `left`/`up`, and a swap across tabs is in `Runtime.capabilities`. herdr-core lists the direct entries, Herdr the composed ones (carried out by several Herdr commands):
+
+```json
+["pane.move", "pane.move:same_tab", "pane.move:left_up", "pane.swap", "pane.swap:cross_tab"]
+["pane.move", "pane.move:composed_left_up", "pane.move:composed_same_tab", "pane.move:composed_same_tab_left_up", "pane.swap"]
+```
+
+The backend checks these entries when it runs the command (whether two panes share a tab depends on the catalog); what it does not accept is `command_not_supported` with the reason in the message. The meaning of each entry and which drops a client may offer: 02.06 "Pane 的移动和交换".
+
+A composed move that stops after it has moved the pane fails with `layout_conflict` and `details.placed`: `right` or `down` (beside the target on that side; the swap did not happen), `own_tab` (back in its own tab, where the runtime placed it), `new_tab` (alone in a new tab of its workspace). GUI use: display (the GUI tells the user where the pane was left). The error carries no IDs; the catalog shows where the pane is. A step sent but not answered ends the command with `outcome_unknown`.
