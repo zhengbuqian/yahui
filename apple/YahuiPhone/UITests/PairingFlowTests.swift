@@ -251,6 +251,8 @@ final class PairingFlowTests: XCTestCase {
         el("pair.submit").tap()
         wait(el("pairing.done"), 40, "paired")
         el("pairing.close").tap()
+        // The Projects tab is there only while projects are grouped across machines (off in a reset app).
+        app.setGroupProjects(true)
         app.showHomeTab("Projects")
         // The project row: on two machines (its line says so) once the second machine's catalog is in.
         let project = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'home.row.chat-agents' AND label CONTAINS '2 machines'")).firstMatch

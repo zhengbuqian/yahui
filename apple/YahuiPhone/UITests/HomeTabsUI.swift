@@ -28,4 +28,27 @@ extension XCUIApplication {
 
     /// The tab bar is on screen (Home, not a pane screen).
     var onHome: Bool { homeTabButton("Machines").exists }
+
+    /// Settings › Appearance › Group matching projects across machines set to `on`, then back on the Settings list.
+    /// The Projects tab is shown only while it is on (off in a reset app).
+    func setGroupProjects(_ on: Bool) {
+        let el = { (id: String) in self.descendants(matching: .any).matching(identifier: id).firstMatch }
+        showHomeTab("Settings")
+        let appearance = el("settings.appearance")
+        XCTAssertTrue(appearance.waitForExistence(timeout: 10), "missing Settings › Appearance")
+        appearance.tap()
+        // The list makes its rows as they scroll in: the switch is the last row and can start below the screen.
+        let toggle = el("settings.groupProjects")
+        for _ in 0..<6 where !toggle.waitForExistence(timeout: 1) || !toggle.isHittable { swipeUp() }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "missing Group matching projects across machines")
+        let want = on ? "1" : "0"
+        if (toggle.value as? String) != want {
+            if toggle.switches.firstMatch.exists { toggle.switches.firstMatch.tap() } else { toggle.tap() }
+        }
+        let end = Date().addingTimeInterval(5)
+        while (toggle.value as? String) != want && Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
+        XCTAssertEqual(toggle.value as? String, want, "Group matching projects across machines \(on ? "on" : "off")")
+        navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(el("settings.machines").waitForExistence(timeout: 5), "missing back in Settings")
+    }
 }
