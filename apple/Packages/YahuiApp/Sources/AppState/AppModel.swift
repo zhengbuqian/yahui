@@ -23,6 +23,8 @@ import Observation
     public let launches: LaunchStore
     /// Panes shown from the moment a create is confirmed until the catalog lists them (PendingPanes.swift).
     public let pendingPanes = PendingPaneStore()
+    /// Maximize and Restore through Herdr's zoom on their way (LayoutChange.swift).
+    public let zoomChanges = ZoomChanges()
     /// This platform draws the agent choice (New Tab, Split, Start Agent… and the
     /// Agent row of New Workspace / New Worktree). Without it every create opens a shell.
     @ObservationIgnored public var offersAgentPick = false
@@ -58,6 +60,8 @@ import Observation
     @ObservationIgnored var historySkipNext = false
     /// A focused pane the catalog does not list yet, and until when its tab's fallback is not recorded.
     @ObservationIgnored var historyAwaiting: (pane: String, until: Date)?
+    /// A pane moved to a new tab or workspace that the window follows once the catalog shows it (PaneMoveFollow.swift).
+    @ObservationIgnored var moveFollow: PaneMoveFollow?
     /// Where the keyboard focus is (menu-bar targeting). Not persisted.
     public var focusArea: FocusArea = .sidebar
     /// The Settings page to show when Settings opens (a menu asked for it).
@@ -293,6 +297,7 @@ import Observation
         let beforeTab = displayedTab
         let beforeFocus = beforeTab.flatMap { window.focusedPane(in: $0) }
         let beforeTabs = tabs.map(\.id)
+        endMoveFollowIfSelectionChanged()
         connection.refresh(from: client)
         machineStore?.hubListChanged(connection.hubLinks)
         catalog.setDisplayed(Set(connection.machines.map(\.id)))
@@ -307,6 +312,7 @@ import Observation
         pruneWindow()
         fallBackIfSelectionGone(before: before, order: beforeOrder)
         fallBackIfTabOrPaneGone(tab: beforeTab, tabOrder: beforeTabs, focused: beforeFocus)
+        applyMoveFollow()
         let catalogs = catalog.catalogs
         commands.catalogChanged(catalogs)
         launches.catalogChanged(catalogs)

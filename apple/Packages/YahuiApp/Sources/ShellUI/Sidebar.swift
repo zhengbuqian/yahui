@@ -632,14 +632,19 @@ struct MachineMenu: View {
     }
 }
 
-/// The workspace menu: the row's context menu and the menu bar's Workspace menu.
-struct WorkspaceMenu: View {
+/// The workspace menu: the row's context menu (the Mac sidebar's and the touch Home's) and the
+/// menu bar's Workspace menu.
+public struct WorkspaceMenu: View {
     let model: AppModel
     let ref: WorkspaceRef
     /// The group whose list the row is in: the menu offers Remove from it.
     var listGroup: SidebarGroupRow? = nil
 
-    var body: some View {
+    public init(model: AppModel, ref: WorkspaceRef, listGroup: SidebarGroupRow? = nil) {
+        self.model = model; self.ref = ref; self.listGroup = listGroup
+    }
+
+    public var body: some View {
         let group = model.inGroup(ref)
         let t = MenuTarget(ref)
         CommandItem(.newTab, model, on: t)
@@ -653,14 +658,15 @@ struct WorkspaceMenu: View {
         CommandItem(.openWorktree, model, on: t)
         CommandItem(.copyPath, model, on: t)
         // `machine:workspace` (`Local:w1`); hidden off Herdr.
-        ActionItem(L10n.t("menu.copyHerdrAddress"), model.canCopyHerdrAddress(ref.machineId, workspace: ref.workspaceId)) {
+        ActionItem(L10n.t("menu.copyHerdrAddress"), model.canCopyHerdrAddress(ref.machineId, workspace: ref.workspaceId),
+                   symbol: MenuSymbol.copyHerdrAddress) {
             if let a = model.herdrAddress(ref.machineId, workspace: ref.workspaceId) { Platform.copy(a) }
         }
         if GroupEditing.offersGroups(model.sidebar.shape) {
             Divider()
             AddToGroupMenu(model: model, ref: ref)
             if let g = listGroup {
-                ActionItem(L10n.t("menu.group.removeFrom", g.name), GroupEditing.availability(g)) {
+                ActionItem(L10n.t("menu.group.removeFrom", g.name), GroupEditing.availability(g), symbol: MenuSymbol.removeFromGroup) {
                     Task { await model.sidebar.removeFromGroup(g, [ref]) }
                 }
             }
@@ -679,7 +685,7 @@ struct AddToGroupMenu: View {
     let ref: WorkspaceRef
 
     var body: some View {
-        Menu(L10n.t("menu.group.addTo")) {
+        Menu {
             ForEach(GroupEditing.memberships(model.sidebar.shape.groups, of: ref)) { m in
                 Toggle(m.group.name, isOn: Binding(get: { m.holds }, set: { _ in
                     Task { await model.toggleMembership(m.group, ref) }
@@ -688,7 +694,9 @@ struct AddToGroupMenu: View {
                 .help(m.availability.reason ?? "")
             }
             if !model.sidebar.shape.groups.isEmpty { Divider() }
-            ActionItem(L10n.t("menu.group.new"), model.newGroupAvailability) { model.beginNewGroup(with: [ref]) }
+            ActionItem(L10n.t("menu.group.new"), model.newGroupAvailability, symbol: MenuSymbol.newGroup) { model.beginNewGroup(with: [ref]) }
+        } label: {
+            MenuItemLabel(L10n.t("menu.group.addTo"), symbol: MenuSymbol.addToGroup)
         }
     }
 }
@@ -702,7 +710,7 @@ private struct AgentMenu: View {
         let pane = row.machineId.flatMap { m in row.terminalId.flatMap { model.catalog.catalog(m)?.terminal($0)?.paneIds.first } }
         Button(L10n.t("menu.show")) { model.select(rowId: row.id) }
         if let m = row.machineId, let p = pane {
-            ActionItem(L10n.t("menu.rename"), model.canRenamePane(m, p)) {
+            ActionItem(L10n.t("menu.rename"), model.canRenamePane(m, p), symbol: ShortcutCommand.renamePane.symbol) {
                 model.select(rowId: row.id)
                 model.beginRename(.pane, machineId: m, id: p)
             }

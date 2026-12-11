@@ -7,88 +7,114 @@ import SharedUI
 import SwiftUI
 import TerminalKit
 
-/// Settings (design: Settings › iPhone grouped lists): Machines, Appearance,
-/// Security. Home's Settings tab.
+/// Settings' pages: on iPhone one pushed list (Machines and Appearance open their own page, the
+/// rest are its sections); on iPad (and the Duo laid flat) the split view's sidebar
+/// (`PadSettingsView`), each page beside it. A mobile client only: nothing here configures a
+/// machine, a hub or an agent's data sources.
+enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
+    case machines, appearance, appIcon, terminal, newTabsAndPanes, paneDrops, thisDevice, security, debug, about
+    var id: String { rawValue }
+
+    /// Debug is listed once unlocked (the version tapped five times); Dragging Panes only with the window's
+    /// panes (`window`), not the iPhone's one pane at a time.
+    static func shown(debug: Bool, window: Bool) -> [SettingsPage] {
+        allCases.filter { ($0 != .debug || debug) && ($0 != .paneDrops || window) }
+    }
+
+    var title: String {
+        switch self {
+        case .machines: PL10n.t("settings.machines")
+        case .appearance: PL10n.t("settings.appearance")
+        case .appIcon: PL10n.t("settings.appIcon")
+        case .terminal: PL10n.t("settings.terminal")
+        case .newTabsAndPanes: PL10n.t("settings.newTabsAndPanes")
+        case .paneDrops: PaneDropSetting.sectionTitle
+        case .thisDevice: PL10n.t("settings.thisDevice")
+        case .security: PL10n.t("settings.security")
+        case .debug: L10n.t("settings.debug")
+        case .about: L10n.t("settings.about")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .machines: "desktopcomputer"
+        case .appearance: "paintbrush"
+        case .appIcon: "app.badge"
+        case .terminal: "terminal"
+        case .newTabsAndPanes: "plus.rectangle.on.rectangle"
+        case .paneDrops: "rectangle.split.2x1"
+        case .thisDevice: "ipad.and.iphone"
+        case .security: "lock"
+        case .debug: "ladybug"
+        case .about: "info.circle"
+        }
+    }
+
+    /// The page on its own (the iPad's detail column).
+    @MainActor @ViewBuilder func page(env: PhoneEnvironment) -> some View {
+        switch self {
+        case .machines, .appearance, .newTabsAndPanes: ownPage(env: env)
+        default:
+            List { sectionContent(env: env) }
+                .listStyle(.insetGrouped)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    /// The page in the iPhone's list: a link to its own page, or a section of the list.
+    @MainActor @ViewBuilder func section(env: PhoneEnvironment) -> some View {
+        switch self {
+        case .machines, .appearance, .newTabsAndPanes:
+            NavigationLink(title) { ownPage(env: env) }.accessibilityIdentifier("settings.\(rawValue)")
+        default: sectionContent(env: env)
+        }
+    }
+
+    /// Machines, Appearance and New Tabs and Panes: pages of their own on both.
+    @MainActor @ViewBuilder private func ownPage(env: PhoneEnvironment) -> some View {
+        switch self {
+        case .machines: MachinesView(env: env)
+        case .appearance: AppearanceView(preferences: env.model.preferences, window: env.showsWindow)
+        case .newTabsAndPanes: AgentLaunchSettingsView(model: env.model)
+        default: EmptyView()
+        }
+    }
+
+    /// The other pages: one section each.
+    @MainActor @ViewBuilder private func sectionContent(env: PhoneEnvironment) -> some View {
+        switch self {
+        case .appIcon:
+            Section { PhoneAppIconPicker(preference: env.model.appIcon) } header: { Text(title) }
+        case .terminal: TerminalSettingsSection(env: env)
+        case .paneDrops: PaneDropSettingsSection(preferences: env.model.preferences)
+        case .thisDevice:
+            Section { DeviceNameRow(env: env) } header: { Text(title) }
+        case .security: SecuritySection(env: env)
+        case .debug: DebugSwitchesSection(env: env)
+        case .about: AboutSection(env: env)
+        default: EmptyView()
+        }
+    }
+}
+
+/// Settings on iPhone (design: Settings › iPhone grouped lists): Home's Settings tab.
 struct SettingsView: View {
     let env: PhoneEnvironment
 
     var body: some View {
         NavigationStack {
             List {
-                NavigationLink(PL10n.t("settings.machines")) { MachinesView(env: env) }
-                    .accessibilityIdentifier("settings.machines")
-                NavigationLink(PL10n.t("settings.appearance")) { AppearanceView(preferences: env.model.preferences) }
-                    .accessibilityIdentifier("settings.appearance")
-                Section {
-                    PhoneAppIconPicker(preference: env.model.appIcon)
-                } header: { Text(PL10n.t("settings.appIcon")) }
-                Section {
-                    // The terminal's text size; the view's grid follows.
-                    let s = env.model.terminalSettings
-                    Stepper(value: Binding(get: { s.value.fontSize }, set: { s.value.fontSize = $0 }),
-                            in: TerminalPreferences.phoneSizes, step: 1) {
-                        LabeledContent(PL10n.t("settings.terminalFontSize"), value: "\(Int(s.value.fontSize))")
-                    }
-                    .accessibilityIdentifier("settings.terminalFontSize")
-                    NavigationLink(L10n.t("settings.ghosttyConfig")) {
-                        List { GhosttyConfigSection(settings: s, check: GhosttyRuntime.rejectedLines(in:)) }
-                            .navigationTitle(L10n.t("settings.ghosttyConfig"))
-                            .navigationBarTitleDisplayMode(.inline)
-                    }
-                    .accessibilityIdentifier("settings.ghosttyConfigPage")
-                } header: { Text(PL10n.t("settings.terminal")) }
-                Section {
-                    NavigationLink(PL10n.t("settings.newTabsAndPanes")) { AgentLaunchSettingsView(model: env.model) }
-                        .accessibilityIdentifier("settings.newTabsAndPanes")
-                }
-                Section {
-                    DeviceNameRow(env: env)
-                } header: { Text(PL10n.t("settings.thisDevice")) }
-                Section {
-                    let auth = DeviceOwnerAuth.kind.name
-                    Toggle(isOn: Binding(get: { env.lock.required }, set: { on in
-                        Task { await env.lock.setRequired(on, reason: PL10n.t("lock.reason"), authenticate: DeviceOwnerAuth.authenticate) }
-                    })) {
-                        Text(PL10n.t("settings.requireAuth", auth))
-                        Text(PL10n.t("settings.requireAuthDetail"))
-                    }
-                    .accessibilityIdentifier("settings.requireAuth")
-                    if env.lock.required {
-                        Picker(PL10n.t("settings.lockDelay"), selection: Binding(get: { env.lock.delay }, set: { env.lock.delay = $0 })) {
-                            ForEach(AppLock.Delay.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                        .accessibilityIdentifier("settings.lockDelay")
-                    }
-                } header: { Text(PL10n.t("settings.security")) } footer: {
-                    if let f = env.lock.failure, !env.lock.locked { Text(f) }
-                }
-                // Hidden until the version number is tapped five times in a row (DebugSwitches).
-                if env.model.debug.unlocked {
-                    Section {
-                        Toggle(isOn: Binding(get: { env.netCapsule.enabled }, set: { env.netCapsule.enabled = $0 })) {
-                            Text(L10n.t("settings.networkDebug"))
-                            Text(L10n.t("settings.networkDebugDetail"))
-                        }
-                        .accessibilityIdentifier("settings.networkDebug")
-                        Toggle(isOn: Binding(get: { env.model.debug.latencyTracing }, set: { env.model.debug.latencyTracing = $0 })) {
-                            Text(L10n.t("settings.latencyDebug"))
-                            Text(L10n.t("settings.latencyDebugDetail"))
-                        }
-                        .accessibilityIdentifier("settings.latencyDebug")
-                    }
-                }
-                Section {
-                    // The build: its version, its build number (when it was made) and the commit it is made from.
-                    let info = Bundle.main.infoDictionary ?? [:]
-                    LabeledContent(L10n.t("settings.version"), value: info["CFBundleShortVersionString"] as? String ?? "?")
-                        .contentShape(Rectangle())
-                        .onTapGesture { env.model.debug.versionTapped() }
-                        .accessibilityIdentifier("settings.version")
-                    LabeledContent(L10n.t("settings.build"),
-                                   value: "\(info["CFBundleVersion"] as? String ?? "?") (\(info["YahuiCommit"] as? String ?? "unknown"))")
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("settings.commit")
-                } header: { Text(L10n.t("settings.about")) }
+                SettingsPage.machines.section(env: env)
+                SettingsPage.appearance.section(env: env)
+                SettingsPage.appIcon.section(env: env)
+                SettingsPage.terminal.section(env: env)
+                Section { SettingsPage.newTabsAndPanes.section(env: env) }
+                SettingsPage.thisDevice.section(env: env)
+                SettingsPage.security.section(env: env)
+                if env.model.debug.unlocked { SettingsPage.debug.section(env: env) }
+                SettingsPage.about.section(env: env)
             }
             .navigationTitle(PL10n.t("settings.title"))
             .navigationBarTitleDisplayMode(.inline)
@@ -96,17 +122,160 @@ struct SettingsView: View {
     }
 }
 
+/// Settings on iPad and the Duo laid flat, as the system's Settings app lays it out: the pages in a
+/// sidebar list, the chosen page beside it; the same pages as on iPhone. Presented over the
+/// window from the sidebar's Settings button and the menu bar's Settings…; Done closes it.
+struct PadSettingsView: View {
+    let env: PhoneEnvironment
+    let done: () -> Void
+    @State private var page: SettingsPage? = .machines
+
+    var body: some View {
+        NavigationSplitView {
+            List(SettingsPage.shown(debug: env.model.debug.unlocked, window: env.showsWindow), selection: $page) { p in
+                NavigationLink(value: p) { Label(p.title, systemImage: p.symbol) }
+                    .accessibilityIdentifier("settings.\(p.rawValue)")
+            }
+            .listStyle(.sidebar)
+            .navigationTitle(PL10n.t("settings.title"))
+        } detail: {
+            NavigationStack {
+                (page ?? .machines).page(env: env)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(PL10n.t("pane.done"), action: done).accessibilityIdentifier("settings.done")
+                        }
+                    }
+            }
+            // A new page starts at its top, not inside the last page's pushed screen.
+            .id(page)
+        }
+        // Esc and ⌘. are Done, with a hardware keyboard.
+        .closeKeys(PL10n.t("pane.done"), done)
+    }
+}
+
+/// Settings › Terminal: the text size (the view's grid follows) and the Ghostty config.
+struct TerminalSettingsSection: View {
+    let env: PhoneEnvironment
+
+    var body: some View {
+        let s = env.model.terminalSettings
+        Section {
+            // The window's panes (iPad) take the Mac's range; the iPhone's single pane a smaller one.
+            Stepper(value: Binding(get: { s.value.fontSize }, set: { s.value.fontSize = $0 }),
+                    in: env.showsWindow ? TerminalPreferences.sizes : TerminalPreferences.phoneSizes, step: 1) {
+                LabeledContent(PL10n.t("settings.terminalFontSize"), value: "\(Int(s.value.fontSize))")
+            }
+            .accessibilityIdentifier("settings.terminalFontSize")
+            NavigationLink(L10n.t("settings.ghosttyConfig")) {
+                List { GhosttyConfigSection(settings: s, check: GhosttyRuntime.rejectedLines(in:)) }
+                    .navigationTitle(L10n.t("settings.ghosttyConfig"))
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+            .accessibilityIdentifier("settings.ghosttyConfigPage")
+        } header: { Text(PL10n.t("settings.terminal")) }
+    }
+}
+
+/// Settings › Dragging Panes (the window's panes): the drops a runtime carries out with several of its own
+/// commands, offered once switched on (`PaneDropSetting`).
+struct PaneDropSettingsSection: View {
+    let preferences: AppPreferences
+
+    var body: some View {
+        Section {
+            ForEach(PaneDropSetting.allCases) { s in
+                Toggle(isOn: Binding(get: { preferences.paneDrop(s) }, set: { preferences.setPaneDrop(s, $0) })) {
+                    Text(s.title)
+                    Text(s.detail)
+                }
+                .accessibilityIdentifier("settings.paneDrop.\(s.rawValue)")
+            }
+        } header: { Text(PaneDropSetting.sectionTitle) }
+    }
+}
+
+/// Settings › Security: ask for Face ID / Touch ID / the passcode when Yahui opens.
+struct SecuritySection: View {
+    let env: PhoneEnvironment
+
+    var body: some View {
+        Section {
+            let auth = DeviceOwnerAuth.kind.name
+            Toggle(isOn: Binding(get: { env.lock.required }, set: { on in
+                Task { await env.lock.setRequired(on, reason: PL10n.t("lock.reason"), authenticate: DeviceOwnerAuth.authenticate) }
+            })) {
+                Text(PL10n.t("settings.requireAuth", auth))
+                Text(PL10n.t("settings.requireAuthDetail"))
+            }
+            .accessibilityIdentifier("settings.requireAuth")
+            if env.lock.required {
+                Picker(PL10n.t("settings.lockDelay"), selection: Binding(get: { env.lock.delay }, set: { env.lock.delay = $0 })) {
+                    ForEach(AppLock.Delay.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("settings.lockDelay")
+            }
+        } header: { Text(PL10n.t("settings.security")) } footer: {
+            if let f = env.lock.failure, !env.lock.locked { Text(f) }
+        }
+    }
+}
+
+/// Settings › Debug (hidden until the version number is tapped five times in a row, DebugSwitches).
+struct DebugSwitchesSection: View {
+    let env: PhoneEnvironment
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { env.netCapsule.enabled }, set: { env.netCapsule.enabled = $0 })) {
+                Text(L10n.t("settings.networkDebug"))
+                Text(L10n.t("settings.networkDebugDetail"))
+            }
+            .accessibilityIdentifier("settings.networkDebug")
+            Toggle(isOn: Binding(get: { env.model.debug.latencyTracing }, set: { env.model.debug.latencyTracing = $0 })) {
+                Text(L10n.t("settings.latencyDebug"))
+                Text(L10n.t("settings.latencyDebugDetail"))
+            }
+            .accessibilityIdentifier("settings.latencyDebug")
+        } header: { Text(L10n.t("settings.debug")) }
+    }
+}
+
+/// Settings › About: the build: its version, its build number (when it was made) and the commit it is made from.
+struct AboutSection: View {
+    let env: PhoneEnvironment
+
+    var body: some View {
+        Section {
+            let info = Bundle.main.infoDictionary ?? [:]
+            LabeledContent(L10n.t("settings.version"), value: info["CFBundleShortVersionString"] as? String ?? "?")
+                .contentShape(Rectangle())
+                .onTapGesture { env.model.debug.versionTapped() }
+                .accessibilityIdentifier("settings.version")
+            LabeledContent(L10n.t("settings.build"),
+                           value: "\(info["CFBundleVersion"] as? String ?? "?") (\(info["YahuiCommit"] as? String ?? "unknown"))")
+                .textSelection(.enabled)
+                .accessibilityIdentifier("settings.commit")
+        } header: { Text(L10n.t("settings.about")) }
+    }
+}
+
 /// Settings › Machines: the machines the paired hubs serve, in the Machines
-/// tab's order, dragged to reorder it; the hubs, Add
-/// Machine… (pair another invite) and unpairing.
+/// tab's order, dragged to reorder it; the hubs, Add Machine… (pair another
+/// hub), and one Unpair per hub paired here, named by the hub (a machine hub a
+/// Mac's directory gave goes with that Mac). Unpairing the last one leaves the
+/// app not paired.
 struct MachinesView: View {
     let env: PhoneEnvironment
     @State private var pairing = false
+    @State private var unpairing: InviteSummary?
 
     var body: some View {
         let c = env.model.connection
         let sidebar = env.model.sidebar
         let machines = MachineOrder.sorted(c.machines, as: sidebar.tree.machines.compactMap(\.machineId))
+        let paired = Pairing.pairedHubs(env.invites)
         List {
             MachineRoutesSection(machines: machines, header: PL10n.t("settings.machines")) { from, to in
                 guard let m = MachineOrder.move(machines.map(\.id), from: from, to: to) else { return }
@@ -116,12 +285,13 @@ struct MachinesView: View {
                 Button(PL10n.t("settings.addMachine")) { pairing = true }.accessibilityIdentifier("settings.addMachine")
             } footer: { Text(PL10n.t("settings.machinesFooter")) }
             HubsSection(hubs: c.hubs, header: PL10n.t("settings.hubs"))
-            Section {
-                ForEach(env.invites) { i in
-                    Button(PL10n.t("settings.forget") + " · " + String(i.gatewayId.prefix(8)), role: .destructive) { env.forget(gatewayId: i.gatewayId) }
+            if !paired.isEmpty {
+                Section {
+                    ForEach(paired) { i in
+                        Button(PL10n.t("settings.unpair", Pairing.hubName(i.gatewayId, hubs: c.hubs)), role: .destructive) { unpairing = i }
+                            .accessibilityIdentifier("settings.unpair.\(i.gatewayId)")
+                    }
                 }
-                Button(PL10n.t("settings.forgetAll"), role: .destructive) { env.forget(gatewayId: nil) }
-                    .accessibilityIdentifier("settings.unpair")
             }
         }
         .listStyle(.insetGrouped)
@@ -129,6 +299,18 @@ struct MachinesView: View {
         .environment(\.editMode, .constant(.active))
         .navigationTitle(PL10n.t("settings.machines"))
         .sheet(isPresented: $pairing) { PairingView(env: env) }
+        .confirmationDialog(unpairing.map { PL10n.t("settings.unpairTitle", Pairing.hubName($0.gatewayId, hubs: c.hubs)) } ?? "",
+                            isPresented: Binding(get: { unpairing != nil }, set: { if !$0 { unpairing = nil } }),
+                            titleVisibility: .visible, presenting: unpairing) { i in
+            Button(PL10n.t("settings.unpair", Pairing.hubName(i.gatewayId, hubs: c.hubs)), role: .destructive) {
+                unpairing = nil
+                env.unpair(gatewayId: i.gatewayId)
+            }
+            .accessibilityIdentifier("settings.unpair.confirm")
+        } message: { i in
+            let name = Pairing.hubName(i.gatewayId, hubs: c.hubs)
+            Text(PL10n.t(paired.count == 1 ? "settings.unpairLastMessage" : "settings.unpairMessage", name))
+        }
     }
 }
 
@@ -231,10 +413,13 @@ struct DeviceNameRow: View {
 }
 
 /// Settings › Appearance: the theme (System or a named one), shared with the
-/// Mac's storage key; Chat: Show items Yahui can't display (the shared
-/// `AppPreferences`, the Mac's and iPad's wording; off by default).
+/// Mac's storage key; Sidebar: Row density and the Home list's grouping (and, in
+/// the iPad's window, whether the inspector opens with it); Chat: the chat's
+/// toggles (the shared `AppPreferences`, the Mac's wording).
 struct AppearanceView: View {
     let preferences: AppPreferences
+    /// The iPad's window (and the Duo laid flat): it has an inspector.
+    var window = false
     @AppStorage(ThemePreference.storageKey) private var preference = ThemePreference.system
 
     var body: some View {
@@ -244,6 +429,29 @@ struct AppearanceView: View {
                 ForEach(Theme.all) { t in Text(t.name).tag(t.id) }
             }
             .pickerStyle(.inline)
+            Section(L10n.t("settings.sectionSidebar")) {
+                // The Home lists (the iPad's sidebar) and the inspector's Files and Changes rows.
+                Picker(PL10n.t("settings.rowDensity"), selection: Binding(get: { preferences.rowDensity },
+                                                                          set: { preferences.rowDensity = $0 })) {
+                    ForEach(RowDensity.allCases) { Text(PL10n.t("settings.rowDensity.\($0.rawValue)")).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("settings.rowDensity")
+                // The Home list's grouping (the Mac's Sidebar settings; shared preferences).
+                Toggle(L10n.t("settings.showHomeFirst"), isOn: Binding(get: { preferences.showHomeFirst },
+                                                                     set: { preferences.showHomeFirst = $0 }))
+                    .accessibilityIdentifier("settings.showHomeFirst")
+                Toggle(isOn: Binding(get: { preferences.groupProjects }, set: { preferences.groupProjects = $0 })) {
+                    Text(L10n.t("settings.groupProjects"))
+                    Text(L10n.t("settings.groupProjectsDetail"))
+                }
+                .accessibilityIdentifier("settings.groupProjects")
+                if window {
+                    Toggle(L10n.t("settings.showInspectorOnLaunch"), isOn: Binding(get: { preferences.showInspectorOnLaunch },
+                                                                                 set: { preferences.showInspectorOnLaunch = $0 }))
+                        .accessibilityIdentifier("settings.showInspectorOnLaunch")
+                }
+            }
             Section(L10n.t("settings.sectionChat")) {
                 Toggle(isOn: Binding(get: { preferences.showUnrenderable }, set: { preferences.showUnrenderable = $0 })) {
                     Text(L10n.t("settings.showUnrenderable"))
@@ -294,15 +502,6 @@ struct AppearanceView: View {
                     Text(L10n.t("settings.projectIconsDetail"))
                 }
                 .accessibilityIdentifier("settings.projectIcons")
-                // The Home list's grouping (the Mac's Sidebar setting; shared preference).
-                Toggle(L10n.t("settings.showHomeFirst"), isOn: Binding(get: { preferences.showHomeFirst },
-                                                                     set: { preferences.showHomeFirst = $0 }))
-                    .accessibilityIdentifier("settings.showHomeFirst")
-                Toggle(isOn: Binding(get: { preferences.groupProjects }, set: { preferences.groupProjects = $0 })) {
-                    Text(L10n.t("settings.groupProjects"))
-                    Text(L10n.t("settings.groupProjectsDetail"))
-                }
-                .accessibilityIdentifier("settings.groupProjects")
             }
         }
         .navigationTitle(PL10n.t("settings.appearance"))
@@ -326,6 +525,7 @@ struct ConnectionSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(PL10n.t("connection.done")) { dismiss() } } }
         }
+        .closeKeys(PL10n.t("connection.done")) { dismiss() }
         .presentationDetents([.medium, .large])
     }
 }

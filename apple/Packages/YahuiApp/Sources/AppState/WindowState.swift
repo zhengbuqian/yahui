@@ -35,6 +35,16 @@ public struct WorkspaceRef: Equatable, Hashable, Sendable, Codable {
     public private(set) var focusedPanes: [String: String]
     /// tab id -> pane id (local presentation only)
     public private(set) var maximizedPanes: [String: String]
+    /// tab id -> panes folded by hand in this window (a flick on a gap; Pane
+    /// folding): they stay folded until focused. Herdr's layout is not changed.
+    /// Not persisted.
+    public private(set) var foldedPanes: [String: Set<String>] = [:]
+    /// tab id -> the tab's last fit in this window (`PaneFit`: what the pane
+    /// area folds and stacks), the start of the next. Not persisted.
+    public private(set) var paneFits: [String: PaneFit] = [:]
+    /// tab id -> its panes, most recently focused first (which panes stay
+    /// shown when not all fit). Not persisted.
+    private var recents: [String: [String]] = [:]
     public var sidebarVisible: Bool { didSet { save() } }
     public var inspectorVisible: Bool { didSet { save() } }
     /// What the sidebar's list shows. Changing it changes only the list: the
@@ -51,6 +61,10 @@ public struct WorkspaceRef: Equatable, Hashable, Sendable, Codable {
     /// split layouts of the Mac and iPad). The iPhone, which shows one pane
     /// at a time, keeps its own. Not persisted.
     public var followsSharedZoom = true
+    /// The tab to show again when a drag that sprang tabs open ends without a drop taken
+    /// (`springOpen`, PaneDrops.swift). Not persisted.
+    struct SpringReturn: Equatable { var workspaceId: String; var tabId: String? }
+    @ObservationIgnored var springReturn: SpringReturn?
 
     /// After every change (the model records Back / Forward history from it).
     @ObservationIgnored public var onChange: (() -> Void)?
@@ -91,7 +105,19 @@ public struct WorkspaceRef: Equatable, Hashable, Sendable, Codable {
         save()
     }
 
+    /// The workspace shows `tabId` again (nil: the tab it shows when none was selected).
+    func restoreTab(_ tabId: String?, in workspaceId: String) {
+        guard selectedTabs[workspaceId] != tabId else { return }
+        selectedTabs[workspaceId] = tabId
+        save()
+    }
+
+    /// Focuses a pane; a folded one opens (the focused pane never folds).
     public func focusPane(_ paneId: String, in tabId: String) {
+        unfold(paneId, in: tabId)
+        if recents[tabId]?.first != paneId {
+            recents[tabId] = [paneId] + (recents[tabId] ?? []).filter { $0 != paneId }
+        }
         guard focusedPanes[tabId] != paneId else { return }
         focusedPanes[tabId] = paneId
         save()
@@ -108,6 +134,41 @@ public struct WorkspaceRef: Equatable, Hashable, Sendable, Codable {
         maximizedPanes[tabId] = paneId
         save()
     }
+
+    /// Folds `paneIds` of `tab` by hand; never the focused pane, never every
+    /// pane of the tab.
+    public func fold(_ paneIds: [String], in tab: TabInfo) {
+        let focused = focusedPane(in: tab)
+        let next = pinnedFolds(in: tab).union(paneIds.filter { tab.paneIds.contains($0) && $0 != focused })
+        guard next.count < tab.paneIds.count, next != foldedPanes[tab.id] ?? [] else { return }
+        foldedPanes[tab.id] = next
+    }
+
+    /// Ends a fold by hand.
+    public func unfold(_ paneId: String, in tabId: String) {
+        guard foldedPanes[tabId]?.contains(paneId) == true else { return }
+        foldedPanes[tabId]?.remove(paneId)
+        if foldedPanes[tabId]?.isEmpty == true { foldedPanes[tabId] = nil }
+    }
+
+    /// The tab's panes folded by hand that are still in it (never all of them).
+    public func pinnedFolds(in tab: TabInfo) -> Set<String> {
+        guard let f = foldedPanes[tab.id] else { return [] }
+        let present = f.filter(tab.paneIds.contains)
+        return present.count < tab.paneIds.count ? present : []
+    }
+
+    /// The tab's last fit (nil before its pane area was laid out here).
+    public func paneFit(in tabId: String) -> PaneFit? { paneFits[tabId] }
+
+    /// Records the tab's fit as its pane area draws it.
+    public func setPaneFit(_ fit: PaneFit, in tabId: String) {
+        guard paneFits[tabId] != fit else { return }
+        paneFits[tabId] = fit
+    }
+
+    /// The tab's panes, most recently focused first.
+    public func recentPanes(in tabId: String) -> [String] { recents[tabId] ?? [] }
 
     /// The tab to display for a workspace: the remembered one while it
     /// exists, else the source's active tab, else the first.

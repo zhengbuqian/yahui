@@ -2,6 +2,7 @@
 import AppState
 import ChatHost
 import DesignSystem
+import SharedUI
 import SwiftUI
 
 // The agent choice on iPhone and iPad (protocol/agent-launch.md): the same
@@ -33,8 +34,10 @@ public struct AgentPickTouchSheet: View {
             ScrollView {
                 VStack(spacing: 12) {
                     whereBox(f)
-                    grid(tiles, selected: selected)
-                    yolo(f, selected)
+                    AgentTilesTouch(tiles: tiles, selected: selected, columns: wide ? 7 : 4,
+                                    yoloOn: selected.map { f.pick.yoloOn($0, settings: model.launches.settings) } ?? false,
+                                    enabled: !f.submitting,
+                                    select: { model.selectAgentPick($0) }, toggleYolo: { model.toggleAgentPickYolo() })
                     if let e = f.formError {
                         Text(e).font(.footnote).foregroundStyle(theme.color(.danger)).frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -51,13 +54,12 @@ public struct AgentPickTouchSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { model.cancelAgentPick() }
-                        .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("agentPick.close")
                 }
             }
             .background { keys }
         }
-        .interactiveDismissDisabled(f.submitting)
+        .touchSheet(swipe: .rule(submitting: f.submitting, edited: false)) { model.cancelAgentPick() }
     }
 
     /// Where the terminal opens: the machine, and the folder when known.
@@ -86,39 +88,6 @@ public struct AgentPickTouchSheet: View {
         .accessibilityIdentifier("agentPick.where")
     }
 
-    /// Four tiles a row on iPhone, seven on iPad; fewer tiles fill the row.
-    private func grid(_ tiles: [AgentTile], selected: AgentTile?) -> some View {
-        let columns = max(1, min(tiles.count, wide ? 7 : 4))
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
-            ForEach(tiles) { t in
-                TouchTile(tile: t, selected: t.id == selected?.id) { model.selectAgentPick(t.id) }
-            }
-        }
-    }
-
-    /// YOLO: its arguments in small type; greyed for an agent without them, left
-    /// out for Shell (keeping its height).
-    private func yolo(_ f: AgentPickForm, _ tile: AgentTile?) -> some View {
-        let shown = tile.map { !$0.isShell } ?? false
-        let enabled = tile?.hasYolo ?? false
-        let on = tile.map { f.pick.yoloOn($0, settings: model.launches.settings) } ?? false
-        let args = tile?.yoloArgs.joined(separator: " ") ?? ""
-        return Toggle(isOn: Binding(get: { on }, set: { _ in model.toggleAgentPickYolo() })) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(L10n.t("sheet.agentPick.yolo")).font(.body.weight(.medium)).foregroundStyle(theme.color(.text))
-                Text(args.isEmpty ? " " : args).font(.caption.monospaced()).foregroundStyle(theme.color(.secondary))
-                    .lineLimit(1).truncationMode(.middle)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Self.box.fill(theme.color(.text).opacity(0.05)))
-        .disabled(!enabled || f.submitting)
-        .opacity(shown ? (enabled ? 1 : 0.4) : 0)
-        .accessibilityHidden(!shown)
-        .accessibilityIdentifier("agentPick.yolo")
-    }
-
     private func create(_ f: AgentPickForm, enabled: Bool) -> some View {
         Button {
             Task { await model.submitAgentPick() }
@@ -136,7 +105,7 @@ public struct AgentPickTouchSheet: View {
         .accessibilityIdentifier("agentPick.create")
     }
 
-    /// The hardware keyboard's ← / → and Space (Return and Esc are on Create and ✕).
+    /// The hardware keyboard's ← / → and Space (Return is on Create; Esc and ⌘. on the sheet).
     private var keys: some View {
         ZStack {
             Button("") { model.moveAgentPick(-1) }.keyboardShortcut(.leftArrow, modifiers: [])
@@ -149,6 +118,56 @@ public struct AgentPickTouchSheet: View {
     }
 
     private static var box: RoundedRectangle { RoundedRectangle(cornerRadius: 18, style: .continuous) }
+}
+
+/// The agent tiles and the YOLO row of every touch form that starts an agent (the agent choice,
+/// New Workspace, New Worktree): a row of tiles, the chosen one ringed in `link`; YOLO with its
+/// arguments in small type, greyed with the reason for an agent without them, left out for Shell
+/// (keeping its height).
+struct AgentTilesTouch: View {
+    let tiles: [AgentTile]
+    let selected: AgentTile?
+    /// Tiles a row; fewer tiles fill the row.
+    let columns: Int
+    let yoloOn: Bool
+    var enabled = true
+    let select: (String) -> Void
+    let toggleYolo: () -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(spacing: 12) {
+            let n = max(1, min(tiles.count, columns))
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: n), spacing: 8) {
+                ForEach(tiles) { t in
+                    TouchTile(tile: t, selected: t.id == selected?.id) { select(t.id) }
+                }
+            }
+            yolo
+        }
+        .disabled(!enabled)
+    }
+
+    private var yolo: some View {
+        let shown = selected.map { !$0.isShell } ?? false
+        let on = selected?.hasYolo ?? false
+        let args = selected?.yoloArgs.joined(separator: " ") ?? ""
+        let line = on ? args : selected.map { L10n.t("reason.launch.yoloUnsupported", $0.name) } ?? ""
+        return Toggle(isOn: Binding(get: { yoloOn }, set: { _ in toggleYolo() })) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(L10n.t("sheet.agentPick.yolo")).font(.body.weight(.medium)).foregroundStyle(theme.color(.text))
+                Text(line.isEmpty ? " " : line).font(on ? .caption.monospaced() : .caption).foregroundStyle(theme.color(.secondary))
+                    .lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(theme.color(.text).opacity(0.05)))
+        .disabled(!on)
+        .opacity(shown ? 1 : 0)
+        .accessibilityHidden(!shown)
+        .accessibilityIdentifier("agentPick.yolo")
+    }
 }
 
 /// One tile: the agent's mark (Shell: the terminal symbol) over its name;

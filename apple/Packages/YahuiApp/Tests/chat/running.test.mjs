@@ -207,10 +207,9 @@ for (const engine of ['chromium', 'webkit']) {
         try {
           if (phone) {
             await t.page.evaluate(z => new Promise(r => {
-              document.getElementById('pane').classList.add('v-body', 'phone');
-              document.documentElement.dataset.platform = 'phone';
+              document.documentElement.dataset.input = 'touch';
               document.documentElement.style.zoom = String(z);
-              const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+              r();
             }), zoom);
           }
           const c = threeRounds(['running', 'running'], true);
@@ -285,10 +284,9 @@ for (const engine of ['chromium', 'webkit']) {
             const b = own.call(this);
             return new DOMRect(b.x / k, b.y / k, b.width / k, b.height / k);
           };
-          document.getElementById('pane').classList.add('v-body', 'phone');
-          document.documentElement.dataset.platform = 'phone';
+          document.documentElement.dataset.input = 'touch';
           document.documentElement.style.zoom = String(z);
-          const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+          r();
         }), 0.863);
         assert.ok(Math.abs(await t.page.evaluate(() => { const p = document.createElement('div'); p.style.cssText = 'position:absolute;width:100px;height:100px';
           document.body.appendChild(p); const h = p.getBoundingClientRect().height; p.remove(); return h; }) - 100) < 0.5, 'boxes without the zoom');

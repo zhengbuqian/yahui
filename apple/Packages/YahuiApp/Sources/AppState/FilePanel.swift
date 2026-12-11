@@ -166,6 +166,11 @@ public struct FileViewerSnapshot: Codable, Equatable, Sendable {
         public var preview: Bool
         public var serial: Int
     }
+    /// Files opened so far (`open`; Keep Open on a row is not one, `keepOpen`). Observed: on the iPad what
+    /// lies over the window's viewer closes when a file opens in it, a chat sheet or a slide-over inspector
+    /// (`pendingOpen` is cleared too soon to be watched).
+    public private(set) var opened = 0
+    /// Requests handed to the viewer so far (`PendingOpen.serial`).
     @ObservationIgnored private var serial = 0
 
     public static let minViewerWidth: Double = 320
@@ -244,6 +249,11 @@ public struct FileViewerSnapshot: Codable, Equatable, Sendable {
         max(besideWidth, minViewerWidth + 8 + Double(max(1, columns)) * minColumnWidth)
     }
     public static func isCramped(width: Double, columns: Int = 1) -> Bool { width < besideWidth(columns: columns) }
+    /// The columns of panes the viewer is placed beside for a layout of `columns` side by side. Where the grid
+    /// stacks the panes of a left/right split that would fold (`stacks`: touch, `PaneFit` at the touch fold
+    /// threshold) they need one column, so a narrower pane area (the sidebar shown) keeps the viewer beside
+    /// them; the Mac draws Herdr's columns as they are.
+    public static func columnsBeside(_ columns: Int, stacks: Bool) -> Int { stacks ? 1 : columns }
     /// The panes' share beside an expanded viewer: their columns' minimum, at least `minPaneWidth`.
     public static func minPanesWidth(columns: Int) -> Double { max(minPaneWidth, Double(max(1, columns)) * minColumnWidth) }
 
@@ -301,8 +311,20 @@ public struct FileViewerSnapshot: Codable, Equatable, Sendable {
 
     public func file(_ tabId: String) -> FileRef? { current.files[tabId] }
 
-    /// Opens `file` in the viewer (a new tab id unless it is open already).
+    /// Opens `file` in the viewer (a new tab id unless it is open already): a file opened (`opened`).
     public func open(_ file: FileRef, line: Int? = nil, column: Int? = nil, preview: Bool) {
+        request(file, line: line, column: column, preview: preview)
+        opened += 1
+    }
+
+    /// Keep Open on a file's row (its pin, its menu): the file's tab is kept open, opened kept when it is
+    /// not open yet. A row action, not a file opened (`opened`): what lies over the viewer stays.
+    public func keepOpen(_ file: FileRef) {
+        request(file, line: nil, column: nil, preview: false)
+    }
+
+    /// Hands `file` to the viewer (`pendingOpen`) in its tab: a new id unless it is open already.
+    private func request(_ file: FileRef, line: Int?, column: Int?, preview: Bool) {
         let id = current.files.first { $0.value.machineId == file.machineId && $0.value.scope == file.scope && $0.value.path == file.path
             && $0.value.diff?.section == file.diff?.section }?.key
             ?? "f-" + UUID().uuidString.prefix(8).lowercased()

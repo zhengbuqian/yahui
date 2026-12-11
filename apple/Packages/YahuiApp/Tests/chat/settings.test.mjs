@@ -231,9 +231,8 @@ test('chromium: a message footer shows on hover and focus, keeps its height, alw
     try {
       if (phone) {
         await t.page.evaluate(() => new Promise(r => {
-          document.getElementById('pane').classList.add('v-body', 'phone');
-          document.documentElement.dataset.platform = 'phone';
-          const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+          document.documentElement.dataset.input = 'touch';
+          r();
         }));
       }
       await load(t.page, conversation());

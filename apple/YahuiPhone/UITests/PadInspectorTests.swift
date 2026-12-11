@@ -1,0 +1,452 @@
+import UIKit
+import XCTest
+
+// The iPad's inspector on the debug build's made-up fleet (YAHUI_UITEST_DEMO, DemoClient: no hub;
+// DemoFiles: the meadow workspace's files and changes).
+// In landscape with the sidebar, landscape without it, and portrait: Show Inspector in the tab row
+// opens it (a column or a slide-over panel, by the width rule); Info · Files · Changes and Hide
+// Inspector are inside the window and can be tapped; the inspector's content starts below them;
+// Hide Inspector closes it, and so does a swipe to the right on the slide-over panel.
+// The slide-over also closes on a tap on the plates, Esc and ⌘.; a swipe from the window's right
+// edge opens it; the tab row ends before it (New Tab can be tapped); a file opened from it closes it,
+// so the file is in the viewer, while a folder opened, the pin and the menu's Keep Open leave it.
+// Files and Changes rows follow Row density, one tap on the picked row's pin keeps its tab open, and
+// the long-press menu shows the path with Keep Open and Copy Path. Info's rows are one height, with
+// Copy or without it.
+// Screenshots inspector-*; YAHUI_SHOTS also gets `edge-swipe.start` when the edge swipe begins
+// (the runner takes frames of the screen from then on).
+
+final class PadInspectorTests: XCTestCase {
+    let env = ProcessInfo.processInfo.environment
+    var app: XCUIApplication!
+
+    override func setUpWithError() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "iPad only")
+        continueAfterFailure = false
+        app = XCUIApplication()
+        XCUIDevice.shared.orientation = .landscapeLeft
+    }
+
+    override func tearDown() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        super.tearDown()
+    }
+
+    func el(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+    var win: CGRect { app.windows.firstMatch.frame }
+    var showButton: XCUIElement { app.buttons["Show Inspector"] }
+    /// The panel's own Hide Inspector.
+    var hideButton: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == 'Hide Inspector' AND identifier == 'sidebar.right'")).firstMatch
+    }
+    var tabs: XCUIElement { el("inspector.tabs") }
+    var infoTab: XCUIElement { tabs.buttons.matching(NSPredicate(format: "label == 'Info'")).firstMatch }
+    var sidebarButton: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == 'Hide Sidebar' OR label == 'Show Sidebar'")).firstMatch
+    }
+
+    func waitFor(_ t: TimeInterval = 15, _ cond: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(t)
+        while Date() < end { if cond() { return true }; RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
+        return cond()
+    }
+
+    /// The screen as the user sees it, its pixels upright (no orientation tag): drawn in the image's
+    /// own orientation, then turned to the window's if the screenshot came in the display's.
+    func shot(_ name: String) {
+        guard let dir = env["YAHUI_SHOTS"] else { return }
+        let image = XCUIScreen.main.screenshot().image
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        let (w, h) = (image.size.width, image.size.height)
+        let turn = (h > w) != (win.height > win.width)
+        let out = UIGraphicsImageRenderer(size: turn ? CGSize(width: h, height: w) : image.size, format: format).image { c in
+            let g = c.cgContext
+            if turn, XCUIDevice.shared.orientation == .landscapeRight { g.translateBy(x: h, y: 0); g.rotate(by: .pi / 2) }
+            else if turn { g.translateBy(x: 0, y: w); g.rotate(by: -.pi / 2) }
+            image.draw(at: .zero)
+        }
+        try? out.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+    }
+
+    func launch(theme: String = "light") {
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", theme]
+        app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
+        app.launch()
+        // A workspace with a tab, so the inspector's Info lists the pane.
+        let machines = el("sidebar.tab.machines")
+        if !machines.waitForExistence(timeout: 20), app.buttons["Show Sidebar"].exists { app.buttons["Show Sidebar"].tap() }
+        if machines.waitForExistence(timeout: 10) { machines.tap() }
+        let row = el("home.row.meadow")
+        XCTAssertTrue(row.waitForExistence(timeout: 20), "the demo workspace in the sidebar")
+        row.tap()
+        XCTAssertTrue(showButton.waitForExistence(timeout: 15), "Show Inspector in the tab row")
+        // The simulator drops the first key the runner types after a launch (with it, ⌘ of a ⌘.): a key
+        // that does nothing.
+        app.typeKey(XCUIKeyboardKey.F1, modifierFlags: [])
+    }
+
+    func sidebar(_ shown: Bool) {
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 5), "the sidebar button in the tab row")
+        if (sidebarButton.label == "Hide Sidebar") != shown { sidebarButton.tap(); sleep(2) }
+    }
+
+    /// `e` lies inside the window and takes a tap at its middle.
+    func assertInside(_ e: XCUIElement, _ what: String, _ tag: String) {
+        XCTAssertTrue(e.exists, "\(tag): \(what) exists")
+        let f = e.frame, w = win
+        XCTAssertTrue(e.isHittable, "\(tag): \(what) can be tapped: \(f) in \(w)")
+        XCTAssertGreaterThanOrEqual(f.minY, w.minY, "\(tag): \(what) starts below the window's top: \(f) in \(w)")
+        XCTAssertGreaterThanOrEqual(f.minX, w.minX, "\(tag): \(what) inside the window's left edge: \(f)")
+        XCTAssertLessThanOrEqual(f.maxX, w.maxX, "\(tag): \(what) inside the window's right edge: \(f) in \(w)")
+        XCTAssertLessThanOrEqual(f.maxY, w.maxY, "\(tag): \(what) inside the window's bottom: \(f) in \(w)")
+    }
+
+    /// Opens the inspector from the tab row, checks its header and content, and closes it with `close`.
+    func openAndClose(_ tag: String, close: (String) -> Void) {
+        XCTAssertTrue(showButton.waitForExistence(timeout: 5), "\(tag): Show Inspector while it is hidden")
+        assertInside(showButton, "Show Inspector", tag)
+        let row = showButton.frame
+        showButton.tap()
+        XCTAssertTrue(tabs.waitForExistence(timeout: 5), "\(tag): the inspector's tabs")
+        sleep(1)
+        shot("inspector-\(tag)")
+        let slideOver = el("inspector.slideOver").exists
+        print("PADINSPECTOR \(tag) window=\(win) slideOver=\(slideOver) tabs=\(tabs.frame) hide=\(hideButton.frame)")
+        assertInside(tabs, "Info · Files · Changes", tag)
+        assertInside(infoTab, "Info", tag)
+        XCTAssertTrue(hideButton.exists, "\(tag): Hide Inspector")
+        assertInside(hideButton, "Hide Inspector", tag)
+        // Its toggle is the panel's own while it shows, in either placement (not a second one under a slide-over).
+        XCTAssertFalse(showButton.exists, "\(tag): no Show Inspector in the tab row while it shows")
+        // On the tab row's line: Hide Inspector where the row's Show Inspector was, vertically.
+        XCTAssertEqual(hideButton.frame.minY, row.minY, accuracy: 2, "\(tag): the header on the tab row's line: \(hideButton.frame) vs \(row)")
+        // Below the status bar (the screen's top 20 pt): the header is not drawn under the clock. A window
+        // that starts lower (a window narrower than the screen, as a portrait window can be) has none over it.
+        XCTAssertGreaterThanOrEqual(tabs.frame.minY, max(win.minY, 20), "\(tag): the tabs below the status bar: \(tabs.frame) in \(win)")
+        // The content starts under the header (the Info list's first section).
+        let content = el("inspector.content")
+        XCTAssertTrue(content.exists, "\(tag): the inspector's content")
+        XCTAssertGreaterThanOrEqual(content.frame.minY, max(tabs.frame.maxY, hideButton.frame.maxY) - 1,
+                                    "\(tag): the content starts below the header: content \(content.frame) tabs \(tabs.frame)")
+        let section = app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Pane'")).firstMatch
+        if section.exists {
+            XCTAssertGreaterThanOrEqual(section.frame.minY, tabs.frame.maxY, "\(tag): Info's first section below the tabs")
+        }
+        close(tag)
+        XCTAssertTrue(waitFor(5) { !self.tabs.exists }, "\(tag): the inspector closes")
+        XCTAssertTrue(showButton.waitForExistence(timeout: 5), "\(tag): Show Inspector again")
+    }
+
+    func hide(_ tag: String) { hideButton.tap() }
+
+    func swipeAway(_ tag: String) {
+        XCTAssertTrue(el("inspector.slideOver").exists, "\(tag): a slide-over panel to swipe")
+        let f = el("inspector.slideOver").frame
+        let start = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.minX + 40, dy: f.midY))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 260, dy: 0)))
+    }
+
+    func closeBySwipe(_ tag: String) {
+        if el("inspector.slideOver").exists { swipeAway(tag) } else { hide(tag) }
+    }
+
+    // Landscape with the sidebar: a slide-over panel on a 13-inch iPad.
+    func test1InspectorLandscapeSidebar() throws {
+        launch()
+        sidebar(true)
+        openAndClose("landscape-sidebar", close: hide)
+        openAndClose("landscape-sidebar-swipe", close: closeBySwipe)
+    }
+
+    // Landscape without the sidebar: a column on a 13-inch iPad.
+    func test2InspectorLandscapeColumn() throws {
+        launch()
+        sidebar(false)
+        openAndClose("landscape-column", close: hide)
+    }
+
+    // Portrait: the inspector slides over the plates; Hide Inspector and a swipe close it.
+    func test3InspectorPortrait() throws {
+        launch()
+        XCUIDevice.shared.orientation = .portrait
+        sleep(3)
+        XCTAssertGreaterThan(win.height, win.width, "portrait")
+        // The sidebar lies over the plates in portrait: put it away first.
+        sidebar(false)
+        openAndClose("portrait", close: hide)
+        openAndClose("portrait-swipe", close: closeBySwipe)
+    }
+
+    // MARK: Slide-over exits, the edge swipe, the tab row, Files and Changes
+
+    /// A point in the window, from screen coordinates (element frames).
+    func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        let w = win
+        return app.windows.firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - w.minX, dy: y - w.minY))
+    }
+
+    var slideOver: XCUIElement { el("inspector.slideOver") }
+    var viewer: XCUIElement { app.webViews.matching(NSPredicate(format: "label == 'File viewer'")).firstMatch }
+    func inspectorTab(_ title: String) -> XCUIElement {
+        tabs.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+    }
+    func button(_ label: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch }
+
+    func open(_ tag: String) {
+        XCTAssertTrue(showButton.waitForExistence(timeout: 5), "\(tag): Show Inspector")
+        showButton.tap()
+        XCTAssertTrue(tabs.waitForExistence(timeout: 5), "\(tag): the inspector's tabs")
+        sleep(1)
+    }
+
+    func openSlideOver(_ tag: String) {
+        open(tag)
+        XCTAssertTrue(slideOver.exists, "\(tag): the inspector slides over the plates")
+    }
+
+    func assertClosed(_ tag: String) {
+        XCTAssertTrue(waitFor(5) { !self.tabs.exists }, "\(tag): the inspector closes")
+        XCTAssertTrue(showButton.waitForExistence(timeout: 5), "\(tag): Show Inspector again")
+    }
+
+    /// The layouts of the screenshots: landscape with the sidebar, landscape without it, portrait.
+    func layout(_ name: String) {
+        XCUIDevice.shared.orientation = name == "portrait" ? .portrait : .landscapeLeft
+        sleep(3)
+        sidebar(name == "landscape-sidebar")
+    }
+
+    // The slide-over's exits: a tap on the plates beside it, ⌘. and Esc (a hardware keyboard). The test
+    // runner's Esc does not reach the app's key commands (as in PadDialogsTests): Esc is pressed and
+    // printed, then ⌘. (the same key pair) if it did not close.
+    func test4SlideOverExits() throws {
+        launch()
+        sidebar(true)
+        openSlideOver("outside")
+        let panel = slideOver.frame
+        at(panel.minX - 120, panel.midY).tap()
+        assertClosed("outside")
+        openSlideOver("cmd-period")
+        commandPeriod("cmd-period")
+        assertClosed("cmd-period")
+        openSlideOver("esc")
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        let byEsc = waitFor(3) { !self.tabs.exists }
+        print("PADINSPECTOR esc=\(byEsc)")
+        if !byEsc { commandPeriod("esc") }
+        assertClosed("esc")
+    }
+
+    /// ⌘., typed again once if the panel stays: now and then the simulator loses a key the runner types
+    /// (the panel holds the keyboard all the while).
+    func commandPeriod(_ tag: String) {
+        app.typeKey(".", modifierFlags: .command)
+        if !waitFor(3, { !self.tabs.exists }) {
+            print("PADINSPECTOR \(tag): ⌘. typed again")
+            app.typeKey(".", modifierFlags: .command)
+        }
+    }
+
+    // A slow swipe from the window's right edge brings the panel in with the finger; a short pull let
+    // go goes back.
+    func test5EdgeSwipeOpens() throws {
+        launch()
+        sidebar(true)
+        XCTAssertFalse(tabs.exists, "hidden at first")
+        let w = win
+        if let dir = env["YAHUI_SHOTS"] {
+            try? Data().write(to: URL(fileURLWithPath: dir).appendingPathComponent("edge-swipe.start"))
+        }
+        at(w.maxX - 5, w.midY).press(forDuration: 0.3, thenDragTo: at(w.maxX - 330, w.midY), withVelocity: XCUIGestureVelocity(60),
+                                     thenHoldForDuration: 2.5)
+        XCTAssertTrue(tabs.waitForExistence(timeout: 5), "the edge swipe opens the inspector")
+        XCTAssertTrue(slideOver.exists, "over the plates")
+        XCTAssertLessThanOrEqual(slideOver.frame.maxX, w.maxX, "in place, inside the window: \(slideOver.frame)")
+        sleep(1)
+        shot("inspector-edge-open")
+        hideButton.tap()
+        assertClosed("edge")
+        at(w.maxX - 5, w.midY).press(forDuration: 0.3, thenDragTo: at(w.maxX - 60, w.midY), withVelocity: XCUIGestureVelocity(200),
+                                     thenHoldForDuration: 0.5)
+        XCTAssertTrue(waitFor(3) { !self.tabs.exists }, "a short pull let go settles hidden")
+    }
+
+    // While it slides over the plates, the tab row ends before the panel: New Tab can be tapped.
+    func test6NewTabBesideTheSlideOver() throws {
+        launch()
+        sidebar(true)
+        openSlideOver("tab-row")
+        let panel = slideOver.frame
+        let newTab = button("New Tab")
+        XCTAssertTrue(newTab.exists, "New Tab in the tab row")
+        XCTAssertTrue(newTab.isHittable, "New Tab can be tapped: \(newTab.frame), panel \(panel)")
+        XCTAssertLessThanOrEqual(newTab.frame.maxX, panel.minX + 1, "the tab row ends before the panel: \(newTab.frame), panel \(panel)")
+        newTab.tap()
+        XCTAssertTrue(slideOver.exists, "the tap went to New Tab, not to the plates behind")
+    }
+
+    // Files: rows at the Standard density's height; one tap on the picked file's pin keeps its tab open;
+    // the long-press menu shows the path, Keep Open and Copy Path.
+    func test7FilesKeepOpen() throws {
+        launch()
+        sidebar(false)
+        open("files")
+        inspectorTab("Files").tap()
+        let readme = el("files.row.README.md")
+        XCTAssertTrue(readme.waitForExistence(timeout: 10), "the demo workspace's files")
+        XCTAssertEqual(readme.frame.height, 38, accuracy: 1, "a row at the Standard density: \(readme.frame)")
+        // A column here, or sliding over where two plates do not fit beside it even without the sidebar
+        // (an 11-inch iPad).
+        let over = slideOver.exists
+        readme.tap()
+        if over {
+            // The slide-over closed as the file opened (test10); shown again, the row is still picked.
+            assertClosed("files")
+            open("files-again")
+        }
+        let keep = el("files.keepOpen")
+        XCTAssertTrue(keep.waitForExistence(timeout: 5), "Keep Open on the picked file")
+        XCTAssertTrue(waitFor(10) { keep.label == "Keep Open" }, "a preview tab first: \(keep.label)")
+        XCTAssertGreaterThanOrEqual(keep.frame.width, 44, "a touch target: \(keep.frame)")
+        keep.tap()
+        let kept = waitFor(20) { keep.label == "Kept Open" }
+        shot("inspector-files-kept")
+        XCTAssertTrue(kept, "one tap keeps it open: \(keep.label)")
+        XCTAssertTrue(tabs.exists, "the pin is a row action: the inspector stays")
+        el("files.row.docs").tap()
+        let design = el("files.row.docs/design.md")
+        XCTAssertTrue(design.waitForExistence(timeout: 5), "the docs folder opens")
+        XCTAssertTrue(tabs.exists, "a folder opened is a row action: the inspector stays")
+        design.press(forDuration: 1.2)
+        XCTAssertTrue(app.staticTexts["docs/design.md"].waitForExistence(timeout: 5), "the menu shows the file's path")
+        XCTAssertTrue(button("Copy Path").exists, "Copy Path")
+        let menuKeep = button("Keep Open")
+        XCTAssertTrue(menuKeep.exists, "Keep Open in the menu")
+        shot("inspector-files-menu")
+        menuKeep.tap()
+        XCTAssertTrue(waitFor(10) { self.el("files.keepOpen").label == "Kept Open" }, "the menu keeps it open")
+        XCTAssertTrue(tabs.exists, "Keep Open is a row action: the inspector stays")
+    }
+
+    // Changes: the folder is on the row, one tap on the pin keeps the diff open, and the long-press menu
+    // shows a rename's paths.
+    func test8ChangesKeepOpen() throws {
+        launch()
+        sidebar(false)
+        open("changes")
+        inspectorTab("Changes").tap()
+        let store = el("changes.row.unstaged.Sources/Meadow/Store.swift")
+        XCTAssertTrue(store.waitForExistence(timeout: 10), "the demo workspace's changes")
+        XCTAssertTrue(store.label.contains("Sources/Meadow"), "the folder is on the row: \(store.label)")
+        XCTAssertGreaterThanOrEqual(store.frame.height, 37, "a row at the Standard density: \(store.frame)")
+        let over = slideOver.exists
+        store.tap()
+        if over {
+            // The slide-over closed as the diff opened (test10); back, the row is still picked.
+            assertClosed("changes")
+            open("changes-again")
+        }
+        let keep = el("changes.keepOpen")
+        XCTAssertTrue(keep.waitForExistence(timeout: 5), "Keep Open on the picked file")
+        XCTAssertTrue(waitFor(10) { keep.label == "Keep Open" }, "a preview tab first: \(keep.label)")
+        keep.tap()
+        let kept = waitFor(20) { keep.label == "Kept Open" }
+        shot("inspector-changes-kept")
+        XCTAssertTrue(kept, "one tap keeps it open: \(keep.label)")
+        XCTAssertTrue(tabs.exists, "the pin is a row action: the inspector stays")
+        el("changes.row.staged.docs/compaction.md").press(forDuration: 1.2)
+        XCTAssertTrue(app.staticTexts["docs/merging.md → docs/compaction.md"].waitForExistence(timeout: 5),
+                      "the menu shows the rename's paths")
+        XCTAssertTrue(button("Keep Open").exists && button("Copy Path").exists, "Keep Open and Copy Path")
+        shot("inspector-changes-menu")
+    }
+
+    // Info, Files and Changes in light and dark, in each layout (YAHUI_SHOTS only).
+    func test9Screenshots() throws {
+        try XCTSkipIf(env["YAHUI_SHOTS"] == nil, "screenshots only")
+        for theme in ["light", "dark"] {
+            launch(theme: theme)
+            for name in ["landscape-sidebar", "landscape", "portrait"] {
+                layout(name)
+                if !tabs.exists { open(name) }
+                for t in ["Info", "Files", "Changes"] {
+                    inspectorTab(t).tap()
+                    sleep(1)
+                    let row = t == "Files" ? el("files.row.README.md") : el("changes.row.unstaged.Sources/Meadow/Store.swift")
+                    if t != "Info", row.waitForExistence(timeout: 5) {
+                        let over = slideOver.exists
+                        row.tap(); sleep(2)
+                        // A slide-over closes over the file it opened: the file, then the panel opened again.
+                        if over { shot("inspector-\(theme)-\(name)-\(t.lowercased())-file"); open(name) }
+                    }
+                    shot("inspector-\(theme)-\(name)-\(t.lowercased())")
+                }
+                hideButton.tap()
+                assertClosed(name)
+            }
+            app.terminate()
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
+    }
+
+    // A file opened from a slide-over closes it, so the file is in the viewer and not under the panel; a
+    // folder opened leaves it; shown again, the file's row is still picked, its pin there. The same for a
+    // diff opened from Changes.
+    func test10FileFromSlideOverIsInView() throws {
+        launch()
+        sidebar(true)
+        openSlideOver("file")
+        inspectorTab("Files").tap()
+        let docs = el("files.row.docs")
+        XCTAssertTrue(docs.waitForExistence(timeout: 10), "the demo workspace's files")
+        docs.tap()
+        XCTAssertTrue(el("files.row.docs/design.md").waitForExistence(timeout: 5), "the docs folder opens")
+        XCTAssertTrue(slideOver.exists, "a folder opened: the slide-over stays")
+        el("files.row.README.md").tap()
+        assertClosed("file")
+        XCTAssertTrue(viewer.waitForExistence(timeout: 10), "the file in the viewer")
+        XCTAssertTrue(waitFor(5) { self.viewer.isHittable }, "the viewer in view: \(viewer.frame)")
+        shot("inspector-file-from-slide-over")
+        openSlideOver("file-again")
+        let keep = el("files.keepOpen")
+        XCTAssertTrue(keep.waitForExistence(timeout: 5), "the pin on the opened file, still picked")
+        XCTAssertTrue(el("files.row.README.md").exists, "the Files page shown again")
+        XCTAssertLessThanOrEqual(abs(keep.frame.midY - el("files.row.README.md").frame.midY), 1,
+                                 "the pin on README.md's row: \(keep.frame)")
+        keep.tap()
+        XCTAssertTrue(waitFor(20) { keep.label == "Kept Open" }, "one tap keeps it open: \(keep.label)")
+        XCTAssertTrue(slideOver.exists, "the pin is a row action: the slide-over stays")
+        hideButton.tap()
+        assertClosed("file-again")
+        openSlideOver("diff")
+        inspectorTab("Changes").tap()
+        let store = el("changes.row.unstaged.Sources/Meadow/Store.swift")
+        XCTAssertTrue(store.waitForExistence(timeout: 10), "the demo workspace's changes")
+        store.tap()
+        assertClosed("diff")
+        XCTAssertTrue(waitFor(5) { self.viewer.isHittable }, "the diff in view: \(viewer.frame)")
+    }
+
+    // Info: every row one height at the Standard density, the rows with Copy (Directory, Branch) like the
+    // others.
+    func test11InfoRowsOneHeight() throws {
+        launch()
+        open("info")
+        infoTab.tap()
+        sleep(1)
+        let content = el("inspector.content")
+        // A row has its title and its value (LabeledContent); a section's header is a cell with its title alone.
+        let rows = content.cells.allElementsBoundByIndex.filter { $0.frame.height > 0 && $0.staticTexts.count > 1 }
+        print("PADINSPECTOR info rows \(rows.map { "\($0.label) \($0.frame)" })")
+        XCTAssertGreaterThanOrEqual(rows.count, 4, "Info's rows")
+        // A row's controls are named by the row (LabeledContent): "Directory, Copy".
+        let copies = content.buttons.matching(NSPredicate(format: "label ENDSWITH ', Copy'")).allElementsBoundByIndex.map { $0.label }
+        XCTAssertTrue(["Directory", "Branch"].allSatisfy { row in copies.contains { $0.hasPrefix(row + ",") } },
+                      "Copy on the Directory and Branch rows: \(copies)")
+        for r in rows {
+            XCTAssertEqual(r.frame.height, 38, accuracy: 1, "a row at the Standard density: \(r.label) \(r.frame)")
+        }
+        shot("inspector-info-rows")
+    }
+}

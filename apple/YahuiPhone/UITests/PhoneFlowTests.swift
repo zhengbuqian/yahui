@@ -1371,10 +1371,11 @@ final class PhoneFlowTests: XCTestCase {
         let made = tabTitle()
         shot("n2-new-tab")
         menu("closeTab")
-        let alert = app.alerts.firstMatch
-        if alert.waitForExistence(timeout: 3) {
+        // The confirmation dialog (an action sheet on the iPhone), as on the iPad.
+        let confirm = app.sheets.firstMatch
+        if confirm.waitForExistence(timeout: 3) {
             shot("n2-close-tab-confirm")
-            alert.buttons.allElementsBoundByIndex.first { $0.label.localizedCaseInsensitiveContains("close") }?.tap()
+            confirm.buttons.allElementsBoundByIndex.first { $0.label.localizedCaseInsensitiveContains("close") }?.tap()
         }
         XCTAssertTrue(waitFor(20) { self.tabTitle() != made }, "the new tab closed: \(tabTitle())")
         el("pane.tabCapsule").tap()
@@ -1489,7 +1490,7 @@ final class PhoneFlowTests: XCTestCase {
         select(tab: "rich")
         let web = wait(app.webViews.firstMatch, 15, "the chat page")
         XCTAssertTrue(waitFor(20) { web.staticTexts.count > 3 })
-        let link = "a[data-link*='localhost:47811']"
+        let link = "a[data-link*='localhost:\(env["YAHUI_FORWARD_PORT"] ?? "47811")']"
         revealAnswer(link)
         let t0 = Date()
         XCTAssertTrue(tapPage(web, link), "the localhost link on the page")
@@ -1585,24 +1586,27 @@ final class PhoneFlowTests: XCTestCase {
 
     /// Reveals the launch row of the completed sub-agent (`childCall`) and opens its fold, so its Open is
     /// drawn. Returns the child conversation its Open asks for (the link's `data-target`), "" if not drawn.
+    /// A finished turn's calls come as one work item whose calls load when its fold opens, so before that
+    /// the call is no row the page can reveal: the folds are revealed and opened in turn, from the first,
+    /// and one that does not hold the call is closed again.
     @discardableResult
     func revealChildOpen() -> String {
         let target = "(()=>{const a=document.querySelector(\(jsString(Self.childOpen)));return a?a.dataset.target:''})()"
-        // The fold `reveal` put at the top of the view holds the call: that one is opened if closed. Should
-        // the top be measured wrong, a later try opens every closed fold in view.
-        let openTop = "(()=>{const v=document.getElementById('scroller').getBoundingClientRect();let best=null,d=1e9;"
-            + "for(const h of document.querySelectorAll('.row .wk-h[data-act=\"fold\"]')){const r=h.closest('.row').getBoundingClientRect();"
-            + "if(r.bottom<=v.top||r.top>=v.bottom)continue;const x=Math.abs(r.top-v.top);if(x<d){d=x;best=h}}"
-            + "if(best&&best.getAttribute('aria-expanded')==='false')best.click();return 'ok'})()"
-        let openInView = "(()=>{const v=document.getElementById('scroller').getBoundingClientRect();"
-            + "document.querySelectorAll('.row .wk-h[data-act=\"fold\"][aria-expanded=\"false\"]').forEach(h=>{const r=h.closest('.row').getBoundingClientRect();"
-            + "if(r.bottom>v.top&&r.top<v.bottom)h.click()});return 'ok'})()"
-        for attempt in 0..<4 {
-            if let t = page(target), !t.isEmpty { return t }
-            _ = page("yahuiChat.reveal(\(jsString(Self.childCall))) ? 'ok' : 'none'")
+        // The fold `reveal` put at the top of the view, clicked when its `aria-expanded` is `from`: 'clicked' or 'left'.
+        let toggleTop = { (from: String) in
+            "(()=>{const v=document.getElementById('scroller').getBoundingClientRect();let best=null,d=1e9;"
+                + "for(const h of document.querySelectorAll('.row .wk-h[data-act=\"fold\"]')){const r=h.closest('.row').getBoundingClientRect();"
+                + "if(r.bottom<=v.top||r.top>=v.bottom)continue;const x=Math.abs(r.top-v.top);if(x<d){d=x;best=h}}"
+                + "if(best&&best.getAttribute('aria-expanded')==='\(from)'){best.click();return 'clicked'}return 'left'})()"
+        }
+        if let t = page(target), !t.isEmpty { return t }
+        let folds = page("yahuiChat.rowKeys('fold')").flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
+        for key in [Self.childCall] + folds {
+            guard page("yahuiChat.reveal(\(jsString(key))) ? 'ok' : 'none'") == "ok" else { continue }
             RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-            _ = page(attempt == 0 ? openTop : openInView)
-            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            let opened = page(toggleTop("false")) == "clicked"
+            if waitFor(5, { !(self.page(target) ?? "").isEmpty }) { return page(target) ?? "" }
+            if opened { _ = page(toggleTop("true")) }
         }
         return page(target) ?? ""
     }
@@ -1826,8 +1830,8 @@ final class PhoneFlowTests: XCTestCase {
             _ = waitFor(20) { hits = self.pageJSON(measure); return !hits.isEmpty }
             if hits.isEmpty {
                 // None in this page's content (it varies with the text size): the rule itself, on one
-                // probe button per class in the phone's body, removed after.
-                let probe = "(()=>{const b=document.querySelector('.v-body.phone');if(!b)return '{}';const o={};"
+                // probe button per class in the touch page's pane, removed after.
+                let probe = "(()=>{const b=document.documentElement.dataset.input==='touch'&&document.getElementById('pane');if(!b)return '{}';const o={};"
                     + "for(const c of ['msg-copy','sa-x','cb-copy','sa-all']){const e=document.createElement('button');e.className=c;"
                     + "e.textContent='x';b.appendChild(e);const a=getComputedStyle(e,'::after');const r=e.getBoundingClientRect();"
                     + "o['.'+c+' (probe)']={w:parseFloat(a.width)||0,h:parseFloat(a.height)||0,content:a.content,bw:r.width,bh:r.height};e.remove()}"
@@ -1931,6 +1935,24 @@ final class PhoneFlowTests: XCTestCase {
 
     func scrollState() -> [String: Any] {
         pageJSON("(()=>{const s=document.getElementById('scroller');return JSON.stringify({top:s.scrollTop,dist:s.scrollHeight-s.clientHeight-s.scrollTop,following:JSON.parse(yahuiChat.debug()).following})})()")
+    }
+
+    /// The pane switcher opened while a terminal holds the keyboard: the keyboard goes (a terminal performs no
+    /// action but copy and paste, so the resign action sent to nil went past it and the keyboard stayed).
+    func test9pSwitcherPutsTheTerminalsKeyboardAway() throws {
+        launch()
+        openChatWorkspace()
+        select(tab: "rich")
+        openSwitcher()
+        let tiles = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'switcher.tile.'"))
+        let shell = try XCTUnwrap(tiles.allElementsBoundByIndex.first { !$0.label.contains("Claude") })
+        shell.tap()
+        let term = wait(el("terminal.surface"), 30, "the shell pane's terminal")
+        term.tap()
+        wait(app.keyboards.firstMatch, 10, "the software keyboard")
+        openSwitcher()
+        XCTAssertTrue(waitFor(5) { !self.app.keyboards.firstMatch.exists }, "the keyboard put away as the switcher opens")
+        el("switcher.done").tap()
     }
 
     func test9xTouchScrollAtTheBottom() {

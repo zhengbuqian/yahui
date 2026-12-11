@@ -13,7 +13,10 @@ import UniformTypeIdentifiers
 /// (Photos, Files, or an image dropped here: a screenshot, or the
 /// Simulator's photo library in the automated check), or paste the text
 /// the Mac's sheet copies. A pasted hub credential (test harnesses) is kept
-/// as it is.
+/// as it is. Pair (for the pasted text) is a bar under the form, above the keyboard, so it is
+/// in view whatever the form shows: the pasted text, the keyboard, a short sheet. (As the
+/// navigation bar's confirming action, its first tap was lost now and then while a field was
+/// being edited.)
 struct PairingView: View {
     let env: PhoneEnvironment
     @State private var flow: PhonePairingFlow?
@@ -146,9 +149,6 @@ struct PairingView: View {
                     if let first = s.first { Task { @MainActor in text = first } }
                 }
                 .accessibilityIdentifier("pair.paste")
-                Button(PL10n.t("pair.pair")) { submitText(flow) }
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("pair.submit")
             } header: { Text(PL10n.t("pairing.paste")) } footer: {
                 if let e = pasteError { Text(e.message).foregroundStyle(.red).accessibilityIdentifier("pair.error") }
                 else if let p = PairingPreview.parse(text) {
@@ -162,6 +162,15 @@ struct PairingView: View {
                 } else { Text(PL10n.t("pairing.pasteDetail")) }
             }
             .onChange(of: text) { _, _ in pasteError = nil }
+        }
+        .safeAreaBar(edge: .bottom) {
+            Button { submitText(flow) } label: { Text(PL10n.t("pair.pair")).frame(maxWidth: .infinity) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("pair.submit")
+                .padding(.horizontal)
+                .padding(.vertical, 8)
         }
     }
 

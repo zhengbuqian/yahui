@@ -899,12 +899,24 @@ struct PolicyTests {
         #expect(PaneNavigation.neighbour(of: "a", in: tree, .left) == nil)
     }
 
+    /// A left/right split drawn top/bottom (too narrow for its sides): the arrows go by what is drawn.
+    @Test func paneNavigationFollowsTheDrawnStacking() {
+        let tree: LayoutTree = .split(.horizontal, ratio: 0.5, first: .pane("a"),
+                                      second: .split(.vertical, ratio: 0.5, first: .pane("b"), second: .pane("c")))
+        #expect(PaneNavigation.neighbour(of: "a", in: tree, .down, stacked: [[]]) == "b")
+        #expect(PaneNavigation.neighbour(of: "b", in: tree, .up, stacked: [[]]) == "a")
+        #expect(PaneNavigation.neighbour(of: "c", in: tree, .up, stacked: [[]]) == "b")
+        #expect(PaneNavigation.neighbour(of: "a", in: tree, .right, stacked: [[]]) == nil)
+        #expect(PaneNavigation.neighbour(of: "b", in: tree, .left, stacked: [[]]) == nil)
+    }
+
     @Test func paneDropZones() {
-        #expect(PaneDrop.zone(x: 0.5, y: 0.5, plate: "p") == .swap("p"))
-        #expect(PaneDrop.zone(x: 0.05, y: 0.5, plate: "p") == .beside("p", .left))
-        #expect(PaneDrop.zone(x: 0.9, y: 0.4, plate: "p") == .beside("p", .right))
-        #expect(PaneDrop.zone(x: 0.5, y: 0.1, plate: "p") == .beside("p", .up))
-        #expect(PaneDrop.zone(x: 0.45, y: 0.95, plate: "p") == .beside("p", .down))
+        let all = PaneDropOffer(swap: true, sides: [.left, .right, .up, .down])
+        #expect(PaneDrop.zone(x: 0.5, y: 0.5, plate: "p", offer: all) == .swap("p"))
+        #expect(PaneDrop.zone(x: 0.05, y: 0.5, plate: "p", offer: all) == .beside("p", .left))
+        #expect(PaneDrop.zone(x: 0.9, y: 0.4, plate: "p", offer: all) == .beside("p", .right))
+        #expect(PaneDrop.zone(x: 0.5, y: 0.1, plate: "p", offer: all) == .beside("p", .up))
+        #expect(PaneDrop.zone(x: 0.45, y: 0.95, plate: "p", offer: all) == .beside("p", .down))
     }
 
     @Test func statusAggregate() {

@@ -4,7 +4,7 @@
  *
  * Source: apple/Packages/YahuiApp/Sources/DesignSystem/tokens.json, the only
  * place where colors, type, spacing, radii, shadows, materials, opacities,
- * motion and native layout sizes are defined.
+ * motion, native layout sizes and scale factors are defined.
  *
  * Outputs (never edit them by hand; rerun `node scripts/generate-design-tokens.mjs`):
  *   - Sources/DesignSystem/DesignTokens.generated.swift (native)
@@ -67,7 +67,8 @@
  *   setting then never turns a glass or flat surface into a material or back, so the view it is
  *   drawn on keeps its place (`ThemedSurface`).
  *   Lengths are px (1px = 1pt natively; web-only lengths may be em, relative to the
- *   text they space), durations s|ms, opacities numbers.
+ *   text they space), durations s|ms, opacities numbers 0...1, scales positive numbers
+ *   (`scale`, Swift `DesignTokens.Scale`).
  *   Easing curves (`easing`): `cubic-bezier(x1, y1, x2, y2)` with x in 0...1; CSS gets the
  *   value as written, Swift a `UnitCurve` (DesignTokens.Easing.easeStandard).
  */
@@ -100,10 +101,10 @@ const MATERIALS = ['ultraThin', 'thin', 'regular', 'thick', 'ultraThick', 'bar']
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const TERMINAL_PALETTE = /^(terminal-(background|foreground|cursor)|ansi-\d\d)$/;
 const TOP_LEVEL = ['name', 'version', 'color', 'type', 'spacing', 'radius', 'shadow', 'material', 'motion',
-  'easing', 'opacity', 'surface', 'layout', 'meta'];
+  'easing', 'opacity', 'surface', 'layout', 'scale', 'meta'];
 
 /** Groups of `tokens: [{name, value, usage, platforms?}]`, validated per kind in compile(). */
-const TOKEN_GROUPS = ['spacing', 'radius', 'layout', 'motion', 'easing', 'opacity', 'material', 'shadow', 'surface'];
+const TOKEN_GROUPS = ['spacing', 'radius', 'layout', 'scale', 'motion', 'easing', 'opacity', 'material', 'shadow', 'surface'];
 const NUMBER = '(-?\\d+(?:\\.\\d+)?)';
 const CUBIC_BEZIER = new RegExp(`^cubic-bezier\\(${NUMBER}, ${NUMBER}, ${NUMBER}, ${NUMBER}\\)$`);
 
@@ -298,6 +299,9 @@ export function compile(tokens) {
   // Simple groups.
   for (const token of groups.spacing.concat(groups.radius, groups.layout)) token.number = parseLength(token);
   for (const token of groups.motion) token.seconds = parseDuration(token.value, token.where);
+  for (const token of groups.scale) {
+    check(typeof token.value === 'number' && token.value > 0, `${token.where}: scale must be a positive number`);
+  }
   for (const token of groups.easing) {
     const match = typeof token.value === 'string' && CUBIC_BEZIER.exec(token.value);
     check(match, `${token.where}: easing "${token.value}" must be cubic-bezier(x1, y1, x2, y2)`);
@@ -430,7 +434,7 @@ function renderCSS(model) {
     `  --font-mono: ${model.families.mono};`,
     ...colorLines(lightTheme),
   ];
-  for (const key of ['spacing', 'radius', 'layout', 'shadow', 'material', 'motion', 'easing', 'opacity']) {
+  for (const key of ['spacing', 'radius', 'layout', 'scale', 'shadow', 'material', 'motion', 'easing', 'opacity']) {
     for (const token of model.groups[key]) if (token.web) root.push(`  --${token.name}: ${token.value};`);
   }
   for (const style of model.typeStyles.filter(style => style.web)) {
@@ -473,6 +477,7 @@ function renderSwift(model) {
     ['spacing', 'Spacing', 'CGFloat', token => swiftNumber(token.number)],
     ['radius', 'Radius', 'CGFloat', token => swiftNumber(token.number)],
     ['layout', 'Layout', 'CGFloat', token => swiftNumber(token.number)],
+    ['scale', 'Scale', 'CGFloat', token => swiftNumber(token.value)],
     ['motion', 'Motion', 'TimeInterval', token => swiftNumber(token.seconds)],
     ['easing', 'Easing', 'UnitCurve', ({points: [x1, y1, x2, y2]}) =>
       `.bezier(startControlPoint: UnitPoint(x: ${x1}, y: ${y1}), endControlPoint: UnitPoint(x: ${x2}, y: ${y2}))`],

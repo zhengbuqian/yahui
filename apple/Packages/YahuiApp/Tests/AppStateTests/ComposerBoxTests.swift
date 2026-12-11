@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import PhoneState
+@testable import AppState
 
 /// The native message box's reading of the page's `composerState` (chat.js `nativeState`; the page side is
 /// Tests/chat/nativecomposer.test.mjs). The JSON is shaped as the page posts it.

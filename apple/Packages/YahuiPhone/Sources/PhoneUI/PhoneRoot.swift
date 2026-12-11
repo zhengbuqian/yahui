@@ -2,6 +2,8 @@
 import AppState
 import DesignSystem
 import PhoneState
+import PaneLayout
+import SharedUI
 import SwiftUI
 
 /// The app's root: Home's tabs, each with its navigation stack (design:
@@ -21,8 +23,15 @@ public struct PhoneRoot: View {
                 HomeTabs(env: env)
             }
         }
-        // A failed or refused action says why, on iPhone and iPad alike (the Mac's toasts, its words).
-        .overlay(alignment: .top) { NoticeBanner(center: env.model.commands.toasts) }
+        // A failed or refused action says why (the Mac's toasts, its words); the iPad's window shows
+        // it over its pane area (`PadRoot`).
+        .overlay(alignment: .top) {
+            if width != .regular { NoticeBanner(center: env.model.commands.toasts) }
+        }
+        // Context and ••• menus show no shortcuts; the iPad's menu bar (the scene's commands) does.
+        .environment(\.menuShowsShortcuts, false)
+        // The keyboard and a rotation hold the layout: a terminal's size is reported once it is at rest.
+        .holdsLayoutForSystemMotion()
         .yahuiThemeRoot()
         .onChange(of: phase) { _, p in
             // The network debug capsule's probes pause in the background.
@@ -38,7 +47,13 @@ public struct PhoneRoot: View {
         }
         .onChange(of: env.lock.showsContent) { _, _ in LockCover.shared.update(lock: env.lock) }
         .onAppear { LockCover.shared.update(lock: env.lock) }
-        .onChange(of: width, initial: true) { _, w in env.showsWindow = w == .regular }
+        // The layout shown hands over (`PhoneEnvironment.showsWindow`); the iPhone's stack set
+        // for a fold is in place at once, not pushed.
+        .onChange(of: width, initial: true) { _, w in
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { env.showsWindow = w == .regular }
+        }
         .onChange(of: env.model.refreshCount) { _, _ in env.prune() }
         // The pane modes chosen (or dropped) anywhere come back with the stack.
         .onChange(of: env.model.chats.modes) { _, m in env.nav.followModes(m) }

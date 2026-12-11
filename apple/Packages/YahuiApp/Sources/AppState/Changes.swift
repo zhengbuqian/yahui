@@ -430,6 +430,11 @@ extension AppModel {
         filePanel.open(FileRef(machineId: machineId, scope: .workspace(workspaceId), path: file.path, diff: DiffRef(file)), preview: !pinned)
     }
 
+    /// Keep Open on a Changes row (its pin, its menu): the diff's tab kept (`FilePanelStore.keepOpen`).
+    public func keepOpenChange(machineId: String, workspaceId: String, file: ChangedFile) {
+        filePanel.keepOpen(FileRef(machineId: machineId, scope: .workspace(workspaceId), path: file.path, diff: DiffRef(file)))
+    }
+
     /// The chat's Open in Diff (a file a turn changed) and a local link's Show Changes: the file's diff
     /// in the viewer when its workspace's Changes list it (waiting for the list's first answer, as a
     /// workspace whose Changes were not shown yet has none); else (outside the workspace, committed

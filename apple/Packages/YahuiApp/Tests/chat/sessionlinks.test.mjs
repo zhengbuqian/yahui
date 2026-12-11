@@ -25,9 +25,8 @@ async function setUp(engine, width, info, {phone = false} = {}) {
   const t = await openPage({engine, width, height: 700, touch: phone});
   if (phone) {
     await t.page.evaluate(() => new Promise(r => {
-      document.getElementById('pane').classList.add('v-body', 'phone');
-      document.documentElement.dataset.platform = 'phone';
-      const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+      document.documentElement.dataset.input = 'touch';
+      r();
     }));
   }
   await load(t.page, {items: [], turns: [], info, capabilities: {available: ['prompt.submit'], unavailable: {}}});

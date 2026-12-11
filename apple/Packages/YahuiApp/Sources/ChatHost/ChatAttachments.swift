@@ -11,7 +11,8 @@ import WebKit
 
 // The composer's attachments (docs/01-overview/01.07): the
 // host side of the chips. The page asks (`attachPick`, `attachData` for a
-// drop or a paste, `attachRemove`, `attachRetry`, `attachPolicy`); the host
+// drop or a paste, `attachRemove`, `attachRetry`, `attachPolicy`; on iPad
+// `attachRefused` for a refused drop, shown as a notice); the host
 // uploads through the conversation (a local file of This Mac is referenced,
 // not copied) and pushes the chips (`yahuiChat.setAttachments`). Chips are
 // kept per conversation, so a tab switch keeps the draft's files.
@@ -61,6 +62,10 @@ extension ChatWebController {
         case "attachData":
             guard let name = m["name"] as? String, let b64 = m["data"] as? String, let data = Data(base64Encoded: b64) else { return true }
             addAttachment(name: name, mime: m["mime"] as? String, data: data)
+        case "attachRefused":
+            // iPad: a dropped file the agent does not take, and why (the page reads it out too).
+            guard let reason = m["reason"] as? String else { return true }
+            _ = model?.commands.toasts.show(.error, reason, key: "attach-refused:\(paneId)")
         case "attachRemove":
             guard let id = m["id"] as? String else { return true }
             removeAttachment(id)
@@ -72,7 +77,7 @@ extension ChatWebController {
             imageAction(type, name: m["name"] as? String ?? "Image", path: m["path"] as? String, dataUrl: m["dataUrl"] as? String)
         case "openImages":
             // A tapped image on iPhone or iPad: the pane's images, paged natively (the page sends this only
-            // where its host draws the viewer: `data-image-viewer="native"`, PhoneChatPage).
+            // where its host draws the viewer: `data-image-viewer="native"`, TouchChatPage).
             #if os(iOS)
             guard let pager = ImagePager(message: m), let top = Self.topController() else { return true }
             ImagePagerController.present(pager, from: top) { [weak self] x in
@@ -218,7 +223,7 @@ extension ChatWebController {
         }]
         if let p = policy { o["policy"] = ["maxBytes": p.maxBytes, "maxCount": p.maxCount] }
         call("yahuiChat.setAttachments(\(Self.jsonAny(o)))")
-        // The iPhone's native box draws the chips itself.
+        // The native box (touch) draws the chips itself.
         if nativeComposer { composerLink.setFiles(chips) }
     }
 
@@ -472,6 +477,18 @@ extension ChatWebController {
     }
 
     #if os(iOS)
+    /// A file dropped on the native box: attached as a drop on the page is (the host's limits); an agent that
+    /// takes no files says so, as the page does for a drop on it.
+    func dropFile(_ suggested: String?, type: UTType, data: Data) {
+        guard session?.attachmentPolicy != nil else {
+            _ = model?.commands.toasts.show(.error, L10n.t("composer.noAttachments"), key: "attach-refused:\(paneId)")
+            return
+        }
+        var name = suggested ?? "Dropped"
+        if (name as NSString).pathExtension.isEmpty, let ext = type.preferredFilenameExtension { name += "." + ext }
+        addAttachment(name: name, mime: type.preferredMIMEType, data: data)
+    }
+
     static func topController() -> UIViewController? {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
         var c = scene?.keyWindow?.rootViewController

@@ -83,10 +83,23 @@ app_refs = file_refs("App", app_files)
 # the primary icon Cursor and the alternates 雅 Y and 璧, each light, dark and tinted.
 subprocess.run([sys.executable, os.path.join(here, "..", "..", "scripts", "gen-app-icons.py"), "ios",
                 os.path.join(out, "AppIcons.xcassets")], check=True)
+# The types a pane or tab carried by touch is dragged as (PaneLayout/PaneDrag.swift: UTType.yahuiPane,
+# .yahuiTab); within the app only, so other apps never take them.
+def exported_type(identifier, description):
+    return (f'<dict><key>UTTypeIdentifier</key><string>{identifier}</string>'
+            f'<key>UTTypeDescription</key><string>{description}</string>'
+            '<key>UTTypeConformsTo</key><array><string>public.item</string></array></dict>')
 with open(os.path.join(out, "BuildInfo.plist"), "w") as fh:
     fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
              '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>'
-             f'<key>YahuiCommit</key><string>{COMMIT}</string></dict></plist>\n')
+             f'<key>YahuiCommit</key><string>{COMMIT}</string>'
+             '<key>UTExportedTypeDeclarations</key><array>'
+             + exported_type("dev.yahui.pane", "Yahui pane") + exported_type("dev.yahui.tab", "Yahui tab")
+             + '</array>'
+             # One window: the app's state (selection, layout, the one terminal runtime) is per process, so
+             # iPadOS offers no second window of it. That one window takes any size the system gives it.
+             '<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>'
+             '</dict></plist>\n')
 assets_ref = add("ref/AppIcons.xcassets", "PBXFileReference", lastKnownFileType="folder.assetcatalog", path="AppIcons.xcassets", sourceTree="<group>")
 # The privacy manifest App Store Connect asks for: the required-reason APIs the binary uses (stat and
 # fstat for file metadata, UserDefaults), no tracking, nothing collected.
@@ -139,7 +152,6 @@ app_settings = dict(common, **{
     "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents": "YES",
     "INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone": "UIInterfaceOrientationPortrait",
     "INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad": "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight",
-    "INFOPLIST_KEY_UIRequiresFullScreen": "YES",
     "INFOPLIST_KEY_NSLocalNetworkUsageDescription": "Yahui connects directly to the Mac and the machines you paired it with, on this network or Tailscale.",
     "INFOPLIST_KEY_NSCameraUsageDescription": "Yahui scans the pairing code your Mac shows. Nothing is recorded.",
     "INFOPLIST_KEY_NSFaceIDUsageDescription": "Yahui asks for Face ID when you turn on Require Face ID.",

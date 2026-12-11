@@ -109,6 +109,51 @@ public enum PhoneRoute: Hashable, Codable, Sendable {
     /// (`AppPreferences.groupProjects`).
     public func showsProjectsTab(grouped: Bool) -> Bool { grouped }
 
+    /// The lists in the tab bar, in order (Settings, the detached button, is not one of them).
+    public func barTabs(grouped: Bool, groups: [String]) -> [HomeTab] {
+        [.needsYou] + (showsProjectsTab(grouped: grouped) ? [.projects] : []) + [.machines]
+            + (showsGroupsTab(groups: groups) ? [.groups] : [])
+    }
+
+    /// The list Home shows in the iPad's sidebar, where Settings is a sheet and not a tab: the
+    /// shown tab while it is in the bar, else the bar's first.
+    public func sidebarTab(grouped: Bool, groups: [String]) -> HomeTab {
+        let bar = barTabs(grouped: grouped, groups: groups)
+        return bar.contains(tab) ? tab : bar[0]
+    }
+
+    /// A tab's stack in the iPad's sidebar: its lists only, up to the first workspace. A
+    /// workspace opens beside the sidebar, so an iPhone stack that ends in one (a Duo unfolded
+    /// with a workspace open) keeps its lists, and the workspace shows in the window.
+    public func sidebarPath(for tab: HomeTab) -> [PhoneRoute] {
+        Array(path(for: tab).prefix { if case .workspace = $0 { false } else { true } })
+    }
+
+    /// The window (iPad, the Duo laid flat) shows `ref`, picked in its sidebar or reached another
+    /// way (Back / Forward, a Needs-you row, a new workspace): after a fold the iPhone's screens
+    /// open on it, from the list the sidebar shows (`sidebarTab`). That tab becomes the shown one;
+    /// its stack keeps its lists and ends with the workspace, in place of the one it ended with.
+    public func followWindow(_ ref: WorkspaceRef, sidebarTab: HomeTab) {
+        windowPick = ref
+        let next = sidebarPath(for: sidebarTab) + [.workspace(ref)]
+        if path(for: sidebarTab) != next { closePopups() }
+        tab = sidebarTab
+        setPath(next, for: sidebarTab)
+    }
+
+    /// The workspace the window showed by a pick or a move since it came on screen (not kept).
+    @ObservationIgnored public private(set) var windowPick: WorkspaceRef?
+
+    /// The layout changes between the iPhone's screens and the window. To the iPhone's screens:
+    /// they open on the workspace the window was moved to, under the lists its sidebar shows by
+    /// now (a list pushed or popped there replaces the stack's lists); nothing moved there, they
+    /// open where they were. Either way a new window starts with no pick.
+    public func layoutChanged(toWindow: Bool, sidebarTab: HomeTab) {
+        defer { windowPick = nil }
+        guard !toWindow, let ref = windowPick else { return }
+        followWindow(ref, sidebarTab: sidebarTab)
+    }
+
     /// Projects not grouped: a Projects tab shown moves to Machines, where its workspaces
     /// are now. Its stack is kept for when the setting comes back on.
     public func followProjects(grouped: Bool) {
@@ -221,5 +266,21 @@ public enum PhoneRoute: Hashable, Codable, Sendable {
     private func save() {
         let saved = Dictionary(uniqueKeysWithValues: paths.map { ($0.key.rawValue, $0.value) })
         storage.save(Saved(tab: tab.rawValue, paths: saved, modes: modes, expanded: expanded.sorted(), group: group), forKey: Self.key)
+    }
+}
+
+extension WindowState {
+    /// The layout changes between the iPhone's screens and the window (the Duo folded or
+    /// unfolded, a window narrowed or widened). Each reads the focused pane its own way: the
+    /// window follows Herdr's zoom (its split layout shows a zoomed tab as Herdr does), the
+    /// iPhone's screens keep their own choice. So the pane the leaving layout showed focused in
+    /// the displayed tab is kept as the tab's focused pane first. Coming to the window, this
+    /// window's maximize of another pane is dropped, so that pane is on screen.
+    public func handOver(toWindow: Bool, displayed tab: TabInfo?) {
+        if let tab, let pane = focusedPane(in: tab) {
+            focusPane(pane, in: tab.id)
+            if toWindow, let m = maximizedPane(in: tab), m != pane { setMaximized(nil, in: tab.id) }
+        }
+        followsSharedZoom = toWindow
     }
 }

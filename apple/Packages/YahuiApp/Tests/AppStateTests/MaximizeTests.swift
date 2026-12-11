@@ -74,6 +74,8 @@ func zoomClient(zoomed: String? = nil, chatOn p2: Bool = true) -> FakeClient {
 @MainActor
 func zoomModel(_ c: FakeClient) async -> AppModel {
     let m = await startedModel(c)
+    // A gate of its own: a zoom holds it until the catalog shows the zoom.
+    m.zoomChanges.rest = LayoutRest()
     m.select(rowId: "n-w1")
     m.window.selectTab("t1", in: "w1")
     return m

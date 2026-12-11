@@ -3,6 +3,7 @@ import AppState
 import DesignSystem
 import ChatHost
 import PhoneState
+import SharedUI
 import ShellUI
 import SwiftUI
 import UIKit
@@ -47,7 +48,6 @@ struct PaneScreen: View {
     let ref: WorkspaceRef
     @State private var pager = TabPager()
     @State private var stage = PopupStage()
-    @State private var renaming = false
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -85,6 +85,12 @@ struct PaneScreen: View {
             // The content steps back a little while a popup is in front (no dim).
             .modifier(Recede(progress: progress, reduceMotion: rm))
             .animation(stage.dragProgress == nil ? .spring(duration: 0.38, bounce: 0.18) : .interactiveSpring(duration: 0.18), value: progress)
+            // Its spring and a finger dragging a popup hold the layout (`LayoutRest`): a tab picked in the
+            // list reports its size once the content is back.
+            .onChange(of: open) { _, _ in
+                if !rm { LayoutRest.shared.hold(.popup, settling: Spring(duration: 0.38, bounce: 0.18)) }
+            }
+            .holdsLayout(stage.dragProgress != nil)
             #if DEBUG
             // The UI tests read the pager's counters here, and the kind of the last command asked for.
             Text(verbatim: "pager").font(.system(size: 1)).opacity(0.02).frame(width: 2, height: 2)
@@ -116,28 +122,10 @@ struct PaneScreen: View {
         .toolbar(.hidden, for: .tabBar)
         // On the way back the bar comes in with Home, not after it.
         .background(TabBarAlongsideBack().frame(width: 0, height: 0).accessibilityHidden(true))
-        .alert(alertTitle, isPresented: Binding(get: { model.dialogs.confirm != nil && alert != nil },
-                                                set: { if !$0 { model.cancelAlert() } }),
-               presenting: model.dialogs.confirm) { conf in
-            if let keep = alert?.keep {
-                Button(keep) { Task { await model.confirmAlert(conf, keep: true) } }
-            }
-            Button(alert?.primary ?? "", role: .destructive) { Task { await model.confirmAlert(conf) } }
-            Button(PL10n.t("pane.close.cancel"), role: .cancel) { model.cancelAlert() }
-        } message: { _ in
-            if let m = alert?.message, !m.isEmpty { Text(m) }
-        }
-        // Rename Tab… / Rename Pane… from the pane menu: the name in an alert's field.
-        .alert(renameTitle, isPresented: $renaming) {
-            TextField(renamePlaceholder, text: Binding(get: { model.dialogs.rename?.draft ?? "" }, set: { model.editRename($0) }))
-                .accessibilityIdentifier("rename.field")
-            Button(PL10n.t("rename.save")) { Task { await model.commitRename() } }
-            Button(PL10n.t("pane.close.cancel"), role: .cancel) { model.cancelRename() }
-        } message: {
-            if let e = model.dialogs.rename?.takenError { Text(e) }
-        }
-        // Shown while a tab or pane rename waits for its name (again with the reason when the name is taken).
-        .onChange(of: renameAsk, initial: true) { _, ask in renaming = ask != nil }
+        // Close Tab, Close Pane from the pane menu: the confirmation dialog the iPad asks too.
+        .touchCloseConfirmations(model)
+        // Rename Tab… / Rename Pane… from the pane menu: the name in an alert's field (the iPad's window asks the same way).
+        .modifier(RenameAlert(model: model, machineId: ref.machineId))
         .onAppear {
             model.select(workspace: ref); pager.reduceMotion = rm
             // Its changes (the pane menu shows "Changes…" with their count once known).
@@ -153,11 +141,17 @@ struct PaneScreen: View {
         }
         // The pane switcher opens (from the pane menu or a drag from the pane button): the keyboard goes first.
         .onChange(of: env.nav.paneSwitcherOpen) { _, open in
-            if open { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+            // Not the resign action sent to nil: a terminal performs no action but copy and paste, so it went past
+            // the terminal up the responder chain and the keyboard stayed.
+            guard open else { return }
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+                .first { $0.isKeyWindow }?.endEditing(true)
         }
         // A file link in the chat: the viewer in a bottom sheet (FileSheet.swift).
         .modifier(PhoneFileSheetHost(env: env))
-        .modifier(SubagentSheetHost(env: env))
+        .modifier(SubagentSheetHost(model: env.model))
+        // A file link in a sub-agent's chat in the tasks or sub-agent sheet: the file sheet over that sheet.
+        .environment(\.chatSheetFiles, ChatSheetFileHost { [env] in AnyView($0.modifier(PhoneFileSheetHost(env: env, active: { true }))) })
         // The pane menu's Changes…: the workspace's changed files and their diffs (ChangesSheet.swift).
         .modifier(PhoneChangesSheetHost(env: env))
         // A localhost link of the agent's machine: the forwarded page in the app (ForwardWebSheet).
@@ -175,19 +169,11 @@ struct PaneScreen: View {
         .onChange(of: reduceMotion) { _, r in pager.reduceMotion = r || PhoneLaunch.reduceMotion }
     }
 
-    /// A close that needs a confirmation (Close Tab, Close Pane from the pane menu): the Mac's text.
-    private var alert: ConfirmContent? { env.model.dialogs.confirm.flatMap { env.model.content(of: $0) } }
-    private var alertTitle: String { alert?.title ?? "" }
-
     /// A tab or pane of this machine waiting for its new name (not while it is sent): what, which, and why
     /// the last one was refused.
     private var renameAsk: String? {
         guard let r = env.model.dialogs.rename, r.machineId == ref.machineId, r.object != .workspace, !r.submitting else { return nil }
         return "\(r.object)/\(r.id)/\(r.takenError ?? "")"
-    }
-    private var renameTitle: String { env.model.dialogs.rename?.object == .pane ? L10n.t("command.renamePane") : L10n.t("command.renameTab") }
-    private var renamePlaceholder: String {
-        env.model.dialogs.rename?.object == .pane ? L10n.t("rename.placeholder.pane") : L10n.t("rename.placeholder.tab")
     }
 }
 
@@ -221,26 +207,7 @@ struct PaneScreen: View {
     }
 }
 
-/// The main content stepping back while a popup is in front: a
-/// little smaller and tilted away at the top, much subtler than a card
-/// carousel; Reduce Motion: no 3D, a slight fade only.
-struct Recede: ViewModifier {
-    let progress: CGFloat
-    let reduceMotion: Bool
-
-    func body(content: Content) -> some View {
-        let p = Double(max(0, min(1, progress)))
-        if reduceMotion {
-            content.opacity(1.0 - 0.12 * p)
-        } else {
-            // (No clip or mask: a mask at rest would draw the live terminal and page offscreen.)
-            content
-                .scaleEffect(CGFloat(1.0 - 0.045 * p), anchor: .center)
-                .rotation3DEffect(.degrees(4 * p), axis: (x: 1, y: 0, z: 0), anchor: .bottom, perspective: 0.5)
-                .opacity(1 - 0.06 * p)
-        }
-    }
-}
+// The content stepping back behind a popup (`Recede`) is SharedUI's: the iPad's tab overview uses it too.
 
 /// Launch options of the UI tests (Reduce Motion cannot be switched from a test).
 enum PhoneLaunch {
@@ -352,6 +319,9 @@ struct TopBar: View {
                 }
             }
         }
+        // iPadOS's window controls (top leading) in a window narrow enough for this layout: the row
+        // starts after them, narrower by as much (none on iPhone and in a window filling the screen).
+        .containerCornerOffset(.leading, sizeToFit: true)
         .padding(.horizontal, 12)
         .padding(.top, 4)
     }
@@ -376,6 +346,8 @@ struct TabCapsule: View {
     var trailing: CGFloat = 0
     /// What this touch is: undecided, the pager, a pull down.
     @State private var axis: Axis?
+    /// A finger is on the capsule (reset when the touch ends or is taken away).
+    @GestureState private var touching = false
     /// The pull down opened the tab list (it follows the finger).
     @State private var pulling = false
     @Environment(\.theme) private var theme
@@ -426,6 +398,13 @@ struct TabCapsule: View {
                                  startPoint: .leading, endPoint: .trailing))
             .contentShape(Rectangle())
             .gesture(drag(hasPrevious: n.previous != nil, hasNext: n.next != nil, ids: ids))
+            // A touch taken away (the system, a lift): the pager settles from where it is (and lets the layout rest).
+            .onChange(of: touching) { _, t in
+                if !t, axis == .horizontal {
+                    axis = nil
+                    pager.end(velocity: 0) { s in settled(s, ids: ids) }
+                }
+            }
         }
         .frame(height: 44)
         .accessibilityElement(children: .ignore)
@@ -458,6 +437,7 @@ struct TabCapsule: View {
     /// opens it under the finger, and letting go on a row picks it.
     private func drag(hasPrevious: Bool, hasNext: Bool, ids: [String]) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(PopupStage.space))
+            .updating($touching) { _, t, _ in t = true }
             .onChanged { v in
                 let dx = v.translation.width, dy = v.translation.height
                 if axis == nil {
@@ -680,7 +660,7 @@ struct PaneBody: View {
                                   metaJSON: ChatMeta.json(model: model, machineId: machineId, paneId: paneId, extra: ["nativeComposer": true]),
                                   themeId: theme.id, interactive: active, terminalId: pane?.terminalId)
                         .accessibilityIdentifier(active ? "pane.chat" : "pane.chat.neighbour")
-                    ComposerBoxView(env: env, link: controller.composerLink, interactive: active)
+                    ComposerBoxView(app: model, link: controller.composerLink, interactive: active)
                 }
             } else {
                 TerminalPane(env: env, machineId: machineId, tab: tab, paneId: paneId, active: active, previewing: previewing)

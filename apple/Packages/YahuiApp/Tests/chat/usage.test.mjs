@@ -120,9 +120,8 @@ for (const engine of ['chromium', 'webkit']) {
       const t = await openPage(phone ? {width: 390, height: 800, engine, touch: true} : {engine});
       try {
         if (phone) await t.page.evaluate(() => new Promise(r => {
-          document.getElementById('pane').classList.add('v-body', 'phone');
-          document.documentElement.dataset.platform = 'phone';
-          const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+          document.documentElement.dataset.input = 'touch';
+          r();
         }));
         const where = phone ? 'iPhone' : 'Mac';
         await load(t.page, Object.assign(worked('ended', USAGE), {info: {settings: [{category: 'model', value: 'model-a'}, {category: 'effort', value: 'high'}],

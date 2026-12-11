@@ -9,12 +9,21 @@ import GhosttyKit
 /// The one `ghostty_app_t` of the process and its config
 /// (apple/ghostty/EMBEDDING.md, "Start-up and one surface").
 ///
+/// Made once and kept for the life of the process: the Mac app's, and on iOS
+/// `PhoneEnvironment`'s (the iPhone's screens and the iPad's window share it,
+/// through every size-class change). It is never freed: Ghostty's callbacks
+/// hold it unretained.
+///
 /// Main thread only. The config is Yahui's own text with the entries written
 /// in Settings › Terminal, never the user's Ghostty config files or
 /// command-line arguments.
 public final class GhosttyRuntime {
     public private(set) var app: ghostty_app_t!
     public private(set) var config: ghostty_config_t
+    /// The text of `config`: every screen sharing the runtime applies its theme, and the same
+    /// text again changes nothing.
+    public private(set) var configText: String
+    private var configDiagnostics: [String]
     /// Every config this runtime made (Ghostty may keep references; theme changes are rare).
     private var configs: [ghostty_config_t] = []
     /// Surfaces of this runtime, for config updates.
@@ -70,6 +79,8 @@ public final class GhosttyRuntime {
         self.optionAsAlt = Self.optionAsAlt(in: configText)
         self.diagnostics = diags
         self.config = cfg
+        self.configText = configText
+        self.configDiagnostics = diags
         self.configs = [cfg]
 
         // The callbacks are C function pointers: no captures, `self` comes
@@ -185,13 +196,17 @@ public final class GhosttyRuntime {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// Replaces the config (theme colours) for the app and every surface.
+    /// Replaces the config (theme colours) for the app and every surface. The text in use
+    /// already: nothing changes (no new config is made).
     @discardableResult
     public func updateConfig(_ text: String) -> [String] {
+        guard text != configText else { return configDiagnostics }
         guard let (cfg, diags) = try? Self.makeConfig(text) else { return ["config failed"] }
         optionAsAlt = Self.optionAsAlt(in: text)
         configs.append(cfg)
         config = cfg
+        configText = text
+        configDiagnostics = diags
         // A font change changes the cell: measure again on the next use.
         measuredCell = nil
         ghostty_app_update_config(app, cfg)

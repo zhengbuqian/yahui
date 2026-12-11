@@ -125,6 +125,11 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
     public private(set) var readSelectionSupported = false
     /// Shown again; the view is told with the tab area's size.
     @ObservationIgnored private var showPending = false
+    /// Asked to open; the view opens once the layout is at rest.
+    @ObservationIgnored private var openPending = false
+    /// Where the size waits while the layout moves (`LayoutRest`; nil: sent at once). An open, a
+    /// resize and a show each wait for it, and go once with the size then.
+    @ObservationIgnored public var rest: LayoutRest?
     /// The item id of the last visibility input (its failure is handled).
     @ObservationIgnored private var visibilityItem: UInt64?
 
@@ -158,9 +163,20 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
 
     // MARK: - Lifecycle
 
-    /// Opens the view at `cols` × `rows` (the whole tab area) unless open or opening.
+    /// Opens the view at `cols` × `rows` (the whole tab area) unless open or opening, once the
+    /// layout is at rest (at the size asked for last).
     public func open(cols: Int, rows: Int) {
         size = Self.clamp(cols, rows)
+        switch phase {
+        case .open, .opening: return
+        case .idle, .ended: break
+        }
+        openPending = true
+        claim()
+    }
+
+    private func startOpen() {
+        guard let s = size else { return }
         switch phase {
         case .open, .opening: return
         case .idle, .ended: break
@@ -168,7 +184,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         phase = .opening
         generation += 1
         let gen = generation
-        let (c, r) = size!
+        let (c, r) = s
         opens += 1
         let trace = self.trace?()
         pump = Task { [weak self, client, machineId, tabId] in
@@ -256,6 +272,8 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         mouseReporting = []
         hidden = false
         showPending = false
+        openPending = false
+        rest?.cancel(self)
         visibilityItem = nil
         visibilitySupported = false
         readSelectionSupported = false
@@ -297,14 +315,14 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
     /// Shown again: the surfaces are drawn at once with what they took
     /// while hidden. The view itself is told on the tab area's next size
     /// report (`resize`), at the latest shortly after, with that size, so a
-    /// changed area is one claim, not two.
+    /// changed area is one claim, not two; either waits for the layout's rest.
     public func prepareShow() {
         guard hidden, !showPending else { return }
         showPending = true
         for s in surfaces.values { s.setHidden(false) }
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
-            self?.completeShow()
+            self?.claim()
         }
     }
 
@@ -343,7 +361,8 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         readSelectionSupported = d.readSelection
         phase = .open
         applyMembers(d.members)
-        if let s = size, s != sentSize { sendResize(s) }
+        // A size asked for while opening.
+        if let s = size, s != sentSize { claim() }
         if d.mode == .rendered, let theme { Task { await view.setTheme(theme) } }
         sendFocusedTerminal()
         onOpen?(self)
@@ -351,17 +370,33 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
 
     // MARK: - Size, focus, theme
 
-    /// The tab area changed (cells); the library coalesces resizes.
+    /// The tab area changed (cells); sent once the layout is at rest, and only when it differs
+    /// from the size sent last. The library coalesces resizes.
     public func resize(cols: Int, rows: Int) {
-        let s = Self.clamp(cols, rows)
-        size = s
+        size = Self.clamp(cols, rows)
+        claim()
+    }
+
+    /// The size asked for reaches the view (an open, a show, a resize) now, or once the layout
+    /// is at rest; the newest claim replaces a waiting one.
+    private func claim() {
+        guard let rest else { claimNow(); return }
+        rest.report(self) { [weak self] in self?.claimNow() }
+    }
+
+    private func claimNow() {
+        if openPending {
+            openPending = false
+            startOpen()
+            return
+        }
         if showPending {
             completeShow()
             return
         }
         // Hidden: the size is sent when shown (the grid reports only the
         // shown tab, so this is rare).
-        guard phase == .open, !hidden, sentSize.map({ $0 != s }) ?? true else { return }
+        guard phase == .open, !hidden, let s = size, sentSize.map({ $0 != s }) ?? true else { return }
         sendResize(s)
     }
 
@@ -663,6 +698,8 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
     /// screen drawn (machine, terminal). `follow(_:)` sets both.
     @ObservationIgnored public var traceFor: (@MainActor (String, String) -> String?)?
     @ObservationIgnored public var onPainted: (@MainActor (String, String) -> Void)?
+    /// The gate every session's size passes (`TabTerminalSession.rest`), set before the first one is made.
+    @ObservationIgnored public var rest: LayoutRest?
 
     public init(makeSurface: @escaping SurfaceFactory) { self.makeSurface = makeSurface }
 
@@ -773,6 +810,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
 
     private func make(client: any ClientAPI, machineId: String, tabId: String) -> TabTerminalSession {
         let s = TabTerminalSession(client: client, machineId: machineId, tabId: tabId, makeSurface: makeSurface)
+        s.rest = rest
         s.onNotice = { [weak self] t, m in self?.onNotice?(t, m) }
         s.trace = { [weak self] in self?.traceFor?(machineId, tabId) }
         s.onPainted = { [weak self] tid in self?.onPainted?(machineId, tid) }

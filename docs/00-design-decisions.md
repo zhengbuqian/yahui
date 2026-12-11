@@ -207,6 +207,7 @@ Claude Code、Codex、Antigravity CLI、Grok Build 的订阅额度（账户用�
 - **Claude Code、Codex、Pi 默认以聊天展示，可切换到 TUI**；shell 和其他 agent 使用 TUI。
 - **一套产品命令**：按钮、菜单和快捷键调用同一套命令。
 - **消息自己指名的图片可以作为图片读出，权限与点开指向它的链接相同。** 附件、工具结果看过的图片、回答里 Markdown 图片指名的本地文件，不论是否在工作区里，都按链接解析后在它落到的范围里读：control 设备本来就能经终端读到这台机器上的任何文件，read 设备仍只到各工作区。只读图片（读到的第一块不是图片就停），不读远程资源；SVG 只以 `<img>` 画出，脚本不执行。理由：agent 常把生成的图片写到 `/tmp` 等工作区之外，而点开链接本来就能读到同一个文件，缩略图没有扩大可达范围。详见 [01.04](01-overview/01.04-files.md#client-library-and-swift)。
+- **移动端两套布局，按窗口宽度选择。** 紧凑宽度是单 pane 布局（一个 tab 胶囊、pane 按钮、滑动切换 tab），常规宽度是多 pane 布局（所有 tab 胶囊、可调整的 pane 网格、下拉胶囊显示所有 tab 的布局并可直接切到任一 pane）。选择只看窗口宽度，不看设备。pane 里面的内容在两套布局中是同一份实现；多 pane 布局不复用 Mac 的 pane 内容。详见 [01.03 平台](01-overview/01.03-product-features.md#移动端的两套布局)。
 - **侧边栏由客户端计算**，对所有 hub 的机器并集投影一次。机器的排列顺序是客户端自己的偏好。Workspace Group 的成员行也由这份投影给出；侧边栏的筛选（All、Needs You、Projects、Machines、某个分组）只换列表，不换中间的内容，筛选的选择是每个窗口自己的状态。
 
 详见 [产品功能与交互设计](01-overview/01.03-product-features.md)。

@@ -225,7 +225,7 @@ import ShellUI
             let path = (req["path"] as? [String] ?? []).compactMap(SplitStep.init(rawValue:))
             animate(count: frames + 1, hz: 60) { i in
                 let r = 0.5 + (to - 0.5) * Double(min(i, frames)) / Double(frames)
-                if i < frames { shell.ratioDrag.changed(tabId: tab.id, path: path, ratio: r) }
+                if i < frames { shell.ratioDrag.preview(tabId: tab.id, path: path, ratio: r) }
                 else { shell.ratioDrag.ended(tabId: tab.id, path: path, ratio: r) }
             }
             return ControlChannel.ok()

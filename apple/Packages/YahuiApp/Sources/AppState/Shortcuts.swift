@@ -113,6 +113,40 @@ public struct KeyChord: Hashable, Codable, Sendable {
     public var isSystemReserved: Bool { Self.systemReserved.contains(self) }
 }
 
+extension KeyChord {
+    /// The chord of a key pressed on a hardware keyboard (iPadOS `UIKey`): a named key by its USB HID usage,
+    /// any other by what it types without modifiers; nil for a key that types nothing (a modifier alone).
+    public init?(hidUsage: Int, characters: String, modifiers: Modifiers) {
+        if let s = Special(hidUsage: hidUsage) { self.init(s, modifiers); return }
+        guard !characters.isEmpty else { return nil }
+        self.init(characters, modifiers)
+    }
+}
+
+extension KeyChord.Special {
+    /// USB HID keyboard usages (iPadOS `UIKeyboardHIDUsage`).
+    public init?(hidUsage: Int) {
+        switch hidUsage {
+        case 0x52: self = .upArrow
+        case 0x51: self = .downArrow
+        case 0x50: self = .leftArrow
+        case 0x4F: self = .rightArrow
+        case 0x29: self = .escape
+        case 0x2A: self = .delete
+        case 0x4C: self = .deleteForward
+        case 0x4A: self = .home
+        case 0x4D: self = .end
+        case 0x4B: self = .pageUp
+        case 0x4E: self = .pageDown
+        case 0x2B: self = .tab
+        case 0x2C: self = .space
+        case 0x28, 0x58: self = .return
+        case 0x3B: self = .f2
+        default: return nil
+        }
+    }
+}
+
 /// What a key press does to a Settings › Shortcuts field that is recording:
 /// every press is the field's (no menu item or app shortcut sees it).
 public enum ShortcutRecordingOutcome: Equatable, Sendable {
@@ -237,6 +271,25 @@ public enum ShortcutCommand: String, CaseIterable, Codable, Sendable {
             else if let n = number { KeyChord("\(n)", [.control]) }
             else { nil }
         }
+    }
+
+    /// Commands the iPad's menu bar leaves to the system, which already has an
+    /// item for them on the same shortcut: Show Sidebar (⌃⌘S) is the split
+    /// view's own. UIKit raises an exception when two items share a shortcut.
+    public static let systemOnPad: Set<ShortcutCommand> = [.toggleSidebar]
+
+    /// The iPad's shortcuts, on the user's chords (`chord`): every command with one except those left to the
+    /// system. Its menu bar shows them; the app runs them itself from the key presses (ShellUI `PadKeyMonitor`).
+    public static func padShortcuts(_ chord: (ShortcutCommand) -> KeyChord?) -> [(command: ShortcutCommand, chord: KeyChord)] {
+        allCases.compactMap { c in
+            guard !systemOnPad.contains(c), let k = chord(c) else { return nil }
+            return (c, k)
+        }
+    }
+
+    /// The iPad shortcut `pressed` is, on the user's chords (`chord`).
+    public static func padShortcut(_ pressed: KeyChord, _ chord: (ShortcutCommand) -> KeyChord?) -> ShortcutCommand? {
+        padShortcuts(chord).first { $0.chord == pressed }?.command
     }
 
     /// Extra fixed shortcuts handled outside the menu (⌃⇥ / ⌃⇧⇥ for tabs).

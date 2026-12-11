@@ -76,6 +76,12 @@ public struct TerminalKeyBarLayout: Equatable, Sendable {
         return r
     }
 
+    /// The base row in its groups (split at the separators): what a floating
+    /// keyboard's shortcuts area shows in place of the bar.
+    public var groups: [[Item]] {
+        base.split(separator: .separator).map(Array.init)
+    }
+
     /// The trailing keys: ••• then hide keyboard, the last key of the row.
     public static let fixed: [Fixed] = [.more, .hideKeyboard]
 

@@ -1,0 +1,206 @@
+#if os(iOS)
+import AppState
+import DesignSystem
+import PaneLayout
+import PhoneState
+import ShellUI
+import SwiftUI
+
+/// A Home row's long-press menu and left swipe, on iPhone and in the iPad's sidebar alike
+/// (design: Context menus; Touch › Sidebar). The menus are the Mac sidebar's, through the same
+/// commands (`AppModel.entry`): an item the source cannot do now is disabled, one it lacks absent.
+struct HomeRowActions: ViewModifier {
+    let env: PhoneEnvironment
+    let row: HomeRow
+    /// The group whose list the row is in (the Groups tab): the menu offers Remove from it.
+    let listGroup: SidebarGroupRow?
+    @State private var showsMore = false
+    @Environment(\.theme) private var theme
+    @Environment(\.homeSidebarPick) private var sidebarPick
+
+    func body(content: Content) -> some View {
+        let model = env.model
+        let menu = Self.menu(row, model: model)
+        if case .empty = menu {
+            content
+        } else {
+            content
+                .contextMenu { items(menu) }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) { swipes(menu) }
+                .confirmationDialog(row.title, isPresented: $showsMore, titleVisibility: .visible) { more(menu) }
+        }
+    }
+
+    /// The row's menu, from the sidebar row it stands for and (Needs you) its agent's pane.
+    static func menu(_ row: HomeRow, model: AppModel) -> HomeRowMenu {
+        let id = HomeActions.sidebarRowId(row)
+        let sidebar = model.sidebar.tree.row(id)
+        var pane: String?
+        if HomeModel.needsAgent(row.id) != nil, let s = sidebar, let m = s.machineId, let t = s.terminalId {
+            pane = model.catalog.catalog(m)?.terminal(t)?.paneIds.first
+        }
+        return HomeActions.menu(for: row, sidebar: sidebar, agentPane: pane)
+    }
+
+    @ViewBuilder private func items(_ menu: HomeRowMenu) -> some View {
+        let model = env.model
+        switch menu {
+        case .workspace(let ref):
+            WorkspaceMenu(model: model, ref: ref, listGroup: listGroup)
+        case let .agent(_, m, p):
+            ActionItem(PL10n.t("pane.menu.renamePane"), model.canRenamePane(m, p), symbol: ShortcutCommand.renamePane.symbol) {
+                // In the iPad's sidebar the window shows the pane first, so its header takes the new name.
+                if let sidebarPick, case .workspace(let ref) = row.kind { sidebarPick.open(row, ref) }
+                model.beginRename(.pane, machineId: m, id: p)
+            }
+            Divider()
+            CommandItem(.closePane, model, on: MenuTarget(machineId: m, paneId: p), role: .destructive)
+        case .newWorkspace(let machineId):
+            CommandItem(.newWorkspace, model, on: MenuTarget(machineId: machineId))
+        case .empty:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder private func swipes(_ menu: HomeRowMenu) -> some View {
+        if case .workspace(let ref) = menu {
+            let model = env.model
+            let t = MenuTarget(ref)
+            ForEach(HomeActions.swipes(menu, close: model.entry(.closeWorkspace, on: t).availability), id: \.self) { s in
+                switch s {
+                case .close:
+                    // Not the destructive role: the row stays until the confirmation is answered.
+                    Button { model.perform(.closeWorkspace, on: t) } label: {
+                        Label(model.closesAsGroup(ref) ? L10n.t("menu.closeGroup") : ShortcutCommand.closeWorkspace.title,
+                              systemImage: "xmark")
+                    }
+                    .tint(theme.color(.danger))
+                    .accessibilityIdentifier("home.swipe.close")
+                case .more:
+                    Button { showsMore = true } label: { Label(PL10n.t("home.more"), systemImage: "ellipsis") }
+                        .tint(.gray)
+                        .accessibilityIdentifier("home.swipe.more")
+                }
+            }
+        }
+    }
+
+    /// More: the workspace menu's commands that run now, as an action sheet.
+    @ViewBuilder private func more(_ menu: HomeRowMenu) -> some View {
+        if case .workspace(let ref) = menu {
+            let model = env.model
+            let t = MenuTarget(ref)
+            let group = model.inGroup(ref)
+            ForEach(HomeActions.more { model.entry($0, on: t).availability }, id: \.self) { c in
+                Button(Self.title(c, group: group), role: c == .removeWorktree ? .destructive : nil) {
+                    model.perform(c, on: t)
+                }
+            }
+        }
+    }
+
+    /// The workspace menu's titles (`WorkspaceMenu`).
+    static func title(_ c: ShortcutCommand, group: Bool) -> String {
+        switch c {
+        case .renameWorkspace: L10n.t("menu.rename")
+        case .moveWorkspaceUp where group: L10n.t("menu.moveGroupUp")
+        case .moveWorkspaceDown where group: L10n.t("menu.moveGroupDown")
+        default: c.title
+        }
+    }
+}
+
+/// New Workspace… at the top of Home's lists, while some machine takes `workspace.create`.
+struct NewWorkspaceButton: ToolbarContent {
+    let model: AppModel
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            if !model.canNewWorkspace.isHidden {
+                Button { model.openNewWorkspace() } label: {
+                    Label(ShortcutCommand.newWorkspace.title, systemImage: "plus")
+                }
+                .accessibilityIdentifier("home.newWorkspace")
+            }
+        }
+    }
+}
+
+/// A section's header; New Workspace… on its machine on a long-press. A machine's runtime and its
+/// instance (Machines tab, a machine with several): in the iPad's sidebar (`stacked`) a smaller
+/// second line under the name, which is one line truncated in the middle; on iPhone Home after the
+/// name in the same text, "name · runtime · instance".
+struct MachineHeader: View {
+    let model: AppModel
+    let title: String
+    var detail: String? = nil
+    var stacked = false
+    let machineId: String?
+
+    var body: some View {
+        if let machineId, !model.canNewWorkspace.isHidden {
+            label.contextMenu { CommandItem(.newWorkspace, model, on: MenuTarget(machineId: machineId)) }
+        } else {
+            label
+        }
+    }
+
+    private var label: some View {
+        Group {
+            if stacked {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).lineLimit(1).truncationMode(.middle)
+                    if let detail {
+                        Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            } else {
+                Text(detail.map { "\(title) · \($0)" } ?? title)
+            }
+        }
+        .accessibilityIdentifier("home.section.\(title)")
+    }
+}
+
+/// The dialogs Home's row actions open. A workspace's new name is asked in an alert on both
+/// devices. `phone`: iPhone Home, which presents the management dialogs itself (the touch ones the
+/// iPad's window presents, `touchDialogs`); the agent choice and the close confirmations only while
+/// no pane screen shows (the pane screen asks its own). In the iPad's sidebar the window presents
+/// them.
+struct HomeDialogs: ViewModifier {
+    let env: PhoneEnvironment
+    let phone: Bool
+    @State private var renaming = false
+
+    func body(content: Content) -> some View {
+        let model = env.model
+        let rename = model.dialogs.rename
+        let base = content
+            .alert(rename?.object == .pane ? L10n.t("command.renamePane") : L10n.t("command.renameWorkspace"), isPresented: $renaming) {
+                TextField(rename?.object == .pane ? L10n.t("rename.placeholder.pane") : L10n.t("rename.placeholder.workspace"),
+                          text: Binding(get: { model.dialogs.rename?.draft ?? "" }, set: { model.editRename($0) }))
+                    .accessibilityIdentifier("home.rename.field")
+                Button(PL10n.t("rename.save")) { Task { await model.commitRename() } }
+                Button(PL10n.t("pane.close.cancel"), role: .cancel) { model.cancelRename() }
+            } message: {
+                if let e = model.dialogs.rename?.takenError { Text(e) }
+            }
+            // Shown while the name is asked (again with the reason when the name is taken).
+            .onChange(of: renameAsk, initial: true) { _, ask in renaming = ask != nil }
+        if phone {
+            base.touchDialogs(model, paneDialogs: env.nav.workspace == nil)
+        } else {
+            base
+        }
+    }
+
+    /// A workspace waiting for its new name; on iPhone Home also a pane (a Needs-you row's).
+    private var renameAsk: String? {
+        guard let r = env.model.dialogs.rename, !r.submitting else { return nil }
+        let asks = r.object == .workspace || (phone && r.object == .pane && env.nav.workspace == nil)
+        return asks ? "\(r.object)/\(r.id)/\(r.takenError ?? "")" : nil
+    }
+}
+
+#endif

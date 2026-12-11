@@ -4,70 +4,28 @@ import Testing
 
 @Suite("Sidebar motion")
 struct SidebarMotionTests {
-    // MARK: - The size told to Herdr while the column slides
+    // MARK: - The sidebar's room
 
-    /// The widths a pane grid reports over a slide of `frames` from `from` to `to`: laid out at the
-    /// area's width every frame, less a file viewer of `viewer` beside it (as `PaneGrid` does).
-    private func slide(_ hold: inout PaneAreaHold, visible: Bool, from: Double, to: Double, viewer: Double = 0,
-                       frames: Int = 15) -> [Double] {
-        var report = SlideReport()
-        var out: [Double] = []
-        for i in 0...frames {
-            let available = from + (to - from) * Double(i) / Double(frames)
-            hold.measured(area: available, visible: visible)
-            out.append(report.width(measured: available - viewer, change: hold.change(visible: visible)))
-        }
-        hold.settle(visible: visible, area: to)
-        out.append(report.width(measured: to - viewer, change: hold.change(visible: visible)))
-        return out
-    }
-
-    @Test func collapseReportsTheWideAreaFromTheStart() {
-        var hold = PaneAreaHold(sidebarVisible: true)
-        hold.measured(area: 800, sidebar: 260, visible: true)
-        #expect(hold.width(visible: false) == 1060)
-        let widths = slide(&hold, visible: false, from: 800, to: 1060)
-        #expect(Set(widths) == [1060], "one width from the first frame to the end")
-    }
-
-    /// The narrow size is told when the column starts to come in, not after it is in: the
-    /// terminals are already at their end size while the plates narrow to it.
-    @Test func expandReportsTheNarrowAreaFromTheStart() {
-        var hold = PaneAreaHold(sidebarVisible: true)
-        hold.measured(area: 800, sidebar: 260, visible: true)
-        hold.settle(visible: true, area: 800)
-        _ = slide(&hold, visible: false, from: 800, to: 1060)
-        #expect(hold.width(visible: true) == 800, "the end width while the column moves in")
-        let widths = slide(&hold, visible: true, from: 1060, to: 800)
-        #expect(Set(widths) == [800], "one width from the first frame to the end")
-    }
-
-    @Test func aViewerBesideThePanesKeepsItsShare() {
-        var hold = PaneAreaHold(sidebarVisible: true)
-        hold.measured(area: 800, sidebar: 260, visible: true)
-        #expect(Set(slide(&hold, visible: false, from: 800, to: 1060, viewer: 300)) == [760])
-        #expect(Set(slide(&hold, visible: true, from: 1060, to: 800, viewer: 300)) == [500])
+    /// The column's width is kept only while it is shown at rest: the frames of a slide are not widths.
+    @Test func theWidthIsKeptOnlyWhileShownAtRest() {
+        var c = SidebarColumnWidth(sidebarVisible: true, width: 270)
+        c.measured(260, visible: true)
+        #expect(c.width == 260)
+        c.measured(120, visible: false)
+        #expect(c.width == 260, "a frame of the slide out")
+        c.settle(visible: false)
+        c.measured(300, visible: false)
+        #expect(c.width == 260, "hidden: nothing to measure")
+        c.measured(150, visible: true)
+        #expect(c.width == 260, "a frame of the slide in")
+        c.settle(visible: true)
+        c.measured(280, visible: true)
+        #expect(c.width == 280)
     }
 
     @Test func aSidebarNeverShownOpensAtItsExpectedWidth() {
-        var hold = PaneAreaHold(sidebarVisible: false, sidebarWidth: 270)
-        hold.measured(area: 1000, visible: false)
-        #expect(hold.change(visible: true) == -270 && hold.width(visible: true) == 730)
-    }
-
-    @Test func frameSizesDuringTheSlideAreNotKept() {
-        var hold = PaneAreaHold(sidebarVisible: true)
-        hold.measured(area: 800, sidebar: 260, visible: true)
-        hold.measured(area: 900, sidebar: 120, visible: false)
-        #expect(hold.settledWidth == 800 && hold.sidebarWidth == 260)
-        #expect(!hold.moving(visible: true) && hold.width(visible: true) == nil, "settled: what the column gives")
-    }
-
-    @Test func unknownSizesHoldNothing() {
-        let hold = PaneAreaHold(sidebarVisible: true)
-        #expect(hold.width(visible: false) == nil && hold.change(visible: false) == nil)
-        var report = SlideReport()
-        #expect(report.width(measured: 640, change: nil) == 640, "nothing slides: what the grid measures")
+        let c = SidebarColumnWidth(sidebarVisible: false, width: 270)
+        #expect(c.width == 270 && !c.moving(visible: false) && c.moving(visible: true))
     }
 
     // MARK: - Peek

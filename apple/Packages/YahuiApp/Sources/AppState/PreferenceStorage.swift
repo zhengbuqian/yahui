@@ -81,6 +81,14 @@ public enum MessageWidth: String, Codable, CaseIterable, Identifiable, Sendable 
     public var name: String { L10n.t("settings.messageWidth.\(rawValue)") }
 }
 
+/// Row density (Settings › Appearance › Sidebar, iPhone and iPad): how tall the Home lists'
+/// rows are (the iPad's sidebar) and the inspector's Files and Changes rows on touch. The Mac
+/// does not offer it.
+public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
+    case compact, standard, roomy
+    public var id: String { rawValue }
+}
+
 /// Settings › Appearance toggles (persisted as one JSON value): the
 /// sidebar's, and the chat's (Show items Yahui can't display, hook events, message
 /// times, scrolling inside inner areas, scrolling after sending, the copy
@@ -106,11 +114,14 @@ public enum MessageWidth: String, Codable, CaseIterable, Identifiable, Sendable 
         var groupProjects = false
         var messageWidth = MessageWidth.standard
         var reducedPreloadOnCellular = true
+        var rowDensity = RowDensity.standard
+        var paneDrops: Set<PaneDropSetting> = []
 
         init(showAgentStatus: Bool = true, showInspectorOnLaunch: Bool = false, showUnrenderable: Bool = false, showHooks: Bool = false,
              showMessageTimes: Bool = false, keepInnerScroll: Bool = false, scrollToBottomOnSend: Bool = false, showCopyFinal: Bool = false,
              copyMarkdown: Bool = true, dimCompacted: Bool = true, autoDismissTasks: Bool = false, projectIconsFromGitHub: Bool = true, showSidebarOnHover: Bool = true, showHomeFirst: Bool = true,
-             groupProjects: Bool = false, messageWidth: MessageWidth = .standard, reducedPreloadOnCellular: Bool = true) {
+             groupProjects: Bool = false, messageWidth: MessageWidth = .standard, reducedPreloadOnCellular: Bool = true,
+             rowDensity: RowDensity = .standard, paneDrops: Set<PaneDropSetting> = []) {
             self.showAgentStatus = showAgentStatus
             self.showInspectorOnLaunch = showInspectorOnLaunch
             self.showUnrenderable = showUnrenderable
@@ -128,6 +139,8 @@ public enum MessageWidth: String, Codable, CaseIterable, Identifiable, Sendable 
             self.groupProjects = groupProjects
             self.messageWidth = messageWidth
             self.reducedPreloadOnCellular = reducedPreloadOnCellular
+            self.rowDensity = rowDensity
+            self.paneDrops = paneDrops
         }
 
         // A key missing from what an earlier build saved takes its default
@@ -152,6 +165,9 @@ public enum MessageWidth: String, Codable, CaseIterable, Identifiable, Sendable 
             // A preset this build does not know (a later build's) takes the default, the rest kept.
             messageWidth = (try? c.decodeIfPresent(MessageWidth.self, forKey: .messageWidth)) ?? .standard
             reducedPreloadOnCellular = try c.decodeIfPresent(Bool.self, forKey: .reducedPreloadOnCellular) ?? true
+            rowDensity = (try? c.decodeIfPresent(RowDensity.self, forKey: .rowDensity)) ?? .standard
+            // Settings this build does not know (a later build's) are dropped, the rest kept.
+            paneDrops = Set(((try? c.decodeIfPresent([String].self, forKey: .paneDrops)) ?? []).compactMap(PaneDropSetting.init(rawValue:)))
         }
     }
 
@@ -224,6 +240,10 @@ public enum MessageWidth: String, Codable, CaseIterable, Identifiable, Sendable 
     /// the current tab's other panes; off, the same panes as on Wi-Fi. On by default. Low Data Mode always
     /// takes fewer.
     public var reducedPreloadOnCellular: Bool { didSet { save(); onReducedPreload?() } }
+    /// Row density of the Home lists and the inspector's rows on touch (Standard by default).
+    public var rowDensity: RowDensity { didSet { save() } }
+    /// The composed pane drops offered (Mac and iPad: Settings › Dragging Panes; PaneDrops.swift). None by default.
+    public var paneDrops: Set<PaneDropSetting> { didSet { save() } }
     /// Set by AppModel: preloading plans again.
     @ObservationIgnored public var onReducedPreload: (() -> Void)?
 
@@ -251,6 +271,8 @@ public enum MessageWidth: String, Codable, CaseIterable, Identifiable, Sendable 
         groupProjects = s.groupProjects
         messageWidth = s.messageWidth
         reducedPreloadOnCellular = s.reducedPreloadOnCellular
+        rowDensity = s.rowDensity
+        paneDrops = s.paneDrops
     }
 
     private func save() {
@@ -260,7 +282,7 @@ public enum MessageWidth: String, Codable, CaseIterable, Identifiable, Sendable 
                            autoDismissTasks: autoDismissTasks,
                            projectIconsFromGitHub: projectIconsFromGitHub, showSidebarOnHover: showSidebarOnHover,
                            showHomeFirst: showHomeFirst, groupProjects: groupProjects, messageWidth: messageWidth,
-                           reducedPreloadOnCellular: reducedPreloadOnCellular),
+                           reducedPreloadOnCellular: reducedPreloadOnCellular, rowDensity: rowDensity, paneDrops: paneDrops),
                      forKey: PreferenceKey.appearance)
     }
 }

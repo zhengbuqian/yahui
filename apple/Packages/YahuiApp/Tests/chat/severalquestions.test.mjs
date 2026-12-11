@@ -56,11 +56,10 @@ const each = (...ids) => ids.map((o, i) => ({question_id: 'q' + i, option_ids: [
 async function setUp(engine, {width = 800, height = 800, phone = false, request = together(), readOnly = false} = {}) {
   const t = await openPage(phone ? {engine, width: 390, height: 844, touch: true} : {engine, width, height});
   if (phone) {
-    // As ChatPhoneHost does: the phone layout and phone.css.
+    // As the touch host does (ChatPhoneHost): touch input; the width rules follow the viewport.
     await t.page.evaluate(() => new Promise(r => {
-      document.getElementById('pane').classList.add('v-body', 'phone');
-      document.documentElement.dataset.platform = 'phone';
-      const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+      document.documentElement.dataset.input = 'touch';
+      r();
     }));
   }
   await load(t.page, {items: [], turns: [], agentName: 'Claude Code', provider: 'claude', live: live(request), capabilities: ANSWERABLE});

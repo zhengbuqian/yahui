@@ -1,6 +1,7 @@
 import AppState
 import DesignSystem
 import PaneLayout
+import SharedUI
 import SwiftUI
 
 // Ported from the old app's MacUI/TabStrip.swift, TabCapsule.swift and
@@ -9,13 +10,15 @@ import SwiftUI
 // other tabs make room live and the release submits `tab.move` (the strip holds
 // the new order until the catalog brings it).
 
-/// The tab bar: Toggle Sidebar while the sidebar is hidden, the selected
+/// The tab bar: Toggle Sidebar while the sidebar is hidden (always by touch), the selected
 /// workspace's tabs in one Liquid Glass capsule, then round glass New Tab
 /// and, while the inspector is hidden, Show Inspector buttons, all in one glass container.
 struct TabStrip: View {
     let shell: Shell
     @Binding var sidebarVisibility: NavigationSplitViewVisibility
     @Binding var inspectorPresented: Bool
+    /// Touch: the window's tab overview (`TabMotion`).
+    var motion: TabMotion? = nil
 
     private typealias Layout = DesignTokens.Layout
     private var model: AppModel { shell.model }
@@ -24,12 +27,13 @@ struct TabStrip: View {
         let _ = PerfProbe.count("TabStrip")
         GeometryReader { geometry in
             let detailX = geometry.frame(in: .named(MainWindow.space)).minX
-            let toggleShown = sidebarVisibility == .detailOnly
+            // Touch: always (the sidebar has no button of its own; no navigation bar above the row).
+            let toggleShown = !Platform.isMac || sidebarVisibility == .detailOnly
             // With the sidebar hidden the capsule starts at the window-controls
             // clearance; Toggle Sidebar sits just before it, after the traffic lights.
             let toggleRoom = toggleShown ? Layout.macSidebarToggle + Layout.macTabbarSpacing : 0
             // Full screen: no traffic lights, nothing to clear.
-            let leading = shell.windowFullScreen ? Layout.macSidebarInset
+            let leading = shell.windowFullScreen || !Platform.isMac ? Layout.macSidebarInset
                 : max(Layout.macSidebarInset, Layout.macWindowControlsClearance - detailX - toggleRoom)
             GlassEffectContainer(spacing: Layout.macTabbarSpacing) {
                 HStack(spacing: Layout.macTabbarSpacing) {
@@ -43,7 +47,7 @@ struct TabStrip: View {
                         // The capsule spans the bar and its tabs share it equally
                         // (design stylesheet: `.mac-tabstrip.capsule{flex:1}`, `.mac-tab{flex:1}`),
                         // so the round buttons follow its end with no gap.
-                        TabCapsule(model: model, tabs: model.tabs, selectedID: model.displayedTab?.id, width: .fill)
+                        TabCapsule(model: model, tabs: model.tabs, selectedID: model.displayedTab?.id, width: .fill, motion: motion)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let ws = model.window.selectedWorkspace, !model.canNewTab(ws).isHidden {
@@ -55,6 +59,8 @@ struct TabStrip: View {
                         .disabled(!a.isEnabled)
                         .hoverTip(a.reason)
                         .help(a.reason == nil ? [ShortcutCommand.newTab.title, model.shortcuts.chord(.newTab)?.display].compactMap { $0 }.joined(separator: " ") : "")
+                        // Touch: a pane dropped on ＋ moves to a new tab.
+                        .modifier(NewTabDrop(model: model))
                     }
                     // While the inspector shows, its toggle is in the inspector's own top strip.
                     if !inspectorPresented {
@@ -66,11 +72,18 @@ struct TabStrip: View {
                 }
             }
             .padding(.leading, leading)
+            #if os(iOS)
+            // iPadOS's window controls (top leading): the row starts after them while it is in that corner
+            // (the sidebar hidden or lying over it), narrower by as much.
+            .containerCornerOffset(.leading, sizeToFit: true)
+            #endif
             .padding([.top, .trailing], Layout.macSidebarInset)
             .animation(nil, value: leading)
         }
         .frame(height: Layout.macSidebarInset + Platform.touch(Layout.macTabCapsuleHeight))
         .background { Color.clear.windowDragArea(shell) }
+        // Touch: a tab or pane is renamed in the iPhone's alert (with a pointer, in place).
+        .modifier(RenameAlert(model: model, enabled: PlateMetrics.current.touch))
     }
 }
 
@@ -101,25 +114,51 @@ struct RoundGlassButton: View {
         }
         .buttonStyle(.plain)
         .yahuiSurface(.roundButton, in: Circle())
+        .pointerLift(in: Circle())
         .accessibilityLabel(label)
         .debugFrame(id)
     }
 }
 
 /// A fully rounded Liquid Glass capsule of 32pt tabs.
+///
+/// Touch (design: Touch › Tabs): 44 pt. A finger that moves sideways from
+/// the selected tab carries it along the strip (`TabSlide`: the tabs it
+/// passes make room, the release sends one `tab.move`); from another tab or
+/// beside the tabs it scrolls the strip (when they all fit, the strip gives a
+/// little). A pull down brings the tab overview with the finger (released
+/// after it opened fully and moved on: the tile or card under the finger is
+/// picked), a push up takes it away. A finger that rests brings the tab menu;
+/// a tap selects, a double tap renames. The selected tab keeps
+/// `TabWidth.touchMinimum`, the others `touchMinimumUnselected`; when they do
+/// not fit the strip scrolls and keeps the selected tab in view.
 struct TabCapsule: View {
     let model: AppModel
     let tabs: [TabInfo]
     let selectedID: String?
     let width: TabWidth
-    @State private var frames: [String: CGRect] = [:]
-    /// The tab being dragged, how far it has moved, and where it would land (an index of `shown`).
+    /// Touch: the window's tab overview (nil: the Mac's capsule).
+    var motion: TabMotion? = nil
+    /// Each tab's frame as read back from the row (its width, height and y; see `frames` for x).
+    @State private var measured: [String: CGRect] = [:]
+    /// The pointer: the tab being dragged, how far it has moved, and where it would land (an index of `shown`).
     @State private var dragged: String?
     @State private var dragDX: CGFloat = 0
     @State private var dragFrom = 0
     @State private var dragTo = 0
     /// The order a release committed, shown until the catalog brings it (or the move fails).
-    @State private var held: [String]?
+    @State private var hold = TabOrderHold()
+    /// Touch: the strip's visible width, how far it is scrolled (0 or less), and what the finger on it drives.
+    @State private var room: CGFloat = 0
+    @State private var stripX: CGFloat = 0
+    @State private var drive: CapsuleDrive?
+    /// Touch: the selected tab carried along the strip, the strip's scroll when it was picked up, and why
+    /// it cannot move (under it while the finger is down).
+    @State private var carry: TabSlide?
+    @State private var carryFrom: CGFloat = 0
+    @State private var refusal: String?
+    @State private var origin = StripOrigin()
+    @GestureState private var touching = false
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -131,11 +170,16 @@ struct TabCapsule: View {
 
     /// The tabs in the order drawn: the catalog's, or the order a release committed while it is on its way.
     private var shown: [TabInfo] {
-        guard let held, held.count == tabs.count else { return tabs }
+        let ids = hold.shown(tabs.map(\.id))
+        guard ids != tabs.map(\.id) else { return tabs }
         let byId = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let out = held.compactMap { byId[$0] }
-        return out.count == tabs.count ? out : tabs
+        return ids.compactMap { byId[$0] }
     }
+
+    /// Each tab's place in the row: the measured widths laid end to end in the order drawn, as
+    /// `TabRowLayout` places them. Not the x read back from geometry: inside the scrolled strip it
+    /// moved with each scroll step, and a reveal answering it chased its own scroll without end.
+    private var frames: [String: CGRect] { TabStripScroll.lay(shown.map(\.id), measured: measured) }
 
     /// Neighbours making room, and the dropped tab settling into its place.
     private var slide: Animation? { reduceMotion ? nil : .spring(duration: 0.25) }
@@ -143,37 +187,294 @@ struct TabCapsule: View {
     var body: some View {
         let _ = PerfProbe.count("TabCapsule")
         let shown = self.shown
-        let draggedWidth = dragged.flatMap { frames[$0]?.width } ?? 0
-        TabRowLayout(width: width) {
-            ForEach(Array(shown.enumerated()), id: \.element.id) { index, tab in
-                let isDragged = dragged == tab.id
-                CapsuleTab(model: model, tab: tab, selected: tab.id == selectedID)
-                    .overlay(alignment: .leading) {
-                        if dragged == nil, index > 0, tab.id != selectedID, shown[index - 1].id != selectedID {
-                            Rectangle()
-                                .fill(theme.color(.nativeTabSeparator))
-                                .frame(width: Layout.macTabSeparatorWidth, height: Layout.macTabSeparatorHeight)
-                                .offset(x: -Layout.macTabSeparatorWidth / 2)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frames[tab.id] = $0 }
-                    .offset(x: isDragged ? dragDX
-                            : dragged == nil ? 0 : TabReorder.shift(index, from: dragFrom, to: dragTo, draggedWidth: draggedWidth))
-                    .zIndex(isDragged ? 1 : 0)
-                    // Ahead of the tab's own clicks (select, double-click rename), which otherwise kept the drag
-                    // from starting; a click that does not move 8 pt is still a click.
-                    .highPriorityGesture(reorder(tab), including: renaming(tab.id) ? .subviews : .all)
+        let touch = PlateMetrics.current.touch
+        let strip = touch && motion != nil
+        row(shown, touch: touch, strip: strip)
+        .onChange(of: tabs.map(\.id)) { _, ids in
+            // The catalog brought the committed order (or other tabs): it is shown as is; an older order is not.
+            hold.catalog(ids)
+            // Tabs added or closed under a carried tab: it springs back, nothing is sent.
+            if let c = carry, Set(ids) != Set(c.ids) {
+                drive = .ignored
+                endCarry(commit: false)
             }
         }
-        // The catalog brought an order (the committed one, or another device's): it is shown as is.
-        .onChange(of: tabs.map(\.id)) { _, _ in held = nil }
         .coordinateSpace(name: Self.space)
+        .offset(x: strip ? stripX : 0)
+        // Where the row starts in the window when not scrolled (an offset moves only what is drawn).
+        .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin.point = $0 }
+        .modifier(TouchStrip(on: strip, fade: TabStripScroll.fade(scroll: stripX, room: room, content: contentWidth)) { room = $0 })
         .padding(Layout.macTabCapsulePadding)
         // iPad: the design's 44 pt capsule (touch).
         .frame(height: Platform.touch(Layout.macTabCapsuleHeight))
         .yahuiSurface(.tabCapsule, in: Capsule())
+        .simultaneousGesture(touchDrag(shown), including: strip ? .all : .subviews)
+        .onChange(of: touching) { _, t in if !t, drive != nil { touchCancelled() } }
+        // Touch: the selected tab kept in view (a tap, a new tab, a tab carried along, a narrower window).
+        .onChange(of: TabStripScroll.Place(selectedID.flatMap { frames[$0] })) { _, _ in reveal(animated: true) }
+        .onChange(of: room) { _, _ in reveal(animated: false) }
         .debugFrame("tab-capsule")
+    }
+
+    /// The tabs at the widths `TabWidth` gives them.
+    private func row(_ shown: [TabInfo], touch: Bool, strip: Bool) -> some View {
+        let draggedWidth = dragged.flatMap { frames[$0]?.width } ?? 0
+        let selected = shown.firstIndex { $0.id == selectedID }
+        return TabRowLayout(width: width, touch: strip ? (room: room, selected: selected) : nil) {
+            // Touch: the selection, drawn once and placed by the row at the selected tab, so a new selection
+            // slides it there with the row's spring; it goes with a carried tab, above the tabs it passes.
+            if strip, let s = selected {
+                SelectionFill(lifted: carry?.tab == shown[s].id && carry?.movable == true)
+                    .offset(x: shift(shown[s].id, index: s, draggedWidth: draggedWidth))
+                    .zIndex(carry != nil || dragged != nil ? 0.5 : 0)
+                    .layoutValue(key: SelectionFillKey.self, value: true)
+            }
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, tab in
+                tabView(tab, index: index, shown: shown, touch: touch, strip: strip, draggedWidth: draggedWidth)
+            }
+        }
+        // Touch: the selected tab is the wider; a new selection changes two widths with the strip's spring.
+        .transaction(value: selectedID) { t in
+            if strip, !reduceMotion, t.animation == nil { t.animation = .spring(duration: 0.35, bounce: 0) }
+        }
+    }
+
+    /// How far the tab `id` (at `index` of the order drawn) is drawn from its place: a carried tab and the tabs
+    /// making room for it, or the pointer's dragged tab and its neighbours.
+    private func shift(_ id: String, index: Int, draggedWidth: CGFloat) -> CGFloat {
+        if let carry {
+            carry.ids.firstIndex(of: id).map { CGFloat(carry.shift($0)) } ?? 0
+        } else if dragged == id {
+            dragDX
+        } else if dragged != nil {
+            TabReorder.shift(index, from: dragFrom, to: dragTo, draggedWidth: draggedWidth)
+        } else {
+            0
+        }
+    }
+
+    private func tabView(_ tab: TabInfo, index: Int, shown: [TabInfo], touch: Bool, strip: Bool, draggedWidth: CGFloat) -> some View {
+        let carried = carry?.tab == tab.id
+        let shift = self.shift(tab.id, index: index, draggedWidth: draggedWidth)
+        let separator = dragged == nil && carry == nil && index > 0 && tab.id != selectedID && shown[index - 1].id != selectedID
+        return CapsuleTab(model: model, tab: tab, selected: tab.id == selectedID, touch: touch, ownFill: !strip,
+                          lifted: carried && carry?.movable == true) { select(tab) }
+            .overlay(alignment: .leading) {
+                if separator {
+                    Rectangle()
+                        .fill(theme.color(.nativeTabSeparator))
+                        .frame(width: Layout.macTabSeparatorWidth, height: Layout.macTabSeparatorHeight)
+                        .offset(x: -Layout.macTabSeparatorWidth / 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { measured[tab.id] = $0 }
+            .offset(x: shift)
+            // The tabs making room move with a spring as the carried tab's slot changes; the carried tab
+            // follows the finger (its value never changes, so its release keeps the release's spring).
+            .animation(slide, value: carried ? -1 : carry?.to ?? -1)
+            .zIndex(dragged == tab.id || carried ? 1 : 0)
+            // Ahead of the tab's own clicks (select, double-click rename), which otherwise kept the drag
+            // from starting; a click that does not move 8 pt is still a click. Touch: the capsule's own
+            // gesture carries the selected tab instead (`TabSlide`).
+            .highPriorityGesture(reorder(tab), including: touch || renaming(tab.id) ? .subviews : .all)
+            .modifier(TouchTabTarget(model: model, tab: tab, ids: shown.map(\.id), touch: touch,
+                                     refusal: carried ? refusal : nil))
+    }
+
+    /// A tab tapped: it is selected (its panes' looks kept first); with the overview open, it is picked there.
+    private func select(_ tab: TabInfo) {
+        if let motion, PlateMetrics.current.touch {
+            if motion.overview.isOpen { motion.pick(.card(tab.id)); return }
+            if tab.id != selectedID { motion.captureShown() }
+        }
+        model.selectTab(tab)
+    }
+
+    /// The strip's width taken by its tabs.
+    private var contentWidth: CGFloat { frames.values.map(\.maxX).max() ?? 0 }
+
+    /// Touch: scrolls the strip so the selected tab is whole in view.
+    private func reveal(animated: Bool) {
+        guard motion != nil, PlateMetrics.current.touch, let id = selectedID, let f = frames[id], room > 0 else { return }
+        let x = TabStripScroll.reveal(x: f.minX, width: f.width, scroll: stripX, room: room, content: contentWidth)
+        guard x != stripX else { return }
+        withAnimation(animated && !reduceMotion ? .spring(duration: 0.35, bounce: 0) : nil) { stripX = x }
+    }
+
+    /// Touch: one gesture for the capsule, decided by where the finger came down and how it first moves:
+    /// down (the overview shut) or up (open) is the overview's; sideways from the selected tab carries it
+    /// along the strip, from anywhere else scrolls the strip. A finger that rested until the tab menu came
+    /// moves nothing. A touch during the overview's spring catches it.
+    private func touchDrag(_ shown: [TabInfo]) -> some Gesture {
+        // In the window's global space, as the overview's targets: the tab row and the overview are in
+        // the split view's detail column, where the window's named space does not reach on iPad.
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($touching) { _, t, _ in t = true }
+            .onChanged { v in touchChanged(v, shown) }
+            .onEnded { v in touchEnded(v, shown) }
+    }
+
+    private func touchChanged(_ v: DragGesture.Value, _ shown: [TabInfo]) {
+        guard let motion, dragged == nil else { return }
+        origin.last = v
+        let dx = v.translation.width, dy = v.translation.height
+        if drive == nil {
+            if motion.overview.settling {
+                drive = .pull
+                motion.overview.begin(picks: !motion.overview.isOpen)
+            } else {
+                drive = .undecided(onSelected: onSelected(v.startLocation), since: v.time)
+            }
+        }
+        if case let .undecided(onSelected, since)? = drive {
+            let open = motion.overview.isOpen
+            let lock = CapsuleSwipe.lock(dx: Double(dx), dy: Double(dy), after: v.time.timeIntervalSince(since))
+            if lock == .menu {
+                // The tab menu is up: nothing moves or scrolls.
+                drive = .ignored
+            } else if !open, dy >= 3, dy >= abs(dx) {
+                drive = .pull
+                motion.captureShown()
+                motion.overview.begin(picks: true)
+            } else if open, dy <= -3, -dy >= abs(dx) {
+                drive = .pull
+                motion.overview.begin()
+            } else if let lock {
+                if lock == .sideways, !open {
+                    if onSelected { beginCarry(shown) } else { drive = .scroll(from: stripX) }
+                } else {
+                    drive = .ignored
+                }
+            }
+        }
+        switch drive {
+        case .carry?:
+            carryChanged(v)
+        case .pull?:
+            motion.overview.change(dx: dx, dy: dy)
+            let hover = motion.overview.armed ? motion.target(at: v.location) : nil
+            if motion.hover != hover { motion.hover = hover }
+        case .scroll(let from)?:
+            stripX = TabStripScroll.dragged(from + dx, room: room, content: contentWidth)
+        default:
+            break
+        }
+    }
+
+    private func touchEnded(_ v: DragGesture.Value, _ shown: [TabInfo]) {
+        guard let motion else { return }
+        let d = drive
+        drive = nil
+        switch d {
+        case .carry?:
+            endCarry(commit: true)
+        case .pull?:
+            let release = motion.overview.end(velocity: v.velocity.height)
+            if release == .pick, let target = motion.target(at: v.location) {
+                motion.pick(target)
+            } else if motion.hover != nil {
+                motion.hover = nil
+            }
+        case .scroll(let from)?:
+            let x = TabStripScroll.dragged(from + v.translation.width, room: room, content: contentWidth)
+            let rest = TabStripScroll.fling(x, velocity: v.velocity.width, room: room, content: contentWidth)
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.5, bounce: 0)) { stripX = rest }
+        default:
+            break
+        }
+    }
+
+    /// The touch went to something else (the tab menu, the system): what it moved settles where it is; a
+    /// carried tab springs back, nothing is sent.
+    private func touchCancelled() {
+        guard let motion else { return }
+        let d = drive
+        drive = nil
+        switch d {
+        case .carry?: endCarry(commit: false)
+        case .pull?:
+            motion.overview.end(velocity: 0)
+            motion.hover = nil
+        case .scroll?:
+            let rest = TabStripScroll.fling(stripX, velocity: 0, room: room, content: contentWidth)
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0)) { stripX = rest }
+        default:
+            break
+        }
+    }
+
+    /// The finger went sideways from the selected tab: it is carried along the strip, at the widths the
+    /// strip gives the tabs; one that cannot move gives a little, the reason under it.
+    private func beginCarry(_ shown: [TabInfo]) {
+        let ids = shown.map(\.id)
+        let can = selectedID.map { model.canSlideTab(machineId, $0) } ?? .hidden
+        guard let id = selectedID, !can.isHidden,
+              let c = TabSlide(tab: id, ids: ids, widths: ids.map { Double(frames[$0]?.width ?? 0) }, movable: can.isEnabled)
+        else { drive = .ignored; return }
+        drive = .carry
+        carry = c
+        carryFrom = stripX
+        refusal = can.reason
+    }
+
+    /// The carried tab under the finger: the strip's own scroll since it was picked up is taken off, so it
+    /// stays under the finger; a selection tick each time its slot changes.
+    private func carryChanged(_ v: DragGesture.Value) {
+        guard var c = carry else { return }
+        if c.move(Double(v.translation.width - (stripX - carryFrom))) { motion?.ticked() }
+        carry = c
+        if c.movable { scrollAtEdge() }
+    }
+
+    /// Held near an end of an overflowing strip, the carried tab scrolls the strip under it, a frame at a
+    /// time, while the finger is there.
+    private func scrollAtEdge() {
+        guard !origin.scrolling, let v = origin.last,
+              TabSlide.edgeSpeed(x: Double(v.location.x - origin.point.x), room: Double(room)) != 0 else { return }
+        origin.scrolling = true
+        origin.link.start { dt in
+            guard case .carry? = drive, let v = origin.last else { origin.scrolling = false; return true }
+            let speed = TabSlide.edgeSpeed(x: Double(v.location.x - origin.point.x), room: Double(room))
+            let r = TabStripScroll.range(room: room, content: contentWidth)
+            let x = min(max(stripX + CGFloat(speed * dt), r.lowerBound), r.upperBound)
+            guard speed != 0, x != stripX else { origin.scrolling = false; return true }
+            stripX = x
+            carryChanged(v)
+            return false
+        }
+    }
+
+    /// The carried tab let go: it springs into the slot it is over. `commit` and that slot is not the one it
+    /// started in: one `tab.move`, the new order held until the catalog brings it.
+    private func endCarry(commit: Bool) {
+        origin.link.stop()
+        origin.scrolling = false
+        guard let c = carry else { return }
+        let move = commit ? c.commit : nil
+        var number = 0
+        withAnimation(slide) {
+            if move != nil { number = hold.hold(c.order) }
+            carry = nil
+            refusal = nil
+        }
+        if let move { send(move.tab, before: move.before, hold: number) }
+    }
+
+    /// Sends `tab.move` for a committed order (hold `number`): a failed or refused move lets the hold go
+    /// (its toast says why), and so does `TabOrderHold.settle` without the catalog bringing it.
+    private func send(_ tab: String, before: String?, hold number: Int) {
+        Task {
+            let sent = await model.moveTab(machineId, tab, before: before)
+            if sent { try? await Task.sleep(for: TabOrderHold.settle) }
+            withAnimation(slide) { hold.release(number) }
+        }
+    }
+
+    /// Whether a touch at `p` (the window's space) came down on the selected tab.
+    private func onSelected(_ p: CGPoint) -> Bool {
+        guard let id = selectedID, let f = frames[id] else { return false }
+        return f.contains(CGPoint(x: p.x - origin.point.x - stripX, y: p.y - origin.point.y))
     }
 
     /// Drag a tab along the capsule: it follows the pointer, and a neighbour it covers by more than
@@ -200,20 +501,156 @@ struct TabCapsule: View {
                 let ids = shown.map(\.id)
                 let move = TabReorder.move(ids, from: dragFrom, to: dragTo)
                 let order = TabReorder.order(ids, from: dragFrom, to: dragTo)
+                var number = 0
                 withAnimation(slide) {
-                    if move != nil { held = order }
+                    if move != nil { number = hold.hold(order) }
                     dragged = nil
                     dragDX = 0
                 }
-                guard let move else { return }
-                Task {
-                    let sent = await model.moveTab(machineId, move.tab, before: move.before)
-                    // Refused, or the catalog never brought it: the catalog's order again.
-                    if !sent { withAnimation(slide) { if held == order { held = nil } }; return }
-                    try? await Task.sleep(for: .seconds(3))
-                    if held == order { withAnimation(slide) { held = nil } }
-                }
+                if let move { send(move.tab, before: move.before, hold: number) }
             }
+    }
+}
+
+/// What a finger on the touch capsule drives.
+private enum CapsuleDrive: Equatable {
+    /// Down (on the selected tab or not), not moved far enough to tell.
+    case undecided(onSelected: Bool, since: Date)
+    case pull
+    /// The selected tab carried along the strip.
+    case carry
+    /// The strip's scroll, from where it was.
+    case scroll(from: CGFloat)
+    /// Something none of them takes (an up push with the overview shut, a move after the tab menu came).
+    case ignored
+}
+
+/// Where the tab row starts in the window, not scrolled, the finger's last place, and the frames that
+/// scroll the strip under a carried tab (read and written by the gesture; a write redraws nothing).
+@MainActor private final class StripOrigin {
+    var point: CGPoint = .zero
+    var last: DragGesture.Value?
+    let link = FrameLink()
+    var scrolling = false
+}
+
+/// Touch: the tab row as wide as the capsule's inside, cut there (it scrolls under the capsule's
+/// ends), its width told to `room`; an edge with tabs past it fades them out (`fade`, from the scroll
+/// offset: a mask, the capsule being glass). The Mac: as it was.
+private struct TouchStrip: ViewModifier {
+    let on: Bool
+    let fade: (leading: CGFloat, trailing: CGFloat)
+    let room: (CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        if on {
+            content
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room($0) }
+                .clipShape(SidesCut())
+                .mask {
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.black.opacity(1 - fade.leading), .black], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: TabStripScroll.fadeWidth)
+                        Color.black
+                        LinearGradient(colors: [.black, .black.opacity(1 - fade.trailing)], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: TabStripScroll.fadeWidth)
+                    }
+                    // Above and below as the cut: the selected and the carried tab's shadow.
+                    .padding(.vertical, -24)
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// A rectangle cut at the left and right only (the selected and the carried tab's shadow may pass above and below).
+private struct SidesCut: Shape {
+    func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: 0, dy: -24)) }
+}
+
+/// Touch: the tab strip scrolled sideways when its tabs do not fit (pure; tested). Offsets are 0 at
+/// the strip's start and negative toward its end.
+enum TabStripScroll {
+    /// Past an end the strip moves this share of the finger's way (a rubber band).
+    static let rubber: CGFloat = 0.55
+    /// Where the tabs fit, the farthest the strip gives however far the finger goes: a light bounce that
+    /// says there is nothing to scroll.
+    static let fitGive: CGFloat = 48
+    /// A release at `v` points per second carries the strip about `v` × this, as a scroll view's deceleration.
+    static let carry: CGFloat = 0.4
+    /// An edge with tabs past it fades them out over this width.
+    static let fadeWidth: CGFloat = 16
+
+    /// The offsets the strip rests at: its start, to its end at the capsule's.
+    static func range(room: CGFloat, content: CGFloat) -> ClosedRange<CGFloat> { min(0, room - content)...0 }
+
+    /// The finger has taken it to `x`: past an end it follows at the rubber band's rate. Where the tabs fit it
+    /// starts at that rate and slows toward `fitGive` (a scroll view's rubber band with that limit).
+    static func dragged(_ x: CGFloat, room: CGFloat, content: CGFloat) -> CGFloat {
+        let r = range(room: room, content: content)
+        let end = min(max(x, r.lowerBound), r.upperBound), over = x - end
+        guard over != 0 else { return x }
+        guard content <= room else { return end + over * rubber }
+        let give = (1 - 1 / (abs(over) * rubber / fitGive + 1)) * fitGive
+        return end + (over > 0 ? give : -give)
+    }
+
+    /// How far each edge fades the tabs out, 0 to 1: how much of `fadeWidth` the tabs go on past that edge
+    /// at `scroll`. None at an end the strip has reached, and none where the tabs fit.
+    static func fade(scroll: CGFloat, room: CGFloat, content: CGFloat) -> (leading: CGFloat, trailing: CGFloat) {
+        guard content > room, room > 0 else { return (0, 0) }
+        let share = { (past: CGFloat) in min(max(past / fadeWidth, 0), 1) }
+        return (share(-scroll), share(content + scroll - room))
+    }
+
+    /// Where a release at `x` with `velocity` comes to rest, inside the range.
+    static func fling(_ x: CGFloat, velocity: CGFloat, room: CGFloat, content: CGFloat) -> CGFloat {
+        let r = range(room: room, content: content)
+        return min(max(x + velocity * carry, r.lowerBound), r.upperBound)
+    }
+
+    /// The offset that shows the tab at `x` (`width` wide) whole with `margin` beside it, moving the
+    /// strip as little as it can; a tab wider than the room shows its start.
+    static func reveal(x: CGFloat, width: CGFloat, scroll: CGFloat, room: CGFloat, content: CGFloat,
+                       margin: CGFloat = 16) -> CGFloat {
+        guard room > 0 else { return scroll }
+        var s = scroll
+        if x + width + s > room - margin { s = room - margin - x - width }
+        if x + s < margin || width > room - 2 * margin { s = margin - x }
+        let r = range(room: room, content: content)
+        return min(max(s, r.lowerBound), r.upperBound)
+    }
+
+    /// What a reveal answers: the selected tab's place in the row, its x and width, the same to half
+    /// a point. Widths read back while the strip moves differ in their last bits; a reveal answering
+    /// that took back the scroll the finger had just made.
+    struct Place: Equatable {
+        var x: CGFloat
+        var width: CGFloat
+
+        init?(_ frame: CGRect?) {
+            guard let frame else { return nil }
+            x = frame.minX
+            width = frame.width
+        }
+
+        static func == (a: Place, b: Place) -> Bool { abs(a.x - b.x) < 0.5 && abs(a.width - b.width) < 0.5 }
+    }
+
+    /// The tabs' frames in the row: the measured widths laid end to end in `ids` order from 0, as
+    /// `TabRowLayout` places them; height and y as measured. A tab not measured yet has none and
+    /// takes no room.
+    static func lay(_ ids: [String], measured: [String: CGRect]) -> [String: CGRect] {
+        var out: [String: CGRect] = [:]
+        var x: CGFloat = 0
+        for id in ids {
+            guard let m = measured[id] else { continue }
+            out[id] = CGRect(x: x, y: m.minY, width: m.width, height: m.height)
+            x += m.width
+        }
+        return out
     }
 }
 
@@ -278,6 +715,14 @@ private struct CapsuleTab: View {
     let model: AppModel
     let tab: TabInfo
     let selected: Bool
+    /// Worked by touch: renamed in the alert (`RenameAlert`), the folder or title dropped before the name is cut;
+    /// Close only on the selected tab (a tab that is not selected has no room for it).
+    var touch = false
+    /// Draws its own selected fill (touch: the row's `SelectionFill` does).
+    var ownFill = true
+    /// Touch: carried along the strip (the selected tab): drawn lifted.
+    var lifted = false
+    var select: () -> Void = {}
     @State private var hovered = false
     @State private var shake: CGFloat = 0
     @Environment(\.theme) private var theme
@@ -306,23 +751,23 @@ private struct CapsuleTab: View {
                             AgentMark(kind: terminals.lazy.compactMap { $0.agentKind ?? $0.launch?.agent }.first, size: Layout.macTabMark, tint: .nativeText)
                         }
                     }
-                if renaming {
+                if renaming && !touch {
                     InlineRenameField(model: model, placeholder: L10n.t("rename.placeholder.tab"), font: .yahui(.macTabLabelSelected))
                         .debugFrame("tab-rename-field")
+                } else if touch, let subtitle = model.tabSubtitle(tab) {
+                    // A narrow tab drops the folder or title first, then cuts the name.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Layout.macTabSpacing) {
+                            title
+                            subtitleText(subtitle)
+                        }
+                        title
+                    }
                 } else {
-                    Text(tab.label.isEmpty ? L10n.t("common.untitled") : tab.label)
-                        .font(.yahui(selected ? .macTabLabelSelected : .macTabLabel))
-                        .foregroundStyle(theme.color(.nativeText))
-                        .layoutPriority(2)
+                    title
                     // The focused pane's title or folder; it truncates before the title.
                     if let subtitle = model.tabSubtitle(tab) {
-                        Text(subtitle)
-                            .font(.yahui(.macTabSubtitle))
-                            .foregroundStyle(theme.color(.nativeSecondary))
-                            .truncationMode(.middle)
-                            // Herdr zooms a pane this window does not show alone.
-                            .help(model.herdrZoomNote(tab) ?? "")
-                            .debugFrame("tab-subtitle:\(tab.id)")
+                        subtitleText(subtitle)
                     }
                 }
                 Spacer(minLength: 0)
@@ -338,11 +783,11 @@ private struct CapsuleTab: View {
             .frame(height: Platform.touch(Layout.macTabHeight, pad: 36))
             .contentShape(Capsule())
             .onTapGesture(count: 2) { model.beginRename(.tab, machineId: machineId, id: tab.id) }
-            .simultaneousGesture(TapGesture().onEnded { model.selectTab(tab) })
-            if !close.isHidden {
+            .simultaneousGesture(TapGesture().onEnded { select() })
+            if !close.isHidden, !touch || selected {
                 Button { Task { await model.requestCloseTab(machineId, tab.id) } } label: {
                     Image(systemName: "xmark").font(.caption2)
-                        .frame(width: 20, height: Layout.macTabHeight).contentShape(Rectangle())
+                        .frame(width: TabWidth.closeWidth, height: Layout.macTabHeight).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!close.isEnabled)
@@ -360,6 +805,9 @@ private struct CapsuleTab: View {
         .padding(.horizontal, Layout.macTabPadding)
         .background { fill }
         .contentShape(Capsule())
+        // Lifted as the sidebar's selection is while it moves to another row.
+        .scaleEffect(lifted && !reduceMotion ? 1.03 : 1)
+        .animation(reduceMotion ? nil : .spring(duration: 0.2), value: lifted)
         .offset(x: shake)
         .onHover { h in
             withAnimation(reduceMotion ? nil : .timingCurve(DesignTokens.Easing.easeStandard, duration: DesignTokens.Motion.durInstant)) { hovered = h }
@@ -376,14 +824,33 @@ private struct CapsuleTab: View {
         .help([model.selectedWorkspace?.label, tab.label].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        // The UI tests find a capsule by its tab.
+        .accessibilityIdentifier("tab.capsule.\(tab.id)")
         .debugFrame("tab:\(tab.id)")
     }
 
 
+    private var title: some View {
+        Text(tab.label.isEmpty ? L10n.t("common.untitled") : tab.label)
+            .font(.yahui(selected ? .macTabLabelSelected : .macTabLabel))
+            .foregroundStyle(theme.color(.nativeText))
+            .layoutPriority(2)
+    }
+
+    private func subtitleText(_ subtitle: String) -> some View {
+        Text(subtitle)
+            .font(.yahui(.macTabSubtitle))
+            .foregroundStyle(theme.color(.nativeSecondary))
+            .truncationMode(.middle)
+            // Herdr zooms a pane this window does not show alone.
+            .help(model.herdrZoomNote(tab) ?? "")
+            .debugFrame("tab-subtitle:\(tab.id)")
+    }
+
     @ViewBuilder private var fill: some View {
-        if selected {
+        if selected && ownFill {
             Color.clear.yahuiSurface(.tabSelected, in: Capsule()).yahuiShadow(.tabSelected)
-        } else if hovered {
+        } else if hovered && !selected {
             Capsule().fill(theme.color(.nativeHoverFill))
         }
     }
@@ -394,6 +861,22 @@ private struct CapsuleTab: View {
 enum TabWidth: String, CaseIterable {
     case fixed, fill
 
+    private typealias Layout = DesignTokens.Layout
+    /// Touch: what a tab's room is counted in: a character of its name, its status mark, its close button.
+    static let touchCharacter: CGFloat = 7
+    static let touchMark: CGFloat = 8
+    static let closeWidth: CGFloat = 20
+
+    /// Touch: the narrowest the selected tab gets, its tile, about eight characters of its name and its
+    /// close button readable (padding, tile, gap, the name, gap, status mark, close).
+    static let touchMinimum: CGFloat = Layout.macTabPadding * 2 + Layout.macTabTile + Layout.macTabSpacing * 2
+        + 8 * touchCharacter + touchMark + closeWidth
+    /// Touch: the narrowest a tab that is not selected gets: its tile and about six characters of its name
+    /// (padding, tile, gap, the name, gap, status mark); by touch it has no close button.
+    static let touchMinimumUnselected: CGFloat = Layout.macTabPadding * 2 + Layout.macTabTile + Layout.macTabSpacing * 2
+        + 6 * touchCharacter + touchMark
+
+    /// The Mac (and a pointer): each tab's width.
     func widths(content: [CGFloat], available: CGFloat?, contentMax: CGFloat, fillMin: CGFloat) -> [CGFloat] {
         guard !content.isEmpty else { return [] }
         let fixed = content.map { min($0, contentMax) }
@@ -405,29 +888,184 @@ enum TabWidth: String, CaseIterable {
         if self == .fill { return share }
         return fixed.reduce(0, +) <= available ? fixed : share
     }
+
+    /// Touch: the widths of `count` tabs in a strip `room` wide, the one at `selected` selected. They share
+    /// the room equally, none narrower than its minimum: the selected tab first keeps its own (the wider),
+    /// the others share what is left. `scrolls`: at their minimums they do not fit, and the strip scrolls.
+    static func touch(room: CGFloat, count: Int, selected: Int?) -> (widths: [CGFloat], scrolls: Bool) {
+        guard count > 0 else { return ([], false) }
+        let selected = selected.flatMap { (0..<count).contains($0) ? $0 : nil }
+        let minimum = { (i: Int) in i == selected ? touchMinimum : touchMinimumUnselected }
+        let share = room / CGFloat(count)
+        let widths: [CGFloat]
+        if let s = selected, count > 1, share < touchMinimum {
+            let rest = max(touchMinimumUnselected, (room - touchMinimum) / CGFloat(count - 1))
+            widths = (0..<count).map { $0 == s ? touchMinimum : rest }
+        } else {
+            widths = (0..<count).map { max(minimum($0), share) }
+        }
+        return (widths, widths.reduce(0, +) > room + 0.5)
+    }
+
+    /// Touch: where the selected tab lies in a strip `room` wide, as `touch` lays the tabs out: its x from the
+    /// strip's start and its width. The selection's fill is drawn there. Nil without a selected tab.
+    static func touchSelection(room: CGFloat, count: Int, selected: Int?) -> (x: CGFloat, width: CGFloat)? {
+        guard let s = selected, (0..<count).contains(s) else { return nil }
+        let widths = touch(room: room, count: count, selected: s).widths
+        return (widths[..<s].reduce(0, +), widths[s])
+    }
 }
 
-/// Lays tabs out in a row at the widths `TabWidth` gives them.
+/// Lays tabs out in a row at the widths `TabWidth` gives them; by touch the selection's fill
+/// (`SelectionFillKey`) at the selected tab's place (`TabWidth.touchSelection`).
 private struct TabRowLayout: SwiftUI.Layout {
     let width: TabWidth
+    /// Touch: the capsule's inside (the row may be wider: it scrolls) and the selected tab; nil: the Mac's
+    /// widths in what is proposed.
+    var touch: (room: CGFloat, selected: Int?)? = nil
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let widths = widths(available: proposal.width, subviews: subviews)
-        let height = subviews.map { $0.sizeThatFits(.init(width: nil, height: proposal.height)).height }.max() ?? 0
+        let tabs = subviews.filter { !$0[SelectionFillKey.self] }
+        let widths = widths(available: proposal.width, tabs: tabs)
+        let height = tabs.map { $0.sizeThatFits(.init(width: nil, height: proposal.height)).height }.max() ?? 0
         return CGSize(width: widths.reduce(0, +), height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let tabs = subviews.filter { !$0[SelectionFillKey.self] }
         var x = bounds.minX
-        for (subview, width) in zip(subviews, widths(available: bounds.width, subviews: subviews)) {
+        for (subview, width) in zip(tabs, widths(available: bounds.width, tabs: tabs)) {
             subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
                           proposal: ProposedViewSize(width: width, height: bounds.height))
             x += width
         }
+        for fill in subviews where fill[SelectionFillKey.self] {
+            let at = touch.flatMap { TabWidth.touchSelection(room: room(touch: $0, available: bounds.width), count: tabs.count, selected: $0.selected) }
+            fill.place(at: CGPoint(x: bounds.minX + (at?.x ?? 0), y: bounds.midY), anchor: .leading,
+                       proposal: ProposedViewSize(width: at?.width ?? 0, height: bounds.height))
+        }
     }
 
-    private func widths(available: CGFloat?, subviews: Subviews) -> [CGFloat] {
-        width.widths(content: subviews.map { $0.sizeThatFits(.unspecified).width }, available: available,
-                     contentMax: DesignTokens.Layout.macTabContentMax, fillMin: DesignTokens.Layout.macTabFillMin)
+    private func room(touch: (room: CGFloat, selected: Int?), available: CGFloat?) -> CGFloat {
+        touch.room > 0 ? touch.room : available ?? 0
+    }
+
+    private func widths(available: CGFloat?, tabs: [LayoutSubview]) -> [CGFloat] {
+        if let touch {
+            return TabWidth.touch(room: room(touch: touch, available: available), count: tabs.count, selected: touch.selected).widths
+        }
+        return width.widths(content: tabs.map { $0.sizeThatFits(.unspecified).width }, available: available,
+                            contentMax: DesignTokens.Layout.macTabContentMax, fillMin: DesignTokens.Layout.macTabFillMin)
+    }
+}
+
+/// Marks the selection's fill among the row's subviews.
+private struct SelectionFillKey: LayoutValueKey {
+    static let defaultValue = false
+}
+
+/// Touch: the selected tab's fill, drawn once under the tabs and placed by the row at the selected tab, so a
+/// new selection slides it from the old tab to the new one with the row's spring (none with Reduce Motion);
+/// lifted with a carried tab.
+private struct SelectionFill: View {
+    let lifted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Color.clear.yahuiSurface(.tabSelected, in: Capsule())
+            .yahuiShadow(lifted ? .sidebarSelectionLifted : .tabSelected)
+            // Lifted as the sidebar's selection is while it moves to another row.
+            .scaleEffect(lifted && !reduceMotion ? 1.03 : 1)
+            .animation(reduceMotion ? nil : .spring(duration: 0.2), value: lifted)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Touch: a capsule tab takes what is carried: a pane moves to it (a finger
+/// resting half a second opens it first, to drop the pane where it goes), an
+/// overview card's tab takes its place. A refused drop says why under the
+/// tab, and so does the selected tab carried along the strip when it cannot
+/// move (`refusal`).
+struct TouchTabTarget: ViewModifier {
+    let model: AppModel
+    let tab: TabInfo
+    let ids: [String]
+    let touch: Bool
+    var refusal: String? = nil
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if touch, let machineId = model.window.selectedWorkspace?.machineId {
+            let owner = "tab:\(tab.id)"
+            content
+                .liftDrop(TabTarget.drop(model: model, owner: owner, machineId: machineId, tab: tab, ids: ids))
+                .overlay {
+                    if let refusal { RefusalCapsule(text: refusal).fixedSize() } else { LiftRefusal(owner: owner) }
+                }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+#if os(iOS)
+/// A tab (capsule or overview card) as a target of `TouchLift`.
+enum TabTarget {
+    @MainActor static func drop(model: AppModel, owner: String, machineId: String, tab: TabInfo, ids: [String],
+                                springs: Bool = true) -> LiftDrop {
+        // A pane resting on a tab opens it (the window goes back if the drag takes nothing); a tab does not.
+        let open: @MainActor () -> Void = { if TouchLift.shared.pane != nil { model.window.springOpen(tab.id, in: tab.workspaceId) } }
+        return LiftDrop(owner: owner, model: model, springOpen: springs ? open : nil) { carried, _ in
+            switch carried {
+            case .pane(let p):
+                return TouchDrop.overTab(p, tab: tab.id, machineId: machineId,
+                                         moveTo: model.canMovePane(p.machineId, p.paneId, toTab: tab.id))
+            case let .tab(m, t):
+                guard m == machineId else { return .refused(L10n.t("drop.otherMachine")) }
+                let left = model.canMoveTab(m, t, left: true), right = model.canMoveTab(m, t, left: false)
+                return TouchDrop.overTab(carrying: t, onto: tab.id, ids: ids,
+                                         move: left.isEnabled || right.isEnabled ? .enabled : left)
+            }
+        }
+    }
+}
+#endif
+
+/// Touch: ＋ takes a carried pane into a new tab of the workspace.
+struct NewTabDrop: ViewModifier {
+    let model: AppModel
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if PlateMetrics.current.touch, let machineId = model.window.selectedWorkspace?.machineId {
+            content
+                .liftDrop(LiftDrop(owner: "new-tab", model: model) { carried, _ in
+                    guard case .pane(let p) = carried else { return nil }
+                    return TouchDrop.overNewTab(p, machineId: machineId)
+                })
+                .overlay(alignment: .trailing) { LiftRefusal(owner: "new-tab") }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+/// The reason a drop on `owner` is refused, while the finger is there.
+struct LiftRefusal: View {
+    let owner: String
+
+    var body: some View {
+        #if os(iOS)
+        if let h = TouchLift.shared.hover, h.owner == owner, let reason = h.outcome.reason {
+            RefusalCapsule(text: reason).fixedSize()
+        }
+        #endif
     }
 }

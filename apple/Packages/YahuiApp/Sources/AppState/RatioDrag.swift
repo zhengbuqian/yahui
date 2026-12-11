@@ -28,11 +28,18 @@ public struct DividerDrag: Equatable, Sendable {
 }
 
 /// Dragging a gap between plates: a local preview of the ratio while
-/// the drag lasts, `layout.set_ratio` trailing-debounced (one in flight, the
-/// newest value next). After the release the preview stays until the
+/// the drag lasts, nothing sent; `layout.set_ratio` once, after the release,
+/// as one motion with the size it gives (`LayoutChange`): it goes when the
+/// layout is at rest, the tab's size right after the runtime accepts it. One
+/// on its way at a time; a newer release waits for its answer, and one not
+/// sent yet is replaced. After the release the preview stays until the
 /// catalog reports the released ratio (an older catalog echo is not drawn)
-/// or `settle` passes; the displayed ratio is the catalog's otherwise, so a
-/// refused ratio goes back to it then.
+/// or `settle` passes; refused, the catalog's ratio is drawn at once.
+///
+/// While a gap is held the tab's arrangement (side by side or stacked, folded
+/// or not) stays as it was decided at rest (`fit`), so the gap held stays
+/// drawn; the release decides it again from the released ratio. A held gap
+/// whose view goes away before the release is dropped (`abandon`).
 @MainActor @Observable public final class RatioDrag {
     public struct Preview: Equatable, Sendable {
         public var tabId: String
@@ -41,22 +48,33 @@ public struct DividerDrag: Equatable, Sendable {
     }
 
     public private(set) var preview: Preview?
+    /// The released ratio the runtime accepted, until the catalog shows it (rounded as the
+    /// runtime keeps it): the tab's size is computed with it (`sizeLayout`).
+    public private(set) var accepted: Preview?
     /// Commands sent (diagnostics, tests).
     public private(set) var sent = 0
-    @ObservationIgnored private var debounce: Task<Void, Never>?
-    @ObservationIgnored private var inFlight = false
-    @ObservationIgnored private var queued: Preview?
-    @ObservationIgnored private var ended = false
-    @ObservationIgnored private let send: @MainActor (Preview) async -> Void
-    @ObservationIgnored private var settling: Task<Void, Never>?
-    @ObservationIgnored let delay: Duration
+    /// The preview is a released ratio (false: a gap is held).
+    private var released = false
+    @ObservationIgnored private let send: @MainActor (Preview) async -> CommandResolution?
     @ObservationIgnored let settle: Duration
+    /// Where the release waits while the layout moves; without one, it waits only for the one on its way.
+    @ObservationIgnored private let rest: LayoutRest
+    @ObservationIgnored private var change: LayoutChange?
+    /// The catalog's ratio of a split, for the release to see it there (the shell).
+    @ObservationIgnored public var catalogRatio: @MainActor (_ tabId: String, _ path: [SplitStep]) -> Double? = { _, _ in nil }
+    /// Reports the tab's terminal size now, if the window shows the tab (the shell).
+    @ObservationIgnored public var sizeTab: @MainActor (_ tabId: String) -> Void = { _ in }
 
-    public init(delay: Duration = .milliseconds(200), settle: Duration = .seconds(2),
-                send: @escaping @MainActor (Preview) async -> Void) {
-        self.delay = delay
+    public init(settle: Duration = .seconds(2), rest: LayoutRest? = nil,
+                send: @escaping @MainActor (Preview) async -> CommandResolution?) {
         self.settle = settle
+        self.rest = rest ?? LayoutRest(schedule: { _, body in body() })
         self.send = send
+    }
+
+    /// A ratio as the runtime keeps it (`layout.set_ratio` rounds to 0.001).
+    public nonisolated static func rounded(_ ratio: Double) -> Double {
+        (min(0.95, max(0.05, ratio)) * 1000).rounded() / 1000
     }
 
     /// The ratio to draw for a split: the preview while dragging it and
@@ -64,67 +82,91 @@ public struct DividerDrag: Equatable, Sendable {
     public func ratio(tabId: String, path: [SplitStep], catalog: Double) -> Double {
         if let p = preview, p.tabId == tabId, p.path == path {
             // The command rounds to 0.001: that echo is the released ratio.
-            if ended, abs(catalog - p.ratio) < 0.002 { return catalog }
+            if released, abs(catalog - p.ratio) < 0.002 { return catalog }
             return p.ratio
         }
         return catalog
     }
 
-    public func changed(tabId: String, path: [SplitStep], ratio: Double) {
-        ended = false
-        settling?.cancel()
+    /// `layout` with the released ratio the runtime accepted and the catalog does not show yet: the
+    /// layout the tab's size is computed for.
+    public func sizeLayout(tabId: String, _ layout: LayoutTree) -> LayoutTree {
+        guard let a = accepted, a.tabId == tabId else { return layout }
+        return layout.settingRatio(a.ratio, at: a.path)
+    }
+
+    /// A gap of the tab is held (pointer or finger): previewed, not released.
+    public func holds(tabId: String) -> Bool {
+        guard let p = preview, p.tabId == tabId else { return false }
+        return !released
+    }
+
+    /// The fit to draw the tab with: `kept` (the one decided at rest) while one of its gaps is
+    /// held, else `decide()` (after a release, from the released ratio).
+    public func fit(tabId: String, kept: PaneFit?, _ decide: () -> PaneFit) -> PaneFit {
+        if holds(tabId: tabId), let kept { return kept }
+        return decide()
+    }
+
+    /// The held gap's view went away before its release (the tab or its layout changed under
+    /// it): as `cancel`, the preview is dropped and nothing is sent. Nothing once released.
+    public func abandon(tabId: String, path: [SplitStep]) {
+        guard let p = preview, p.tabId == tabId, p.path == path, !released else { return }
+        cancel()
+    }
+
+    /// The ratio drawn while the gap is held (pointer or finger), nothing sent; Herdr gets
+    /// the ratio once, after the release (`ended`), so a terminal is resized once.
+    public func preview(tabId: String, path: [SplitStep], ratio: Double) {
+        released = false
+        preview = Preview(tabId: tabId, path: path, ratio: min(0.95, max(0.05, ratio)))
+    }
+
+    /// The gap let go at `ratio`: sent once the layout is at rest; nothing when it is the
+    /// catalog's (`catalog`: the drag ended where it started).
+    public func ended(tabId: String, path: [SplitStep], ratio: Double, catalog: Double? = nil) {
         let p = Preview(tabId: tabId, path: path, ratio: min(0.95, max(0.05, ratio)))
-        preview = p
-        debounce?.cancel()
-        debounce = Task { [delay] in
-            try? await Task.sleep(for: delay)
-            if Task.isCancelled { return }
-            self.submit(p)
+        // The command rounds to 0.001.
+        if let catalog, abs(catalog - p.ratio) < 0.0005 {
+            cancel()
+            return
         }
-    }
-
-    public func ended(tabId: String, path: [SplitStep], ratio: Double) {
-        debounce?.cancel()
-        settling?.cancel()
-        let p = Preview(tabId: tabId, path: path, ratio: min(0.95, max(0.05, ratio)))
         preview = p
-        ended = true
-        submit(p)
+        released = true
+        change?.drop()
+        let c = LayoutChange(rest: rest, limit: Double(settle.components.seconds) + Double(settle.components.attoseconds) / 1e18)
+        change = c
+        _ = c.start(
+            command: { [weak self] in
+                guard let self else { return nil }
+                self.sent += 1
+                return await self.send(p)
+            },
+            accepted: { [weak self] in
+                guard let self, self.change === c else { return }
+                self.accepted = Preview(tabId: p.tabId, path: p.path, ratio: Self.rounded(p.ratio))
+                self.sizeTab(p.tabId)
+            },
+            shows: { [weak self] in
+                guard let r = self?.catalogRatio(p.tabId, p.path) else { return false }
+                return abs(r - p.ratio) < 0.002
+            },
+            over: { [weak self] _ in
+                guard let self, self.change === c else { return }
+                self.change = nil
+                self.accepted = nil
+                // Shown by the catalog, refused, or `settle` passed: the catalog's ratio is drawn
+                // (not while a new drag holds the gap).
+                if self.released { self.preview = nil }
+            })
     }
 
-    /// Esc during a drag: back to the catalog's ratio, nothing sent.
+    /// Esc during a drag: back to the catalog's ratio, nothing sent (a release on its way still
+    /// reaches the runtime; the catalog then shows it).
     public func cancel() {
-        debounce?.cancel()
-        settling?.cancel()
-        queued = nil
+        change?.drop()
+        change = nil
+        accepted = nil
         preview = nil
-    }
-
-    private func submit(_ p: Preview) {
-        guard !inFlight else { queued = p; return }
-        inFlight = true
-        sent += 1
-        Task {
-            await send(p)
-            inFlight = false
-            if let next = queued, next != p {
-                queued = nil
-                submit(next)
-            } else {
-                queued = nil
-                // The catalog may still hold an older ratio (its echo of the
-                // new one comes later): keep the released ratio drawn until
-                // `ratio(...)` sees it there, and drop the preview after
-                // `settle` (a refused command: its toast says so).
-                if ended {
-                    settling?.cancel()
-                    settling = Task { [settle] in
-                        try? await Task.sleep(for: settle)
-                        if Task.isCancelled { return }
-                        self.preview = nil
-                    }
-                }
-            }
-        }
     }
 }

@@ -96,9 +96,15 @@ final class PaneSwitcherTests: XCTestCase {
         openSwitcher()
         wait(el("switcher.tile.Compaction"), 5).press(forDuration: 1.0)
         wait(app.buttons["Close Pane"], 5).tap()
-        XCTAssertTrue(waitFor(5) { self.app.alerts.firstMatch.exists || self.debugState("last").hasPrefix("pane.close") || self.debugState("last").hasPrefix("tab.close") },
+        XCTAssertTrue(waitFor(5) { self.app.sheets.firstMatch.exists || self.debugState("last").hasPrefix("pane.close") || self.debugState("last").hasPrefix("tab.close") },
                       "Close Pane asked for a confirmation or the close: \(debugState("last"))")
-        if app.alerts.firstMatch.exists { app.alerts.firstMatch.buttons["Cancel"].tap() }
+        if app.sheets.firstMatch.exists {
+            // Cancel where the dialog draws one; a dialog drawn as a popover at the touch has none and goes with
+            // a tap outside it.
+            let cancel = el("confirm.cancel"), outside = app.otherElements["PopoverDismissRegion"]
+            if cancel.exists && cancel.isHittable { cancel.tap() } else if outside.exists { outside.tap() } else { point(window.midX, window.height * 0.25).tap() }
+            XCTAssertTrue(waitFor(3) { !self.app.sheets.firstMatch.exists }, "the confirmation went: \(app.sheets.firstMatch.debugDescription.prefix(800))")
+        }
         // A tap on the tile switches (and closes the switcher).
         openSwitcher()
         el("switcher.tile.Compaction").tap()

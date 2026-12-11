@@ -174,21 +174,23 @@ extension AppModel {
 }
 
 /// A registry command's menu entry on `target` (a context menu's object, or the menu bar's current
-/// one): the title and shortcut from the registry, the availability and action from `AppModel.entry`.
+/// one): the title, symbol and shortcut from the registry, the availability and action from `AppModel.entry`.
 /// The action is read again when it runs, so a menu evaluated earlier never runs a stale one.
 public struct CommandItem: View {
     let command: ShortcutCommand
     let model: AppModel
     let target: MenuTarget
     let title: String?
+    let symbol: String?
     let role: ButtonRole?
 
-    public init(_ command: ShortcutCommand, _ model: AppModel, on target: MenuTarget, title: String? = nil, role: ButtonRole? = nil) {
-        self.command = command; self.model = model; self.target = target; self.title = title; self.role = role
+    public init(_ command: ShortcutCommand, _ model: AppModel, on target: MenuTarget, title: String? = nil,
+                symbol: String? = nil, role: ButtonRole? = nil) {
+        self.command = command; self.model = model; self.target = target; self.title = title; self.symbol = symbol; self.role = role
     }
 
     public var body: some View {
-        ActionItem(command, model.shortcuts, model.entry(command, on: target).availability, title: title, role: role) {
+        ActionItem(command, model.shortcuts, model.entry(command, on: target).availability, title: title, symbol: symbol, role: role) {
             model.perform(command, on: target)
         }
     }

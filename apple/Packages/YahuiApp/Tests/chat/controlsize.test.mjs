@@ -72,11 +72,10 @@ function requests() {
 }
 
 async function phoneLayout(page) {
-  // As ChatPhoneHost does: the phone layout and phone.css.
+  // As the touch host does (ChatPhoneHost): touch input; the width rules follow the viewport.
   await page.evaluate(() => new Promise(r => {
-    document.getElementById('pane').classList.add('v-body', 'phone');
-    document.documentElement.dataset.platform = 'phone';
-    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+    document.documentElement.dataset.input = 'touch';
+    r();
   }));
 }
 

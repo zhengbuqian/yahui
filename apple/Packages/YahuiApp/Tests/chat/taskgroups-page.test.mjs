@@ -37,9 +37,8 @@ const CLAUDE = {provider: 'claude', agentName: 'Claude Code'};
 const HOST = {mode: 'send', canSend: true, sendReason: null};
 const posts = (t, type) => t.posted.map(m => typeof m === 'string' ? JSON.parse(m) : m).filter(m => m.type === type);
 const phoneLayout = page => page.evaluate(() => new Promise(r => {
-  document.getElementById('pane').classList.add('v-body', 'phone');
-  document.documentElement.dataset.platform = 'phone';
-  const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+  document.documentElement.dataset.input = 'touch';
+  r();
 }));
 
 for (const engine of ['chromium', 'webkit']) {

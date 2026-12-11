@@ -5,6 +5,7 @@ import UIKit
 #endif
 import AppState
 import DesignSystem
+import SharedUI
 import SwiftUI
 import TerminalKit
 import TerminalSession
@@ -15,10 +16,10 @@ import TerminalSession
 @MainActor public final class DebugFrames {
     public static let shared = DebugFrames()
     /// Every `debugFrame` records (a walkthrough's control socket reads them); otherwise only
-    /// the frames the app itself reads (`tab:`, dropping a pane on a tab). Set before the
-    /// window's views are made.
+    /// the frames the app itself reads (`tab:` and `new-tab`, dropping a pane on a tab or ＋). Set
+    /// before the window's views are made.
     public nonisolated(unsafe) static var recordsAll = false
-    static func records(_ id: String) -> Bool { recordsAll || id.hasPrefix("tab:") }
+    static func records(_ id: String) -> Bool { recordsAll || id.hasPrefix("tab:") || id == "new-tab" }
     public private(set) var frames: [String: CGRect] = [:]
     public func set(_ id: String, _ rect: CGRect?) { frames[id] = rect; owners[id] = nil }
     /// Which view instance last recorded a frame: a view that leaves clears
@@ -88,9 +89,24 @@ public enum PlateContent: Equatable {
 }
 
 /// The displayed tab's layout tree as glass plates (`PaneGeometry`): one
-/// plate per pane with a 40pt header, 8pt gaps that resize their split when
-/// dragged, and a maximized pane alone at the plate area. Reports the size
-/// of the whole tab area in cells to the tab's terminal session.
+/// plate per pane with its header, 8pt gaps that resize their split when
+/// dragged, and a maximized pane alone at the plate area. Panes that do not
+/// fit at the fold threshold fold to header lines and too narrow left/right
+/// splits stack (`PaneFit`, on every platform with its own threshold).
+/// Reports the size of the whole tab area in cells to the tab's terminal
+/// session.
+///
+/// By touch (`PlateMetrics.touch`): gaps carry a grabber, snap to 1/3, 1/2
+/// and 2/3, show each terminal's size and the panes that would fold while
+/// held, and write Herdr's ratio once, on release; a flick folds the pane it
+/// points to (Yahui only). With the docked software keyboard up the plates
+/// are drawn between the grid's top and the keyboard (`TouchLayout.keyboardPlates`):
+/// the focused one in view, every other one's header where there is room; a
+/// shortened terminal keeps its size and shows its bottom part, a chat or a
+/// placeholder is laid out in what is left, and content that does not fit
+/// there is not drawn (`TouchLayout.ContentRoom`: a plate given its header
+/// line shows its header alone); the grid keeps its size, no terminal is
+/// resized and nothing folds for it.
 public struct PaneGrid: View {
     let model: AppModel
     let tab: TabInfo
@@ -101,11 +117,21 @@ public struct PaneGrid: View {
     /// shows from it: `Shell.syncDisplay`).
     let onArea: ((CGSize) -> Void)?
     @State private var drag = PaneDragHandler()
-    @State private var slideReport = SlideReportBox()
+    /// The grid's frame in the window (the keyboard and the crease are in the window's space).
+    @State private var gridFrame: CGRect = .zero
+    /// The split whose gap a finger holds (touch).
+    @State private var heldGap: [SplitStep]?
+    /// The tab the grid showed at its last update: switching tabs is not animated.
+    @State private var shownTab: String?
     @Environment(\.theme) private var theme
-    @Environment(\.paneAreaSlide) private var slide
+    @Environment(\.paneCrease) private var crease
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// A plate's content inset at the bottom, and at the sides of a chat or a placeholder.
     public static let contentInset: Double = 6
+    /// A terminal's inset at each side: on the iPad and iPhone its text starts on the header icon's
+    /// leading line; the Mac keeps `contentInset`.
+    public static var terminalInset: Double { Platform.isMac ? contentInset : Double(Layout.macPlateHeaderLeading) }
 
     public init(model: AppModel, tab: TabInfo, session: TabTerminalSession?, surfaces: SurfaceRegistry, ratioDrag: RatioDrag,
                 onArea: ((CGSize) -> Void)? = nil) {
@@ -119,18 +145,59 @@ public struct PaneGrid: View {
         let _ = PerfProbe.count("PaneGrid")
         GeometryReader { proxy in
             let size = proxy.size
-            // The size told to Herdr: while the sidebar slides, the slide's end size, once.
-            let reported = CGSize(width: slideReport.value.width(measured: size.width, change: slide), height: size.height)
             let gap = Double(Layout.macSidebarInset)
+            let metrics = PlateMetrics.current
             if let layout = tab.layout {
-                let maximized = model.shownAlone(in: tab)
+                let shown = model.shownAlone(in: tab)
+                // While a pinch moves one of the tab's plates the layout is drawn under it (`PlatePinch`).
+                let pinching = PlatePinch.shared.pinches(tab: tab.id)
+                let maximized = pinching ? nil : shown
+                let focusedId = model.window.focusedPane(in: tab)
                 // Herdr gives a zoomed tab's pane the whole tab surface: the
                 // size reported is then one plate's, so the zoomed terminal
-                // fills its plate.
-                let sizeLayout = Self.sizeLayout(tab, layout)
-                let plates = PaneGeometry.visiblePlates(layout, maximized: maximized, width: size.width, height: size.height, gap: gap) { path, r in
-                    ratioDrag.ratio(tabId: tab.id, path: path, catalog: r)
+                // fills its plate. A zoom or a ratio Herdr accepted counts
+                // before the catalog shows it (`LayoutChange`).
+                let sizeZoom = model.sizeZoom(in: tab)
+                let sizeLayout = Self.sizeLayout(sizeZoom, ratioDrag.sizeLayout(tabId: tab.id, layout))
+                let creaseX = crease.map { $0 - gridFrame.minX }
+                // While a gap is held (pointer or finger) the fit stays as it was decided at rest, so the gap
+                // stays (by touch the plates that would fold say so); the release decides it again (`RatioDrag.fit`).
+                let fit = ratioDrag.fit(tabId: tab.id, kept: model.window.paneFit(in: tab.id)) {
+                    fitting(layout, size: size, focused: focusedId, crease: creaseX) { path, r in
+                        ratioDrag.ratio(tabId: tab.id, path: path, catalog: r)
+                    }
                 }
+                let sizeFit = sizeZoom == nil ? fit : .none
+                let arrange = { (alone: String?) in
+                    PaneGeometry.visiblePlates(layout, maximized: alone, width: size.width, height: size.height, gap: gap,
+                                               folded: fit.folded, line: Double(metrics.header), stacked: fit.stacked,
+                                               crease: creaseX) { path, r in
+                        ratioDrag.ratio(tabId: tab.id, path: path, catalog: r)
+                    }
+                }
+                let area = PaneGeometry.plateArea(size.width, size.height, gap: gap)
+                let plates = PlatePinch.shared.keep(arrange(maximized), tab: tab.id, area: area)
+                let keyboardTop = keyboardTop(height: size.height)
+                // Over a docked keyboard the plates are drawn in the room above it (`keyboardPlates`; nothing is
+                // resized for it): the focused one in view, every other one's header where there is room.
+                let overKeyboard = TouchLayout.keyboardPlates(plates.panes, focused: focusedId, keyboardTop: keyboardTop, gap: gap,
+                                                              header: Double(metrics.header))
+                let drawn = { (p: PaneGeometry.Plate) in
+                    overKeyboard[p.id] ?? TouchLayout.LiftedPlate(y: p.rect.y, height: p.rect.height, clipTop: 0, hidden: false)
+                }
+                let moved = plates.panes.contains { p in drawn(p).hidden || drawn(p).y != p.rect.y }
+                // Touch: a swipe down from the focused plate's content to the keyboard takes it down.
+                let focusedContent = metrics.touch ? plates.panes.first(where: { $0.id == focusedId && !$0.folded }).map { p in
+                    let d = drawn(p)
+                    return CGRect(x: gridFrame.minX + p.rect.x, y: gridFrame.minY + d.y + Double(metrics.header),
+                                  width: p.rect.width, height: max(0, d.height - Double(metrics.header)))
+                } : nil
+                let badges = heldGap.map { gapBadges($0, plates: plates, layout: layout, area: size, focused: focusedId) } ?? [:]
+                // While a drop lands, the plates whose snapshots slide (and the one carried) are not drawn at their
+                // old places.
+                let landing = landingHides()
+                // Maximize, restore, fold and unfold by touch move the plates with the iPhone's spring.
+                let motion = shownTab == tab.id ? PlateMotion.spring(reduceMotion: reduceMotion) : nil
                 ZStack(alignment: .topLeading) {
                     // The glass of every plate in one container, behind the
                     // content: a glass container draws its glass over whatever
@@ -141,9 +208,12 @@ public struct PaneGrid: View {
                     GlassEffectContainer(spacing: Layout.macPlateGlassSpacing) {
                         ZStack(alignment: .topLeading) {
                             ForEach(plates.panes) { plate in
-                                PlateGlass(focused: model.window.focusedPane(in: tab) == plate.id)
-                                    .frame(width: max(0, plate.rect.width), height: max(0, plate.rect.height))
-                                    .offset(x: plate.rect.x, y: plate.rect.y)
+                                let d = drawn(plate)
+                                PlateGlass(focused: focusedId == plate.id)
+                                    .frame(width: max(0, plate.rect.width), height: max(0, d.height))
+                                    .modifier(PinchedGlass(tabId: tab.id, paneId: plate.id))
+                                    .offset(x: plate.rect.x, y: d.y)
+                                    .opacity(d.hidden || landing.contains(plate.id) ? 0 : 1)
                             }
                         }
                         .frame(width: size.width, height: size.height, alignment: .topLeading)
@@ -151,51 +221,191 @@ public struct PaneGrid: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                     ForEach(plates.panes) { plate in
+                        let d = drawn(plate)
                         PanePlate(model: model, tab: tab, paneId: plate.id, session: session, surfaces: surfaces,
-                                  maximized: maximized == plate.id, width: plate.rect.width, drag: drag)
+                                  maximized: shown == plate.id, width: plate.rect.width, height: d.height, drag: drag,
+                                  folded: plate.folded, metrics: metrics, keyboardClip: d.clipTop, badge: badges[plate.id])
                             .opacity(drag.dragging == plate.id ? 0.55 : 1)
-                            .frame(width: max(0, plate.rect.width), height: max(0, plate.rect.height))
+                            .frame(width: max(0, plate.rect.width), height: max(0, d.height))
+                            .modifier(PinchedPlate(tabId: tab.id, paneId: plate.id,
+                                                   frame: CGRect(x: plate.rect.x, y: d.y, width: plate.rect.width, height: d.height),
+                                                   focused: focusedId == plate.id))
                             // Inside the offset: the recorded frame includes it.
                             .debugFrame("plate:\(plate.id)")
-                            .offset(x: plate.rect.x, y: plate.rect.y)
+                            .offset(x: plate.rect.x, y: d.y)
+                            .opacity(d.hidden || landing.contains(plate.id) ? 0 : 1)
+                            .allowsHitTesting(!d.hidden && !landing.contains(plate.id))
                     }
-                    ForEach(plates.gaps, id: \.path) { g in
-                        GapHandle(gap: g, enabled: model.canSetRatio, gapWidth: gap) { ratio, ended in
-                            if ended { ratioDrag.ended(tabId: tab.id, path: g.path, ratio: ratio) }
-                            else { ratioDrag.changed(tabId: tab.id, path: g.path, ratio: ratio) }
+                    // A gap on the crease is Yahui's own: drawn, never dragged; none while the keyboard or a pinch moves the plates.
+                    ForEach(moved || pinching ? [] : plates.gaps.filter { !$0.fixed }, id: \.path) { g in
+                        GapHandle(gap: g, enabled: model.canSetRatio, gapWidth: gap, touch: metrics.touch) { ratio, ended in
+                            if ended { ratioDrag.ended(tabId: tab.id, path: g.path, ratio: ratio, catalog: catalogRatio(layout, g.path)) }
+                            else { ratioDrag.preview(tabId: tab.id, path: g.path, ratio: ratio) }
+                        } held: { ratio in
+                            if heldGap != g.path { heldGap = g.path }
+                            ratioDrag.preview(tabId: tab.id, path: g.path, ratio: ratio)
+                        } released: { ratio in
+                            // The panes it takes under the threshold fold by the fit, at the new ratio.
+                            heldGap = nil
+                            ratioDrag.ended(tabId: tab.id, path: g.path, ratio: ratio, catalog: catalogRatio(layout, g.path))
+                        } flicked: { side in
+                            heldGap = nil
+                            ratioDrag.cancel()
+                            flickFold(g.path + [side], layout: layout, folded: fit.folded, focused: focusedId)
+                        } halved: {
+                            // A double tap: half and half, the plates moving there with the spring.
+                            heldGap = nil
+                            PlateMotion.holdLayout(reduceMotion: reduceMotion)
+                            withAnimation(PlateMotion.spring(reduceMotion: reduceMotion)) {
+                                ratioDrag.ended(tabId: tab.id, path: g.path, ratio: 0.5, catalog: catalogRatio(layout, g.path))
+                            }
+                        } abandoned: {
+                            heldGap = nil
+                            ratioDrag.abandon(tabId: tab.id, path: g.path)
                         }
                     }
-                    // The drop preview of a header drag: a translucent target.
+                    // The drop preview of a header drag: a translucent target; refused, its reason as
+                    // a disabled control's tip (`hoverTip`) under the tab or ＋, at the plate's middle.
                     if let p = drag.preview {
-                        RoundedRectangle(cornerRadius: DesignTokens.Radius.plate)
-                            .fill(theme.color(.nativeAccent).opacity(0.18))
-                            .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.plate)
-                                .strokeBorder(theme.color(.nativeAccent), lineWidth: 2))
-                            .frame(width: p.rect.width, height: p.rect.height)
-                            .offset(x: p.rect.minX, y: p.rect.minY)
-                            .allowsHitTesting(false)
-                            .debugFrame("drop-preview")
+                        if let reason = p.outcome.reason {
+                            Color.clear
+                                .frame(width: p.rect.width, height: p.rect.height)
+                                .anchorPreference(key: HoverTipKey.self, value: .bounds) { [HoverTipItem(text: reason, anchor: $0)] }
+                                .position(x: p.rect.midX, y: p.rect.midY)
+                                .allowsHitTesting(false)
+                        } else {
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.plate)
+                                .fill(theme.color(.nativeAccent).opacity(0.18))
+                                .overlay(RoundedRectangle(cornerRadius: DesignTokens.Radius.plate)
+                                    .strokeBorder(theme.color(.nativeAccent), lineWidth: 2))
+                                .frame(width: p.rect.width, height: p.rect.height)
+                                // Inside the offset: the frame recorded is the one drawn (outside it, the layout's, at the origin).
+                                .debugFrame("drop-preview")
+                                .offset(x: p.rect.minX, y: p.rect.minY)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    // Touch: a carried pane's hole and the result under the finger; the split preview.
+                    if metrics.touch {
+                        PlateDropLayer(model: model, tab: tab, layout: layout, plates: plates.panes, maximized: maximized != nil,
+                                       size: size, gap: gap, header: Double(metrics.header), cell: surfaces.runtime.cellSize)
                     }
                 }
-                .frame(width: size.width, height: size.height, alignment: .topLeading)
-                .coordinateSpace(name: PaneGrid.space)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { drag.gridFrame = $0 }
-                .onChange(of: plates.panes, initial: true) { _, p in
-                    drag.plates = Dictionary(p.map { ($0.id, CGRect(x: $0.rect.x, y: $0.rect.y, width: $0.rect.width, height: $0.rect.height)) },
-                                             uniquingKeysWith: { a, _ in a })
-                    drag.tab = tab
-                    drag.model = model
+                .animation(motion, value: Arrangement(maximized: shown, folded: fit.folded, stacked: fit.stacked))
+                // The spring holds the layout until the plates are at rest; so does a pane dragged or carried
+                // (a tab it springs open, a drop landing).
+                .onChange(of: Arrangement(maximized: shown, folded: fit.folded, stacked: fit.stacked)) { _, _ in
+                    if motion != nil { PlateMotion.holdLayout(reduceMotion: reduceMotion) }
                 }
-                .onChange(of: SizeKey(layout: sizeLayout, size: reported), initial: true) { _, key in onArea?(key.size); report(key) }
-                .onChange(of: session?.phase) { _, _ in report(SizeKey(layout: sizeLayout, size: reported)) }
+                .modifier(PaneDragHold(drag: drag))
+                .frame(width: size.width, height: size.height, alignment: .topLeading)
+                .modifier(TouchPlateDrops(model: model, tab: tab, plates: plates.panes, gap: gap, header: Double(metrics.header),
+                                          cell: surfaces.runtime.cellSize, touch: metrics.touch))
+                // iPad: two fingers on a plate pinch it to maximize or restore it (`PlatePinch`).
+                .platePinchGrid(PlatePinch.Grid(model: model, tab: tab, plates: plates.panes, lifted: overKeyboard,
+                                                layout: shown == nil ? plates.panes : arrange(nil).panes, area: area,
+                                                keyboardTop: keyboardTop, gap: gap, header: Double(metrics.header)))
+                .coordinateSpace(name: PaneGrid.space)
+                .swipeDownTakesKeyboard(content: focusedContent)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { f in
+                    drag.gridFrame = f
+                    if f != gridFrame { gridFrame = f }
+                }
+                .onChange(of: plates.panes, initial: true) { _, p in
+                    drag.show(tab, plates: Dictionary(p.map { ($0.id, CGRect($0.rect)) }, uniquingKeysWith: { a, _ in a }), model: model)
+                }
+                // The next fit starts from this one (hysteresis); the shell sizes a session it shows by it.
+                .onChange(of: fit, initial: true) { _, f in model.window.setPaneFit(f, in: tab.id) }
+                .onChange(of: tab.id, initial: true) { _, t in shownTab = t }
+                // A new grid size reports once it has stayed (the frames of a motion that sends no end).
+                .onChange(of: size) { _, _ in LayoutRest.shared.areaChanged() }
+                .onChange(of: SizeKey(layout: sizeLayout, size: size, fit: sizeFit, header: metrics.header, crease: creaseX),
+                          initial: true) { _, key in
+                    onArea?(key.size); report(key)
+                }
+                .onChange(of: session?.phase) { _, _ in
+                    report(SizeKey(layout: sizeLayout, size: size, fit: sizeFit, header: metrics.header, crease: creaseX))
+                }
                 // The tab's session may be created after the grid got its size.
-                .onChange(of: session.map { ObjectIdentifier($0) }) { _, _ in report(SizeKey(layout: sizeLayout, size: reported)) }
+                .onChange(of: session.map { ObjectIdentifier($0) }) { _, _ in
+                    report(SizeKey(layout: sizeLayout, size: size, fit: sizeFit, header: metrics.header, crease: creaseX))
+                }
             } else {
                 ContentUnavailableView(L10n.t("empty.detail.emptyTab"), systemImage: "rectangle.dashed",
                                        description: Text(L10n.t("empty.detail.emptyTabMessage")))
                     .frame(width: size.width, height: size.height)
             }
         }
+        // The software keyboard changes no plate area: the plates it covers are fitted above it (`keyboardTop`).
+        .modifier(IgnoresKeyboard())
+        // A header drag under way ends with the grid, nothing sent.
+        .onDisappear { drag.cancel() }
+    }
+
+    /// The docked keyboard's top edge in the grid's space, while it covers part of the grid.
+    private func keyboardTop(height: Double) -> Double? {
+        #if os(iOS)
+        guard let k = SoftwareKeyboard.shared.docked, k.minY < gridFrame.maxY, k.maxX > gridFrame.minX, k.minX < gridFrame.maxX
+        else { return nil }
+        return min(height, Double(k.minY - gridFrame.minY))
+        #else
+        return nil
+        #endif
+    }
+
+    /// Folding happens below this size in cells (Pane folding): low on the Mac,
+    /// where the user arranges panes in Herdr.
+    static var foldThreshold: TouchLayout.FoldThreshold { Platform.isMac ? .mac : .touch }
+
+    /// The tab's fit in a grid of `size` (`PaneFit`), from its last one. A
+    /// transient size (a window or column animating in) keeps the last.
+    private func fitting(_ layout: LayoutTree, size: CGSize, focused: String?, crease: Double?,
+                     ratio: ([SplitStep], Double) -> Double) -> PaneFit {
+        let previous = model.window.paneFit(in: tab.id)
+        if size.width <= 200 || size.height <= 120, let previous { return previous }
+        let cell = surfaces.runtime.cellSize
+        return PaneFit.fit(layout, width: size.width, height: size.height, gap: Double(Layout.macSidebarInset),
+                           line: Double(PlateMetrics.current.header), inset: Self.contentInset, side: Self.terminalInset,
+                           cellWidth: cell.width, cellHeight: cell.height, threshold: Self.foldThreshold, focused: focused,
+                           recent: model.window.recentPanes(in: tab.id), pinned: model.window.pinnedFolds(in: tab),
+                           previous: previous, crease: crease, ratio: ratio)
+    }
+
+    /// While a gap is held: the size each terminal of its split would get from
+    /// Herdr at the ratio shown, and the panes the fit would fold if let go.
+    private func gapBadges(_ path: [SplitStep], plates: (panes: [PaneGeometry.Plate], gaps: [PaneGeometry.Gap]),
+                           layout: LayoutTree, area: CGSize, focused: String?) -> [String: PlateBadge] {
+        guard let g = plates.gaps.first(where: { $0.path == path }) else { return [:] }
+        let cell = surfaces.runtime.cellSize
+        let header = Double(PlateMetrics.current.header)
+        let creaseX = crease.map { $0 - gridFrame.minX }
+        let after = fitting(layout, size: area, focused: focused, crease: creaseX) { p, r in
+            p == path ? g.ratio : ratioDrag.ratio(tabId: tab.id, path: p, catalog: r)
+        }
+        let tree = layout.setting(ratio: g.ratio, at: path)
+        let tabCells = PaneGeometry.viewSize(tree, areaWidth: area.width, areaHeight: area.height, gap: Double(Layout.macSidebarInset),
+                                             header: header, inset: Self.contentInset, side: Self.terminalInset,
+                                             cellWidth: cell.width, cellHeight: cell.height,
+                                             folded: after.folded, stacked: after.stacked, crease: creaseX)
+        let sizes = PaneGeometry.cellSizes(tree, cols: tabCells.cols, rows: tabCells.rows)
+        var out: [String: PlateBadge] = [:]
+        for p in plates.panes where !p.folded && TouchLayout.contains(g.frame, p.rect) {
+            if after.folded.contains(p.id) { out[p.id] = .folds } else if let s = sizes[p.id] { out[p.id] = .cells(s.cols, s.rows) }
+        }
+        return out
+    }
+
+    /// A gap flicked toward `side` (the path of that side): its panes fold by
+    /// hand, in Yahui only; the focus moves out of them first (the focused pane
+    /// never folds).
+    private func flickFold(_ side: [SplitStep], layout: LayoutTree, folded: Set<String>, focused: String?) {
+        guard let ids = layout.node(at: side)?.paneIds, let last = side.last,
+              let other = layout.node(at: Array(side.dropLast()) + [last == .first ? .second : .first])?.paneIds else { return }
+        if let focused, ids.contains(focused), let next = other.first(where: { !folded.contains($0) }) ?? other.first {
+            model.window.focusPane(next, in: tab.id)
+        }
+        PlateMotion.tick()
+        model.window.fold(ids, in: tab)
     }
 
     static let space = "yahui-pane-grid"
@@ -203,26 +413,58 @@ public struct PaneGrid: View {
     struct SizeKey: Equatable {
         var layout: LayoutTree
         var size: CGSize
+        var fit: PaneFit = .none
+        var header: CGFloat = DesignTokens.Layout.macPlateHeaderHeight
+        /// A foldable screen's crease in the grid's space (the root columns are drawn on it).
+        var crease: Double?
+    }
+
+    /// What the plates' spring follows: a pane maximized or restored, folded or unfolded, a split stacked.
+    struct Arrangement: Equatable {
+        var maximized: String?
+        var folded: Set<String>
+        var stacked: Set<[SplitStep]>
     }
 
     /// The whole tab area in cells: the largest size whose layout fits every plate.
     private func report(_ key: SizeKey) {
         guard let session else { return }
-        Self.size(session, layout: key.layout, area: key.size, cell: surfaces.runtime.cellSize)
+        Self.size(session, layout: key.layout, area: key.size, cell: surfaces.runtime.cellSize, fit: key.fit, crease: key.crease)
+    }
+
+    /// The ratio Herdr has for the split at `path`.
+    private func catalogRatio(_ layout: LayoutTree, _ path: [SplitStep]) -> Double? {
+        if case .split(_, let ratio, _, _)? = layout.node(at: path) { return ratio }
+        return nil
+    }
+
+    /// The plates not drawn while a drop on this tab lands (`TouchLift.Landing.hides`): their snapshots slide over
+    /// the grid until they are in their places and start to fade (`settled`), whenever the new layout comes.
+    private func landingHides() -> Set<String> {
+        #if os(iOS)
+        guard let l = TouchLift.shared.landing, l.tabId == tab.id, !l.settled else { return [] }
+        return l.hides
+        #else
+        return []
+        #endif
     }
 
     /// The layout the tab's size is computed for: Herdr gives a zoomed tab's
-    /// pane the whole tab surface.
-    static func sizeLayout(_ tab: TabInfo, _ layout: LayoutTree) -> LayoutTree { tab.sharedZoom.map { .pane($0) } ?? layout }
+    /// pane (`AppModel.sizeZoom`) the whole tab surface.
+    static func sizeLayout(_ zoom: String?, _ layout: LayoutTree) -> LayoutTree { zoom.map { .pane($0) } ?? layout }
 
-    /// Opens an idle session at the tab area's size in cells (the largest
-    /// size whose layout fits every plate), or sends an open one that size.
-    static func size(_ session: TabTerminalSession, layout: LayoutTree, area: CGSize, cell: CGSize) {
+    /// Opens an idle session at the tab's size in cells (`PaneGeometry.viewSize`:
+    /// the largest size at which every shown terminal fits the plate `fit` and
+    /// the `crease` draw it in; folded panes keep theirs), or sends an open one
+    /// that size.
+    static func size(_ session: TabTerminalSession, layout: LayoutTree, area: CGSize, cell: CGSize, fit: PaneFit = .none,
+                     crease: Double? = nil) {
         // Transient layouts (a window or column animating in) are not a size to send.
         guard area.width > 200, area.height > 120 else { return }
         let s = PaneGeometry.viewSize(layout, areaWidth: area.width, areaHeight: area.height,
-                                      gap: Double(Layout.macSidebarInset), header: Double(Layout.macPlateHeaderHeight),
-                                      inset: Self.contentInset, cellWidth: cell.width, cellHeight: cell.height)
+                                      gap: Double(Layout.macSidebarInset), header: Double(PlateMetrics.current.header),
+                                      inset: Self.contentInset, side: Self.terminalInset, cellWidth: cell.width, cellHeight: cell.height,
+                                      folded: fit.folded, stacked: fit.stacked, crease: crease)
         switch session.phase {
         case .idle: session.open(cols: s.cols, rows: s.rows)
         case .open, .opening: session.resize(cols: s.cols, rows: s.rows)
@@ -230,45 +472,139 @@ public struct PaneGrid: View {
         }
     }
 
+    /// Holds the layout for the plates' spring of a change the model makes, before the grid draws it
+    /// (`ZoomChanges.platesMove`; nothing on the Mac or with Reduce Motion).
+    public static func holdForChange() {
+        #if os(iOS)
+        PlateMotion.holdLayout(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        #endif
+    }
+
     /// The same for the session of `tab` shown in a grid of `area` points
-    /// (the shell, when it shows a session: see `Shell.syncDisplay`).
-    public static func size(_ session: TabTerminalSession, tab: TabInfo, area: CGSize, cell: CGSize) {
+    /// with the tab's last fit (the shell: when it shows a session, see
+    /// `Shell.syncDisplay`; when Herdr accepted a change of the tab's
+    /// layout, see `Shell.sizeShown`).
+    public static func size(_ session: TabTerminalSession, tab: TabInfo, model: AppModel, ratioDrag: RatioDrag,
+                            area: CGSize, cell: CGSize) {
         guard session.tabId == tab.id, let layout = tab.layout else { return }
-        size(session, layout: sizeLayout(tab, layout), area: area, cell: cell)
+        let zoom = model.sizeZoom(in: tab)
+        size(session, layout: sizeLayout(zoom, ratioDrag.sizeLayout(tabId: tab.id, layout)), area: area, cell: cell,
+             fit: zoom == nil ? model.window.paneFit(in: tab.id) ?? .none : .none)
     }
 }
 
-/// The grid's `SlideReport`, kept across its evaluations without redrawing it (a reference:
-/// writes are not observed).
-final class SlideReportBox {
-    var value = SlideReport()
+/// How the plates' arrangement changes by touch: maximize and restore, fold
+/// and unfold, a flick, a gap set to half and half move the plates with the
+/// iPhone's spring and end with a selection tick. With Reduce Motion they move
+/// at once; the Mac keeps its own (no spring, no haptics).
+enum PlateMotion {
+    @MainActor private static let plates = Spring(duration: 0.35, bounce: 0.15)
+
+    @MainActor static func spring(reduceMotion: Bool) -> Animation? {
+        Platform.isMac || reduceMotion ? nil : .spring(plates)
+    }
+
+    /// Holds the layout while the spring moves the plates (`LayoutRest`): their terminals' size is
+    /// reported once they are at rest.
+    @MainActor static func holdLayout(reduceMotion: Bool) {
+        if !(Platform.isMac || reduceMotion) { LayoutRest.shared.hold(.plates, settling: plates) }
+    }
+
+    /// The selection tick of a change made by touch (iPad, iPhone).
+    @MainActor static func tick() {
+        #if os(iOS)
+        UISelectionFeedbackGenerator().selectionChanged()
+        #endif
+    }
 }
 
-extension EnvironmentValues {
-    /// While the sidebar column slides: how much it changes the pane area's width
-    /// (`PaneAreaHold.change`); nil otherwise. The grid then reports its end size once.
-    @Entry public var paneAreaSlide: Double? = nil
+/// What a plate shows over its content while a gap is held (touch).
+enum PlateBadge: Equatable {
+    /// The columns × rows the terminal would get.
+    case cells(Int, Int)
+    /// The pane would fold if the gap were let go here.
+    case folds
 }
 
-/// The divider between two plates: dragging it previews the ratio and
-/// submits `layout.set_ratio` (trailing-debounced).
+/// Holds the layout while a pane is dragged or carried and while a drop lands: a tab it springs open
+/// and the layout it lands in report their size at rest. Its own view: the carry changes on every move.
+private struct PaneDragHold: ViewModifier {
+    let drag: PaneDragHandler
+
+    func body(content: Content) -> some View {
+        content.holdsLayout(drag.dragging != nil || touchCarries)
+    }
+
+    private var touchCarries: Bool {
+        #if os(iOS)
+        TouchLift.shared.carried != nil || TouchLift.shared.landing != nil
+        #else
+        false
+        #endif
+    }
+}
+
+/// iPad: the grid keeps its size under the software keyboard (it fits the plates itself).
+private struct IgnoresKeyboard: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.ignoresSafeArea(.keyboard)
+        #else
+        content
+        #endif
+    }
+}
+
+/// The divider between two plates.
+///
+/// Pointer: a 16 pt hit area with the resize cursor; dragging previews the
+/// ratio and the release submits `layout.set_ratio`; a double click
+/// sets half and half. A drag holds the layout (`LayoutRest`) until it ends,
+/// however it ends.
+///
+/// Touch: a grabber in the gap's middle; the gap is grabbed 44 pt wide along
+/// the grabber band and 24 pt wide elsewhere. While held the gap is tinted
+/// and the ratio follows the finger, caught by 1/3, 1/2 and 2/3 (a haptic
+/// tick); `released` sends it once. A flick (`TouchLayout.flick`) folds the
+/// side it points to instead; a double tap sets half and half (`halved`). Both
+/// end with a selection tick.
 private struct GapHandle: View {
     let gap: PaneGeometry.Gap
     let enabled: Bool
     let gapWidth: Double
+    let touch: Bool
     let changed: (Double, Bool) -> Void
+    let held: (Double) -> Void
+    let released: (Double) -> Void
+    let flicked: (SplitStep) -> Void
+    let halved: () -> Void
+    /// The gap went away while held (its drag never ends).
+    let abandoned: () -> Void
     @State private var hovering = false
     @State private var dragging: DividerDrag?
+    @State private var snap: TouchLayout.GapSnap?
+    @State private var shown: Double?
+    /// A finger or the pointer is on the gap (reset when the gesture ends or is cancelled).
+    @GestureState private var pressing = false
+    @Environment(\.theme) private var theme
+
+    private typealias Layout = DesignTokens.Layout
 
     var body: some View {
         let _ = PerfProbe.count("GapHandle")
+        Group { if touch { touchHandle } else { pointerHandle } }
+            .holdsLayout(pressing && enabled)
+            .onDisappear { if dragging != nil { abandoned() } }
+    }
+
+    private var pointerHandle: some View {
         let r = gap.rect
         // A slightly wider hit area than the 8pt gap, centred on it.
-        let grow = 4.0
+        let grow = (Double(Layout.macGapHit) - gapWidth) / 2
         let hit = gap.axis == .horizontal
             ? CGRect(x: r.x - grow, y: r.y, width: r.width + 2 * grow, height: r.height)
             : CGRect(x: r.x, y: r.y - grow, width: r.width, height: r.height + 2 * grow)
-        Color.clear
+        return Color.clear
             .contentShape(Rectangle())
             .frame(width: hit.width, height: hit.height)
             .debugFrame("gap:\(gap.path.map(\.rawValue).joined(separator: "/"))")
@@ -287,6 +623,7 @@ private struct GapHandle: View {
             // In the window's space (the gap moves with the drag): the ratio follows the
             // pointer from where it was grabbed, and the release commits the last ratio shown.
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .updating($pressing) { _, p, _ in p = true }
                 .onChanged { v in
                     guard enabled else { return }
                     let horizontal = gap.axis == .horizontal
@@ -301,10 +638,72 @@ private struct GapHandle: View {
                 })
             .accessibilityLabel(L10n.t(gap.axis == .horizontal ? "plate.resizeColumns" : "plate.resizeRows"))
     }
+
+    private var touchHandle: some View {
+        let r = gap.rect
+        let horizontal = gap.axis == .horizontal
+        let hits = TouchLayout.gapHitRects(r, axis: gap.axis, band: Double(Layout.touchGapHit),
+                                           bandLength: Double(Layout.touchGrabberBand), edge: Double(Layout.touchGapHitEdge))
+        let box = hits.dropFirst().reduce(CGRect(hits[0])) { $0.union(CGRect($1)) }
+        let shape = Path { p in for h in hits { p.addRect(CGRect(h).offsetBy(dx: -box.minX, dy: -box.minY)) } }
+        let thickness = Double(Layout.touchGrabberThickness), length = Double(Layout.touchGrabberLength)
+        return ZStack(alignment: .topLeading) {
+            // The held gap is tinted.
+            if dragging != nil {
+                Rectangle().fill(theme.color(.link))
+                    .frame(width: r.width, height: r.height)
+                    .offset(x: r.x, y: r.y)
+            }
+            // The grabber, so the gap shows it can be dragged without a cursor.
+            Capsule().fill(theme.color(.nativeText).opacity(DesignTokens.Opacity.grabber))
+                .frame(width: horizontal ? thickness : length, height: horizontal ? length : thickness)
+                .offset(x: r.x + r.width / 2 - (horizontal ? thickness : length) / 2,
+                        y: r.y + r.height / 2 - (horizontal ? length : thickness) / 2)
+            Color.clear
+                .frame(width: box.width, height: box.height)
+                .contentShape(shape)
+                .debugFrame("gap:\(gap.path.map(\.rawValue).joined(separator: "/"))")
+                .offset(x: box.minX, y: box.minY)
+                // Double tap: back to half and half.
+                .onTapGesture(count: 2) {
+                    guard enabled else { return }
+                    PlateMotion.tick()
+                    halved()
+                }
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .updating($pressing) { _, p, _ in p = true }
+                    .onChanged { v in
+                        guard enabled else { return }
+                        var d = dragging ?? gap.drag(from: horizontal ? v.startLocation.x : v.startLocation.y, gap: gapWidth)
+                        var s = snap ?? TouchLayout.GapSnap(catchDistance: Double(Layout.touchSnapCatch))
+                        let raw = d.move(to: horizontal ? v.location.x : v.location.y)
+                        let caughtBefore = s.caught
+                        let extent = (horizontal ? gap.frame.width : gap.frame.height) - gapWidth
+                        let ratio = s.apply(raw, extent: extent, time: v.time.timeIntervalSinceReferenceDate)
+                        if s.caught != nil, s.caught != caughtBefore { Platform.tick() }
+                        dragging = d; snap = s; shown = ratio
+                        held(ratio)
+                    }
+                    .onEnded { v in
+                        guard enabled, dragging != nil else { return }
+                        let ratio = shown ?? gap.ratio
+                        dragging = nil; snap = nil; shown = nil
+                        let along = horizontal ? v.translation.width : v.translation.height
+                        let speed = horizontal ? v.velocity.width : v.velocity.height
+                        if let side = TouchLayout.flick(translation: along, velocity: speed) { flicked(side) } else { released(ratio) }
+                    })
+                .accessibilityLabel(L10n.t(horizontal ? "plate.resizeColumns" : "plate.resizeRows"))
+        }
+    }
+}
+
+extension CGRect {
+    init(_ r: PaneGeometry.Rect) { self.init(x: r.x, y: r.y, width: r.width, height: r.height) }
 }
 
 /// One pane: a Liquid Glass plate (`RoundedRectangle(16)`, 9% hairline)
-/// with a 40pt header and the content drawn transparently over the glass.
+/// with its header and the content drawn transparently over the glass; a
+/// folded pane is its header line alone (a tap opens it).
 struct PanePlate: View {
     let model: AppModel
     let tab: TabInfo
@@ -313,7 +712,18 @@ struct PanePlate: View {
     let surfaces: SurfaceRegistry
     let maximized: Bool
     var width: Double = .infinity
+    /// The plate's drawn height (over a docked keyboard, `TouchLayout.keyboardPlates`): its content is laid
+    /// out in what is left under the header (`PlateRoom`).
+    var height: Double = .infinity
     let drag: PaneDragHandler
+    var folded = false
+    var metrics: PlateMetrics = .pointer
+    /// Over a docked keyboard: the points of a terminal clipped off its top, the newest
+    /// lines in view, its size unchanged (`TouchLayout.keyboardPlates`; its host clips, so
+    /// the part above takes no touches). A chat or a placeholder is laid out in what is
+    /// left instead.
+    var keyboardClip: Double = 0
+    var badge: PlateBadge?
     @State private var hovered = false
     @Environment(\.theme) private var theme
 
@@ -341,10 +751,22 @@ struct PanePlate: View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.plate, style: .circular)
         VStack(spacing: 0) {
             PlateHeader(model: model, tab: tab, paneId: paneId, pane: pane, terminal: terminal, maximized: maximized,
-                        focused: focused, hovered: hovered, width: width, drag: drag)
-            contentView
-                .padding([.leading, .trailing, .bottom], PaneGrid.contentInset)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        focused: focused, hovered: hovered, width: width, folded: folded, metrics: metrics, drag: drag,
+                        tapped: { tapped() })
+                // Over its content: a focused plate's content taller than its room reaches up under the header.
+                .zIndex(1)
+            if !folded {
+                contentView
+                    // A terminal's text starts on the header icon's leading line (`terminalInset`).
+                    .padding(.horizontal, isTerminal ? PaneGrid.terminalInset : PaneGrid.contentInset)
+                    .padding(.bottom, PaneGrid.contentInset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .modifier(PlateRoom(room: contentRoom, focused: focused))
+                    .opacity(badge == .folds ? DesignTokens.Opacity.foldPreview : 1)
+                    .overlay { if let badge { BadgeView(badge: badge, terminal: isTerminal) } }
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(TapGesture().onEnded { tapped() })
+            }
         }
         .clipShape(shape)
         .contentShape(shape)
@@ -352,7 +774,27 @@ struct PanePlate: View {
             hovered = h
             if h { DebugFrames.shared.event("hover plate \(paneId)") }
         }
-        .simultaneousGesture(TapGesture().onEnded { focus() })
+    }
+
+    /// A tap on the plate: on its content, or on its header but for the touch ••• (which opens the pane's menu
+    /// and leaves the focus where it is: `PlateHeader`).
+    private func tapped() {
+        // A folded plate opens: a selection tick, as for every fold by touch.
+        if folded { PlateMotion.tick() }
+        focus()
+    }
+
+    private var isTerminal: Bool {
+        switch content {
+        case .terminal, .newTerminal: true
+        default: false
+        }
+    }
+
+    /// The room under the header for the content, its bottom inset included. Nil on the Mac: no keyboard
+    /// covers its plates, which keep their layout.
+    private var contentRoom: Double? {
+        Platform.isMac || !height.isFinite ? nil : max(0, height - Double(metrics.header))
     }
 
     private func focus() {
@@ -369,6 +811,18 @@ struct PanePlate: View {
     }
 
     private var machineId: String { model.window.selectedWorkspace?.machineId ?? "" }
+
+    #if os(iOS)
+    /// Asked when a touch lands in the terminal: the first tap in an unfocused
+    /// plate only focuses it (no keyboard, nothing reaches the program); with
+    /// the keyboard up, or a pointer, it raises the keyboard at once.
+    private var tapFocusesOnly: @MainActor () -> Bool {
+        { [stillWants] in
+            guard !PointerInput.shared.attached else { return false }
+            return !TouchLayout.tapRaisesKeyboard(plateFocused: stillWants(), keyboardUp: SoftwareKeyboard.shared.up)
+        }
+    }
+    #endif
 
     #if os(macOS)
     /// The pane's context menu for a right-click in its content (built when it opens).
@@ -447,14 +901,31 @@ struct PanePlate: View {
             // The focused pane's terminal takes the keyboard only while the panes
             // have the focus: a click on a sidebar row keeps it there (Return renames
             // the row, ⌘T reaches the menu), and a later click in the terminal moves it.
+            #if os(iOS)
+            TerminalPaneContent(surface: surfaces.surface(tid), focused: focused && model.focusArea == .panes,
+                                stillWants: stillWants, contextMenu: paneMenu, tapFocusesOnly: tapFocusesOnly, onFocusTap: { focus() },
+                                clipTop: keyboardClip)
+                .debugFrame("terminal:\(paneId)")
+            #else
             TerminalPaneContent(surface: surfaces.surface(tid), focused: focused && model.focusArea == .panes,
                                 stillWants: stillWants, contextMenu: paneMenu)
                 .debugFrame("terminal:\(paneId)")
+            #endif
         case .newTerminal:
             // The terminal draws on the plate's glass (no background of its own).
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .debugFrame("new-terminal:\(paneId)")
         case let .placeholder(symbol, title, message, progress, retry):
+            #if os(iOS)
+            // The iPhone terminal pane's placeholders (`TerminalPaneParts`).
+            if progress {
+                TerminalProgress(title)
+            } else if retry {
+                TerminalEnded(message: message) { session?.retry() }
+            } else {
+                TerminalPlaceholder(symbol: symbol, title: title, message: message)
+            }
+            #else
             VStack(spacing: 10) {
                 if progress { ProgressView().controlSize(.small) } else {
                     Image(systemName: symbol).font(.system(size: 22)).foregroundStyle(theme.color(.nativeSecondary))
@@ -468,13 +939,69 @@ struct PanePlate: View {
             }
             .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            #endif
         }
     }
 }
 
-/// One plate's surface (`.plate`, `.plateFocused`: glass, or the canvas with a
-/// flat pane background): the quieter one, or the focused one and a deeper
-/// shadow, outlined by a 1pt hairline (the old WorkspacePlate).
+/// A plate's content in the room under its header (`TouchLayout.ContentRoom`), whatever the content is: laid
+/// out there and clipped to it. Content that does not fit is not drawn, takes no touches and is left out of
+/// accessibility, but stays in place with its state (a draft, a reading position) until it fits again; the
+/// focused plate's content shows its bottom part. Nil room: as the plate makes it (the Mac).
+private struct PlateRoom: ViewModifier {
+    let room: Double?
+    let focused: Bool
+    @State private var fit = TouchLayout.ContentRoom()
+
+    func body(content: Content) -> some View {
+        if let room {
+            let shown = fit.shown(in: room, focused: focused)
+            content
+                // Laid out in `room`, the content comes out taller only when it does not fit there.
+                .onGeometryChange(for: Double.self) { Double($0.size.height) } action: { h in
+                    var f = fit
+                    f.measured(h, in: room)
+                    if f != fit { fit = f }
+                }
+                .frame(height: room, alignment: focused ? .bottom : .top)
+                .clipped()
+                .opacity(shown ? 1 : 0)
+                .allowsHitTesting(shown)
+                .accessibilityHidden(!shown)
+        } else {
+            content.clipped()
+        }
+    }
+}
+
+/// What a held gap would do to a plate: a terminal's columns × rows, or Folds.
+private struct BadgeView: View {
+    let badge: PlateBadge
+    let terminal: Bool
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let text: String? = switch badge {
+        case .folds: L10n.t("plate.folds")
+        // Chat plates reflow live: no size.
+        case let .cells(c, r): terminal ? L10n.t("plate.cells", c, r) : nil
+        }
+        if let text {
+            Text(text)
+                .font(.yahui(.macCaption).monospacedDigit())
+                .foregroundStyle(theme.color(.nativeCanvas))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(theme.color(.nativeText).opacity(0.75)))
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// One plate's ground (`plateSurface`): on the Mac `.plate` or `.plateFocused`
+/// (glass, or the canvas with a flat pane background); on a touch screen
+/// opaque. A deeper shadow when focused, outlined by a 1pt hairline (the old
+/// WorkspacePlate).
 struct PlateGlass: View {
     let focused: Bool
     @Environment(\.theme) private var theme
@@ -485,7 +1012,7 @@ struct PlateGlass: View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.plate, style: .circular)
         Color.clear.animation(reduceMotion ? nil : .timingCurve(DesignTokens.Easing.easeStandard, duration: DesignTokens.Motion.durFast)) { content in
             content
-                .yahuiSurface(focused ? .plateFocused : .plate, in: shape)
+                .plateSurface(focused: focused, in: shape)
                 .overlay(shape.strokeBorder(theme.color(.nativeSeparator), lineWidth: DesignTokens.Layout.macSeparator))
                 .yahuiShadow(focused ? .plateFocused : .plate)
         }

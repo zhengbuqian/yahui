@@ -1,4 +1,5 @@
 #if os(iOS)
+import AppState
 import UIKit
 
 /// The terminal key bar above the software keyboard (design: Input ›
@@ -105,14 +106,19 @@ final class TerminalKeyBarView: UIInputView {
         addGestureRecognizer(swipe)
         // A hardware keyboard: UIKit then shows only this accessory view, no
         // software keys; the visible keyboard frame says which (a connected
-        // keyboard alone does not: the simulator always reports one).
+        // keyboard alone does not: the simulator always reports one). A
+        // floating keyboard: the keys go to its shortcuts area (`keyboardFloating`).
         keyboardObserver = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
                                                                   object: nil, queue: .main) { [weak self] n in
             guard let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             MainActor.assumeIsolated {
                 guard let self, let screen = self.window?.screen ?? self.surface?.window?.screen else { return }
-                let visible = end.intersection(screen.bounds).height
-                if visible > 0 { self.hardwareKeyboard = visible < self.barHeight + 60 }
+                let form = KeyboardForm.of(frame: PaneGeometry.Rect(x: end.minX, y: end.minY, width: end.width, height: end.height),
+                                           screenWidth: screen.bounds.width, screenHeight: screen.bounds.height,
+                                           accessory: Double(self.barHeight))
+                guard form != .hidden else { return }
+                self.hardwareKeyboard = form.hardwareKeyboard(was: self.hardwareKeyboard)
+                self.surface?.keyboardFloating = form == .floating
             }
         }
     }

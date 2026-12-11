@@ -137,6 +137,19 @@ import Testing
         #expect(p.mode == .maximized)
     }
 
+    /// On touch the grid stacks the panes of a left/right split beside the viewer, so they need one column
+    /// there: an 871 pt pane area (an 11-inch iPad in landscape with the sidebar shown) keeps the expanded
+    /// viewer beside a tab of two columns. On the Mac the two columns keep 340 pt each and the viewer goes
+    /// over them. (Before: on the iPad too, the viewer covered every plate as soon as the sidebar showed.)
+    @Test func onTouchTheViewerStaysBesideStackedPanes() {
+        #expect(FilePanelStore.columnsBeside(2, stacks: true) == 1)
+        #expect(FilePanelStore.columnsBeside(2, stacks: false) == 2)
+        #expect(!FilePanelStore.isCramped(width: 871, columns: FilePanelStore.columnsBeside(2, stacks: true)))
+        #expect(FilePanelStore.isCramped(width: 871, columns: FilePanelStore.columnsBeside(2, stacks: false)))
+        #expect(FilePanelStore.isCramped(width: 660, columns: FilePanelStore.columnsBeside(2, stacks: true)),
+                "below one column beside the viewer it still goes over them")
+    }
+
     /// The right sidebar's tab group: Info, Files, Changes in that order; Changes carries the
     /// uncommitted count, none at 0.
     @Test func sidebarTabGroupLabels() {
@@ -145,5 +158,25 @@ import Testing
         #expect(SidebarTab.changes.title(changes: 3) == "Changes 3")
         #expect(SidebarTab.info.title(changes: 3) == "Info")
         #expect(SidebarTab.files.title(changes: 3) == "Files")
+    }
+
+    /// A file opened counts (`opened`: what lies over the viewer closes on it); Keep Open on its row keeps
+    /// the same tab and does not count, so a slide-over inspector stays.
+    @Test func keepOpenIsNotAFileOpened() {
+        let p = FilePanelStore(storage: MemoryStorage())
+        p.show(key: "k", fallback: .narrow)
+        let ref = FileRef(machineId: "m", scope: .workspace("w"), path: "a")
+        p.open(ref, preview: true)
+        #expect(p.opened == 1)
+        let tab = p.pendingOpen?.tabId
+        #expect(p.pendingOpen?.preview == true)
+        p.pendingOpen = nil
+        p.keepOpen(ref)
+        #expect(p.opened == 1, "Keep Open is a row action")
+        #expect(p.pendingOpen?.tabId == tab, "the same tab")
+        #expect(p.pendingOpen?.preview == false, "kept")
+        p.keepOpen(FileRef(machineId: "m", scope: .workspace("w"), path: "b"))
+        #expect(p.opened == 1, "not even for a file that was not open")
+        #expect(p.mode == .expanded)
     }
 }

@@ -65,6 +65,8 @@
   --scrim-viewer: #0000001f;
   --overlay-more: #00000073;
   --chat-content-max-width: 948px;
+  --chat-content-max-width-narrow: 760px;
+  --chat-content-max-width-wide: 1240px;
   --chat-content-gutter: 24px;
   --turn-gap: 16px;
   --block-gap: 12px;
@@ -261,6 +263,8 @@
   --terminal-keys-key-min-width-pad: 52px;
   --terminal-keys-glyph: 15px;
   --terminal-keys-glyph-pad: 17px;
+  --touch-target: 44px;
+  --touch-plate-header-height: 44px;
   --shadow-tooltip: 0 3px 12px #00000022;
   --shadow-menu: 0 6px 22px #00000022;
   --shadow-viewer-image: 0 10px 40px #00000080;

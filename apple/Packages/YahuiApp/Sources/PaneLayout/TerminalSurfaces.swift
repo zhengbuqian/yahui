@@ -136,21 +136,93 @@ import AppState
 import ChatHost
 import SwiftUI
 import TerminalKit
+import UIKit
 
 /// The terminal content of one plate on iPad: the pane's session surface
-/// in TerminalKit's UIKit host (`TerminalPaneHost`, as on iPhone). The
-/// keyboard comes with a tap in the terminal (the Mac's focus claiming is
-/// AppKit's first-responder model); the plate's focus follows the tap
-/// through the surface registry's `onFocus`.
+/// in TerminalKit's UIKit host (`TerminalPaneHost`, as on iPhone), with the
+/// iPhone's modifier caption (`TerminalCaption`). The keyboard comes with a
+/// tap in the terminal: the first tap in an unfocused plate only focuses it
+/// (`tapFocusesOnly`, then `onFocusTap`), and so does a long press there; a
+/// tap that raises the keyboard focuses the plate through the surface
+/// registry's `onFocus`. When the focus comes to this pane by other means
+/// (a shortcut, a split, Back / Forward, a pane picked in a list), its
+/// terminal takes the keyboard if it was in use (`PaneKeyboard`). Over the
+/// keyboard it shows its bottom part (`clipTop`), its size unchanged.
 struct TerminalPaneContent: View {
     let surface: HostedSurface?
     let focused: Bool
     var stillWants: (@MainActor () -> Bool)? = nil
     var contextMenu: (@MainActor () -> Void)? = nil
+    var tapFocusesOnly: (@MainActor () -> Bool)? = nil
+    var onFocusTap: (@MainActor () -> Void)? = nil
+    var clipTop: Double = 0
+    @State private var caption: String?
 
     var body: some View {
         let _ = PerfProbe.count("TerminalPaneContent")
-        TerminalPaneHost(surface: surface, focusOnShow: false, onArea: { _ in }, onKeyBar: { _ in })
+        ZStack(alignment: .bottom) {
+            TerminalPaneHost(surface: surface, focusOnShow: false, onArea: { _ in },
+                             onKeyBar: { c in DispatchQueue.main.async { if caption != c { caption = c } } },
+                             tapFocusesOnly: tapFocusesOnly, onFocusTap: onFocusTap,
+                             pressFocusesOnly: { [stillWants] in !(stillWants?() ?? true) },
+                             wantsFocus: focused,
+                             claims: { [stillWants] v in (stillWants?() ?? true) && PaneKeyboard.takes(own: v) },
+                             clipTop: clipTop)
+            TerminalCaption(caption)
+        }
     }
+}
+
+/// iPad: whether the focused pane's view takes the keyboard when the focus
+/// moved to it (`KeyboardHandoff.focusedPaneTakes`), from what holds it now:
+/// the window's first responder, seen from the pane's own view.
+@MainActor public enum PaneKeyboard {
+    /// What holds the keyboard, seen from `own` (the pane's terminal or chat page; `paneKey`, `machine/pane`,
+    /// names its chat for the native message box, which says when it holds the keyboard).
+    public static func holder(own: UIView?, paneKey: String? = nil, now: Date = Date()) -> KeyboardHandoff.Holder {
+        guard let r = FirstResponder.find() else {
+            return KeyboardHandoff.holderOfNothing(left: KeyboardHandoff.paneViewLeft, now: now)
+        }
+        if let v = r as? UIView, let own, v === own || v.isDescendant(of: own) { return .thisPane }
+        if r is TerminalSurfaceView { return .otherPane }
+        if let v = r as? UIView, ChatViewRegistry.shared.all.contains(where: { v.isDescendant(of: $0.webView) }) { return .otherPane }
+        if let c = KeyboardHandoff.chat, c.held { return c.id == paneKey ? .thisPane : .otherPane }
+        return .elsewhere
+    }
+
+    /// Whether the pane's view `own` takes the keyboard now (`explicit`: the user moved the focus there on purpose).
+    public static func takes(own: UIView?, paneKey: String? = nil, explicit: Bool = false) -> Bool {
+        KeyboardHandoff.focusedPaneTakes(from: holder(own: own, paneKey: paneKey), hardwareKeyboard: SoftwareKeyboard.shared.hardware,
+                                         explicit: explicit)
+    }
+}
+
+/// The key window's first responder (UIKit has no getter: an action sent to
+/// nil reaches it first). The action goes to the first responder that can
+/// perform it: a terminal performs only copy and paste, so it reaches the
+/// terminal's superview, and with no first responder the window; the first
+/// responder is then looked for below the one reached.
+@MainActor enum FirstResponder {
+    fileprivate static var found: UIResponder?
+
+    static func find() -> UIResponder? {
+        found = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.yahuiReportFirstResponder(_:)), to: nil, from: nil, for: nil)
+        defer { found = nil }
+        guard let r = found else { return nil }
+        if r.isFirstResponder { return r }
+        guard let root = (r as? UIView) ?? (r as? UIViewController)?.viewIfLoaded else { return nil }
+        return firstResponder(in: root)
+    }
+
+    private static func firstResponder(in view: UIView) -> UIView? {
+        if view.isFirstResponder { return view }
+        for s in view.subviews { if let r = firstResponder(in: s) { return r } }
+        return nil
+    }
+}
+
+extension UIResponder {
+    @objc fileprivate func yahuiReportFirstResponder(_ sender: Any?) { FirstResponder.found = self }
 }
 #endif

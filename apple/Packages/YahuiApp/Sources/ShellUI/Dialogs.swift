@@ -8,17 +8,22 @@ import DesignSystem
 import PaneLayout
 import SwiftUI
 
-// The management dialogs: one
+// The management dialogs on the Mac: one
 // compact sheet chrome, alert-styled sheets for L1 confirmations and for
 // Remove Worktree (which escalates in place). Every dialog
 // closes itself on success and never shows ids, kinds or codes.
 // Confirmation levels: L1 running work stops, L2 files are deleted, L3
-// unsaved work is lost.
+// unsaved work is lost. iPhone and iPad present the same models drawn for
+// touch (`TouchDialogs`).
 
 extension View {
     /// Attaches the window's sheets and alerts.
     func managementDialogs(_ model: AppModel) -> some View {
+        #if os(iOS)
+        modifier(TouchDialogs(model: model, paneDialogs: true))
+        #else
         modifier(ManagementDialogs(model: model))
+        #endif
     }
 }
 
@@ -31,25 +36,20 @@ private struct ManagementDialogs: ViewModifier {
             .sheet(item: Binding(get: { d.newWorkspace }, set: { if $0 == nil { model.cancelNewWorkspace() } })) { _ in
                 NewWorkspaceSheet(model: model).yahuiThemeRoot()
             }
+            .sheet(item: Binding(get: { d.agentPick }, set: { if $0 == nil { model.cancelAgentPick() } })) { _ in
+                AgentPickSheet(model: model).yahuiThemeRoot()
+            }
+            .sheet(item: Binding(get: { d.confirm }, set: { if $0 == nil { model.cancelAlert() } })) { _ in
+                ConfirmSheet(model: model).yahuiThemeRoot()
+            }
             .sheet(item: Binding(get: { d.newWorktree }, set: { if $0 == nil { model.cancelNewWorktree() } })) { _ in
                 NewWorktreeSheet(model: model).yahuiThemeRoot()
-            }
-            .sheet(item: Binding(get: { d.agentPick }, set: { if $0 == nil { model.cancelAgentPick() } })) { f in
-                #if os(iOS)
-                // iPad: the touch sheet as a form sheet, its tiles in one row.
-                AgentPickTouchSheet(model: model, form: f, wide: true).presentationSizing(.form).yahuiThemeRoot()
-                #else
-                AgentPickSheet(model: model).yahuiThemeRoot()
-                #endif
             }
             .sheet(item: Binding(get: { d.openWorktree }, set: { if $0 == nil { model.cancelOpenWorktree() } })) { _ in
                 OpenWorktreeSheet(model: model).yahuiThemeRoot()
             }
             .sheet(item: Binding(get: { d.removeWorktree }, set: { if $0 == nil { model.cancelRemoveWorktree() } })) { _ in
                 RemoveWorktreeSheet(model: model).yahuiThemeRoot()
-            }
-            .sheet(item: Binding(get: { d.confirm }, set: { if $0 == nil { model.cancelAlert() } })) { _ in
-                ConfirmSheet(model: model).yahuiThemeRoot()
             }
             .sheet(item: Binding(get: { d.groupSheet }, set: { if $0 == nil { model.cancelGroupSheet() } })) { _ in
                 GroupSheetView(model: model).yahuiThemeRoot()
@@ -58,6 +58,17 @@ private struct ManagementDialogs: ViewModifier {
 }
 
 // MARK: - Shared chrome
+
+extension View {
+    /// A sheet's width: fixed on the Mac; on iPhone and iPad at most that, narrower when the sheet is.
+    func sheetWidth(_ width: CGFloat) -> some View {
+        #if os(iOS)
+        frame(maxWidth: width)
+        #else
+        frame(width: width)
+        #endif
+    }
+}
 
 /// The compact sheet: a title, one column of fields with labels above,
 /// an inline error line above the buttons, and Cancel · Primary trailing.
@@ -106,7 +117,7 @@ struct CompactSheet<Fields: View>: View {
             }
         }
         .padding(Layout.macSheetPadding)
-        .frame(width: width)
+        .sheetWidth(width)
         .interactiveDismissDisabled(submitting)
         .onEscape { if !submitting { cancel() } }
         .debugFrame("sheet")
@@ -546,7 +557,7 @@ struct OpenWorktreeSheet: View {
                 }
             }
             .padding(Layout.macSheetPadding)
-            .frame(width: Layout.macSheetWidth + 80)
+            .sheetWidth(Layout.macSheetWidth + 80)
             .interactiveDismissDisabled(l.opening != nil)
             .onAppear { filterFocused = true }
             .debugFrame("sheet")
@@ -616,17 +627,10 @@ private struct WorktreeRow: View {
         .onTapGesture(count: 2) { Task { await model.activateWorktree(entry.path) } }
         .onTapGesture { model.dialogs.openWorktree?.highlighted = entry.path }
         .contextMenu {
-            if let w = openWs, w.isLinkedWorktree {
-                let ref = WorkspaceRef(machineId: list.machineId, workspaceId: w.id)
-                ActionItem(L10n.t("sheet.openWorktree.remove"), model.canRemoveWorktree(ref), role: .destructive) {
-                    model.openRemoveWorktree(ref)
-                }
-            } else if openWs == nil, entry.isMain != true {
-                // A checkout no workspace shows: `worktree.remove {path}`.
-                ActionItem(L10n.t("sheet.openWorktree.remove"),
-                           model.availability("worktree.remove:path", machineId: list.machineId, runtimeId: list.runtimeId),
-                           role: .destructive) {
-                    model.openRemoveWorktree(path: entry.path, branch: entry.branch, dirty: entry.dirty, changes: entry.changes)
+            // A linked worktree's workspace, or a checkout no workspace shows (`worktree.remove {path}`).
+            if let r = model.worktreeRemoval(entry, in: list) {
+                ActionItem(L10n.t("sheet.openWorktree.remove"), r.1, symbol: ShortcutCommand.removeWorktree.symbol, role: .destructive) {
+                    model.removeWorktree(entry, in: list)
                 }
             }
         }

@@ -1,77 +1,1412 @@
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 import AppState
+import ChatHost
 import CoreGraphics
+import DesignSystem
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The header drag of one pane grid: the preview while dragging, the
-/// command on drop (no optimistic change: the catalog moves the pane).
-@MainActor @Observable final class PaneDragHandler {
-    struct Preview: Equatable {
-        var drop: PaneDrop
-        /// In the grid's coordinates.
-        var rect: CGRect
+/// The header drag of one pane grid (a pointer): what the grid draws while dragging (`dragging`,
+/// `preview`), the command on release (no optimistic change: the catalog moves the pane). Where a
+/// release puts the pane, the tab a rest opens and the end are `PanePointerDrag`; the header's
+/// gesture begins the drag. On the Mac the window tracks it from then on (`PointerTracking`): the
+/// pointer, the release, Esc and the window or the app losing the focus come from the application's
+/// events, so the drag goes on when a tab opens under it and its header leaves the window with its
+/// tab. Only such a drag opens a tab it rests on.
+@MainActor final class PaneDragHandler {
+    typealias Preview = PanePointerDrag.Preview
+
+    let session = PanePointerDrag()
+    /// The pane dragged.
+    var dragging: String? { session.paneId }
+    /// What a release does there, or why it is refused, in the grid's space.
+    var preview: Preview? {
+        session.preview.map { Preview(outcome: $0.outcome, rect: $0.rect.offsetBy(dx: -gridFrame.minX, dy: -gridFrame.minY)) }
     }
-
-    private(set) var dragging: String?
-    private(set) var preview: Preview?
-    /// Plate rectangles in the grid's coordinates (set by the grid).
-    @ObservationIgnored var plates: [String: CGRect] = [:]
-    @ObservationIgnored var gridFrame: CGRect = .zero
-    @ObservationIgnored var tab: TabInfo?
-    @ObservationIgnored weak var model: AppModel?
-
-    func changed(_ paneId: String, _ global: CGPoint) {
-        if dragging != paneId { dragging = paneId }
-        let p = target(paneId, global)
-        if p != preview { preview = p }
+    /// The grid in the window (set by the grid).
+    var gridFrame: CGRect = .zero {
+        didSet { if gridFrame != oldValue { sync() } }
     }
+    /// The shown tab's plates in the grid's space, and the tab.
+    private var plates: [String: CGRect] = [:]
+    private var tabId: String?
+    private weak var model: AppModel?
+    /// Where the header's gesture of the drag under way started.
+    private var start: CGPoint?
+    /// The header's gesture of a drag Esc ended, by where it started: the rest of it begins nothing.
+    private var spent: CGPoint?
 
-    func ended(_ paneId: String, _ global: CGPoint) {
-        let p = target(paneId, global)
-        dragging = nil
-        preview = nil
-        guard let p, let model, let machine = model.window.selectedWorkspace?.machineId, let tab else { return }
-        Task {
-            switch p.drop {
-            case .swap(let other): await model.swapPane(machine, paneId, with: other)
-            case let .beside(other, direction): await model.movePane(machine, paneId, to: .beside(tabId: tab.id, paneId: other, direction: direction))
-            case .tab(let t): await model.movePane(machine, paneId, to: .tab(t))
-            }
+    init() {
+        // The tab capsules (`CapsuleTab`) and ＋ (`TabStrip`) record their frames in the window's space.
+        session.tabFrames = {
+            var out: [String: CGRect] = [:]
+            for (key, frame) in DebugFrames.shared.frames where key.hasPrefix("tab:") { out[String(key.dropFirst(4))] = frame }
+            return out
         }
+        session.newTabFrame = { DebugFrames.shared.frames["new-tab"] }
     }
 
+    /// The grid shows `tab` with `plates` (by pane id, in the grid's space).
+    func show(_ tab: TabInfo, plates: [String: CGRect], model: AppModel) {
+        self.model = model
+        tabId = tab.id
+        self.plates = plates
+        sync()
+    }
+
+    private func sync() {
+        session.show(plates.mapValues { $0.offsetBy(dx: gridFrame.minX, dy: gridFrame.minY) }, of: tabId)
+    }
+
+    /// The header's drag of `paneId` moved to `point` (the window's space); it started at `start`. Its
+    /// first move begins the drag.
+    func changed(_ paneId: String, _ point: CGPoint, from start: CGPoint) {
+        if let dragged = session.paneId {
+            // On the Mac the window tracks it.
+            if dragged == paneId, !tracked { session.moved(to: point) }
+            return
+        }
+        guard start != spent, let model else { return }
+        spent = nil
+        self.start = start
+        session.begin(paneId, model: model, at: point, springs: track())
+        if session.paneId != nil { DebugFrames.shared.event("pane drag \(paneId)") }
+    }
+
+    /// The header's drag of `paneId` was let go at `point`. Where the window tracks the drag, it sees
+    /// the release itself: a header gesture ended as its header leaves the window ends nothing.
+    func ended(_ paneId: String, _ point: CGPoint, from start: CGPoint) {
+        if start == spent { spent = nil }
+        guard session.paneId == paneId, !tracked else { return }
+        release(at: point)
+    }
+
+    /// The grid went away: the drag ends with nothing sent.
     func cancel() {
-        dragging = nil
-        preview = nil
+        spent = nil
+        stopTracking(now: true)
+        if session.paneId != nil { DebugFrames.shared.event("pane drag cancelled") }
+        session.cancel()
     }
 
-    private func target(_ paneId: String, _ global: CGPoint) -> Preview? {
-        guard let model, let machine = model.window.selectedWorkspace?.machineId else { return nil }
-        // A tab capsule (their frames are recorded in window coordinates).
-        for (key, frame) in DebugFrames.shared.frames where key.hasPrefix("tab:") && frame.contains(global) {
-            let id = String(key.dropFirst(4))
-            guard id != tab?.id, model.canMovePane(machine, paneId).isEnabled else { return nil }
-            return Preview(drop: .tab(id), rect: frame.offsetBy(dx: -gridFrame.minX, dy: -gridFrame.minY))
+    private func release(at point: CGPoint) {
+        let sent = session.release(at: point)
+        DebugFrames.shared.event(sent ? "pane drag dropped" : "pane drag released")
+    }
+
+    #if os(macOS)
+    private var tracking: PointerTracking?
+    private var tracked: Bool { tracking?.active == true }
+    /// The window that tracks a drag beginning now.
+    var window: @MainActor () -> NSWindow? = { NSApp?.currentEvent?.window ?? NSApp?.keyWindow }
+
+    /// The window tracks the drag from now on; false without a window to track it in.
+    private func track() -> Bool {
+        tracking?.stop(now: true)
+        tracking = nil
+        guard let w = window() else { return false }
+        tracking = PointerTracking(window: w) { [weak self] event in self?.handle(event) ?? false }
+        return true
+    }
+
+    /// What the window's tracking saw; true when the event is taken from the views.
+    func handle(_ event: PointerTracking.Event) -> Bool {
+        switch event {
+        case .moved(let p):
+            session.moved(to: p)
+            return false
+        case .released(let p):
+            // The header's gesture, if its header is still there, ends next and finds nothing to end.
+            spent = nil
+            stopTracking()
+            if session.paneId != nil { release(at: p) }
+            return false
+        case .escape:
+            guard session.paneId != nil else { return false }
+            spent = start
+            DebugFrames.shared.event("pane drag escape")
+            session.cancel()
+            return true
+        case .lost:
+            spent = nil
+            stopTracking(now: true)
+            if session.paneId != nil { DebugFrames.shared.event("pane drag lost") }
+            session.cancel()
+            return false
         }
-        let local = CGPoint(x: global.x - gridFrame.minX, y: global.y - gridFrame.minY)
-        guard let hit = plates.first(where: { $0.key != paneId && $0.value.contains(local) }) else { return nil }
-        let id = hit.key, r = hit.value
-        let drop = PaneDrop.zone(x: (local.x - r.minX) / max(1, r.width), y: (local.y - r.minY) / max(1, r.height), plate: id)
-        switch drop {
-        case .swap:
-            guard model.canSwapPane(machine, paneId).isEnabled else { return nil }
-            return Preview(drop: drop, rect: r)
-        case .beside(_, let d):
-            guard model.canMovePane(machine, paneId).isEnabled else { return nil }
-            let half: CGRect = switch d {
-            case .left: CGRect(x: r.minX, y: r.minY, width: r.width / 2, height: r.height)
-            case .right: CGRect(x: r.midX, y: r.minY, width: r.width / 2, height: r.height)
-            case .up: CGRect(x: r.minX, y: r.minY, width: r.width, height: r.height / 2)
-            case .down: CGRect(x: r.minX, y: r.midY, width: r.width, height: r.height / 2)
-            }
-            return Preview(drop: drop, rect: half)
-        case .tab:
+    }
+
+    private func stopTracking(now: Bool = false) { tracking?.stop(now: now) }
+    #else
+    private var tracked: Bool { false }
+    private func track() -> Bool { false }
+    private func stopTracking(now: Bool = false) {}
+    #endif
+}
+
+#if os(macOS)
+/// A header drag under way, as the application's events show it, in the window's space: the
+/// pointer's moves and its release in `window`, Esc, and the window or the app losing the focus.
+/// They reach the drag whatever view is under the pointer, also after its header left the window
+/// (a tab opened under the drag). An Esc taken is taken with its key-up; the tracking lasts until
+/// the button is let go (`stop`).
+@MainActor final class PointerTracking {
+    enum Event: Equatable, Sendable {
+        case moved(CGPoint)
+        case released(CGPoint)
+        case escape
+        case lost
+    }
+
+    static let escapeKey: UInt16 = 53
+
+    private weak var window: NSWindow?
+    private var monitor: Any?
+    private var observers: [NSObjectProtocol] = []
+    /// An Esc key-down was taken: its key-up is too.
+    private var escapeHeld = false
+    /// Stopped while Esc is held: the monitor goes at its key-up.
+    private var stopping = false
+
+    /// Tracking: not stopped.
+    var active: Bool { monitor != nil && !stopping }
+
+    /// `handle` says whether it took the event (no view sees it then).
+    init(window: NSWindow, handle: @escaping @MainActor @Sendable (Event) -> Bool) {
+        self.window = window
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp, .keyDown, .keyUp]) { [weak self] event in
+            let taken = MainActor.assumeIsolated { self?.take(event, handle) ?? false }
+            return taken ? nil : event
+        }
+        let center = NotificationCenter.default
+        let lost: @Sendable (Notification) -> Void = { _ in MainActor.assumeIsolated { _ = handle(.lost) } }
+        observers = [
+            center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main, using: lost),
+            center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main, using: lost),
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main, using: lost)
+        ]
+    }
+
+    private func take(_ event: NSEvent, _ handle: @MainActor (Event) -> Bool) -> Bool {
+        switch event.type {
+        case .keyDown where event.keyCode == Self.escapeKey:
+            // Its repeats while held go with it.
+            if escapeHeld { return true }
+            guard active, handle(.escape) else { return false }
+            escapeHeld = true
+            return true
+        case .keyUp where event.keyCode == Self.escapeKey:
+            guard escapeHeld else { return false }
+            escapeHeld = false
+            if stopping { remove() }
+            return true
+        case .leftMouseDragged, .leftMouseUp:
+            guard active, let window, event.window === window, let p = Self.point(event, in: window) else { return false }
+            return handle(event.type == .leftMouseUp ? .released(p) : .moved(p))
+        default:
+            return false
+        }
+    }
+
+    /// The tracking ends. An Esc held is still taken at its key-up, unless `now`.
+    func stop(now: Bool = false) {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        if escapeHeld, !now { stopping = true } else { remove() }
+    }
+
+    private func remove() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        stopping = false
+        escapeHeld = false
+    }
+
+    /// The event's location in the window's space: SwiftUI's frames are top-left in the content view.
+    static func point(_ event: NSEvent, in window: NSWindow) -> CGPoint? {
+        guard let cv = window.contentView else { return nil }
+        return windowSpace(cv.convert(event.locationInWindow, from: nil), height: cv.bounds.height, flipped: cv.isFlipped)
+    }
+
+    /// A point in the content view's own coordinates, in the window's space (top-left origin).
+    nonisolated static func windowSpace(_ p: CGPoint, height: CGFloat, flipped: Bool) -> CGPoint {
+        flipped ? p : CGPoint(x: p.x, y: height - p.y)
+    }
+}
+#endif
+
+// MARK: - Touch: carrying panes and tabs
+
+#if os(iOS)
+extension UTType {
+    /// A plate or tile carried by touch (this app only): "machine\npane".
+    public static let yahuiPane = UTType(exportedAs: "dev.yahui.pane", conformingTo: .item)
+    /// A tab carried by touch through SwiftUI's `onDrag` (this app only): "machine\ntab".
+    public static let yahuiTab = UTType(exportedAs: "dev.yahui.tab", conformingTo: .item)
+}
+
+/// A pane or tab carried by touch: a system drag that never leaves the app,
+/// lifted by a long press on the view it comes from: a plate header
+/// (`PlateHandle`, a UIKit drag through `PlateLift`), a capsule tab, an
+/// overview card or tile (SwiftUI's `onDrag`). The item only marks the drag
+/// as Yahui's own; what it carries is recorded with the item, and lifted as
+/// the item is made (`onDrag`) or as the session begins (a plate), with
+/// snapshots of a lifted plate (the smaller one follows the finger, another
+/// lands where the drop puts it). Targets (`liftDrop`) are UIKit drop targets over the views that take
+/// them, which the system's drop hit-testing finds only while something is
+/// carried: a carried pane never reaches the chat page or a terminal under
+/// the grid, and drags from other apps never see the targets. The drag
+/// starts over one of them, so a target sees every session from its start to
+/// its end; what is carried, the target under the finger and the haptics are
+/// `TouchCarry`, driven by those callbacks. Herdr is written once, on release.
+@MainActor @Observable public final class TouchLift {
+    public static let shared = TouchLift()
+    public typealias Carried = TouchDrop.Carried
+    public typealias Hover = TouchCarry.Hover
+
+    public private(set) var carry = TouchCarry()
+    /// After an accepted drop: the plates of the shown tab on their way to their new places.
+    public private(set) var landing: Landing?
+
+    public var carried: Carried? { carry.carried }
+    public var hover: Hover? { carry.hover }
+    /// The pane carried, when it is one.
+    public var pane: TouchDrop.Pane? { carry.carried?.pane }
+
+    @ObservationIgnored weak var model: AppModel?
+    /// The grid shown by touch: its plates are lifted from there.
+    @ObservationIgnored weak var grid: PlateGridAnchor?
+    /// The plate lifted, while it is carried.
+    @ObservationIgnored private(set) var lifted: LiftedPlate?
+    /// The header whose drag is under way (`PlateHandle`), held until its session ends: the system tells its
+    /// drag interaction the end even after SwiftUI took the header away (a tab sprang open), and the
+    /// interaction's delegate is the header.
+    @ObservationIgnored private var source: UIView?
+    /// Where the carried thing lands, in the window, once dropped on a target that takes it.
+    @ObservationIgnored private var landsAt: CGRect?
+    /// The item of what is carried.
+    @ObservationIgnored private weak var liftItem: NSItemProvider?
+    /// The lifted plate's preview became its smaller snapshot (once per lift).
+    @ObservationIgnored private var shrunk = false
+    /// The view that shows the landing (`LandingView`), once it has started one.
+    @ObservationIgnored weak var landingView: LandingView?
+    @ObservationIgnored private var spring: Task<Void, Never>?
+    @ObservationIgnored private var expiry: Task<Void, Never>?
+
+    private init() {}
+
+    // MARK: Sources
+
+    /// The item a lifted overview tile carries (SwiftUI's `onDrag`).
+    public static func paneItem(machineId: String, paneId: String) -> NSItemProvider {
+        shared.item(LiftItem(machineId: machineId, id: paneId, kind: .pane))
+    }
+
+    /// The item a plate lifted by its header carries (`PlateLift`, asked by the header's drag for each
+    /// session): the plate is lifted and snapshotted as the session begins (`began`).
+    public static func plateItem(machineId: String, paneId: String) -> NSItemProvider {
+        shared.item(LiftItem(machineId: machineId, id: paneId, kind: .plate))
+    }
+
+    /// The item a lifted capsule tab or overview card carries (SwiftUI's `onDrag`).
+    public static func tabItem(machineId: String, tabId: String) -> NSItemProvider {
+        shared.item(LiftItem(machineId: machineId, id: tabId, kind: .tab))
+    }
+
+    /// What an item carries. SwiftUI's `onDrag` may hand the item of an
+    /// earlier drag to the next one without asking for a new one, so a session
+    /// is known by its item, not by the last item made.
+    final class LiftItem: NSObject {
+        enum Kind { case pane, plate, tab }
+        let machineId: String
+        let id: String
+        let kind: Kind
+
+        init(machineId: String, id: String, kind: Kind) {
+            self.machineId = machineId; self.id = id; self.kind = kind
+        }
+    }
+
+    /// The items made, while they live.
+    private let items = NSMapTable<NSItemProvider, LiftItem>(keyOptions: .weakMemory, valueOptions: .strongMemory)
+
+    /// A new item for `what`. Made by `onDrag` it is lifted at once, so the
+    /// targets take drags from the moment the session starts; a plate's waits
+    /// for its session (`began`): the header's drag asks for it at the long
+    /// press, before it knows whether a drag follows. The type marks the drag
+    /// as Yahui's own.
+    private func item(_ what: LiftItem) -> NSItemProvider {
+        let p = NSItemProvider()
+        let type: UTType = what.kind == .tab ? .yahuiTab : .yahuiPane
+        let data = Data("\(what.machineId)\n\(what.id)".utf8)
+        p.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .ownProcess) { done in
+            done(data, nil)
             return nil
         }
+        items.setObject(what, forKey: p)
+        if what.kind != .plate { lift(what, item: p) }
+        return p
+    }
+
+    /// Carries what `item` holds; a pane needs the model (it comes from the targets, there before anything is lifted).
+    private func lift(_ what: LiftItem, item: NSItemProvider, confirmed: Bool = false) {
+        liftItem = item
+        lifted = nil
+        landsAt = nil
+        shrunk = false
+        switch what.kind {
+        case .tab:
+            change { $0.lift(.tab(machineId: what.machineId, tabId: what.id), confirmed: confirmed) }
+        case .pane, .plate:
+            guard let model, let c = Self.pane(model, machineId: what.machineId, paneId: what.id) else {
+                change { $0 = TouchCarry() }
+                return
+            }
+            if what.kind == .plate { lifted = grid?.lift(what.id) }
+            change { $0.lift(c, confirmed: confirmed) }
+        }
+    }
+
+    /// The drag session of `header` (a plate's) began (the finger moved on from the long press): what its item
+    /// holds is carried from now on, and the header is held until the session ends.
+    func began(_ session: any UIDragSession, from header: UIView) {
+        for d in session.items {
+            guard let what = items.object(forKey: d.itemProvider) else { continue }
+            lift(what, item: d.itemProvider, confirmed: true)
+            source = header
+            return
+        }
+    }
+
+    /// A plate header's drag nothing took is about to end (let go over the status bar or beside the window, the
+    /// app sent away): the carry ends now, so the plate shows at its place while the system fades the preview
+    /// where it was let go. The session itself ends after the fade (`sourceEnded`).
+    func cancelled(_ session: any UIDragSession) {
+        if carriedBy(session) { ended() }
+    }
+
+    /// A plate header's drag session ended. The targets that saw it end the carry first (`ended`); this ends
+    /// one no target saw, and lets the header go.
+    func sourceEnded(_ session: any UIDragSession) {
+        source = nil
+        if carriedBy(session) { ended() }
+    }
+
+    /// What is carried now is `session`'s.
+    private func carriedBy(_ session: any UIDragSession) -> Bool {
+        guard carry.carried != nil, let item = liftItem else { return false }
+        return session.items.contains { $0.itemProvider === item }
+    }
+
+    /// The pane `paneId` with what its runtime offers for it now.
+    static func pane(_ model: AppModel, machineId: String, paneId: String) -> Carried? {
+        guard let tab = model.catalog.catalog(machineId)?.pane(paneId)?.tabId else { return nil }
+        return .pane(TouchDrop.Pane(machineId: machineId, paneId: paneId, tabId: tab, move: model.canMovePane(machineId, paneId)))
+    }
+
+    /// The drag session ended, however it ended (each target that saw it says so; the first counts).
+    /// Without a drop taken, a tab it sprang open closes again: the window shows the tab it began in.
+    func ended() {
+        spring?.cancel(); spring = nil
+        lifted = nil
+        landsAt = nil
+        let taken = carry.taken
+        play(change { $0.end(now: CACurrentMediaTime()) })
+        model?.window.endSpringOpen(taken: taken)
+    }
+
+    // MARK: Targets (`LiftDrop`)
+
+    /// A drop target over views with drops of their own takes a drag's hit-test while something is carried.
+    func takesHitTest(touch: Bool) -> Bool { change { $0.takesHitTest(touch: touch) } }
+
+    /// Whether `session` carries one of Yahui's items; what it carries is lifted if it is not already.
+    func carries(_ session: UIDropSession) -> Bool {
+        for d in session.localDragSession?.items ?? [] {
+            let p = d.itemProvider
+            guard let what = items.object(forKey: p) else { continue }
+            if p !== liftItem || carry.carried == nil { lift(what, item: p) }
+            return carry.carried != nil
+        }
+        return false
+    }
+
+    func entered(_ d: LiftDrop, _ session: UIDropSession) {
+        if !shrunk, let plate = lifted {
+            // The session is under way: the plate's smaller snapshot follows the finger.
+            shrunk = true
+            let view = plate.carried
+            let preview = UIDragPreview(view: view, parameters: Self.outline(view.bounds.size))
+            for item in session.localDragSession?.items ?? [] { item.previewProvider = { preview } }
+        }
+        change { $0.confirm() }
+        spring?.cancel(); spring = nil
+        guard let open = d.springOpen else { return }
+        let owner = d.owner
+        spring = Task { @MainActor in
+            try? await Task.sleep(for: WindowState.springDelay)
+            guard !Task.isCancelled, self.carry.carried != nil, self.carry.hover?.owner == owner else { return }
+            Platform.tick()
+            open()
+        }
+    }
+
+    func updated(_ d: LiftDrop, at p: CGPoint) -> TouchDrop.Outcome? {
+        guard let c = carry.carried else { return nil }
+        let outcome = d.outcome(c, p)
+        if d.owner == PlateDropLayer.owner, let o = outcome, carry.hover?.owner != d.owner || carry.hover?.outcome != o {
+            // The plate about to take the glass, as it is now (it slides away if the drop swaps it).
+            grid?.refreshSnapshot(at: p)
+        }
+        play(change { $0.over(d.owner, at: p, outcome: outcome) })
+        return outcome
+    }
+
+    func exited(_ d: LiftDrop) {
+        change { $0.leave(d.owner, now: CACurrentMediaTime()) }
+        if carry.hover == nil { spring?.cancel(); spring = nil }
+    }
+
+    /// Let go over `d` at `p` (in `view`'s space): the command, once, its haptic and the plates' landing.
+    /// Where nothing takes it (no target, or one not for it) it goes home; refused, it goes home with the
+    /// error haptic.
+    func perform(_ d: LiftDrop, at p: CGPoint, in view: UIView) {
+        guard let c = carry.carried else { return }
+        let outcome = d.outcome(c, p) ?? .home
+        landsAt = nil
+        if let pane = c.pane {
+            if outcome.accepted {
+                prepareLanding(pane, outcome: outcome, target: d.owner == PlateDropLayer.owner || outcome == .home ? nil : view)
+            } else {
+                landsAt = grid?.plateRect(pane.paneId)
+            }
+        }
+        let (command, feedback) = change { $0.drop(d.owner, outcome: outcome) }
+        play(feedback)
+        if let command { Self.run(command, model ?? d.model) }
+    }
+
+    /// The drop preview: the carried plate grows into the place it takes, or shrinks into the tab that takes it.
+    func dropPreview(_ preview: UITargetedDragPreview, in window: UIWindow?) -> UITargetedDragPreview? {
+        guard let window, let r = landsAt, !UIAccessibility.isReduceMotionEnabled else { return nil }
+        let centre = CGPoint(x: r.midX, y: r.midY)
+        if let plate = lifted {
+            return UITargetedDragPreview(view: plate.lift, parameters: Self.outline(plate.rect.size),
+                                         target: UIDragPreviewTarget(container: window, center: centre,
+                                                                     transform: Self.scale(plate.rect.size, to: r.size)))
+        }
+        return preview.retargetedPreview(with: UIDragPreviewTarget(container: window, center: centre,
+                                                                   transform: Self.scale(preview.size, to: r.size)))
+    }
+
+    /// A plate's outline at `size`: its corner radius (the system adds the shadow).
+    static func outline(_ size: CGSize) -> UIDragPreviewParameters {
+        let p = UIDragPreviewParameters()
+        let path = UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: DesignTokens.Radius.plate)
+        p.visiblePath = path
+        p.shadowPath = path
+        p.backgroundColor = .clear
+        return p
+    }
+
+    /// The drop preview arrived: the carried plate's snapshot takes its place until the plates have moved. It is
+    /// placed here, as the system takes the preview away, not when SwiftUI next updates the landing: no frame
+    /// shows neither.
+    func dropArrived() {
+        guard landing?.arrived == false else { return }
+        landing?.arrived = true
+        if let id = landing?.id { landingView?.arrive(id) }
+    }
+
+    /// Where `from` must be scaled to cover `to`.
+    static func scale(_ from: CGSize, to: CGSize) -> CGAffineTransform {
+        CGAffineTransform(scaleX: from.width > 0 ? to.width / from.width : 1, y: from.height > 0 ? to.height / from.height : 1)
+    }
+
+    private static func run(_ command: TouchDrop.Command, _ model: AppModel) {
+        Task {
+            switch command {
+            case let .swap(machine, pane, other): await model.swapPane(machine, pane, with: other)
+            case let .move(machine, pane, destination): await model.movePane(machine, pane, to: destination)
+            case let .moveTab(machine, tab, before): _ = await model.moveTab(machine, tab, before: before)
+            }
+        }
+    }
+
+    private func play(_ feedback: TouchCarry.Feedback?) {
+        switch feedback {
+        case .selection?: UISelectionFeedbackGenerator().selectionChanged()
+        case .drop?: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .refused?: UINotificationFeedbackGenerator().notificationOccurred(.error)
+        case nil: break
+        }
+    }
+
+    /// Changes `carry` (observers hear of it only when it changed: hit-tests and moves come every frame).
+    @discardableResult
+    private func change<T>(_ f: (inout TouchCarry) -> T) -> T {
+        var c = carry
+        let r = f(&c)
+        if c != carry { carry = c }
+        return r
+    }
+
+    // MARK: Landing
+
+    /// The shown tab's plates as the drop lands: each slides from where it is
+    /// to where the outcome puts it (Reduce Motion: they fade), the carried
+    /// plate arriving where the drop preview ends. `target`: a tab or New Tab
+    /// took the pane (it shrinks into it).
+    private func prepareLanding(_ p: TouchDrop.Pane, outcome: TouchDrop.Outcome, target: UIView?) {
+        landsAt = target.map { $0.convert($0.bounds, to: nil) }
+        guard let grid, let layout = grid.tab?.layout, let tab = grid.tab else { return }
+        if outcome == .home {
+            landsAt = grid.plateRect(p.paneId)
+            return
+        }
+        let size = grid.bounds.size
+        guard let to = TouchDrop.landing(layout, tabId: tab.id, plates: grid.rects, carrying: p.paneId, sourceTab: p.tabId,
+                                         outcome: outcome, width: size.width, height: size.height, gap: grid.gap)
+        else { return }
+        var moves: [Landing.Move] = []
+        for (id, from) in grid.rects where id != p.paneId {
+            guard let dest = to[id], let snap = grid.snapshots[id] else { continue }
+            moves.append(Landing.Move(id: id, view: snap, from: CGRect(from), to: CGRect(dest)))
+        }
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        // Reduce Motion: the preview fades where it was let go (`dropPreview`) and the carried plate shows at its new
+        // place with the new layout, under the old places fading out; nothing travels.
+        var arrival: Landing.Move?
+        if target == nil, !reduceMotion, let dest = to[p.paneId], let view = lifted?.arrival {
+            landsAt = grid.convert(CGRect(dest), to: nil)
+            arrival = Landing.Move(id: p.paneId, view: view, from: CGRect(dest), to: CGRect(dest))
+        }
+        landing = Landing(tabId: tab.id, before: layout, carried: p.paneId, well: grid.rects[p.paneId], moves: moves, arrival: arrival,
+                          reduceMotion: reduceMotion,
+                          hides: reduceMotion ? [] : Set(moves.map(\.id) + [p.paneId]))
+        let id = landing?.id
+        expiry?.cancel()
+        expiry = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { self.landed(id) }
+        }
+    }
+
+    /// The landing `id` is over (its snapshots faded out).
+    func landed(_ id: UUID?) {
+        guard let id, landing?.id == id else { return }
+        landing = nil
+    }
+
+    /// The landing `id`'s snapshots are in their places and start to fade: the plates under them show again.
+    func settled(_ id: UUID) {
+        guard landing?.id == id, landing?.settled == false else { return }
+        landing?.settled = true
+    }
+
+    /// Snapshots of the shown tab's plates sliding to their new places after a drop, in the grid's space.
+    public struct Landing: Identifiable {
+        struct Move {
+            let id: String
+            let view: UIView
+            let from: CGRect
+            let to: CGRect
+        }
+
+        public let id = UUID()
+        let tabId: String
+        /// The layout when it was dropped: the landing ends once the grid shows another.
+        let before: LayoutTree
+        /// The pane carried.
+        let carried: String
+        /// Where the carried plate was, in the grid's space: an empty well until the snapshots are in place.
+        let well: PaneGeometry.Rect?
+        let moves: [Move]
+        /// The carried plate, shown where the drop preview ends once it has (`arrived`).
+        let arrival: Move?
+        let reduceMotion: Bool
+        /// The plates the grid does not draw until the snapshots start to fade (`settled`): neither at
+        /// their old places, behind the snapshots, nor at their new ones once the new layout comes while the
+        /// snapshots still slide. Reduce Motion: none (the old places fade out over the plates in their new
+        /// ones).
+        let hides: Set<String>
+        var arrived = false
+        /// The snapshots are in their places and fading out over the plates.
+        var settled = false
+    }
+}
+
+/// The plate a long press lifted: its pane, its place in the window, and
+/// snapshots of it taken as it lifted (the one the drop preview grows from,
+/// the smaller one that follows the finger, the one that stays where it lands).
+struct LiftedPlate {
+    let machineId: String
+    let paneId: String
+    let rect: CGRect
+    let lift: UIView
+    let carried: UIView
+    let arrival: UIView
+}
+
+/// The grid shown by touch, as UIKit sees it: a background of the plates
+/// that takes no touches and knows where they are in the window (to snapshot
+/// them), and the tab and layout they show (for their landing after a drop).
+final class PlateGridAnchor: UIView {
+    weak var model: AppModel?
+    var tab: TabInfo?
+    var machineId = ""
+    /// By pane id, in the grid's space.
+    var rects: [String: PaneGeometry.Rect] = [:]
+    var gap: Double = 0
+    /// The plates as they looked before anything covered them, by pane id (a drag's landing slides them).
+    private(set) var snapshots: [String: UIView] = [:]
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else {
+            if TouchLift.shared.grid === self { TouchLift.shared.grid = nil }
+            return
+        }
+        TouchLift.shared.grid = self
+        if let window, let model { LiftDropReceiver.install(on: window, model: model) }
+    }
+
+    /// The plate `paneId` in the window.
+    func plateRect(_ paneId: String) -> CGRect? {
+        rects[paneId].map { convert(CGRect($0), to: nil) }
+    }
+
+    /// The plate `id` as it looks now and its place in the window: what a long press on its header lifts.
+    func plateSnapshot(_ id: String) -> (view: UIView, rect: CGRect)? {
+        guard let r = rects[id], let window, let view = snapshot(r) else { return nil }
+        return (view, convert(CGRect(r), to: window))
+    }
+
+    /// The plate `id`, lifted: snapshots of it and of the tab's other plates.
+    func lift(_ id: String) -> LiftedPlate? {
+        guard let r = rects[id] else { return nil }
+        snapshots = [:]
+        for (other, o) in rects where other != id { snapshots[other] = snapshot(o) }
+        guard let window, let lift = snapshot(r), let arrival = snapshot(r), let small = snapshot(r) else { return nil }
+        let rect = convert(CGRect(r), to: window)
+        return LiftedPlate(machineId: machineId, paneId: id, rect: rect, lift: lift, carried: Self.carried(small, size: rect.size),
+                           arrival: arrival)
+    }
+
+    /// The plate under `p` (the grid's space) as it is now.
+    func refreshSnapshot(at p: CGPoint) {
+        guard let hit = rects.first(where: { _, r in p.x >= r.x && p.x < r.maxX && p.y >= r.y && p.y < r.maxY }),
+              hit.key != TouchLift.shared.pane?.paneId, let snap = snapshot(hit.value)
+        else { return }
+        snapshots[hit.key] = snap
+    }
+
+    /// The plate at `r` as the app draws it: taken from the window's view that holds the grid, so what the
+    /// system lays over the window (a lifted plate, a menu) is not in it.
+    private func snapshot(_ r: PaneGeometry.Rect) -> UIView? {
+        var root: UIView = self
+        while let up = root.superview, !(up is UIWindow) { root = up }
+        guard root.window != nil else { return nil }
+        return root.resizableSnapshotView(from: convert(CGRect(r), to: root), afterScreenUpdates: false, withCapInsets: .zero)
+    }
+
+    /// The smaller plate that follows the finger: the snapshot scaled down to at most a third of the
+    /// window's width and 260 pt high, its corners rounded.
+    private static func carried(_ snap: UIView, size: CGSize) -> UIView {
+        let k = min(0.5, 320 / max(size.width, 1), 260 / max(size.height, 1))
+        let box = UIView(frame: CGRect(x: 0, y: 0, width: size.width * k, height: size.height * k))
+        snap.bounds = CGRect(origin: .zero, size: size)
+        snap.center = CGPoint(x: box.bounds.midX, y: box.bounds.midY)
+        snap.transform = CGAffineTransform(scaleX: k, y: k)
+        box.addSubview(snap)
+        box.layer.cornerRadius = DesignTokens.Radius.plate
+        box.layer.cornerCurve = .continuous
+        box.clipsToBounds = true
+        return box
+    }
+}
+
+private struct PlateGridAnchorView: UIViewRepresentable {
+    let model: AppModel
+    let tab: TabInfo
+    let machineId: String
+    let plates: [PaneGeometry.Plate]
+    let gap: Double
+
+    func makeUIView(context: Context) -> PlateGridAnchor {
+        let v = PlateGridAnchor(frame: .zero)
+        update(v)
+        return v
+    }
+
+    func updateUIView(_ v: PlateGridAnchor, context: Context) { update(v) }
+
+    private func update(_ v: PlateGridAnchor) {
+        v.model = model
+        v.tab = tab
+        v.machineId = machineId
+        v.rects = Dictionary(plates.map { ($0.id, $0.rect) }, uniquingKeysWith: { a, _ in a })
+        v.gap = gap
+    }
+}
+
+/// One target of `TouchLift`: `outcome` says what letting go at a point (in
+/// this view's space) would do with what is carried (nil: not a target for
+/// it); `springOpen` runs when the finger rests here (a tab opening).
+public struct LiftDrop {
+    let owner: String
+    let model: AppModel
+    var springOpen: (@MainActor () -> Void)?
+    let outcome: @MainActor (TouchLift.Carried, CGPoint) -> TouchDrop.Outcome?
+
+    public init(owner: String, model: AppModel, springOpen: (@MainActor () -> Void)? = nil,
+                outcome: @escaping @MainActor (TouchLift.Carried, CGPoint) -> TouchDrop.Outcome?) {
+        self.owner = owner; self.model = model; self.springOpen = springOpen; self.outcome = outcome
+    }
+}
+
+extension View {
+    /// A `TouchLift` target (panes and tabs carried by touch) over this view.
+    public func liftDrop(_ drop: LiftDrop) -> some View {
+        overlay { LiftDropOverlay(drop: drop) }
+    }
+}
+
+/// Hit-testable only while something is carried: touches reach the view under it otherwise.
+private struct LiftDropOverlay: View {
+    let drop: LiftDrop
+
+    var body: some View {
+        LiftDropArea(drop: drop).allowsHitTesting(TouchLift.shared.carried != nil)
+    }
+}
+
+private struct LiftDropArea: UIViewRepresentable {
+    let drop: LiftDrop
+
+    func makeUIView(context: Context) -> LiftDropView {
+        let v = LiftDropView(frame: .zero)
+        v.drop = drop
+        TouchLift.shared.model = drop.model
+        return v
+    }
+
+    func updateUIView(_ v: LiftDropView, context: Context) { v.drop = drop }
+}
+
+/// A `LiftDrop` target in UIKit: the system's drop hit-testing finds it
+/// (above the chat page, a terminal) only while something is carried, and
+/// never for a touch.
+final class LiftDropView: UIView {
+    let receiver = LiftDropReceiver()
+    var drop: LiftDrop? {
+        get { receiver.drop }
+        set { receiver.drop = newValue }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        receiver.view = self
+        addInteraction(UIDropInteraction(delegate: receiver))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard bounds.contains(point) else { return nil }
+        return TouchLift.shared.takesHitTest(touch: event?.type == .touches) ? self : nil
+    }
+}
+
+/// The drop side of a `LiftDrop` (a target view, or the window for the rest).
+/// It takes only the session of what is carried, and every release over it is
+/// a drop: one a target refuses, or one over no target, goes back to where it
+/// was lifted, so a drag never ends in the system's cancel.
+@MainActor final class LiftDropReceiver: NSObject, UIDropInteractionDelegate {
+    var drop: LiftDrop?
+    weak var view: UIView?
+
+    /// Over the rest of `window` (no target there): a release goes home.
+    static func install(on window: UIWindow, model: AppModel) {
+        let key = ObjectIdentifier(window)
+        guard windows[key] == nil else { return }
+        let r = LiftDropReceiver()
+        r.view = window
+        r.drop = LiftDrop(owner: "window", model: model) { _, _ in .home }
+        window.addInteraction(UIDropInteraction(delegate: r))
+        windows[key] = r
+    }
+
+    private static var windows: [ObjectIdentifier: LiftDropReceiver] = [:]
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        TouchLift.shared.carries(session)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) {
+        if let drop { TouchLift.shared.entered(drop, session) }
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        if let drop, let view { _ = TouchLift.shared.updated(drop, at: session.location(in: view)) }
+        return UIDropProposal(operation: session.allowsMoveOperation ? .move : .copy)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+        if let drop { TouchLift.shared.exited(drop) }
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        if let drop, let view { TouchLift.shared.perform(drop, at: session.location(in: view), in: view) }
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, previewForDropping item: UIDragItem,
+                         withDefault defaultPreview: UITargetedDragPreview) -> UITargetedDragPreview? {
+        TouchLift.shared.dropPreview(defaultPreview, in: view?.window ?? (view as? UIWindow))
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, item: UIDragItem, willAnimateDropWith animator: UIDragAnimating) {
+        animator.addCompletion { _ in MainActor.assumeIsolated { TouchLift.shared.dropArrived() } }
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+        TouchLift.shared.ended()
+    }
+}
+
+/// The landing in UIKit: the snapshots slide (spring) or fade (Reduce Motion)
+/// to their new places over the plates, the carried plate's appears where the
+/// drop preview ended, and all fade out once the grid shows the new layout.
+private struct LandingLayer: UIViewRepresentable {
+    let landing: TouchLift.Landing?
+    let layout: LayoutTree
+
+    func makeUIView(context: Context) -> LandingView {
+        let v = LandingView(frame: .zero)
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    func updateUIView(_ v: LandingView, context: Context) { v.show(landing, layout: layout) }
+}
+
+final class LandingView: UIView {
+    /// How long the snapshots wait in their new places for the grid to show the new layout before they go
+    /// back (the command failed).
+    static let patience: Duration = .milliseconds(1500)
+
+    private var current: TouchLift.Landing?
+    private var finished: UUID?
+    private var moved = false
+    private var changed = false
+    private var arrived = false
+    private var waiting: Task<Void, Never>?
+
+    func show(_ landing: TouchLift.Landing?, layout: LayoutTree) {
+        guard let landing else {
+            if current != nil { clear() }
+            return
+        }
+        guard landing.id != finished else { return }
+        if landing.id != current?.id { start(landing) }
+        if landing.arrived { arrive(landing.id) }
+        if !changed, layout != landing.before { changed = true }
+        finishIfDone()
+    }
+
+    /// The drop preview of landing `id` arrived: the carried plate's snapshot where it ended (`TouchLift.dropArrived`
+    /// calls this as the system takes the preview away).
+    func arrive(_ id: UUID) {
+        guard let c = current, c.id == id, !arrived else { return }
+        arrived = true
+        if let a = c.arrival {
+            place(a.view, a.to)
+            addSubview(a.view)
+        }
+        finishIfDone()
+    }
+
+    private func start(_ landing: TouchLift.Landing) {
+        clear()
+        current = landing
+        TouchLift.shared.landingView = self
+        for m in landing.moves {
+            place(m.view, m.from)
+            addSubview(m.view)
+        }
+        let id = landing.id
+        let done: (Bool) -> Void = { [weak self] _ in
+            guard let self, self.current?.id == id else { return }
+            self.moved = true
+            self.finishIfDone()
+            self.waiting = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.patience)
+                guard !Task.isCancelled, let self, self.current?.id == id else { return }
+                self.giveUp()
+            }
+        }
+        if landing.reduceMotion {
+            // A cross-fade: the old places fade out over the plates in their new places.
+            UIView.animate(withDuration: 0.25, delay: 0.05, options: [.curveEaseInOut], animations: {
+                for m in landing.moves { m.view.alpha = 0 }
+            }, completion: done)
+        } else {
+            UIView.animate(springDuration: 0.42, bounce: 0.12, initialSpringVelocity: 0, delay: 0, options: [], animations: {
+                for m in landing.moves { self.place(m.view, m.to) }
+            }, completion: done)
+        }
+    }
+
+    /// Shown at the snapshot's own size, moved and scaled to cover `r`.
+    private func place(_ view: UIView, _ r: CGRect) {
+        let size = view.bounds.size
+        view.center = CGPoint(x: r.midX, y: r.midY)
+        view.transform = TouchLift.scale(size, to: r.size)
+    }
+
+    /// Moved, arrived and the grid shows the new layout: the snapshots fade out over the real plates.
+    private func finishIfDone() {
+        guard let c = current, moved, arrived || c.arrival == nil, changed else { return }
+        fadeOut(c.id)
+    }
+
+    /// The grid kept its layout (the command failed): the snapshots go back to their places and fade out.
+    private func giveUp() {
+        guard let c = current else { return }
+        UIView.animate(springDuration: 0.35, bounce: 0, initialSpringVelocity: 0, delay: 0, options: [], animations: {
+            for m in c.moves { self.place(m.view, m.from) }
+            c.arrival?.view.alpha = 0
+        }, completion: { [weak self] _ in self?.fadeOut(c.id) })
+    }
+
+    private func fadeOut(_ id: UUID) {
+        guard finished != id else { return }
+        finished = id
+        waiting?.cancel()
+        TouchLift.shared.settled(id)
+        UIView.animate(withDuration: 0.15, animations: { self.alpha = 0 }, completion: { [weak self] _ in
+            self?.clear()
+            TouchLift.shared.landed(id)
+        })
+    }
+
+    private func clear() {
+        subviews.forEach { $0.removeFromSuperview() }
+        waiting?.cancel()
+        waiting = nil
+        current = nil
+        moved = false
+        changed = false
+        arrived = false
+        alpha = 1
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil, let id = current?.id {
+            clear()
+            TouchLift.shared.landed(id)
+        }
+    }
+}
+#endif
+
+// MARK: - Touch: the drop layer over the plates
+
+/// Over the grid, by touch: the empty well where the carried plate was, the
+/// glass over the plate under the finger with what letting go does (or why
+/// not), the plates sliding to their new places after a drop, and the split
+/// preview while Split Right / Down asks for its agent. The plates keep their
+/// content under it; nothing here resizes a terminal or writes to Herdr.
+struct PlateDropLayer: View {
+    let model: AppModel
+    let tab: TabInfo
+    let layout: LayoutTree
+    let plates: [PaneGeometry.Plate]
+    let maximized: Bool
+    let size: CGSize
+    let gap: Double
+    let header: Double
+    let cell: CGSize
+    @Environment(\.theme) private var theme
+
+    /// The grid's name as a `TouchLift` target.
+    static let owner = "grid"
+
+    private var machineId: String { model.window.selectedWorkspace?.machineId ?? "" }
+
+    var body: some View {
+        #if os(iOS)
+        let lift = TouchLift.shared
+        ZStack(alignment: .topLeading) {
+            if let r = wellRect(lift) {
+                Well().frame(width: max(0, r.width), height: max(0, r.height)).offset(x: r.x, y: r.y)
+            }
+            if let h = lift.hover, h.owner == Self.owner, let r = glassRect(h, carrying: lift.pane) {
+                TargetGlass(outcome: h.outcome, labelAbove: h.at.y >= r.y + r.height / 2)
+                    .frame(width: max(0, r.width), height: max(0, r.height))
+                    .offset(x: r.x, y: r.y)
+                    .transition(.opacity)
+            }
+            LandingLayer(landing: lift.landing?.tabId == tab.id ? lift.landing : nil, layout: layout)
+                .frame(width: size.width, height: size.height)
+            if lift.carried == nil, let split = splitPreview {
+                LayoutPreview(model: model, machineId: machineId, tree: split, size: size, gap: gap, header: header,
+                              dashed: [TouchDrop.newPaneId])
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .animation(.easeOut(duration: 0.12), value: lift.hover?.outcome)
+        .allowsHitTesting(false)
+        #else
+        EmptyView()
+        #endif
+    }
+
+    #if os(iOS)
+    /// The empty well: the place of the plate carried out of this tab, while it is carried and while its
+    /// drop lands (until the snapshots are in their places; the place it had when it was dropped, also once
+    /// the grid has its new layout while the session is still ending).
+    private func wellRect(_ lift: TouchLift) -> PaneGeometry.Rect? {
+        let landing = lift.landing.flatMap { $0.tabId == tab.id ? $0 : nil }
+        if let p = lift.pane, lift.carry.confirmed, p.tabId == tab.id {
+            if lift.carry.dropped, let l = landing, l.carried == p.paneId { return l.settled || l.reduceMotion ? nil : l.well }
+            return plates.first { $0.id == p.paneId }?.rect
+        }
+        if let l = landing, !l.settled, !l.reduceMotion { return l.well }
+        return nil
+    }
+
+    /// What the glass covers: the plate swapped or refused under the finger; for a docked pane, its
+    /// place in the layout after the drop (in its own tab the other plates first take its room).
+    private func glassRect(_ h: TouchLift.Hover, carrying carried: TouchDrop.Pane?) -> PaneGeometry.Rect? {
+        let under = plates.first { p in
+            h.at.x >= p.rect.x && h.at.x < p.rect.maxX && h.at.y >= p.rect.y && h.at.y < p.rect.maxY
+        }
+        switch h.outcome {
+        case .swap(let other):
+            return plates.first { $0.id == other }?.rect
+        case let .beside(_, other, d):
+            if !maximized, let carried,
+               let tree = TouchDrop.preview(layout, tabId: tab.id, carrying: carried.paneId, sourceTab: carried.tabId, outcome: h.outcome),
+               let r = PaneGeometry.layout(tree, width: size.width, height: size.height, gap: gap).panes.first(where: { $0.id == carried.paneId }) {
+                return r.rect
+            }
+            // A plate shown alone: the half of it the pane takes.
+            guard let r = plates.first(where: { $0.id == other })?.rect else { return nil }
+            return switch d {
+            case .left: PaneGeometry.Rect(x: r.x, y: r.y, width: r.width / 2, height: r.height)
+            case .right: PaneGeometry.Rect(x: r.x + r.width / 2, y: r.y, width: r.width / 2, height: r.height)
+            case .up: PaneGeometry.Rect(x: r.x, y: r.y, width: r.width, height: r.height / 2)
+            case .down: PaneGeometry.Rect(x: r.x, y: r.y + r.height / 2, width: r.width, height: r.height / 2)
+            }
+        case .refused:
+            return under?.rect
+        case .home, .tab, .newTab, .reorder:
+            return nil
+        }
+    }
+    #endif
+
+    /// Split Right / Down of a pane of this tab waiting for its agent (by touch).
+    private var splitPreview: LayoutTree? {
+        guard !maximized, case let .split(paneId, direction)? = model.dialogs.agentPick?.action,
+              model.dialogs.agentPick?.machineId == machineId, layout.paneIds.contains(paneId) else { return nil }
+        return TouchDrop.splitPreview(layout, paneId: paneId, down: direction == .down)
+    }
+
+    #if os(iOS)
+    /// The grid as a target: over a plate, what the runtime and the settings offer there
+    /// (`AppModel.paneDropTarget`, `TouchDrop.overPlate`).
+    static func drop(model: AppModel, tab: TabInfo, plates: [PaneGeometry.Plate], gap: Double, header: Double,
+                     cell: CGSize) -> LiftDrop {
+        LiftDrop(owner: owner, model: model) { carried, at in
+            guard case .pane(let p) = carried, let machine = model.window.selectedWorkspace?.machineId,
+                  let hit = plates.first(where: { CGRect($0.rect).contains(at) }) else { return nil }
+            let r = hit.rect
+            return TouchDrop.overPlate(p, plate: hit.id, tab: tab.id, layout: tab.layout, machineId: machine,
+                                       x: (at.x - r.x) / max(1, r.width), y: (at.y - r.y) / max(1, r.height),
+                                       target: model.paneDropTarget(p.machineId, p.paneId, overTab: tab.id)) { d in
+                TouchDrop.fits(width: r.width, height: r.height, direction: d, gap: gap, header: header,
+                               inset: PaneGrid.contentInset, side: PaneGrid.terminalInset, cellWidth: cell.width, cellHeight: cell.height)
+            }
+        }
+    }
+    #endif
+}
+
+/// The plate under the finger while something is carried: a faint wash of
+/// the text colour over it, framed by a band of neutral glass at its edge (a
+/// sheet of glass over the whole plate blurred its content and mirrored its
+/// header along the top), and what letting go does (or why not) in a glass
+/// capsule with its symbol, in the half the finger and the carried plate are
+/// not in (`labelAbove`). The same over a white chat page and a dark
+/// terminal, in light and dark: no colour of its own.
+private struct TargetGlass: View {
+    let outcome: TouchDrop.Outcome
+    let labelAbove: Bool
+    @Environment(\.theme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    /// The glass band's width.
+    static let edge: CGFloat = 10
+
+    var body: some View {
+        let radius = DesignTokens.Radius.plate
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        ZStack {
+            // A refused drop washes less: the plate does not take it.
+            shape.fill(theme.color(.nativeText).opacity(outcome.accepted ? (scheme == .dark ? 0.12 : 0.08) : 0.03))
+            // The label capsule's glass (regular, no fill).
+            Color.clear
+                .yahuiSurface(.tabCapsule, in: GlassBand(radius: radius, width: Self.edge))
+            if let label = outcome.label {
+                GeometryReader { g in
+                    DropLabel(text: label, symbol: Self.symbol(outcome), refused: !outcome.accepted)
+                        .position(x: g.size.width / 2, y: g.size.height * (labelAbove ? 0.25 : 0.75))
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(outcome.label ?? "")
+        .accessibilityIdentifier("drop.glass")
+        .debugFrame("drop-glass")
+    }
+
+    /// What letting go does, as a symbol.
+    static func symbol(_ outcome: TouchDrop.Outcome) -> String {
+        switch outcome {
+        case .swap: "arrow.left.arrow.right"
+        case .beside(_, _, let d):
+            switch d {
+            case .left: "rectangle.lefthalf.inset.filled"
+            case .right: "rectangle.righthalf.inset.filled"
+            case .up: "rectangle.tophalf.inset.filled"
+            case .down: "rectangle.bottomhalf.inset.filled"
+            }
+        case .tab: "arrow.right.square"
+        case .newTab: "plus.square"
+        case .refused: "nosign"
+        case .home, .reorder: "arrow.uturn.backward"
+        }
+    }
+}
+
+/// A rounded rectangle's edge, `width` wide: where the drop glass lies.
+private struct GlassBand: Shape {
+    let radius: CGFloat
+    let width: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let outer = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+        let inner = Path(roundedRect: rect.insetBy(dx: width, dy: width), cornerRadius: max(0, radius - width), style: .continuous)
+        return outer.subtracting(inner)
+    }
+}
+
+/// What letting go does, or why it is refused: its symbol and words in a glass
+/// capsule, in the text colour (readable on any plate under it).
+private struct DropLabel: View {
+    let text: String
+    let symbol: String
+    var refused = false
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.yahui(refused ? .macCaption : .macHeadline))
+                .foregroundStyle(theme.color(refused ? .danger : .nativeText))
+            Text(text)
+                .font(.yahui(refused ? .macCaption : .macHeadline))
+                .foregroundStyle(theme.color(.nativeText))
+                .multilineTextAlignment(.leading)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: 280)
+        .padding(.horizontal, 16)
+        .frame(minHeight: refused ? 34 : DesignTokens.Layout.touchTarget)
+        .background(Capsule().fill(theme.color(.nativeCanvas).opacity(0.55)))
+        .yahuiSurface(.tabCapsule, in: Capsule())
+        .fixedSize()
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+    }
+}
+
+/// Where the carried plate was: an empty well in the grid, sunk below the
+/// backdrop (a shade of the text colour over the canvas, an inner shadow) and
+/// outlined dashed, as the split preview draws a place not yet filled. Seen in
+/// light and dark.
+private struct Well: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.plate, style: .continuous)
+        let dark = scheme == .dark
+        ZStack {
+            shape.fill(theme.color(.nativeCanvas))
+            shape.fill(theme.color(.nativeText).opacity(dark ? 0.10 : 0.06)
+                .shadow(.inner(color: .black.opacity(dark ? 0.6 : 0.18), radius: 12, y: 4)))
+            shape.strokeBorder(theme.color(.nativeSecondary).opacity(dark ? 0.6 : 0.45),
+                               style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+        }
+        .accessibilityElement()
+        .accessibilityIdentifier("drop.well")
+        .debugFrame("drop-well")
+    }
+}
+
+/// A layout drawn as it would be after a split: one quiet plate per pane
+/// with its mark and title, the panes in `dashed` (the split's new pane) as
+/// dashed outlines. Covers the grid's plates while it shows.
+struct LayoutPreview: View {
+    let model: AppModel
+    let machineId: String
+    let tree: LayoutTree
+    let size: CGSize
+    let gap: Double
+    let header: Double
+    let dashed: Set<String>
+    @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let plates = PaneGeometry.layout(tree, width: size.width, height: size.height, gap: gap).panes
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.plate, style: .circular)
+        ZStack(alignment: .topLeading) {
+            ForEach(plates) { plate in
+                let r = plate.rect
+                Group {
+                    if dashed.contains(plate.id) {
+                        Text(L10n.t("plate.newPane"))
+                            .font(.yahui(.macPaneTitle))
+                            .foregroundStyle(theme.color(.nativeSecondary))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(shape.fill(theme.color(.nativeCanvas).opacity(0.6)))
+                            .overlay(shape.strokeBorder(theme.color(.nativeSecondary), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
+                    } else {
+                        tile(plate.id)
+                            .background(shape.fill(theme.color(.nativeCanvas)))
+                            .overlay(shape.strokeBorder(theme.color(.nativeSeparator), lineWidth: DesignTokens.Layout.macSeparator))
+                    }
+                }
+                .frame(width: max(0, r.width), height: max(0, r.height))
+                .offset(x: r.x, y: r.y)
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .animation(reduceMotion ? nil : .spring(duration: 0.25), value: tree)
+        .debugFrame("drop-result")
+    }
+
+    private func tile(_ paneId: String) -> some View {
+        let c = model.catalog.catalog(machineId)
+        let terminal = c?.pane(paneId)?.terminalId.flatMap { c?.terminal($0) }
+        return HStack(spacing: DesignTokens.Layout.macPlateHeaderSpacing) {
+            AgentMark(kind: terminal?.agentKind, size: DesignTokens.Layout.macProviderMark, tint: .nativeSecondary)
+            Text(model.paneName(paneId, machineId: machineId)).font(.yahui(.macPaneTitle))
+                .foregroundStyle(theme.color(.nativeText)).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, DesignTokens.Layout.macPlateHeaderLeading)
+        .frame(height: header)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// Where a carried pane or tab lands (a tab overview card): a frosted band
+/// along the target's edge, `width` wide, in the accent with its outline,
+/// visible on a light card and a dark one.
+public struct DropFrame: View {
+    let width: Double
+    @Environment(\.theme) private var theme
+
+    public init(width: Double) { self.width = width }
+
+    public var body: some View {
+        let ring = Ring(width: width, radius: DesignTokens.Radius.plate)
+        let accent = theme.color(.nativeAccent)
+        ZStack {
+            ring.fill(.regularMaterial)
+            ring.fill(accent.opacity(0.35))
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.plate, style: .continuous).strokeBorder(accent, lineWidth: 2)
+        }
+        .allowsHitTesting(false)
+        .debugFrame("drop-frame")
+    }
+
+    /// A rounded rectangle's border band.
+    private struct Ring: Shape {
+        let width: Double
+        let radius: Double
+
+        func path(in rect: CGRect) -> Path {
+            let outer = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+            let w = min(width, rect.width / 2, rect.height / 2)
+            let inner = Path(roundedRect: rect.insetBy(dx: w, dy: w), cornerRadius: max(0, radius - w), style: .continuous)
+            return outer.subtracting(inner)
+        }
+    }
+}
+
+/// Why a drop here is refused, at the target (a tab, a card): the plates'
+/// refusal label (`DropLabel`).
+public struct RefusalCapsule: View {
+    let text: String
+
+    public init(text: String) { self.text = text }
+
+    public var body: some View {
+        DropLabel(text: text, symbol: "nosign", refused: true)
+            .debugFrame("drop-refusal")
+    }
+}
+
+/// By touch, on the grid: plates lift from their headers (`PlateHandle` with
+/// `PlateLift`, the grid's `PlateGridAnchor` snapshots them) and the grid takes carried panes
+/// (`PlateDropLayer.drop`). Nothing with a pointer or on the Mac.
+struct TouchPlateDrops: ViewModifier {
+    let model: AppModel
+    let tab: TabInfo
+    let plates: [PaneGeometry.Plate]
+    let gap: Double
+    let header: Double
+    let cell: CGSize
+    let touch: Bool
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if touch, let machineId = model.window.selectedWorkspace?.machineId {
+            content
+                .environment(\.plateLift, PlateLift { paneId in TouchLift.plateItem(machineId: machineId, paneId: paneId) })
+                .background {
+                    PlateGridAnchorView(model: model, tab: tab, machineId: machineId, plates: plates, gap: gap)
+                }
+                .liftDrop(PlateDropLayer.drop(model: model, tab: tab, plates: plates, gap: gap, header: header, cell: cell))
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }

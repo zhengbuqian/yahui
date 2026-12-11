@@ -51,6 +51,13 @@ import SwiftUI
         #endif
     }
 
+    /// A light haptic tick (a dragged gap catching a snap point). Mac: nothing.
+    public static func tick() {
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+    }
+
     /// The Mac's sizes and the iPad's touch sizes for the same control.
     public static func touch(_ mac: CGFloat, pad: CGFloat = 44) -> CGFloat {
         #if os(macOS)

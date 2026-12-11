@@ -626,6 +626,8 @@ public struct CommandRecordInfo: Equatable, Sendable {
     public var errorOverridable = false
     /// A refusal for a screen not recognised (`error.details.diagnosis`).
     public var errorDiagnosis: ScreenDiagnosisValue?
+    /// Where a composed `pane.move` that stopped part-way left the pane (`error.details.placed`).
+    public var errorPlaced: String?
     /// The objects the command acts on (what is marked pending), when reported.
     public var workspaceId: String?
     public var tabId: String?
@@ -661,6 +663,9 @@ public struct SubmitOutcome: Equatable, Sendable {
     public var errorOverridable = false
     /// The refusal's diagnosis of a screen not recognised.
     public var errorDiagnosis: ScreenDiagnosisValue?
+    /// Where a composed `pane.move` that stopped part-way left the pane (`error.details.placed`: `right`,
+    /// `down`, `own_tab`, `new_tab`).
+    public var errorPlaced: String?
     /// No final record yet: the library follows the command and signals
     /// `commandResolved` once it is final.
     public var tracked: Bool

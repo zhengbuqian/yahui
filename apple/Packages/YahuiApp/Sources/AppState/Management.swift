@@ -22,10 +22,12 @@ public enum FocusArea: String, Equatable, Sendable { case sidebar, panes }
 
 public enum PaneDirection: String, CaseIterable, Sendable { case left, right, up, down }
 
-/// A pane's neighbour in a direction, from the layout's geometry.
+/// A pane's neighbour in a direction, from the layout's geometry as drawn: `stacked` are the
+/// left/right splits drawn top/bottom (`PaneFit`), whose sides are then above and below each other.
 public enum PaneNavigation {
-    public static func neighbour(of paneId: String, in tree: LayoutTree, _ direction: PaneDirection) -> String? {
-        let plates = PaneGeometry.layout(tree, width: 1000, height: 1000, gap: 0).panes
+    public static func neighbour(of paneId: String, in tree: LayoutTree, _ direction: PaneDirection,
+                                 stacked: Set<[SplitStep]> = []) -> String? {
+        let plates = PaneGeometry.layout(tree, width: 1000, height: 1000, gap: 0, stacked: stacked).panes
         guard let from = plates.first(where: { $0.id == paneId })?.rect else { return nil }
         let candidates = plates.filter { $0.id != paneId }.filter { p in
             let r = p.rect
@@ -584,12 +586,14 @@ extension AppModel {
 
     /// What a tab shows alone in this window: this window's maximize wins
     /// over Herdr's zoom, except a maximize Herdr's zoom has taken over (the
-    /// same pane, showing its terminal).
+    /// same pane, showing its terminal). A zoom change on its way counts as
+    /// Herdr's zoom (`ZoomChanges`).
     public func maximize(in tab: TabInfo, machineId: String? = nil) -> TabMaximize {
         let m = machineId ?? window.selectedWorkspace?.machineId ?? ""
         let local = window.maximizedPane(in: tab)
         let handedOver = local.map { sharesZoom(m, runtimeId: tab.runtimeId) && paneMode(m, $0) == .terminal } ?? false
-        return MaximizePolicy.resolve(paneIds: tab.paneIds, local: local, shared: tab.zoomedPaneId, localHandedOver: handedOver)
+        let shared = zoomChanges.byTab[tab.id].map(\.shared) ?? tab.zoomedPaneId
+        return MaximizePolicy.resolve(paneIds: tab.paneIds, local: local, shared: shared, localHandedOver: handedOver)
     }
 
     /// The pane shown alone in a tab of the displayed workspace, if any.
@@ -784,9 +788,12 @@ extension AppModel {
         }
     }
 
-    /// Swap With ▸ and ⌥⇧⌘ + arrow.
+    /// Swap With ▸, ⌥⇧⌘ + arrow and drops; with a pane of another tab where the runtime swaps
+    /// across tabs (`canSwapPane(_:_:acrossTo:)`).
     public func swapPane(_ machineId: String, _ paneId: String, with other: String) async {
-        guard canSwapPane(machineId, paneId).isEnabled, let (p, t, _) = paneContext(machineId, paneId), t.paneIds.contains(other) else { return }
+        guard let (p, t, c) = paneContext(machineId, paneId), let o = c.pane(other), o.id != paneId,
+              (o.tabId == t.id ? canSwapPane(machineId, paneId) : canSwapPane(machineId, paneId, acrossTo: o.tabId)).isEnabled
+        else { return }
         await commands.perform(CommandIntent(
             machineId: machineId, runtimeId: p.runtimeId, kind: "pane.swap",
             input: ["pane_id": .string(paneId), "with_pane_id": .string(other)],
@@ -796,7 +803,8 @@ extension AppModel {
 
     public func swapPane(_ direction: PaneDirection) async {
         guard let ref = window.selectedWorkspace, let tab = displayedTab, let layout = tab.layout, let p = focusedPaneId,
-              let other = PaneNavigation.neighbour(of: p, in: layout, direction) else { return }
+              let other = PaneNavigation.neighbour(of: p, in: layout, direction, stacked: window.paneFit(in: tab.id)?.stacked ?? [])
+        else { return }
         await swapPane(ref.machineId, p, with: other)
     }
 
@@ -804,7 +812,8 @@ extension AppModel {
     /// zoom moves to the neighbour, as Herdr's own focus keys do there.
     public func focusPane(_ direction: PaneDirection) {
         guard let tab = displayedTab, let layout = tab.layout, let p = focusedPaneId,
-              let other = PaneNavigation.neighbour(of: p, in: layout, direction) else { return }
+              let other = PaneNavigation.neighbour(of: p, in: layout, direction, stacked: window.paneFit(in: tab.id)?.stacked ?? [])
+        else { return }
         focusArea = .panes
         if let ref = window.selectedWorkspace, tab.sharedZoom != nil, maximize(in: tab, machineId: ref.machineId).local == nil {
             guard availability("pane.zoom", machineId: ref.machineId, runtimeId: tab.runtimeId,
@@ -817,7 +826,7 @@ extension AppModel {
 
     public enum PaneDestination: Equatable, Sendable {
         case tab(String)
-        /// Beside a pane of another tab (a drop on a plate edge).
+        /// Beside a pane, of its own tab or another (a drop on a plate's side).
         case beside(tabId: String, paneId: String, direction: PaneDirection)
         case newTab
         case newWorkspace
@@ -838,11 +847,14 @@ extension AppModel {
         case .newWorkspace:
             dest = ["new_workspace": true]
         }
+        // A new tab or workspace: the answer names the pane only, the window follows it through the catalog.
+        let follow = destination == .newTab || destination == .newWorkspace ? startMoveFollow(machineId, paneId, from: t.id) : nil
         let r = await commands.perform(CommandIntent(
             machineId: machineId, runtimeId: p.runtimeId, kind: "pane.move",
             input: ["pane_id": .string(paneId), "destination": dest],
             target: target(.pane, paneId, machineId), verb: .move, name: paneName(paneId, machineId: machineId),
             machineLabel: machineLabel(machineId)))
+        if let follow { moveAnswered(follow, r) }
         guard case .done = r else { return }
         let newId = r.resultField("pane_id") ?? paneId
         let destTab: String?
@@ -863,29 +875,38 @@ extension AppModel {
     /// terminal zooms in Herdr (every client sees it), a pane showing its
     /// chat maximizes in this window only. Restore drops this window's
     /// maximize first; a pane only Herdr zooms is unzoomed in Herdr.
-    public func toggleMaximize(_ machineId: String, _ paneId: String) {
+    /// Every change shows at once. Herdr's zoom is one motion
+    /// (`zoomChange`): the command goes once the plates are at rest, the
+    /// tab's size right after Herdr's answer; its task ends with that
+    /// answer (nil: a change in this window only, or taken back).
+    @discardableResult
+    public func toggleMaximize(_ machineId: String, _ paneId: String) -> Task<CommandResolution?, Never>? {
         guard let (_, t, _) = paneContext(machineId, paneId), t.paneIds.count > 1,
-              canMaximize(machineId, paneId).isEnabled else { return }
+              canMaximize(machineId, paneId).isEnabled else { return nil }
+        if takeBackZoomChange(t.id, paneId: paneId) { return nil }
         switch maximizeAction(machineId, paneId, in: t) {
         case .none: break
         case .dropLocal: window.setMaximized(nil, in: t.id)
         case .setLocal(let id): window.setMaximized(id, in: t.id)
-        case .zoom(let id): Task { await zoom(machineId, id, true) }
-        case .unzoom(let id): Task { await zoom(machineId, id, false) }
+        case .zoom(let id): return zoomChange(machineId, t, id, true)
+        case .unzoom(let id): return zoomChange(machineId, t, id, false)
         }
+        return nil
     }
 
     /// `pane.zoom`. After a zoom this window's maximize of another pane of
     /// the tab is dropped, so the window shows what Herdr shows.
-    func zoom(_ machineId: String, _ paneId: String, _ zoomed: Bool) async {
-        guard let (p, t, _) = paneContext(machineId, paneId) else { return }
+    @discardableResult
+    func zoom(_ machineId: String, _ paneId: String, _ zoomed: Bool) async -> CommandResolution? {
+        guard let (p, t, _) = paneContext(machineId, paneId) else { return nil }
         let r = await commands.perform(CommandIntent(
             machineId: machineId, runtimeId: p.runtimeId, kind: "pane.zoom",
             input: ["pane_id": .string(paneId), "zoomed": .bool(zoomed)],
             target: target(.pane, paneId, machineId), verb: .change, name: paneName(paneId, machineId: machineId),
             machineLabel: machineLabel(machineId)))
-        guard zoomed, case .done = r, let local = window.maximizedPanes[t.id], local != paneId else { return }
+        guard zoomed, case .done = r, let local = window.maximizedPanes[t.id], local != paneId else { return r }
         window.setMaximized(nil, in: t.id)
+        return r
     }
 
     /// The pane now shows its terminal (Show Terminal, the chat's "Open
@@ -936,15 +957,17 @@ extension AppModel {
         _ = commands.toasts.show(.info, L10n.t("toast.keptRunning", name), actions: actions)
     }
 
-    /// The gap drag's command. A conflict toasts; the preview falls back to the catalog.
-    public func setRatio(tabId: String, path: [SplitStep], ratio: Double) async {
+    /// The gap drag's command, `layout.set_ratio` (the ratio rounded as Herdr keeps it,
+    /// `RatioDrag.rounded`). A conflict toasts; the preview falls back to the catalog. Its
+    /// resolution (nil: not sent).
+    @discardableResult
+    public func setRatio(tabId: String, path: [SplitStep], ratio: Double) async -> CommandResolution? {
         guard let ref = window.selectedWorkspace, let (t, _) = tabContext(ref.machineId, tabId),
-              availability("layout.set_ratio", machineId: ref.machineId, runtimeId: t.runtimeId).isEnabled else { return }
-        let clamped = min(0.95, max(0.05, ratio))
-        await commands.perform(CommandIntent(
+              availability("layout.set_ratio", machineId: ref.machineId, runtimeId: t.runtimeId).isEnabled else { return nil }
+        return await commands.perform(CommandIntent(
             machineId: ref.machineId, runtimeId: t.runtimeId, kind: "layout.set_ratio",
             input: ["tab_id": .string(tabId), "path": .array(path.map { .string($0.rawValue) }),
-                    "ratio": .number((clamped * 1000).rounded() / 1000)],
+                    "ratio": .number(RatioDrag.rounded(ratio))],
             target: target(.tab, tabId, ref.machineId), verb: .change, name: tabName(t), machineLabel: machineLabel(ref.machineId)))
     }
 

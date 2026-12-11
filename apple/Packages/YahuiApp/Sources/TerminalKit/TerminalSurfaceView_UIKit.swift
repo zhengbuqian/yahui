@@ -43,6 +43,21 @@ public final class TerminalSurfaceView: UIView, TerminalSurfaceHosting {
         didSet { if keyBar != oldValue { onKeyBarChange?(keyBar) } }
     }
     public var onKeyBarChange: ((TerminalKeyBarState) -> Void)?
+    /// Asked when a touch lands here while this view does not have the
+    /// keyboard: true makes the tap only focus its pane (`onFocusTap`): no
+    /// keyboard, nothing sent to the program (an iPad plate's first tap).
+    public var tapFocusesOnly: (() -> Bool)?
+    public var onFocusTap: (() -> Void)?
+    /// Asked when a long press begins while this view does not have the
+    /// keyboard: true makes it only focus its pane (`onFocusTap`): no
+    /// keyboard, no edit menu (a long press on an unfocused iPad plate).
+    public var pressFocusesOnly: (() -> Bool)?
+    /// The touch now in progress only focuses (`tapFocusesOnly` when it began).
+    private var focusOnlyTouch = false
+    /// The key bar's modifiers as the last terminal left them when the keyboard
+    /// moved on: the next terminal to take the keyboard takes them (latched
+    /// and locked modifiers stay when focus and keyboard move together).
+    private static var handedKeyBar: (state: TerminalKeyBarState, at: Date)?
     /// Whether Ghostty draws this surface focused (its focused cursor).
     public private(set) var surfaceFocused = true
     /// Diagnostics for checks: the last key sent ("Enter", "⌃c", ...).
@@ -159,7 +174,12 @@ public final class TerminalSurfaceView: UIView, TerminalSurfaceHosting {
     @discardableResult
     public override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
-        if ok { setSurfaceFocus(true); onFocusChange?(true) }
+        if ok {
+            // The previous terminal resigned inside `super`: its modifiers come along.
+            if let h = Self.handedKeyBar, Date().timeIntervalSince(h.at) < 1 { keyBar = h.state }
+            Self.handedKeyBar = nil
+            setSurfaceFocus(true); onFocusChange?(true)
+        }
         return ok
     }
 
@@ -167,6 +187,7 @@ public final class TerminalSurfaceView: UIView, TerminalSurfaceHosting {
     public override func resignFirstResponder() -> Bool {
         let ok = super.resignFirstResponder()
         if ok {
+            Self.handedKeyBar = keyBar == TerminalKeyBarState() ? nil : (keyBar, Date())
             if !marked.isEmpty { unmarkText() }
             setSurfaceFocus(false)
             onFocusChange?(false)
@@ -174,8 +195,54 @@ public final class TerminalSurfaceView: UIView, TerminalSurfaceHosting {
         return ok
     }
 
-    /// The key bar above the software keyboard (design: Terminal keys).
-    public override var inputAccessoryView: UIView? { bar }
+    /// The key bar above the software keyboard (design: Terminal keys); with
+    /// a floating keyboard its keys are in the keyboard's shortcuts area instead.
+    public override var inputAccessoryView: UIView? { keyboardFloating ? nil : bar }
+
+    /// The software keyboard floats (iPad; the key bar sees its frame): the
+    /// base row's keys go to the keyboard's shortcuts area (`inputAssistantItem`).
+    var keyboardFloating = false {
+        didSet {
+            guard keyboardFloating != oldValue else { return }
+            applyShortcutKeys()
+            if isFirstResponder { reloadInputViews() }
+        }
+    }
+
+    /// The shortcuts area's own groups (undo, redo, paste), put back when the keyboard docks again.
+    private var systemShortcuts: (leading: [UIBarButtonItemGroup], trailing: [UIBarButtonItemGroup])?
+
+    private func applyShortcutKeys() {
+        let item = inputAssistantItem
+        if systemShortcuts == nil { systemShortcuts = (item.leadingBarButtonGroups, item.trailingBarButtonGroups) }
+        guard keyboardFloating else {
+            item.leadingBarButtonGroups = systemShortcuts?.leading ?? []
+            item.trailingBarButtonGroups = systemShortcuts?.trailing ?? []
+            return
+        }
+        let groups = TerminalKeyBarLayout(pad: true).groups.map { keys in
+            UIBarButtonItemGroup(barButtonItems: keys.compactMap(shortcutItem), representativeItem: nil)
+        }
+        // esc ⇥ and the modifiers lead; the symbols and arrows trail.
+        item.leadingBarButtonGroups = Array(groups.prefix(2))
+        item.trailingBarButtonGroups = Array(groups.dropFirst(2))
+    }
+
+    private func shortcutItem(_ key: TerminalKeyBarLayout.Item) -> UIBarButtonItem? {
+        switch key {
+        case let .key(title, k, _):
+            let b = UIBarButtonItem(title: title, primaryAction: UIAction(title: title) { [weak self] _ in self?.sendBarKey(k) })
+            b.accessibilityIdentifier = "terminal.shortcut.\(k.name ?? k.character ?? title)"
+            return b
+        case let .mod(m):
+            let title = TerminalKeyBarState.symbol(m)
+            let b = UIBarButtonItem(title: title, primaryAction: UIAction(title: title) { [weak self] _ in self?.tapBarModifier(m) })
+            b.accessibilityIdentifier = "terminal.shortcut.mod.\(m.rawValue)"
+            return b
+        case .separator:
+            return nil
+        }
+    }
 
     // MARK: - Keys (shared encoding: TerminalKeys)
 
@@ -295,7 +362,17 @@ public final class TerminalSurfaceView: UIView, TerminalSurfaceHosting {
 
     // MARK: - Touch: focus, scrollback, edit menu
 
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        focusOnlyTouch = !isFirstResponder && (tapFocusesOnly?() ?? false)
+        super.touchesBegan(touches, with: event)
+    }
+
     @objc private func tapped(_ g: UITapGestureRecognizer) {
+        if focusOnlyTouch {
+            focusOnlyTouch = false
+            onFocusTap?()
+            return
+        }
         if inputRoute == .semantic, mouseReporting, let onSemanticMouse, let c = cell(at: g.location(in: self)) {
             for action in [TerminalMouseEvent.Action.down, .up] {
                 onSemanticMouse(TerminalMouseEvent(action: action, button: 0, column: c.col, row: c.row, modifiers: 0, lines: nil))
@@ -327,6 +404,11 @@ public final class TerminalSurfaceView: UIView, TerminalSurfaceHosting {
 
     @objc private func longPressed(_ g: UILongPressGestureRecognizer) {
         guard g.state == .began, let menu = interactions.compactMap({ $0 as? UIEditMenuInteraction }).first else { return }
+        if !isFirstResponder, pressFocusesOnly?() == true {
+            focusOnlyTouch = false
+            onFocusTap?()
+            return
+        }
         if !isFirstResponder { becomeFirstResponder() }
         menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: g.location(in: self)))
     }

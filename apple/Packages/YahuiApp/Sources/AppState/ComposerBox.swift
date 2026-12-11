@@ -1,7 +1,6 @@
 import Foundation
 
-/// The iPhone's message box: a
-/// native box under the chat page. The page keeps the composer's rules (the
+/// The native message box under the chat page (the iPhone's pane and the iPad's chat plate). The page keeps the composer's rules (the
 /// send flow, a dialog open, the chips' actions, the draft) and posts
 /// what the box shows as `composerState` (chat.js `nativeState`); this is the
 /// box's reading of it. The box sends what the user does back to the page

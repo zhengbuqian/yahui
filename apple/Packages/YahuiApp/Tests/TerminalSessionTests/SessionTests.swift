@@ -180,6 +180,30 @@ private func until(_ cond: () -> Bool, sourceLocation: SourceLocation = #_source
     if !cond() { Issue.record("timed out waiting for the condition", sourceLocation: sourceLocation) }
 }
 
+/// A clock the tests move by hand: what `LayoutRest` schedules runs only in `advance`, in time order.
+@MainActor final class RestClock {
+    private var now: Duration = .zero
+    private var due: [(at: Duration, n: Int, body: @MainActor () -> Void)] = []
+    private var count = 0
+
+    var schedule: LayoutRest.Schedule {
+        { delay, body in
+            self.count += 1
+            self.due.append((self.now + delay, self.count, body))
+        }
+    }
+
+    func advance(_ d: Duration = .zero) {
+        let end = now + d
+        while let i = due.indices.filter({ due[$0].at <= end }).min(by: { (due[$0].at, due[$0].n) < (due[$1].at, due[$1].n) }) {
+            let item = due.remove(at: i)
+            now = max(now, item.at)
+            item.body()
+        }
+        now = end
+    }
+}
+
 @Suite("Tab terminal session") @MainActor
 struct SessionTests {
     /// A rendered frame's facts reach its surface before its bytes, a reset
@@ -460,48 +484,117 @@ struct SessionTests {
         #expect(s.resizesSent == ["90x24", "500x2"])
     }
 
-    /// The sidebar sliding out and back in: the grid laid out at the column's width every frame,
-    /// its size reports going through `SlideReport` with `PaneAreaHold`'s change (as `PaneGrid`
-    /// does), send one resize per slide, the end size, on its first frame.
-    @Test func sidebarSlideSendsOneResize() async {
+    /// A motion (the sidebar sliding, the window resized, a spring) holds the layout: the grid's
+    /// frames of it send nothing, and the size it ends at goes once, after the last hold ends; a
+    /// motion that ends where it started sends nothing.
+    @Test func aMotionSendsOneResizeAtRest() async {
         let c = FakeViewClient()
         let surf = Surfaces()
+        let clock = RestClock()
+        let rest = LayoutRest(schedule: clock.schedule)
         let s = TabTerminalSession(client: c, machineId: "m", tabId: "t1", makeSurface: surf.factory)
+        s.rest = rest
         let tree: LayoutTree = .split(.horizontal, ratio: 0.5, first: .pane("a"), second: .pane("b"))
         func cells(_ width: Double) -> (cols: Int, rows: Int) {
             PaneGeometry.viewSize(tree, areaWidth: width, areaHeight: 700, gap: 8, header: 40, inset: 6, cellWidth: 7.5, cellHeight: 16)
         }
-        var hold = PaneAreaHold(sidebarVisible: true)
-        hold.measured(area: 800, sidebar: 260, visible: true)
         let start = cells(800)
         s.open(cols: start.cols, rows: start.rows)
+        #expect(c.opened.isEmpty, "the open goes on the next turn")
+        clock.advance()
         await until { s.phase == .open }
-        var report = SlideReport()
-        /// The resizes sent by the end of the first frame, and by the end of the slide.
-        func slide(visible: Bool, from: Double, to: Double, held: Bool) -> (first: Int, end: Int) {
-            var first = 0
-            for i in 0...20 {
-                let available = from + (to - from) * Double(i) / 20
-                hold.measured(area: available, visible: visible)
-                let w = held ? report.width(measured: available, change: hold.change(visible: visible)) : available
-                let size = cells(w)
-                s.resize(cols: size.cols, rows: size.rows)
-                if i == 0 { first = s.resizesSent.count }
-            }
-            hold.settle(visible: visible, area: to)
-            let size = cells(report.width(measured: to, change: hold.change(visible: visible)))
+        let v = c.views[0]
+        // The sidebar slides out: its animation holds the layout; the grid is laid out at every frame's width.
+        rest.hold(.sidebar, for: .milliseconds(400))
+        for i in 0...20 {
+            let size = cells(800 + 260 * Double(i) / 20)
             s.resize(cols: size.cols, rows: size.rows)
-            return (first, s.resizesSent.count)
+            clock.advance(.milliseconds(16))
         }
-        let collapse = slide(visible: false, from: 800, to: 1060, held: true)
-        #expect(collapse.first == 1 && collapse.end == 1, "collapse: one resize, at the start")
-        #expect(s.resizesSent.last == "\(cells(1060).cols)x\(cells(1060).rows)")
-        let expand = slide(visible: true, from: 1060, to: 800, held: true)
-        #expect(expand.first == 2 && expand.end == 2, "expand: one resize, at the start")
-        #expect(s.resizesSent.last == "\(cells(800).cols)x\(cells(800).rows)")
-        // Without the report every frame that crosses a cell was sent (the jank).
-        _ = slide(visible: false, from: 800, to: 1060, held: false)
-        #expect(s.resizesSent.count > 6)
+        #expect(v.inputs.isEmpty, "nothing during the slide")
+        clock.advance(.milliseconds(100))
+        let end = cells(1060)
+        #expect(v.inputs == ["resize \(end.cols)x\(end.rows)"], "once, at rest, at the end size")
+        // A finger takes it back and forth and lets go where it started.
+        let finger = rest.hold()
+        for w in [1000.0, 900, 820, 900, 1060] {
+            let size = cells(w)
+            s.resize(cols: size.cols, rows: size.rows)
+        }
+        finger.release()
+        clock.advance()
+        #expect(v.inputs.count == 1, "back where it started: nothing sent")
+        // Without the gate every frame that crosses a cell was sent.
+        s.rest = nil
+        for i in 0...20 {
+            let size = cells(1060 - 260 * Double(i) / 20)
+            s.resize(cols: size.cols, rows: size.rows)
+        }
+        #expect(v.inputs.count > 6)
+    }
+
+    /// An open asked for during a motion waits for the layout's rest and opens at the size asked for
+    /// last; a session closed meanwhile opens nothing.
+    @Test func anOpenWaitsForRest() async {
+        let c = FakeViewClient()
+        let surf = Surfaces()
+        let clock = RestClock()
+        let rest = LayoutRest(schedule: clock.schedule)
+        let s = TabTerminalSession(client: c, machineId: "m", tabId: "t1", makeSurface: surf.factory)
+        s.rest = rest
+        let spring = rest.hold()
+        s.open(cols: 80, rows: 24)
+        s.open(cols: 90, rows: 30)
+        clock.advance(.seconds(1))
+        #expect(c.opened.isEmpty && s.phase == .idle)
+        spring.release()
+        clock.advance()
+        await until { s.phase == .open }
+        #expect(c.opened.map { "\($0.cols)x\($0.rows)" } == ["90x30"])
+        #expect(c.views[0].inputs.isEmpty, "opened at the last size: no resize after it")
+
+        let t = TabTerminalSession(client: c, machineId: "m", tabId: "t2", makeSurface: surf.factory)
+        t.rest = rest
+        let again = rest.hold()
+        t.open(cols: 80, rows: 24)
+        t.close()
+        #expect(rest.waitingReports == 0, "its report went with it")
+        again.release()
+        clock.advance()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(c.opened.count == 1 && t.phase == .idle)
+    }
+
+    /// A hidden view shown during a motion (a tab switched while the pager springs) is told once the
+    /// layout rests, with the size then.
+    @Test func aShowWaitsForRest() async {
+        let c = FakeViewClient()
+        c.mode = .rendered
+        c.visibility = true
+        let surf = Surfaces()
+        let clock = RestClock()
+        let rest = LayoutRest(schedule: clock.schedule)
+        let pool = TerminalSessionPool(makeSurface: surf.factory)
+        pool.rest = rest
+        let a = pool.display(client: c, machineId: "m", tabId: "t1")!
+        #expect(a.rest === rest)
+        a.open(cols: 80, rows: 24)
+        clock.advance()
+        await until { a.phase == .open }
+        let va = c.views[0]
+        _ = pool.display(client: c, machineId: "m", tabId: "t2")
+        #expect(va.inputs == ["visibility false"])
+        let pager = rest.hold()
+        _ = pool.display(client: c, machineId: "m", tabId: "t1")
+        a.resize(cols: 90, rows: 30)
+        // The show's own timer passes too.
+        try? await Task.sleep(for: .milliseconds(300))
+        clock.advance(.seconds(1))
+        #expect(va.inputs == ["visibility false"], "nothing while the pager moves")
+        pager.release()
+        clock.advance()
+        #expect(va.inputs == ["visibility false", "resize 90x30", "visibility true"])
+        #expect(!a.hidden)
     }
 
     @Test func resetAndRecovery() async {

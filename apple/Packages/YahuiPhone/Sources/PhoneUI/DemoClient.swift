@@ -10,18 +10,25 @@ import Foundation
 /// catalogs and the sidebar projection are made here the way the library
 /// makes them (rules 1–5 of `yahui_client::sidebar`, machine order included,
 /// so a drag in Settings › Machines reorders the Machines tab). One
-/// conversation (kingfish's agent, DemoConversation); commands and views
-/// fail. All names are made up.
+/// conversation (kingfish's agent, DemoConversation) and each repository's
+/// checkouts (Open Worktree); commands and views fail. All names are made up.
 final class DemoClient: ClientAPI, @unchecked Sendable {
-    /// `chat`: the pane's terminal is bound to the demo conversation (DemoConversation: the chat page and the
-    /// native message box, PhoneComposerTests).
-    private struct Pane { var title: String? = nil; var agent: String? = nil; var status: String? = nil; var chat = false }
+    /// `chat`: the pane's terminal is bound to a demo conversation (DemoConversation: the chat page and the
+    /// native message box, PhoneComposerTests); `conversation` is its id, each with its own made-up transcript.
+    private struct Pane {
+        var title: String? = nil; var agent: String? = nil; var status: String? = nil; var chat = false
+        var conversation = DemoConversation.id
+    }
     private struct Work {
         let label: String
         var repo: String? = nil
         var linked = false
         var home = false
         let tabs: [(String, Pane)]
+        /// Tabs (by label) split in two: a second pane beside the first (the iPad's tab overview draws both).
+        var split: Set<String> = []
+        /// The second pane of a split tab (chat: the iPad's pane drags carry a chat plate and a terminal plate).
+        var second = Pane(title: "Scratch")
     }
     private struct Machine { let id, label: String; let reachable: Bool; let route: MachineRouteKind?; let work: [Work] }
 
@@ -33,22 +40,61 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
             Work(label: "tab-bar", repo: "yahui", linked: true, tabs: [("1", Pane(agent: "codex", status: "blocked"))]),
             Work(label: "fix-sync", repo: "yahui", linked: true, tabs: [("sync", Pane(title: "Sync", agent: "claude", status: "working"))]),
             Work(label: "meadow", repo: "meadow", tabs: [("bench", Pane(title: "Compaction", agent: "claude", status: "blocked")),
-                                                         ("logs", Pane()), ("notes", Pane()), ("deploy", Pane()), ("docs", Pane())]),
+                                                         ("logs", Pane()), ("notes", Pane()), ("deploy", Pane()), ("docs", Pane())],
+                 split: ["notes"], second: Pane(title: "Scratch", agent: "claude", chat: true)),
             Work(label: "carousel", repo: "carousel", tabs: [("main", Pane(agent: "codex", status: "working"))]),
         ]),
-        Machine(id: "m-build", label: "build-box", reachable: true, route: .viaHub, work: [
+        Machine(id: "m-build", label: long ? "build-box-in-the-north-rack-beside-the-window" : "build-box", reachable: true, route: .viaHub, work: [
             Work(label: "carousel", repo: "carousel", tabs: [("index", Pane(title: "Index build", agent: "codex", status: "blocked"))]),
-            Work(label: "kingfish", repo: "kingfish", tabs: [("1", Pane(agent: "claude", status: "idle", chat: true))]),
+            Work(label: "kingfish", repo: "kingfish", tabs: [("1", Pane(agent: "claude", status: "idle", chat: true))],
+                 split: chats ? ["1"] : [], second: Pane(title: "Review", agent: "claude", status: "idle", chat: true,
+                                                        conversation: DemoConversation.id + "-review")),
         ]),
         Machine(id: "m-pi", label: "pi-lab", reachable: false, route: nil, work: [
             Work(label: "sensors", tabs: [("1", Pane())]),
         ]),
     ]
 
-    /// The tab and pane commands the pane screen offers (they are submitted and fail: the debug state names the last one).
-    private static let capabilities = ["tab.create", "tab.rename", "tab.close", "pane.rename", "pane.close", "pane.split"]
+    /// The commands the pane screen and the management dialogs offer (those `submit` does not carry out fail: the
+    /// debug state names the last one).
+    private static let capabilities = ["tab.create", "tab.rename", "tab.close", "tab.move", "pane.rename", "pane.close", "pane.split",
+                                       "workspace.create", "workspace.rename", "workspace.close", "worktree.list", "worktree.open",
+                                       "worktree.create", "worktree.remove", "worktree.remove:path", "pane.swap", "pane.move",
+                                       "layout.set_ratio"]
 
-    private let catalogs: [String: CatalogSnapshot]
+    /// The pane drops' entries: Herdr's composed ones, or with `YAHUI_UITEST_DEMO_DIRECT_DROPS` the direct ones. The
+    /// demo carries out both in one step, to the final layout.
+    private static let dropEntries = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_DIRECT_DROPS"] != nil
+        ? ["pane.move:same_tab", "pane.move:left_up", "pane.swap:cross_tab"]
+        : ["pane.move:composed_left_up", "pane.move:composed_same_tab", "pane.move:composed_same_tab_left_up"]
+    private static func supports(_ entry: String) -> Bool { dropEntries.contains(entry) }
+
+    /// With `YAHUI_UITEST_DEMO_NO_PANE_MOVE` (PadDropTests): the runtime has no `pane.move`, so a plate of another tab
+    /// offers nothing.
+    private static let noPaneMove = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_NO_PANE_MOVE"] != nil
+
+    /// With `YAHUI_UITEST_DEMO_PART_MOVE` set to a `details.placed` word (`right`, `down`, `own_tab`, `new_tab`;
+    /// PadDropTests): a composed move stops part-way, the pane left there, and fails with `layout_conflict`.
+    private static let partMove = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_PART_MOVE"]
+
+    /// With `YAHUI_UITEST_DEMO_CHATS` (PadChatPlateTests): kingfish's tab split in two chat panes, each on its own
+    /// demo conversation, so the iPad shows two chat plates.
+    private static let chats = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_CHATS"] != nil
+
+    /// With `YAHUI_UITEST_DEMO_LONG` (PadWindowTests' screenshots): build-box has a long name and a second Herdr
+    /// instance, `nightly`, which runs its last workspace, so its sections' headers carry the instance.
+    private static let long = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_LONG"] != nil
+    private static func runtimeId(_ m: Machine, _ workspace: Int) -> String {
+        long && m.id == "m-build" && workspace == m.work.count - 1 ? m.id + "-r2" : m.id + "-r"
+    }
+
+    /// With `YAHUI_UITEST_DEMO_AGENTS` (PadDialogsTests' screenshots): agents the machines can start, so New Tab
+    /// asks which and the create forms offer the tiles. Off by default: New Tab then opens a shell at once.
+    private static let agents = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_AGENTS"] != nil
+    private static let launchers = [LauncherInfo(agent: "claude", name: "Claude Code"), LauncherInfo(agent: "codex", name: "Codex")]
+
+    /// Under `lock`: pane swaps and moves change them.
+    private var catalogs: [String: CatalogSnapshot]
     private let lock = NSLock()
     private var continuation: AsyncStream<ClientSignal>.Continuation?
 
@@ -56,21 +102,42 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
         var out: [String: CatalogSnapshot] = [:]
         for m in Self.fleet {
             let rt = m.id + "-r"
-            var c = CatalogSnapshot(machineId: m.id, stale: !m.reachable,
-                                    runtimes: [RuntimeInfo(id: rt, backend: "herdr", sessionName: "default", epoch: "e1", live: m.reachable,
-                                                           capabilities: Self.capabilities)],
-                                    home: "/Users/example")
+            var runtime = RuntimeInfo(id: rt, backend: "herdr", sessionName: "default", epoch: "e1", live: m.reachable,
+                                      capabilities: (Self.capabilities + Self.dropEntries + (Self.agents ? ["agent.launch"] : []))
+                                          .filter { !Self.noPaneMove || $0 != "pane.move" })
+            if Self.agents { runtime.launchers = Self.launchers }
+            var c = CatalogSnapshot(machineId: m.id, stale: !m.reachable, runtimes: [runtime], home: "/Users/example")
+            if Self.long, m.id == "m-build" {
+                var nightly = runtime
+                nightly.id = m.id + "-r2"
+                nightly.sessionName = "nightly"
+                c.runtimes.append(nightly)
+            }
             for (wi, w) in m.work.enumerated() {
                 let wid = Self.workspaceId(m, wi)
+                let rt = Self.runtimeId(m, wi)
                 var tabIds: [String] = []
                 for (ti, (label, p)) in w.tabs.enumerated() {
                     let tid = "\(wid)-t\(ti)", pid = "\(tid)-p", xid = "\(tid)-x"
                     tabIds.append(tid)
-                    c.tabs.append(TabInfo(id: tid, workspaceId: wid, runtimeId: rt, label: label, order: ti, paneIds: [pid], layout: .pane(pid)))
+                    if w.split.contains(label) {
+                        let pid2 = "\(tid)-p2", xid2 = "\(tid)-x2"
+                        c.tabs.append(TabInfo(id: tid, workspaceId: wid, runtimeId: rt, label: label, order: ti, paneIds: [pid, pid2],
+                                              layout: .split(.horizontal, ratio: 0.5, first: .pane(pid), second: .pane(pid2))))
+                        c.panes.append(PaneInfo(id: pid2, runtimeId: rt, workspaceId: wid, tabId: tid, title: w.second.title, content: .terminal(xid2)))
+                        var t2 = TerminalInfo(id: xid2, runtimeId: rt, label: w.second.agent ?? "zsh", cwd: "/Users/example/src/\(w.label)",
+                                              agentKind: w.second.agent, status: w.second.status, paneIds: [pid2], workspaceId: wid)
+                        if w.second.chat, let kind = w.second.agent {
+                            t2.chatBinding = .bound(conversationId: w.second.conversation, token: "demo", agentKind: kind, agentName: nil)
+                        }
+                        c.terminals.append(t2)
+                    } else {
+                        c.tabs.append(TabInfo(id: tid, workspaceId: wid, runtimeId: rt, label: label, order: ti, paneIds: [pid], layout: .pane(pid)))
+                    }
                     c.panes.append(PaneInfo(id: pid, runtimeId: rt, workspaceId: wid, tabId: tid, title: p.title, content: .terminal(xid)))
                     var t = TerminalInfo(id: xid, runtimeId: rt, label: p.agent ?? "zsh", cwd: "/Users/example/src/\(w.label)",
                                          agentKind: p.agent, status: p.status, paneIds: [pid], workspaceId: wid)
-                    if p.chat, let kind = p.agent { t.chatBinding = .bound(conversationId: DemoConversation.id, token: "demo", agentKind: kind, agentName: nil) }
+                    if p.chat, let kind = p.agent { t.chatBinding = .bound(conversationId: p.conversation, token: "demo", agentKind: kind, agentName: nil) }
                     c.terminals.append(t)
                 }
                 c.workspaces.append(WorkspaceInfo(id: wid, runtimeId: rt, label: w.label, order: wi, tabIds: tabIds,
@@ -108,7 +175,7 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
             let blocked = w.tabs.filter { $0.1.status == "blocked" }.count
             let lead = w.tabs.map(\.1).first { $0.status == "blocked" } ?? w.tabs.map(\.1).first { $0.agent != nil }
             let status = lead?.status.map { SidebarRowStatus(state: $0, attention: $0 == "blocked", terminalId: "\(wid)-t0-x") }
-            return SidebarRow(id: "ws:\(wid)", kind: .workspace, title: w.label, machineId: m.id, runtimeId: m.id + "-r", workspaceId: wid,
+            return SidebarRow(id: "ws:\(wid)", kind: .workspace, title: w.label, machineId: m.id, runtimeId: Self.runtimeId(m, i), workspaceId: wid,
                               backend: "herdr", reachable: m.reachable, stale: !m.reachable, linkedWorktree: w.linked,
                               attentionCount: blocked, status: status, ownStatus: status, ownAttentionCount: blocked)
         }
@@ -184,19 +251,228 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
     }
     func discoverySettled() -> Bool { true }
     func forgetMachine(_ machineId: String) {}
-    func catalog(machineId: String) -> CatalogSnapshot? { catalogs[machineId] }
+    func catalog(machineId: String) -> CatalogSnapshot? { lock.withLock { catalogs[machineId] } }
     func watchCatalog(machineId: String) {}
     func unwatchCatalog(machineId: String) {}
 
     struct Unavailable: Error {}
+    /// How a demo pane command ends: done, stopped part-way with the pane `placed` (`layout_conflict`), refused with
+    /// its error code, or failed (a pane or tab it does not know).
+    private enum Done { case done, stopped(placed: String), refused(String), failed }
+
+    /// `pane.swap` and `pane.move` change the catalog as far as the runtime's entries (`dropEntries`) allow (the
+    /// iPad's pane drags); what they do not allow is refused as a runtime refuses it. `tab.move` reorders the tabs
+    /// (the iPad's tab strip); `tab.create` adds a shell tab at the end (the strip's room by touch). Other commands fail.
     func submit(machineId: String, kind: String, inputJSON: String, runtimeId: String?, timeoutMs: UInt32) async throws -> SubmitOutcome {
-        throw Unavailable()
+        if kind == "pane.rename", let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
+           let pane = input["pane_id"] as? String, let title = input["title"] as? String {
+            return try renamePane(machineId, pane, title)
+        }
+        if kind == "tab.move", let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
+           let tab = input["tab_id"] as? String {
+            return try moveTab(machineId, tab, before: input["before_tab_id"] as? String)
+        }
+        if kind == "tab.create", let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
+           let workspace = input["workspace_id"] as? String {
+            return try createTab(machineId, workspace)
+        }
+        guard kind == "pane.swap" || kind == "pane.move",
+              let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
+              let pane = input["pane_id"] as? String else { throw Unavailable() }
+        let (done, signal): (Done, AsyncStream<ClientSignal>.Continuation?) = lock.withLock {
+            guard var c = catalogs[machineId] else { return (.failed, nil) }
+            let done = kind == "pane.swap"
+                ? Self.swap(&c, pane, with: input["with_pane_id"] as? String)
+                : Self.move(&c, pane, to: input["destination"] as? [String: Any] ?? [:])
+            switch done {
+            case .done, .stopped: break
+            case .refused, .failed: return (done, nil)
+            }
+            c.revision = String((Int(c.revision) ?? 1) + 1)
+            catalogs[machineId] = c
+            return (done, continuation)
+        }
+        switch done {
+        case .refused(let code):
+            return SubmitOutcome(commandId: "demo-\(kind)", status: .rejected, errorCode: code)
+        case .failed:
+            throw Unavailable()
+        case .done, .stopped:
+            guard let signal else { throw Unavailable() }
+            signal.yield(.catalogs([machineId]))
+            guard case let .stopped(placed) = done else { return SubmitOutcome(commandId: "demo-\(kind)", status: .accepted) }
+            var o = SubmitOutcome(commandId: "demo-\(kind)", status: .rejected, errorCode: "layout_conflict",
+                                  errorMessage: "the pane was moved, but not where it was asked")
+            o.errorPlaced = placed
+            return o
+        }
     }
-    func worktrees(machineId: String, runtimeId: String, workspaceId: String) async throws -> [WorktreeEntry] { throw Unavailable() }
+
+    /// `pane.rename`: refused with `name_taken` when another pane of its tab has that title.
+    private func renamePane(_ machineId: String, _ pane: String, _ title: String) throws -> SubmitOutcome {
+        let (taken, signal): (Bool, AsyncStream<ClientSignal>.Continuation?) = lock.withLock {
+            guard var c = catalogs[machineId], let i = c.panes.firstIndex(where: { $0.id == pane }),
+                  let tab = c.tabs.first(where: { $0.paneIds.contains(pane) }) else { return (false, nil) }
+            if !title.isEmpty, c.panes.contains(where: { $0.id != pane && tab.paneIds.contains($0.id) && $0.title == title }) {
+                return (true, nil)
+            }
+            c.panes[i].title = title.isEmpty ? nil : title
+            c.revision = String((Int(c.revision) ?? 1) + 1)
+            catalogs[machineId] = c
+            return (false, continuation)
+        }
+        if taken { return SubmitOutcome(commandId: "demo-pane.rename", status: .rejected, errorCode: "name_taken") }
+        guard let signal else { throw Unavailable() }
+        signal.yield(.catalogs([machineId]))
+        return SubmitOutcome(commandId: "demo-pane.rename", status: .accepted)
+    }
+
+    /// `tab.move`: the tab before `before` in its workspace (nil: the end).
+    private func moveTab(_ machineId: String, _ tab: String, before: String?) throws -> SubmitOutcome {
+        let signal: AsyncStream<ClientSignal>.Continuation? = lock.withLock {
+            guard var c = catalogs[machineId], let t = c.tabs.first(where: { $0.id == tab }),
+                  let w = c.workspaces.firstIndex(where: { $0.id == t.workspaceId }) else { return nil }
+            var ids = c.tabs(of: t.workspaceId).map(\.id).filter { $0 != tab }
+            let at = before.flatMap { ids.firstIndex(of: $0) } ?? ids.count
+            guard before == nil || at < ids.count else { return nil }
+            ids.insert(tab, at: at)
+            for (n, id) in ids.enumerated() {
+                if let i = c.tabs.firstIndex(where: { $0.id == id }) { c.tabs[i].order = n }
+            }
+            c.workspaces[w].tabIds = ids
+            c.revision = String((Int(c.revision) ?? 1) + 1)
+            catalogs[machineId] = c
+            return continuation
+        }
+        guard let signal else { throw Unavailable() }
+        signal.yield(.catalogs([machineId]))
+        return SubmitOutcome(commandId: "demo-tab.move", status: .accepted)
+    }
+
+    /// `tab.create`: a shell tab at the end of the workspace, named by its number; the ids it made in the result.
+    private func createTab(_ machineId: String, _ workspace: String) throws -> SubmitOutcome {
+        let made: (String, String, String, AsyncStream<ClientSignal>.Continuation)? = lock.withLock {
+            guard var c = catalogs[machineId], let w = c.workspaces.firstIndex(where: { $0.id == workspace }),
+                  let continuation else { return nil }
+            let rt = c.workspaces[w].runtimeId, count = c.tabs(of: workspace).count
+            var k = count
+            while c.tabs.contains(where: { $0.id == "\(workspace)-t\(k)" }) { k += 1 }
+            let tid = "\(workspace)-t\(k)", pid = "\(tid)-p", xid = "\(tid)-x"
+            c.tabs.append(TabInfo(id: tid, workspaceId: workspace, runtimeId: rt, label: "\(count + 1)", order: count,
+                                  paneIds: [pid], layout: .pane(pid)))
+            c.panes.append(PaneInfo(id: pid, runtimeId: rt, workspaceId: workspace, tabId: tid, title: nil, content: .terminal(xid)))
+            c.terminals.append(TerminalInfo(id: xid, runtimeId: rt, label: "zsh", cwd: c.workspaces[w].checkoutPath,
+                                            agentKind: nil, status: nil, paneIds: [pid], workspaceId: workspace))
+            c.workspaces[w].tabIds.append(tid)
+            c.revision = String((Int(c.revision) ?? 1) + 1)
+            catalogs[machineId] = c
+            return (tid, pid, xid, continuation)
+        }
+        guard let (tid, pid, xid, signal) = made else { throw Unavailable() }
+        signal.yield(.catalogs([machineId]))
+        return SubmitOutcome(commandId: "demo-tab.create", status: .accepted,
+                             resultJSON: #"{"tab_id":"\#(tid)","pane_id":"\#(pid)","terminal_id":"\#(xid)"}"#)
+    }
+
+    /// Two panes exchange places: of one tab, or of two tabs with `pane.swap:cross_tab` (each then in the other's tab).
+    private static func swap(_ c: inout CatalogSnapshot, _ a: String, with b: String?) -> Done {
+        guard let b, a != b, let i = c.tabs.firstIndex(where: { $0.paneIds.contains(a) }),
+              let j = c.tabs.firstIndex(where: { $0.paneIds.contains(b) }), let la = c.tabs[i].layout,
+              let lb = c.tabs[j].layout, let pa = c.panes.firstIndex(where: { $0.id == a }),
+              let pb = c.panes.firstIndex(where: { $0.id == b }) else { return .failed }
+        if i == j {
+            c.tabs[i].layout = la.swapping(a, b)
+            c.tabs[i].paneIds = c.tabs[i].paneIds.map { $0 == a ? b : $0 == b ? a : $0 }
+            return .done
+        }
+        guard supports("pane.swap:cross_tab") else { return .refused("command_not_supported") }
+        c.tabs[i].layout = la.swapping(a, b)
+        c.tabs[j].layout = lb.swapping(a, b)
+        c.tabs[i].paneIds = c.tabs[i].paneIds.map { $0 == a ? b : $0 }
+        c.tabs[j].paneIds = c.tabs[j].paneIds.map { $0 == b ? a : $0 }
+        let first = c.panes[pa]
+        c.panes[pa].tabId = c.panes[pb].tabId
+        c.panes[pa].workspaceId = c.panes[pb].workspaceId
+        c.panes[pb].tabId = first.tabId
+        c.panes[pb].workspaceId = first.workspaceId
+        return .done
+    }
+
+    /// Into `tab_id`, right of its panes, or beside `beside_pane_id` on the side `direction` names (default right).
+    /// The pane's own tab only beside another of its panes (`pane.move:same_tab` or a composed entry), and left or
+    /// above only with an entry for it. The pane's tab keeps at least one pane.
+    private static func move(_ c: inout CatalogSnapshot, _ pane: String, to dest: [String: Any]) -> Done {
+        guard let tab = dest["tab_id"] as? String, let from = c.tabs.firstIndex(where: { $0.paneIds.contains(pane) }),
+              let to = c.tabs.firstIndex(where: { $0.id == tab }), let rest = c.tabs[from].layout?.removing(pane),
+              let p = c.panes.firstIndex(where: { $0.id == pane }) else { return .failed }
+        let beside = dest["beside_pane_id"] as? String
+        guard var d = PaneDirection(rawValue: dest["direction"] as? String ?? "right") else { return .refused("invalid_input") }
+        let leftUp = d == .left || d == .up
+        let direct = from == to ? supports("pane.move:same_tab") && (!leftUp || supports("pane.move:left_up"))
+                                : !leftUp || supports("pane.move:left_up")
+        let composed = beside != nil && supports(from != to ? "pane.move:composed_left_up"
+                                                 : leftUp ? "pane.move:composed_same_tab_left_up" : "pane.move:composed_same_tab")
+        guard from != to || beside != nil, direct || composed else { return .refused("command_not_supported") }
+        // A composed move told to stop part-way: the pane where it would be left.
+        let stop = direct ? nil : Self.partMove
+        switch stop {
+        case "right"?: d = .right
+        case "down"?: d = .down
+        case "own_tab"?:
+            let back: LayoutTree = .split(.horizontal, ratio: 0.5, first: rest, second: .pane(pane))
+            c.tabs[from].layout = back
+            c.tabs[from].paneIds = back.paneIds
+            return .stopped(placed: "own_tab")
+        case "new_tab"?:
+            let old = c.tabs[from], tid = old.id + "-n"
+            c.tabs[from].layout = rest
+            c.tabs[from].paneIds.removeAll { $0 == pane }
+            c.tabs.append(TabInfo(id: tid, workspaceId: old.workspaceId, runtimeId: old.runtimeId, label: "new",
+                                  order: c.tabs.filter { $0.workspaceId == old.workspaceId }.count, paneIds: [pane], layout: .pane(pane)))
+            if let w = c.workspaces.firstIndex(where: { $0.id == old.workspaceId }) { c.workspaces[w].tabIds.append(tid) }
+            c.panes[p].tabId = tid
+            return .stopped(placed: "new_tab")
+        default: break
+        }
+        let done = stop.map { Done.stopped(placed: $0) } ?? .done
+        if from == to {
+            guard let beside, beside != pane, rest.paneIds.contains(beside) else { return .failed }
+            let placed = rest.inserting(pane, beside: beside, d)
+            c.tabs[from].layout = placed
+            c.tabs[from].paneIds = placed.paneIds
+            return done
+        }
+        let into = c.tabs[to].layout
+        let placed: LayoutTree
+        if let beside {
+            guard let into, into.paneIds.contains(beside) else { return .failed }
+            placed = into.inserting(pane, beside: beside, d)
+        } else {
+            placed = into.map { .split(.horizontal, ratio: 0.5, first: $0, second: .pane(pane)) } ?? .pane(pane)
+        }
+        c.tabs[from].layout = rest
+        c.tabs[from].paneIds.removeAll { $0 == pane }
+        c.tabs[to].layout = placed
+        c.tabs[to].paneIds.append(pane)
+        c.panes[p].tabId = tab
+        c.panes[p].workspaceId = c.tabs[to].workspaceId
+        return done
+    }
+    /// A repository's checkouts (Open Worktree): its workspaces, then one checkout no workspace shows.
+    func worktrees(machineId: String, runtimeId: String, workspaceId: String) async throws -> [WorktreeEntry] {
+        guard let m = Self.fleet.first(where: { $0.id == machineId }),
+              let repo = m.work.indices.first(where: { Self.workspaceId(m, $0) == workspaceId }).flatMap({ m.work[$0].repo })
+        else { throw Unavailable() }
+        let open = m.work.indices.filter { m.work[$0].repo == repo }.map { i in
+            WorktreeEntry(path: "/Users/example/src/\(m.work[i].label)", branch: m.work[i].linked ? m.work[i].label : "main",
+                          workspaceId: Self.workspaceId(m, i), isMain: !m.work[i].linked, dirty: false, changes: 0)
+        }
+        return open + [WorktreeEntry(path: "/Users/example/src/\(repo)-old-ui", branch: "old-ui", isMain: false, dirty: true, changes: 3)]
+    }
     func command(machineId: String, commandId: String) async throws -> CommandRecordInfo { throw Unavailable() }
     func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle { throw Unavailable() }
     func watchConversation(machineId: String, conversationId: String) throws -> any ConversationHandle {
-        guard conversationId == DemoConversation.id else { throw Unavailable() }
+        guard conversationId.hasPrefix(DemoConversation.id) else { throw Unavailable() }
         return DemoConversation()
     }
     func shutdown() { lock.withLock { continuation?.finish(); continuation = nil } }

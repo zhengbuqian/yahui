@@ -25,12 +25,27 @@ public enum HeaderControl: CaseIterable, Sendable {
     }
 }
 
-/// The plate header: the provider mark, the title (inline rename on
-/// double-click), status and pending marks, and Split Right, Split Down,
-/// Maximize and Close Pane. Controls on any plate focus that plate and act
-/// at once; entries the runtime cannot do are hidden, transient reasons
-/// disable them with the reason. Dragging the header moves or swaps
-/// the pane.
+/// The plate header: the provider mark, the title, status and pending marks,
+/// then the controls.
+///
+/// With a pointer (the Mac, an iPad with a trackpad): Split Right, Split Down,
+/// Maximize and Close Pane, shown on the focused plate and on hover; hidden
+/// controls take no clicks. A double-click on the title renames; dragging the
+/// header moves or swaps the pane.
+///
+/// By touch: every plate, folded ones too, shows ••• (the pane menu, Close
+/// Pane… with its confirmation included), quieter on a plate that is not
+/// focused; the focused plate also shows the chat/terminal switch. ••• lies
+/// over the header, outside the plate's tap, so it opens that pane's menu and
+/// leaves the focus where it is. A tap elsewhere on the header focuses the
+/// plate (`tapped`); a double tap maximizes or restores (a selection tick); a
+/// long press lifts the whole plate and nothing else, and any move from there
+/// carries it (`PlateHandle`, behind the header's content; the buttons never
+/// lift it). Rename… asks for the name in an alert (`RenameAlert`).
+///
+/// Controls but the touch ••• focus their plate and act at once; entries the
+/// runtime cannot do are hidden, transient reasons disable them with the
+/// reason (by touch the menu item's subtitle, with a pointer its help tag).
 struct PlateHeader: View {
     let model: AppModel
     let tab: TabInfo
@@ -43,11 +58,24 @@ struct PlateHeader: View {
     var hovered = false
     /// The plate's width: below `subtitleMinWidth` the subtitle is dropped.
     var width: Double = .infinity
+    /// The pane is folded to this line: no controls, a chevron (a tap on the plate opens it).
+    var folded = false
+    var metrics: PlateMetrics = .pointer
     let drag: PaneDragHandler
+    /// A tap on the header (but on the touch •••): the plate's own tap, which focuses it.
+    let tapped: () -> Void
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.plateLift) private var lift
 
     static let subtitleMinWidth: Double = 240
+
+    /// The title's ink. On the Mac the focused plate is told by its glass (more opaque, deeper
+    /// shadow) and every title is full ink. On a touch screen the plates are opaque, so the
+    /// unfocused ones draw their title in the secondary ink (with a pointer attached too).
+    static func titleInk(focused: Bool, touchScreen: Bool) -> ColorToken {
+        touchScreen && !focused ? .nativeSecondary : .nativeText
+    }
 
     private typealias Layout = DesignTokens.Layout
     private var machineId: String { model.window.selectedWorkspace?.machineId ?? "" }
@@ -63,117 +91,206 @@ struct PlateHeader: View {
 
     private var renaming: Bool { model.dialogs.rename.map { $0.object == .pane && $0.id == paneId } ?? false }
 
+    private var target: MenuTarget { MenuTarget(machineId: machineId, workspaceId: tab.workspaceId, tabId: tab.id, paneId: paneId) }
+
     var body: some View {
         let _ = PerfProbe.count("PlateHeader")
-        let shortcuts = model.shortcuts
         HStack(spacing: Layout.macPlateHeaderSpacing) {
             // An agent being started (a pending pane's too): its launcher's mark until the agent is known.
             AgentMark(kind: terminal?.agentKind ?? model.paneLaunch(machineId, paneId)?.agent,
                       size: Layout.macProviderMark, tint: .nativeSecondary)
-            if renaming {
+                .allowsHitTesting(!metrics.touch)
+            // By touch the name is asked in an alert (`RenameAlert`); with a pointer, in place.
+            if renaming && !metrics.touch {
                 InlineRenameField(model: model, placeholder: L10n.t("rename.placeholder.pane"), font: .yahui(.macPaneTitle))
                     .frame(maxWidth: 220)
             } else {
                 // Titles outrank subtitles: the subtitle truncates first, the title keeps 40 pt.
-                Text(title).font(.yahui(.macPaneTitle)).foregroundStyle(theme.color(.nativeText)).lineLimit(1)
+                Text(title).font(.yahui(.macPaneTitle))
+                    .foregroundStyle(theme.color(Self.titleInk(focused: focused, touchScreen: !Platform.isMac))).lineLimit(1)
                     .frame(minWidth: min(40, max(16, width - 90)), alignment: .leading)
                     .layoutPriority(2)
-                    .onTapGesture(count: 2) { model.beginRename(.pane, machineId: machineId, id: paneId) }
+                    // A double-click on the title renames (pointer); by touch a double tap maximizes.
+                    .modifier(DoubleTapRename(enabled: !metrics.touch) { model.beginRename(.pane, machineId: machineId, id: paneId) })
+                    .allowsHitTesting(!metrics.touch)
+                    // The focused plate, told by its title (by touch ••• is on every plate).
+                    .accessibilityAddTraits(focused ? .isSelected : [])
                     .debugFrame("pane-title:\(paneId)")
                 if let subtitle, width >= Self.subtitleMinWidth {
                     Text(subtitle).font(.yahui(.macPaneSubtitle)).foregroundStyle(theme.color(.nativeSecondary)).lineLimit(1)
                         .truncationMode(.middle)
+                        .allowsHitTesting(!metrics.touch)
                 }
             }
+            // By touch only the buttons take touches: the rest of the header is the handle behind it.
             StatusMarkView(StatusMark.aggregate(terminal.map { [$0] } ?? []))
+                .allowsHitTesting(!metrics.touch)
             PendingMark(busy: model.isBusy(.pane, paneId, machineId: machineId),
                         unconfirmed: model.isUnconfirmed(.pane, paneId, machineId: machineId))
-            if pane?.writeGateCleaning == true, let t = model.commands.tracked.first(where: { $0.intent.target.id == paneId && $0.state == .unknown }) {
+                .allowsHitTesting(!metrics.touch)
+            if !folded, pane?.writeGateCleaning == true,
+               let t = model.commands.tracked.first(where: { $0.intent.target.id == paneId && $0.state == .unknown }) {
                 Button(L10n.t("menu.checkAgain")) { Task { await model.commands.checkAgain(t.id) } }
                     .linkButtonStyle().controlSize(.small)
             }
             Spacer(minLength: 0)
-            let fit = HeaderControl.fit(present: presentControls, width: width.isFinite ? width : 10_000)
-            let shown = Set(fit.shown)
-            HStack(spacing: Layout.macPaneControlSpacing) {
-                // The chat/terminal mode toggle: the first control of an agent pane (Pane plates).
-                let chat = model.paneMode(machineId, paneId) == .chat
-                if shown.contains(.mode) {
-                PaneControl(symbol: chat ? "terminal" : "bubble.left.and.text.bubble.right", command: .toggleChatTerminal, store: shortcuts,
-                            availability: model.canToggleChat(machineId, paneId),
-                            title: L10n.t(chat ? "menu.showTerminal" : "menu.showChat"), id: "mode:\(paneId)") {
-                    model.togglePaneMode(machineId, paneId)
-                }
-                }
-                // Copy Herdr Address: the icon turns into a check for `copyFeedback`.
-                if shown.contains(.copy) {
-                    CopyAddressControl(address: model.herdrAddress(machineId, paneId), id: "copy-address:\(paneId)")
-                }
-                if shown.contains(.splitRight) {
-                PaneControl(symbol: "rectangle.split.2x1", command: .splitRight, store: shortcuts,
-                            availability: model.canSplit(machineId, paneId), id: "split-right:\(paneId)") {
-                    Task { await model.split(machineId, paneId, .right) }
-                }
-                }
-                if shown.contains(.splitDown) {
-                PaneControl(symbol: "rectangle.split.1x2", command: .splitDown, store: shortcuts,
-                            availability: model.canSplit(machineId, paneId), id: "split-down:\(paneId)") {
-                    Task { await model.split(machineId, paneId, .down) }
-                }
-                }
-                if shown.contains(.maximize) {
-                PaneControl(symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                            command: .toggleMaximize, store: shortcuts, availability: model.canMaximize(machineId, paneId),
-                            title: L10n.t(maximized ? "menu.restore" : "menu.maximize"), id: "maximize:\(paneId)") {
-                    model.toggleMaximize(machineId, paneId)
-                }
-                }
-                if fit.overflow {
-                    // The controls that do not fit: the pane menu, from "…".
-                    Menu {
-                        PaneMenu(model: model, machineId: machineId, tab: tab, paneId: paneId, maximized: maximized)
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.yahui(.macPaneControlGlyph))
-                            .foregroundStyle(theme.color(.nativeSecondary))
-                            .frame(width: Layout.macPaneControl, height: Layout.macPaneControl)
-                            .contentShape(Circle())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help(L10n.t("menu.more"))
-                    .accessibilityLabel(L10n.t("menu.more"))
-                    .debugFrame("more:\(paneId)")
-                }
-                if shown.contains(.close) {
-                PaneControl(symbol: "xmark", command: .closePane, store: shortcuts,
-                            availability: model.canClosePane(machineId, paneId), id: "close:\(paneId)") {
-                    Task { await model.requestClosePane(machineId, paneId, endTerminal: Platform.optionKeyHeld) }
-                }
-                }
+            if folded {
+                Image(systemName: "chevron.down")
+                    .font(.yahui(metrics.glyph))
+                    .foregroundStyle(theme.color(.nativeSecondary))
+                    .frame(width: metrics.control, height: metrics.control)
+                    .allowsHitTesting(!metrics.touch)
+                    .accessibilityHidden(true)
             }
-            .simultaneousGesture(TapGesture().onEnded { focusPlate() })
-            // Unfocused plates are quieter: their controls appear on hover. They
-            // stay clickable (a click lands where they are) and in the accessibility tree.
-            .opacity(focused || hovered ? 1 : 0)
-            .animation(reduceMotion ? nil : .timingCurve(DesignTokens.Easing.easeStandard, duration: DesignTokens.Motion.durFast),
-                       value: focused || hovered)
-            .layoutPriority(3)
+            if metrics.touch {
+                touchControls
+            } else if !folded {
+                pointerControls
+            }
         }
         .padding(.leading, Layout.macPlateHeaderLeading)
         .padding(.trailing, Layout.macPlateHeaderTrailing)
-        .frame(height: Layout.macPlateHeaderHeight)
+        .frame(height: metrics.header)
         // Never wider than the pane, whatever its width (the controls were fitted above).
         .frame(maxWidth: width.isFinite ? width : .infinity, alignment: .leading)
         .clipped()
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
-            .onChanged { v in drag.changed(paneId, v.location) }
-            .onEnded { v in drag.ended(paneId, v.location) },
-                 including: renaming ? .subviews : .all)
-        .contextMenu { PaneMenu(model: model, machineId: machineId, tab: tab, paneId: paneId, maximized: maximized) }
+        .modifier(PointerHeaderGestures(enabled: !metrics.touch, renaming: renaming, paneId: paneId, drag: drag) {
+            PaneMenu(model: model, machineId: machineId, tab: tab, paneId: paneId, maximized: maximized)
+        })
+        #if os(iOS)
+        .background { if metrics.touch { touchHandle } }
+        #endif
+        .simultaneousGesture(TapGesture().onEnded { tapped() })
+        .accessibilityHint(folded ? L10n.t("plate.showPane") : "")
+        // Over the header, after its tap: a tap on ••• does not focus the plate.
+        .overlay(alignment: .trailing) { if metrics.touch { touchMore } }
         .debugFrame("header:\(paneId)")
+    }
+
+    #if os(iOS)
+    /// By touch: the header's double tap, long press and drag (`PlateHandle`).
+    private var touchHandle: some View {
+        let (model, machineId, tab, paneId, maximized, target) = (model, machineId, tab, paneId, maximized, target)
+        return PlateHandle(paneId: paneId, title: title, lift: lift,
+                           menu: { model.paneMenu(machineId, tab: tab, paneId: paneId, maximized: maximized) },
+                           run: { model.run($0, machineId: machineId, tab: tab, paneId: paneId) },
+                           maximize: {
+                               PlateMotion.tick()
+                               model.window.focusPane(paneId, in: tab.id)
+                               model.focusArea = .panes
+                               model.perform(.toggleMaximize, on: target)
+                           })
+    }
+    #endif
+
+    /// By touch: the chat/terminal switch on the focused plate, then the room for ••• (`touchMore`, drawn
+    /// over it), which every plate has. The title truncates first.
+    @ViewBuilder private var touchControls: some View {
+        HStack(spacing: Layout.macPaneControlSpacing) {
+            if focused, !model.canToggleChat(machineId, paneId).isHidden { modeControl }
+            Color.clear
+                .frame(width: metrics.controlHit, height: metrics.controlHit)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .layoutPriority(3)
+    }
+
+    /// By touch, on every plate: ••• opens this pane's menu, its entries acting on this pane. In the secondary
+    /// ink on the focused plate, the tertiary on the others.
+    private var touchMore: some View {
+        Menu {
+            PaneMenu(model: model, machineId: machineId, tab: tab, paneId: paneId, maximized: maximized)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.yahui(metrics.glyph))
+                .foregroundStyle(theme.color(focused ? .nativeSecondary : .nativeTertiary))
+                .frame(width: metrics.control, height: metrics.control)
+                .frame(width: metrics.controlHit, height: metrics.controlHit)
+                .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(L10n.t("menu.more"))
+        .debugFrame("more:\(paneId)")
+        .padding(.trailing, Layout.macPlateHeaderTrailing)
+    }
+
+    /// With a pointer: the Mac's controls, fitted to the width, shown on the focused plate and on hover.
+    @ViewBuilder private var pointerControls: some View {
+        let shortcuts = model.shortcuts
+        let fit = HeaderControl.fit(present: presentControls, width: width.isFinite ? width : 10_000)
+        let shown = Set(fit.shown)
+        let visible = focused || hovered
+        HStack(spacing: Layout.macPaneControlSpacing) {
+            // The chat/terminal mode toggle: the first control of an agent pane (Pane plates).
+            if shown.contains(.mode) { modeControl }
+            // Copy Herdr Address: the icon turns into a check for `copyFeedback`.
+            if shown.contains(.copy) {
+                CopyAddressControl(address: model.herdrAddress(machineId, paneId), id: "copy-address:\(paneId)")
+            }
+            if shown.contains(.splitRight) {
+                PaneControl(symbol: "rectangle.split.2x1", command: .splitRight, store: shortcuts,
+                            availability: model.canSplit(machineId, paneId), metrics: metrics, id: "split-right:\(paneId)") {
+                    Task { await model.split(machineId, paneId, .right) }
+                }
+            }
+            if shown.contains(.splitDown) {
+                PaneControl(symbol: "rectangle.split.1x2", command: .splitDown, store: shortcuts,
+                            availability: model.canSplit(machineId, paneId), metrics: metrics, id: "split-down:\(paneId)") {
+                    Task { await model.split(machineId, paneId, .down) }
+                }
+            }
+            if shown.contains(.maximize) {
+                PaneControl(symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                            command: .toggleMaximize, store: shortcuts, availability: model.canMaximize(machineId, paneId),
+                            title: L10n.t(maximized ? "menu.restore" : "menu.maximize"), metrics: metrics, id: "maximize:\(paneId)") {
+                    model.toggleMaximize(machineId, paneId)
+                }
+            }
+            if fit.overflow {
+                // The controls that do not fit: the pane menu, from "…".
+                Menu {
+                    PaneMenu(model: model, machineId: machineId, tab: tab, paneId: paneId, maximized: maximized)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.yahui(.macPaneControlGlyph))
+                        .foregroundStyle(theme.color(.nativeSecondary))
+                        .frame(width: Layout.macPaneControl, height: Layout.macPaneControl)
+                        .contentShape(Circle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(L10n.t("menu.more"))
+                .accessibilityLabel(L10n.t("menu.more"))
+                .debugFrame("more:\(paneId)")
+            }
+            if shown.contains(.close) {
+                PaneControl(symbol: "xmark", command: .closePane, store: shortcuts,
+                            availability: model.canClosePane(machineId, paneId), metrics: metrics, id: "close:\(paneId)") {
+                    Task { await model.requestClosePane(machineId, paneId, endTerminal: Platform.optionKeyHeld) }
+                }
+            }
+        }
+        .simultaneousGesture(TapGesture().onEnded { focusPlate() })
+        // Unfocused plates are quieter: their controls appear on hover, and can be
+        // clicked only while shown. They stay in the accessibility tree.
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .animation(reduceMotion ? nil : .timingCurve(DesignTokens.Easing.easeStandard, duration: DesignTokens.Motion.durFast),
+                   value: visible)
+        .layoutPriority(3)
+    }
+
+    /// The chat/terminal switch: the first control of an agent pane (Pane plates).
+    private var modeControl: some View {
+        let chat = model.paneMode(machineId, paneId) == .chat
+        return PaneControl(symbol: chat ? "terminal" : "bubble.left.and.text.bubble.right", command: .toggleChatTerminal,
+                           store: model.shortcuts, availability: model.canToggleChat(machineId, paneId),
+                           title: L10n.t(chat ? "menu.showTerminal" : "menu.showChat"), metrics: metrics, id: "mode:\(paneId)") {
+            model.togglePaneMode(machineId, paneId)
+        }
     }
 
     /// The header controls this pane can show (hidden ones take no room).
@@ -193,79 +310,37 @@ struct PlateHeader: View {
     }
 }
 
-/// The pane menu: the plate header's context menu and the menu bar's Pane menu.
-public struct PaneMenu: View {
-    let model: AppModel
-    let machineId: String
-    let tab: TabInfo
-    let paneId: String
-    let maximized: Bool
-
-    public init(model: AppModel, machineId: String, tab: TabInfo, paneId: String, maximized: Bool) {
-        self.model = model; self.machineId = machineId; self.tab = tab; self.paneId = paneId; self.maximized = maximized
+/// A double-click renames (pointer only).
+private struct DoubleTapRename: ViewModifier {
+    let enabled: Bool
+    let rename: () -> Void
+    func body(content: Content) -> some View {
+        if enabled { content.onTapGesture(count: 2, perform: rename) } else { content }
     }
+}
 
-    public var body: some View {
-        let c = model.catalog.catalog(machineId)
-        let title = c?.pane(paneId)?.title ?? ""
-        let target = MenuTarget(machineId: machineId, workspaceId: tab.workspaceId, tabId: tab.id, paneId: paneId)
-        CommandItem(.splitRight, model, on: target)
-        CommandItem(.splitDown, model, on: target)
-        // An idle shell pane: start an agent in it (the agent choice without Shell).
-        ActionItem(L10n.t("menu.startAgent"), model.canStartAgent(machineId, paneId)) { model.openStartAgent(machineId, paneId) }
-        Divider()
-        // Rename…, Swap ▸, Move ▸, Maximize · Copy · Close.
-        CommandItem(.renamePane, model, on: target, title: L10n.t("menu.rename"))
-        if !title.isEmpty {
-            ActionItem(L10n.t("menu.clearName"), model.canRenamePane(machineId, paneId)) {
-                model.beginRename(.pane, machineId: machineId, id: paneId, draft: "")
-                Task { await model.commitRename() }
-            }
+/// With a pointer, the header's own gestures: dragging moves or swaps the
+/// pane (it begins the grid's `PaneDragHandler` drag), the context menu is
+/// the pane menu. By touch they are `PlateHandle`'s.
+private struct PointerHeaderGestures<MenuContent: View>: ViewModifier {
+    let enabled: Bool
+    let renaming: Bool
+    let paneId: String
+    let drag: PaneDragHandler
+    @ViewBuilder let menu: () -> MenuContent
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                    .onChanged { v in drag.changed(paneId, v.location, from: v.startLocation) }
+                    .onEnded { v in drag.ended(paneId, v.location, from: v.startLocation) },
+                         including: renaming ? .subviews : .all)
+                .contextMenu { menu() }
+        } else {
+            content
         }
-        let swap = model.canSwapPane(machineId, paneId)
-        if !swap.isHidden {
-            Menu(L10n.t("menu.swapWith")) {
-                ForEach(tab.paneIds.filter { $0 != paneId }, id: \.self) { other in
-                    Button(model.paneName(other, machineId: machineId)) { Task { await model.swapPane(machineId, paneId, with: other) } }
-                }
-            }
-            .disabled(!swap.isEnabled)
-            .help(swap.reason ?? "")
-        }
-        let move = model.canMovePane(machineId, paneId)
-        if !move.isHidden {
-            Menu(L10n.t("menu.moveToTab")) {
-                ForEach((c?.tabs(of: tab.workspaceId) ?? []).filter { $0.id != tab.id }) { t in
-                    Button(model.tabName(t)) { Task { await model.movePane(machineId, paneId, to: .tab(t.id)) } }
-                        .disabled(!model.canMovePane(machineId, paneId, toTab: t.id).isEnabled)
-                }
-                Divider()
-                Button(L10n.t("menu.moveToNewTab")) { Task { await model.movePane(machineId, paneId, to: .newTab) } }
-                Button(L10n.t("menu.moveToNewWorkspace")) { Task { await model.movePane(machineId, paneId, to: .newWorkspace) } }
-            }
-            .disabled(!move.isEnabled)
-            .help(move.reason ?? "")
-        }
-        CommandItem(.toggleMaximize, model, on: target, title: L10n.t(maximized ? "menu.restore" : "menu.maximize"))
-        Divider()
-        // Show Terminal / Show Chat (Context menus: the pane menu).
-        CommandItem(.toggleChatTerminal, model, on: target,
-                    title: L10n.t(model.paneMode(machineId, paneId) == .chat ? "menu.showTerminal" : "menu.showChat"))
-        CommandItem(.toggleComposer, model, on: target)
-        // An agent pane without chat: the remedy's command, to copy (the user runs it).
-        if let cmd = model.chatRemedyCommand(machineId, paneId), !model.canToggleChat(machineId, paneId).isHidden {
-            ActionItem(L10n.t("menu.copyRemedyCommand", cmd), .enabled) {
-                Platform.copy(cmd)
-            }
-        }
-        if let address = model.herdrAddress(machineId, paneId) {
-            ActionItem(L10n.t("menu.copyHerdrAddress"), .enabled) { Platform.copy(address) }
-        }
-        CommandItem(.copyWorkingDirectory, model, on: target)
-        ActionItem(L10n.t("menu.hidePane"), model.canHidePane(machineId, paneId)) { Task { await model.hidePane(machineId, paneId) } }
-        Divider()
-        CommandItem(.closePane, model, on: target, role: .destructive)
-        CommandItem(.closePaneEndTerminal, model, on: target, role: .destructive)
     }
 }
 
@@ -294,7 +369,6 @@ private struct CopyAddressControl: View {
                 CopyGlyph(copied: copied)
                     .foregroundStyle(theme.color(copied ? .success : hovered ? .nativeText : .nativeSecondary))
                     .frame(width: DesignTokens.Layout.macPaneControl, height: DesignTokens.Layout.macPaneControl)
-                    .padding(Platform.isMac ? 0 : 5)
                     .background { if hovered { Circle().fill(theme.color(.nativeHoverFill)) } }
                     .contentShape(Circle())
             }
@@ -315,6 +389,7 @@ private struct PaneControl: View {
     let store: ShortcutStore
     let availability: Availability
     var title: String?
+    var metrics: PlateMetrics = .pointer
     let id: String
     let action: () -> Void
     @State private var hovered = false
@@ -326,13 +401,13 @@ private struct PaneControl: View {
             let label = title ?? command.title
             Button(action: action) {
                 Image(systemName: symbol)
-                    .font(.yahui(.macPaneControlGlyph))
+                    .font(.yahui(metrics.glyph))
                     .foregroundStyle(theme.color(!enabled ? .nativeTertiary : hovered ? .nativeText : .nativeSecondary))
-                    .frame(width: DesignTokens.Layout.macPaneControl, height: DesignTokens.Layout.macPaneControl)
-                    // iPad: a 36 pt touch target in the 40 pt header.
-                    .padding(Platform.isMac ? 0 : 5)
+                    .frame(width: metrics.control, height: metrics.control)
                     .background { if hovered && enabled { Circle().fill(theme.color(.nativeHoverFill)) } }
-                    .contentShape(Circle())
+                    // Touch: a 44 pt hit area around the 30 pt control.
+                    .frame(width: metrics.controlHit, height: metrics.controlHit)
+                    .contentShape(metrics.touch ? AnyShape(Rectangle()) : AnyShape(Circle()))
             }
             .buttonStyle(.plain)
             .disabled(!enabled)

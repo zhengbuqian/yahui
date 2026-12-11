@@ -23,9 +23,8 @@ async function setUp(engine, {phone = false, native = false, strip = true} = {})
   const t = await openPage(phone ? {engine, width: 390, height: 800} : {engine, width: 900, height: 700});
   if (phone) {
     await t.page.evaluate(() => new Promise(r => {
-      document.getElementById('pane').classList.add('v-body', 'phone');
-      document.documentElement.dataset.platform = 'phone';
-      const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+      document.documentElement.dataset.input = 'touch';
+      r();
     }));
   }
   const c = Object.assign(longConversation(20), {live: liveWith(strip, native)});

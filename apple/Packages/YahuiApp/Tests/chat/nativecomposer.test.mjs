@@ -28,9 +28,8 @@ const ref = {id: 'ctx:s1', version: '1', size: 40, mime: 'application/json'};
 async function setUp(engine, {working = false, caps = ['prompt.submit', 'setting.set'].concat(working ? ['agent.interrupt'] : []), info, composer = SEND} = {}) {
   const t = await openPage({engine, width: 390, height: 700, touch: true});
   await t.page.evaluate(() => new Promise(r => {
-    document.getElementById('pane').classList.add('v-body', 'phone');
-    document.documentElement.dataset.platform = 'phone';
-    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+    document.documentElement.dataset.input = 'touch';
+    r();
   }));
   const c = longConversation(2);
   c.live = live(working ? 'working' : 'idle');
@@ -406,9 +405,8 @@ const TASKS = [
 async function withTasks(engine, nativeComposer, tasks = TASKS) {
   const t = await openPage({engine, width: 390, height: 760, touch: true});
   await t.page.evaluate(() => new Promise(r => {
-    document.getElementById('pane').classList.add('v-body', 'phone');
-    document.documentElement.dataset.platform = 'phone';
-    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+    document.documentElement.dataset.input = 'touch';
+    r();
   }));
   const c = longConversation(2);
   c.live = live('idle', {tasks});

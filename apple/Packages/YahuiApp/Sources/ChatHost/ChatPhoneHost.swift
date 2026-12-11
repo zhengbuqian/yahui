@@ -5,45 +5,32 @@ import UIKit
 import WebKit
 import ObjectiveC
 
-// The chat page on iPhone (apple/Packages/YahuiPhone): the same page, the
-// same `ChatWebController` and bridge as the Mac, hosted in a UIView. The
-// page gets the phone layout from the design's `.v-body.phone` rules (already
-// in design.css) and `phone.css` (the phone composer, safe areas); the web
-// view never scrolls or zooms itself, so the software keyboard resizes the
-// host (SwiftUI's keyboard safe area) and the page keeps its reading position
-// as it does for any resize.
+// The chat page on touch (the iPhone's pane, the iPad's chat plate, the sub-agent sheet): the same
+// page, the same `ChatWebController` and bridge as the Mac, hosted in a UIView. The host says only how
+// the page is used: by touch (`data-input="touch"`: 44 pt targets, nothing shown on hover alone, the
+// native message box, image viewer and sub-agent sheet) and, for the iPhone's full-screen pane, that
+// it draws under the safe areas (`viewport-fit=cover`). The layout for the width (gutters, text size,
+// the dock across the pane) is the page's own, from its viewport: a narrow plate and the iPhone get
+// the same. The web view never scrolls or zooms itself, so the software keyboard resizes the host
+// (SwiftUI's keyboard safe area) and the page keeps its reading position as it does for any resize.
 
-/// What the iPhone changes on the page and the web view.
-@MainActor enum PhoneChatPage {
-    /// Marks the page as the phone layout and loads `phone.css` (allowed by
-    /// the page's CSP: a stylesheet of the page's own origin). On iPhone and
-    /// iPad a tapped image opens the native viewer (`openImages`,
-    /// ImagePagerController) instead of the page's own.
+/// What touch changes on the page and the web view.
+@MainActor enum TouchChatPage {
+    /// At the document's start, before the page's scripts read it.
     static let script = """
-    (function(){
-      var p = document.getElementById('pane'); if (p) { p.classList.add('v-body', 'phone'); }
-      document.documentElement.dataset.platform = 'phone';
-      document.documentElement.dataset.imageViewer = 'native';
-      var m = document.querySelector('meta[name=viewport]');
-      if (m) { m.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover'); }
-      var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; document.head.appendChild(l);
-    })();
+    document.documentElement.dataset.input = 'touch';
+    document.documentElement.dataset.imageViewer = 'native';
     """
 
-    /// iPad: the page in the Mac's layout (the design's iPad plates draw the
-    /// Mac's chat), sized for touch by the system; no phone rules.
-    static let padScript = """
-    (function(){
-      document.documentElement.dataset.platform = 'pad';
-      document.documentElement.dataset.imageViewer = 'native';
-      var m = document.querySelector('meta[name=viewport]');
-      if (m) { m.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no'); }
-    })();
-    """
+    /// The page's viewport: never zoomed; `cover`: drawn under the safe areas (the page pads by
+    /// `env(safe-area-inset-*)`). Sent by the host, after the page is ready (`ChatWebController.coversSafeArea`).
+    static func viewport(cover: Bool) -> String {
+        let c = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" + (cover ? ", viewport-fit=cover" : "")
+        return "(function(){var m=document.querySelector('meta[name=viewport]');var c='\(c)';if(m&&m.getAttribute('content')!==c){m.setAttribute('content',c);}})();"
+    }
 
     static func configure(_ config: WKWebViewConfiguration) {
-        let pad = UIDevice.current.userInterfaceIdiom == .pad
-        config.userContentController.addUserScript(WKUserScript(source: pad ? padScript : script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.addUserScript(WKUserScript(source: PageZoom.script(PageZoom.current()), injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.dataDetectorTypes = []
     }
@@ -95,7 +82,7 @@ import ObjectiveC
     }
 }
 
-/// The pane's chat page on iPhone: hosts the pane's kept web view.
+/// A chat page on touch: hosts the pane's kept web view.
 public struct ChatPhoneView: UIViewRepresentable {
     let controller: ChatWebController
     let session: ChatSession?
@@ -111,13 +98,16 @@ public struct ChatPhoneView: UIViewRepresentable {
     let terminalId: String?
     /// Why there is no session (the conversation could not be watched): the page says so.
     let failure: String?
+    /// The page draws under the safe areas: the iPhone's full-screen pane and its sheets, not an iPad plate.
+    let coversSafeArea: Bool
 
     public init(controller: ChatWebController, session: ChatSession?, launchJSON: String? = nil, metaJSON: String, themeId: String,
-                interactive: Bool = true, terminalId: String? = nil, failure: String? = nil) {
+                interactive: Bool = true, terminalId: String? = nil, failure: String? = nil, coversSafeArea: Bool = true) {
         self.controller = controller; self.session = session; self.launchJSON = launchJSON; self.metaJSON = metaJSON; self.themeId = themeId
         self.interactive = interactive
         self.terminalId = terminalId
         self.failure = failure
+        self.coversSafeArea = coversSafeArea
     }
 
     public func makeUIView(context: Context) -> ChatPhoneHostView { ChatPhoneHostView() }
@@ -131,6 +121,8 @@ public struct ChatPhoneView: UIViewRepresentable {
             controller.focusComposer()
         }
         view.host(controller.webView)
+        // Set by every host as it takes the web view: a kept page moved to another host follows it.
+        controller.setCoversSafeArea(coversSafeArea)
         controller.setTheme(themeId)
         controller.setMeta(metaJSON)
         controller.attach(session, launch: launchJSON)
@@ -226,10 +218,11 @@ public final class ChatPhoneHostView: UIView {
     }
 }
 
-/// The pane's chat content in an iPad plate: the same API as the Mac's
-/// `ChatPaneContent` (the shared plate view uses it on both), the page in
-/// the phone host. The keyboard follows a tap in the page (`focused` is the
-/// Mac's first-responder claim).
+/// The pane's chat content in an iPad plate: the same API as the Mac's `ChatPaneContent` (the shared
+/// plate view uses it on both), and the iPhone pane's content: the page by touch with the native message
+/// box at the plate's bottom, its Tasks and Model sheets on the box and the sub-agent sheet on the window
+/// (`SubagentSheetHost`). Of several plates only the focused one's box holds the keyboard (`focused`); a
+/// focus request (`ChatWebController.focusComposer`) goes to the box.
 public struct ChatPaneContent: View {
     let controller: ChatWebController
     let session: ChatSession?
@@ -238,9 +231,11 @@ public struct ChatPaneContent: View {
     let themeId: String
     let focused: Bool
     let terminalId: String?
+    /// The page's zoom follows the text size (`PageZoom`): the box's width with it.
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// iPad: the Mac's in-pane context menu has no counterpart (the plate header's menu serves), nor its
-    /// keyboard claim (`stillWants`: a tap in the page takes the keyboard).
+    /// keyboard claim (`stillWants`: a tap in the page or the box takes the keyboard).
     public init(controller: ChatWebController, session: ChatSession?, launchJSON: String? = nil, metaJSON: String, themeId: String,
                 focused: Bool, terminalId: String? = nil, contextMenu: (@MainActor () -> Void)? = nil,
                 stillWants: (@MainActor () -> Bool)? = nil) {
@@ -250,10 +245,24 @@ public struct ChatPaneContent: View {
     }
 
     public var body: some View {
-        ChatPhoneView(controller: controller, session: session, launchJSON: launchJSON, metaJSON: metaJSON, themeId: themeId,
-                      terminalId: terminalId)
+        VStack(spacing: 0) {
+            ChatPhoneView(controller: controller, session: session, launchJSON: launchJSON, metaJSON: Self.native(metaJSON),
+                          themeId: themeId, terminalId: terminalId, coversSafeArea: false)
+            if let app = controller.model {
+                // A wide plate: the box under the page's text column, as wide as the tray above it.
+                let _ = typeSize
+                ComposerBoxView(app: app, link: controller.composerLink, focusedPane: focused,
+                                maxWidth: ChatColumn.boxMaxWidth(app.preferences.messageWidth, zoom: PageZoom.current()))
+            }
+        }
+    }
+
+    /// The pane's meta with `nativeComposer`: the page draws no composer of its own.
+    static func native(_ meta: String) -> String {
+        guard !meta.contains("\"nativeComposer\""), meta.hasPrefix("{") else { return meta }
+        let rest = meta.dropFirst().drop { $0.isWhitespace }
+        return rest.hasPrefix("}") ? "{\"nativeComposer\":true}" : "{\"nativeComposer\":true," + rest
     }
 }
-
 
 #endif

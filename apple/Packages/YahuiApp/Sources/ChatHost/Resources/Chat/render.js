@@ -1669,10 +1669,16 @@
     }
   }
 
+  /** Text as a Markdown quote for the composer: each line after `> ` (an empty line `>`), then a blank line. */
+  function quoteText(text) {
+    const lines = String(text).replace(/\r\n?/g, '\n').replace(/^\n+|\s+$/g, '').split('\n');
+    return lines.map(l => (l ? '> ' + l : '>')).join('\n') + '\n\n';
+  }
+
   /** A diff in a request card: its first `lines` lines, Show N more lines for the rest. */
   function diffPreview(f, ctx, key, lines) { return diffHtml(f, ctx, key, lines); }
 
-  const api = { renderRow, patchChanges, fitRecap, subagentEmpty, diagnosisHtml, imageRef, toolImages, imageList, answerBlocks, answerFooter, looksLikeMarkdown, copyHtml, USER_PREVIEW_LINES, USER_LONG_LINES, esc, fmtBytes, fmtTime, fmtDate, fmtClock, limitWords, fmtTokens, usageFacts, fmtNum, stepList, planNote, questionAnswers, toolFacts, mdBlocks, tierOf, lineCount, firstLine, bodyText, diffPreview, rel, linkTarget, linkHtml, linkifyText };
+  const api = { renderRow, patchChanges, fitRecap, subagentEmpty, diagnosisHtml, imageRef, toolImages, imageList, answerBlocks, answerFooter, looksLikeMarkdown, copyHtml, USER_PREVIEW_LINES, USER_LONG_LINES, esc, fmtBytes, fmtTime, fmtDate, fmtClock, limitWords, fmtTokens, usageFacts, fmtNum, stepList, planNote, questionAnswers, toolFacts, mdBlocks, tierOf, lineCount, firstLine, bodyText, diffPreview, rel, linkTarget, linkHtml, linkifyText, quoteText };
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.YahuiChatRender = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

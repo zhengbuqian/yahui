@@ -3,23 +3,30 @@ import AppState
 import ChatHost
 import DesignSystem
 import Observation
+import PaneLayout
 import PhoneState
+import ShellUI
 import SwiftUI
 import TerminalKit
 import TerminalSession
 import UIKit
 
-/// The iPhone/iPad app's terminals: the Ghostty runtime (made on first
-/// use), the session surfaces and the session pool, the same shared objects
-/// the Mac's `Shell` owns (TerminalKit, TerminalSession). The pane screen
+/// The app's terminals, one set per process: the Ghostty runtime (made on
+/// first use), the session surfaces and the session pool (`Shell.terminals`,
+/// as the Mac's window has them). The iPhone's screens and the iPad's window
+/// (`shell`, made once on the same objects) take turns showing the pool's
+/// view (`SharedSessionPool`): whichever displayed last shows it, and a size
+/// class change swaps them without a second runtime or pool. The pane screen
 /// shows one tab's view; leaving it, or the app going to the background,
 /// hides that view (kept connected) or closes it, as the Mac does for a
 /// hidden window.
-@MainActor @Observable public final class PhoneTerminals {
+@MainActor @Observable public final class PhoneTerminals: SessionScreen {
     @ObservationIgnored private let model: AppModel
-    @ObservationIgnored private var made: (runtime: GhosttyRuntime, surfaces: SurfaceRegistry, pool: TerminalSessionPool)?
+    @ObservationIgnored private var made: (runtime: GhosttyRuntime, surfaces: SurfaceRegistry, sessions: SharedSessionPool)?
+    @ObservationIgnored private var windowShell: Shell?
+    /// The window shows, not the iPhone's screens (`windowShown`).
+    @ObservationIgnored private var windowOn = false
     @ObservationIgnored private var appliedConfig: String?
-    @ObservationIgnored private var keptFor: ObjectIdentifier?
     private var themeValue: TerminalThemeValue?
     /// Ghostty could not start (shown instead of a terminal).
     public private(set) var failed = false
@@ -34,31 +41,31 @@ import UIKit
 
     var runtime: GhosttyRuntime? { parts?.runtime }
     var surfaces: SurfaceRegistry? { parts?.surfaces }
-    public var pool: TerminalSessionPool? { parts?.pool }
+    public var pool: TerminalSessionPool? { parts?.sessions.pool }
+    /// The view the iPhone's screens show: the pool's, while they show it (not the window's).
+    var current: TabTerminalSession? { parts.flatMap { $0.sessions.current(for: self) } }
 
-    private var parts: (runtime: GhosttyRuntime, surfaces: SurfaceRegistry, pool: TerminalSessionPool)? {
+    /// The iPad's window (regular width; the Duo laid flat): made once, on the same runtime,
+    /// surfaces and pool, and kept through every size-class change. Nil when Ghostty could not start.
+    public var shell: Shell? {
+        if let windowShell { return windowShell }
+        guard let parts else { return nil }
+        let s = Shell(model: model, surfaces: parts.surfaces, sessions: parts.sessions, shown: windowOn)
+        windowShell = s
+        return s
+    }
+
+    private var parts: (runtime: GhosttyRuntime, surfaces: SurfaceRegistry, sessions: SharedSessionPool)? {
         if let made { return made }
         guard !failed else { return nil }
         do {
             let runtime = try GhosttyRuntime()
-            let surfaces = SurfaceRegistry(runtime: runtime)
-            surfaces.keep = 8
-            let pool = TerminalSessionPool(makeSurface: surfaces.factory)
-            pool.maxHidden = 4
-            pool.onNotice = { [weak model] title, message in model?.commands.notice(title, message) }
-            surfaces.onFocus = { [weak pool] _ in pool?.current?.setFocused(true) }
-            // Latency traces: the views carry the trace of the pane they open for and say when it is drawn;
-            // a pane whose page or kept session shows it already waits for nothing (`pane.open` ends `cached`).
-            pool.follow(model.traces)
-            model.traces.isDrawn = { [weak model, weak pool] m, p in
-                guard let model else { return false }
-                if model.paneMode(m, p) == .chat {
-                    return ChatViewRegistry.shared.existing(machineId: m, paneId: p, model: model)?.firstContentMs != nil
-                }
-                guard let pane = model.catalog.catalog(m)?.pane(p), let tid = pane.terminalId else { return false }
-                return pool?.drawn(machineId: m, tabId: pane.tabId, terminalId: tid) ?? false
-            }
-            made = (runtime, surfaces, pool)
+            // Notices, latency traces (a pane whose page or kept session shows it already waits for
+            // nothing: `pane.open` ends `cached`) and the terminals' focus, wired once for both layouts.
+            let t = Shell.terminals(model: model, runtime: runtime)
+            t.surfaces.keep = 8
+            t.sessions.pool.maxHidden = 4
+            made = (runtime, t.surfaces, t.sessions)
             return made
         } catch {
             failed = true
@@ -66,21 +73,34 @@ import UIKit
         }
     }
 
+    /// The window shows (regular width) or the iPhone's screens do: the window's shell, once made,
+    /// shows the pool's view or leaves it to them (`Shell.shown`).
+    func windowShown(_ on: Bool) {
+        windowOn = on
+        windowShell?.shown = on
+    }
+
+    /// A tap put the keyboard in the shown pane's terminal.
+    public func terminalFocused(_ terminalId: String) {
+        current?.setFocused(true)
+    }
+
     /// Shows one tab's terminal view (the pane screen shows a terminal), or
-    /// none (nil: the screen left, the app went to the background).
+    /// none (nil: the screen left, the app went to the background; the
+    /// window's view, if it shows one by now, stays).
     @discardableResult
     func display(machineId: String?, tabId: String?, terminalId: String?, theme: Theme) -> TabTerminalSession? {
         guard let parts else { return nil }
-        let cid = model.client.map { ObjectIdentifier($0) }
-        if cid != keptFor {
-            parts.pool.closeAll()
-            parts.surfaces.dropKept()
-            keptFor = cid
+        let sessions = parts.sessions
+        sessions.follow(model.client)
+        guard let machineId, let tabId else {
+            sessions.leave(self)
+            return nil
         }
         apply(theme)
-        let readOnly = machineId.flatMap { model.connection.machine($0) }?.readOnly == true
-        let before = parts.pool.current
-        let s = parts.pool.display(client: readOnly ? nil : model.client, machineId: machineId, tabId: tabId)
+        let readOnly = model.connection.machine(machineId)?.readOnly == true
+        let before = current
+        let s = sessions.display(for: self, client: readOnly ? nil : model.client, machineId: machineId, tabId: tabId)
         if let s, s !== before, let themeValue { s.setTheme(themeValue) }
         s?.focusTerminal(terminalId)
         return s
@@ -97,27 +117,28 @@ import UIKit
         guard v != themeValue || text != appliedConfig else { return }
         themeValue = v
         appliedConfig = text
+        // The window's shell applies the same text to the same runtime: the runtime keeps it once.
         runtime.updateConfig(text)
-        parts?.pool.current?.setTheme(v)
+        current?.setTheme(v)
     }
 
     /// Opens a neighbouring tab's view in the background (the tab pager
     /// draws its real terminal during a drag), hidden once open.
     func warm(machineId: String, tabId: String, cols: Int, rows: Int) {
         guard let parts, model.connection.machine(machineId)?.readOnly != true else { return }
-        parts.pool.warm(client: model.client, machineId: machineId, tabId: tabId, cols: cols, rows: rows)
+        parts.sessions.pool.warm(client: model.client, machineId: machineId, tabId: tabId, cols: cols, rows: rows)
     }
 
     /// The tab left the pager (quick swipes moved past it): its view stops opening, if it still does.
     func cancelWarm(machineId: String, tabId: String) {
-        made?.pool.cancelWarm(machineId: machineId, tabId: tabId)
+        made?.sessions.pool.cancelWarm(machineId: machineId, tabId: tabId)
     }
 
     /// A neighbour's surface is drawn while the pager moves and occluded
     /// again after; never the shown tab's own (it is drawn anyway).
     func preview(_ terminalId: String, _ on: Bool) {
         guard let s = surface(terminalId) else { return }
-        if let c = pool?.current, !c.hidden, c.surfaceIds.contains(terminalId) { return }
+        if let c = current, !c.hidden, c.surfaceIds.contains(terminalId) { return }
         s.setPreviewing(on)
     }
 
@@ -131,7 +152,8 @@ import UIKit
 /// pane, filling the screen below the top bar; the key bar rides on the
 /// software keyboard; the pending modifiers show in a glass capsule above
 /// it. Placeholders while the view opens, when it ended (Try Again), for a
-/// read-only device.
+/// read-only device. Caption and placeholders are an iPad plate's too
+/// (PaneLayout's `TerminalPaneParts`).
 struct TerminalPane: View {
     let env: PhoneEnvironment
     let machineId: String
@@ -153,23 +175,18 @@ struct TerminalPane: View {
         let terminals = env.terminals
         let tid = model.catalog.catalog(machineId)?.pane(paneId)?.terminalId
         let readOnly = model.connection.machine(machineId)?.readOnly == true
-        let session = terminals.pool?.current
+        let session = terminals.current
         ZStack(alignment: .bottom) {
             theme.color(.terminalBackground).ignoresSafeArea(edges: .bottom)
             if readOnly {
-                placeholder("eye", L10n.t("plate.readOnly"), L10n.t("plate.readOnlyMessage", model.connection.machine(machineId)?.label ?? ""))
+                TerminalPlaceholder(symbol: "eye", title: L10n.t("plate.readOnly"),
+                                    message: L10n.t("plate.readOnlyMessage", model.connection.machine(machineId)?.label ?? ""))
             } else if terminals.failed || tid == nil {
-                placeholder("exclamationmark.triangle", L10n.t("plate.openFailed"), nil)
+                TerminalPlaceholder(symbol: "exclamationmark.triangle", title: L10n.t("plate.openFailed"), message: nil)
             } else if let tid {
                 content(tid: tid, session: session)
             }
-            if let caption {
-                Text(caption).font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 14).padding(.vertical, 6)
-                    .glassEffect(.regular, in: Capsule())
-                    .padding(.bottom, 8)
-                    .accessibilityIdentifier("terminal.combo")
-            }
+            TerminalCaption(caption)
         }
         .accessibilityIdentifier(active ? "pane.terminal" : "pane.terminal.neighbour")
         .onAppear { if active { show(tid) } else { warm(tid) } }
@@ -231,26 +248,23 @@ struct TerminalPane: View {
             TerminalPaneHost(surface: shown ? terminals.surface(tid) : nil, focusOnShow: active && focusOnShow, interactive: active,
                              onArea: { a in
                                  DispatchQueue.main.async {
+                                     // A new area is reported once it has stayed (`LayoutRest`: the frames of a motion).
+                                     if active, area != .zero, a != area { LayoutRest.shared.hold(.paneArea, for: LayoutRest.settle) }
                                      area = a
                                      if active { report(a) } else { warm(tid) }
                                  }
                              },
                              onKeyBar: { c in DispatchQueue.main.async { if active { caption = c } } })
             if !shown, !active {
-                progress(PL10n.t("terminal.connecting"))
+                TerminalProgress(PL10n.t("terminal.connecting"))
             } else if !shown {
                 switch session?.phase {
                 case .ended(_, let message)?:
-                    VStack(spacing: 10) {
-                        placeholder("exclamationmark.triangle", L10n.t("plate.ended"), message.isEmpty ? nil : message)
-                        Button(L10n.t("plate.retry")) { session?.retry() }
-                            .buttonStyle(.glass)
-                            .accessibilityIdentifier("terminal.retry")
-                    }
+                    TerminalEnded(message: message.isEmpty ? nil : message) { session?.retry() }
                 case .open?:
-                    progress(L10n.t("plate.waiting"))
+                    TerminalProgress(L10n.t("plate.waiting"))
                 default:
-                    progress(PL10n.t("terminal.connecting"))
+                    TerminalProgress(PL10n.t("terminal.connecting"))
                 }
             }
         }
@@ -276,7 +290,7 @@ struct TerminalPane: View {
     /// the shown pane gets at most the area, and Herdr's pane borders and
     /// scrollbar letterbox it, as on the Mac.
     private func report(_ size: CGSize) {
-        guard size.width > 100, size.height > 60, let session = env.terminals.pool?.current,
+        guard size.width > 100, size.height > 60, let session = env.terminals.current,
               session.machineId == machineId, session.tabId == tab.id else { return }
         let cell = env.terminals.cellSize
         let s = PaneGeometry.phoneViewSize(tab.layout, paneId: paneId, width: size.width, height: size.height,
@@ -287,26 +301,6 @@ struct TerminalPane: View {
         case .open, .opening: session.resize(cols: s.cols, rows: s.rows)
         case .ended: break
         }
-    }
-
-    private func placeholder(_ symbol: String, _ title: String, _ message: String?) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: symbol).font(.system(size: 30)).foregroundStyle(theme.color(.secondary))
-            Text(title).font(.headline).multilineTextAlignment(.center)
-            if let message { Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) }
-        }
-        .padding(.horizontal, 32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("terminal.placeholder")
-    }
-
-    private func progress(_ title: String) -> some View {
-        VStack(spacing: 10) {
-            ProgressView()
-            Text(title).font(.subheadline).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("terminal.connecting")
     }
 }
 #endif

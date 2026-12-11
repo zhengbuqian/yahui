@@ -111,8 +111,7 @@ final class PaneScreenTests: XCTestCase {
         capsule.tap()
         wait(el("tablist.logs"), 5).tap()
         XCTAssertTrue(waitFor(5) { self.tabTitle() == "logs" }, "tap, then tap: logs (\(tabTitle()))")
-        // Let go on the "+": a new tab asked for. Last: the demo refuses it, and its notice ("Couldn't open a
-        // new tab") stays over the capsule.
+        // Let go on the "+": a new tab asked for (the demo adds it). Last, so the other tabs' rows are as read.
         from.press(forDuration: 0.1, thenDragTo: point(add.midX, add.midY), withVelocity: .slow, thenHoldForDuration: 0.4)
         XCTAssertTrue(waitFor(5) { self.debugState("last") == "tab.create" }, "let go on +: New Tab (\(debugState("last")))")
         XCTAssertTrue(waitFor(3) { !self.el("tablist.add").exists }, "and the list closed")

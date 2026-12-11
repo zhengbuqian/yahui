@@ -725,6 +725,9 @@ import TerminalSession
             ] as [String: Any]
         }
         if let s = shell.pool.current { out["session"] = sessionDump(s) }
+        // The layout's holds and the size reports waiting for its rest (`LayoutRest`).
+        out["layout_holds"] = LayoutRest.shared.holdCount
+        out["layout_waiting"] = LayoutRest.shared.waitingReports
         // Views of tabs not shown that stay connected, least recently shown first.
         out["hidden_sessions"] = shell.pool.hidden.map(sessionDump)
         out["sessions_closed"] = shell.pool.closedSessions

@@ -20,7 +20,8 @@ import SwiftUI
 /// window's own live blur is a second blur composited for every plate.
 ///
 /// Only a window with a behind-window layer has the setting (`hasBehindWindowLayer`: the Mac).
-/// The iPad's backdrop is the canvas: there is no setting, and its surfaces keep Liquid Glass.
+/// The iPad's backdrop is the canvas: there is no setting; its plates are an opaque canvas fill
+/// (PaneLayout `plateSurface`), and its other surfaces keep Liquid Glass.
 public struct PaneBackground: Equatable, Sendable {
     public enum Option: String, CaseIterable, Identifiable, Sendable {
         case liquidGlass, translucent, opaque

@@ -1,7 +1,7 @@
 #if os(iOS)
-import ChatHost
+import AppState
 import DesignSystem
-import PhoneState
+import SharedUI
 import SwiftUI
 
 /// The message box's tasks sheet (its tasks button): every task of the conversation, in sections that open
@@ -12,7 +12,7 @@ import SwiftUI
 /// this sheet (the native back returns to the list); a command's or a shell's row only says what it is. No row
 /// offers to stop a task. The sheet's own glass shows through the list.
 struct TaskSheet: View {
-    let env: PhoneEnvironment
+    let app: AppModel
     let model: ComposerBoxModel
     let link: ChatComposerLink
     @State private var path: [String] = []
@@ -31,7 +31,7 @@ struct TaskSheet: View {
         let stack = sheets.stack
         NavigationStack(path: $path) {
             list
-                .navigationTitle(PL10n.t("tasks.title"))
+                .navigationTitle(L10n.t("tasks.title"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -40,15 +40,16 @@ struct TaskSheet: View {
                 }
                 .navigationDestination(for: String.self) { id in
                     if let e = stack.first(where: { $0.conversationId == id }) {
-                        SubagentLevel(env: env, entry: e) { dismiss() }
+                        SubagentLevel(model: app, entry: e) { dismiss() }
                     }
                 }
         }
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("taskSheet")
-        // A file link in a sub-agent's chat: the file sheet over this one.
-        .modifier(PhoneFileSheetHost(env: env, active: { true }))
+        .touchSheet(swipe: .closes) { dismiss() }
+        // What a link in a sub-agent's chat opens: over this sheet, or this sheet closes first.
+        .modifier(ChatSheetFiles(model: app) { dismiss() })
         // A sub-agent row asks the page, which asks the app to show it (`SubagentSheets`): pushed here.
         .onChange(of: stack.map(\.conversationId)) { _, ids in
             path = ids
@@ -74,14 +75,14 @@ struct TaskSheet: View {
                 Section {
                     if runningOpen { ForEach(running) { row($0) } }
                 } header: {
-                    header(PL10n.t("tasks.running"), count: running.count, open: $runningOpen, id: "taskSheet.running")
+                    header(L10n.t("tasks.running"), count: running.count, open: $runningOpen, id: "taskSheet.running")
                 }
             }
             if !waiting.isEmpty {
                 Section {
                     if waitingOpen { ForEach(waiting) { row($0) } }
                 } header: {
-                    header(PL10n.t("tasks.waiting"), count: waiting.count, open: $waitingOpen, id: "taskSheet.waiting")
+                    header(L10n.t("tasks.waiting"), count: waiting.count, open: $waitingOpen, id: "taskSheet.waiting")
                 }
             }
             if finishedCount > 0 {
@@ -90,10 +91,10 @@ struct TaskSheet: View {
                         ForEach(finished.rows) { row($0) }
                     }
                 } header: {
-                    header(PL10n.t("tasks.finished"), count: finishedCount, open: $finishedOpen, id: "taskSheet.finished")
+                    header(L10n.t("tasks.finished"), count: finishedCount, open: $finishedOpen, id: "taskSheet.finished")
                 } footer: {
                     if finishedOpen && finished.more {
-                        Button(PL10n.t("tasks.more")) { finishedShown += ComposerBox.Tasks.pageSize }
+                        Button(L10n.t("tasks.more")) { finishedShown += ComposerBox.Tasks.pageSize }
                             .buttonStyle(.glass)
                             .frame(maxWidth: .infinity)
                             .padding(.top, 8)

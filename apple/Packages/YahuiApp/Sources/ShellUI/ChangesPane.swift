@@ -4,13 +4,15 @@ import AppKit
 import AppState
 import DesignSystem
 import PaneLayout
+import SharedUI
 import SwiftUI
 
 // The right sidebar's Changes tab (docs/01-overview/01.05-changes.md):
 // Uncommitted | Branch, one quiet line of repository state,
 // the changed files by section; a click opens a preview diff tab, a double
-// click or Return a pinned one, Space a preview. Read-only: nothing here
-// stages, discards or commits.
+// click or Return a pinned one, Space a preview (touch: a tap, and Keep Open
+// on the row or in its long-press menu). Read-only: nothing here stages,
+// discards or commits.
 
 /// The Changes tab: the selected workspace's changed files.
 struct ChangesPane: View {
@@ -18,7 +20,7 @@ struct ChangesPane: View {
     @Environment(\.theme) private var theme
     @FocusState private var focused: Bool
     @State private var showLoading = false
-    /// The last click on a row (a second one on it soon after: a double click, which pins).
+    /// The Mac: the last click on a row (a second one on it soon after: a double click, which pins).
     @State private var lastTap: (id: String, at: Date)?
 
     private var model: AppModel { shell.model }
@@ -58,7 +60,7 @@ struct ChangesPane: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .controlSize(.small)
+            .controlSize(Platform.isMac ? .small : .regular)
             .debugFrame("changes-comparison")
             if let s = c.status, c.failure == nil || !ChangesModelFatal.codes.contains(c.failure?.code ?? "") {
                 repoLine(s, c).debugFrame("changes-repo")
@@ -182,6 +184,7 @@ struct ChangesPane: View {
                 Spacer(minLength: 0)
             }
             .padding(.leading, 4).padding(.top, 8).padding(.bottom, 2)
+            .frame(minHeight: Platform.isMac ? nil : DesignTokens.Layout.touchTarget, alignment: .bottom)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -209,51 +212,74 @@ struct ChangesPane: View {
     private func title(_ f: ChangedFile) -> some View {
         let renamed = f.oldPath.map { ($0 as NSString).lastPathComponent }
         let name: String = renamed.map { $0 != f.name ? $0 + " → " + f.name : f.name } ?? f.name
-        return Text(name).font(.yahui(.macBody)).lineLimit(1).truncationMode(.middle)
+        return Text(name).font(InspectorRows.nameFont).lineLimit(1).truncationMode(.middle)
             .foregroundStyle(theme.color(.nativeText))
             .layoutPriority(1)
     }
 
     @ViewBuilder private func folder(_ f: ChangedFile) -> some View {
         if !f.dir.isEmpty {
-            Text(f.dir).font(.yahui(.macCaption)).lineLimit(1).truncationMode(.middle)
+            Text(f.dir).font(InspectorRows.secondFont).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(theme.color(.nativeSecondary))
         }
     }
 
     private func row(_ f: ChangedFile, _ c: ChangesModel) -> some View {
         let on = c.selection == f.id
-        let fill: Color = on ? theme.color(.link).opacity(focused ? 0.22 : 0.12) : .clear
-        let content = HStack(spacing: 6) {
-            chip(f)
-            title(f)
-            folder(f)
-            Spacer(minLength: 4)
-            // The counts never clip: the name and folder truncate first.
-            counts(f).fixedSize().layoutPriority(3)
+        let touch = !Platform.isMac
+        let height = InspectorRows.height(model.preferences.rowDensity)
+        // Touch at the Standard and Roomy densities: the folder on a second line, as the sidebar's rows.
+        let twoLines = touch && model.preferences.rowDensity.metrics.twoLines && !f.dir.isEmpty
+        let keep = { shell.keepOpenChange(f) }
+        return HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                chip(f)
+                if twoLines {
+                    VStack(alignment: .leading, spacing: 1) {
+                        title(f)
+                        folder(f)
+                    }
+                    .layoutPriority(1)
+                } else {
+                    title(f)
+                    folder(f)
+                }
+                Spacer(minLength: 4)
+                // The counts never clip: the name and folder truncate first.
+                counts(f).fixedSize().layoutPriority(3)
+            }
+            .padding(.horizontal, 4)
+            .modifier(InspectorRowHeight(height: height))
+            .contentShape(Rectangle())
+            .onTapGesture { tap(f) }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .modifier(TouchRowElement(id: "changes.row.\(f.section).\(f.path)", children: nil))
+            // Touch: Keep Open on the picked file, one tap (the Mac's double click).
+            if touch && on {
+                KeepOpenButton(panel: model.filePanel, path: f.path, diffSection: f.section, height: height,
+                               id: "changes.keepOpen", keep: keep)
+            }
         }
-        return content
-        .padding(.horizontal, 4)
-        .frame(height: 22)
-        .background(RoundedRectangle(cornerRadius: 5).fill(fill))
-        .contentShape(Rectangle())
-        .onTapGesture { tap(f) }
-        .help((f.oldPath.map { $0 + " → " } ?? "") + f.path)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
+        .background(InspectorRowSelection(on: on, focused: focused))
+        .help(fullPath(f))
+        .modifier(InspectorRowMenu(title: fullPath(f), path: f.path, keepOpen: keep))
         .debugFrame("change-row:\(f.section):\(f.path)")
     }
 
-    /// One click: a preview diff tab; a double click (its second click): pinned.
+    /// The file's path under the workspace's folder (a rename: from where).
+    private func fullPath(_ f: ChangedFile) -> String { (f.oldPath.map { $0 + " → " } ?? "") + f.path }
+
+    /// One click: a preview diff tab; on the Mac a double click (its second click): pinned. Touch has
+    /// Keep Open instead (never a double tap).
     private func tap(_ f: ChangedFile) {
         #if os(macOS)
-        let interval = NSEvent.doubleClickInterval
-        #else
-        let interval = 0.35
-        #endif
         let now = Date()
-        let double = lastTap.map { $0.id == f.id && now.timeIntervalSince($0.at) <= interval } ?? false
+        let double = lastTap.map { $0.id == f.id && now.timeIntervalSince($0.at) <= NSEvent.doubleClickInterval } ?? false
         lastTap = double ? nil : (f.id, now)
+        #else
+        let double = false
+        #endif
         DebugFrames.shared.event("change tap \(f.path) double=\(double)")
         focused = true
         shell.openChange(f, pinned: double)

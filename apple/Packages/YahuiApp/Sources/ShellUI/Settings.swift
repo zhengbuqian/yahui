@@ -121,7 +121,8 @@ public struct SettingsView: View {
 /// tiles, then Pane background with, directly under it, the selected
 /// option's control (Glass appearance with Liquid Glass, Opacity with
 /// Translucent; the iPad: Glass appearance alone); Sidebar: Show agent
-/// status, Show right sidebar on launch; Chat: Show items Yahui can't display (off by
+/// status, Show right sidebar on launch; Dragging Panes: the three composed
+/// drops (off by default); Chat: Show items Yahui can't display (off by
 /// default; the chat pages follow at once). Every window follows at once.
 /// The design's Transcript toggles (text size, Collapse finished work) are
 /// not built.
@@ -191,6 +192,16 @@ private struct AppearancePage: View {
                 }
                 .debugFrame("settings-group-projects")
                 GroupHomePicker(model: model)
+            }
+            // Drops the runtime carries out in several steps (`PaneDropSetting`): offered only while on.
+            Section(PaneDropSetting.sectionTitle) {
+                ForEach(PaneDropSetting.allCases) { s in
+                    Toggle(isOn: Binding(get: { preferences.paneDrop(s) }, set: { preferences.setPaneDrop(s, $0) })) {
+                        Text(s.title)
+                        Text(s.detail)
+                    }
+                    .debugFrame("settings-pane-drop:\(s.rawValue)")
+                }
             }
             Section(L10n.t("settings.sectionChat")) {
                 #if os(macOS)

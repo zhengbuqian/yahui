@@ -43,6 +43,11 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
     public var rows: [HomeRow]
     /// A machine's line under its rows when it cannot be reached; a group's members not reachable.
     public var footer: String?
+    /// A machine's section (Machines tab): its machine, for New Workspace… on its header.
+    public var machineId: String? = nil
+    /// A machine's section of one runtime (Machines tab, a machine with more than one): the runtime
+    /// and its instance, drawn with the machine's name (`title`).
+    public var detail: String? = nil
 }
 
 /// Builds Home's tabs from the sidebar projection and the catalogs (the same
@@ -135,8 +140,8 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
                 // A machine whose workspaces are all in Projects shows no empty section
                 // (still shown when it says why it cannot be reached).
                 guard !rows.isEmpty || (q.isEmpty && parts.count == 1 && !(lifted && footer == nil)) else { continue }
-                let title = g.header.map { "\(m.title) · \($0)" } ?? m.title
-                out.append(HomeSection(id: g.id, title: title, rows: rows, footer: i == parts.count - 1 ? footer : nil))
+                out.append(HomeSection(id: g.id, title: m.title, rows: rows, footer: i == parts.count - 1 ? footer : nil,
+                                       machineId: m.machineId, detail: g.header))
             }
         }
         return out
@@ -291,6 +296,19 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
 
     /// "working", "needs you", "idle" (the Mac sidebar's caption words).
     public static func statusWord(_ state: String) -> String { SidebarCaption.statusWord(state) }
+
+    /// A Needs-you row's agent (the sidebar row id after `needs/`); nil for other rows.
+    public static func needsAgent(_ rowId: String) -> String? {
+        rowId.hasPrefix("needs/") ? String(rowId.dropFirst(6)) : nil
+    }
+
+    /// In the iPad's sidebar, the row of what the window shows stays marked: a Needs-you row while
+    /// its agent is the selected row, any other workspace row while its workspace is displayed.
+    public static func isPicked(_ row: HomeRow, selectedWorkspace: WorkspaceRef?, selectedRowId: String?) -> Bool {
+        guard case .workspace(let ref) = row.kind else { return false }
+        if let agent = needsAgent(row.id) { return selectedRowId == agent }
+        return ref == selectedWorkspace
+    }
 
     /// Where a Needs-you row leads (`NeedsYou.focusAgent`).
     public static func focusAgent(model: AppModel, rowId: String) { NeedsYou.focusAgent(model: model, rowId: rowId) }

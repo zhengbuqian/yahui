@@ -21,10 +21,9 @@ async function setUp(engine, {phone = false, zoom = 1, auth = OUT, composer = SI
   const t = await openPage(phone ? {engine, width: 390, height: 800, touch: engine === 'chromium'} : {engine, width: 900, height: 800});
   if (phone) {
     await t.page.evaluate(z => new Promise(r => {
-      document.getElementById('pane').classList.add('v-body', 'phone');
-      document.documentElement.dataset.platform = 'phone';
+      document.documentElement.dataset.input = 'touch';
       document.documentElement.style.zoom = String(z);
-      const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+      r();
     }), zoom);
   }
   const c = longConversation(2);

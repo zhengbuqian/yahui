@@ -17,14 +17,14 @@ public struct PaneCommand: Identifiable {
 /// the agent when Settings says so and a close confirms as it does on the Mac.
 @MainActor public enum PaneCommands {
     public static func splitRight(_ m: AppModel, _ machineId: String, _ paneId: String) -> PaneCommand {
-        PaneCommand(id: "splitRight", title: PL10n.t("pane.menu.splitRight"), icon: "rectangle.split.2x1",
+        PaneCommand(id: "splitRight", title: PL10n.t("pane.menu.splitRight"), icon: ShortcutCommand.splitRight.symbol,
                     availability: m.canSplit(machineId, paneId)) {
             Task { await m.split(machineId, paneId, .right) }
         }
     }
 
     public static func splitDown(_ m: AppModel, _ machineId: String, _ paneId: String) -> PaneCommand {
-        PaneCommand(id: "splitDown", title: PL10n.t("pane.menu.splitDown"), icon: "rectangle.split.1x2",
+        PaneCommand(id: "splitDown", title: PL10n.t("pane.menu.splitDown"), icon: ShortcutCommand.splitDown.symbol,
                     availability: m.canSplit(machineId, paneId)) {
             Task { await m.split(machineId, paneId, .down) }
         }
@@ -32,14 +32,14 @@ public struct PaneCommand: Identifiable {
 
     /// The new name in an alert (the pane screen's).
     public static func renamePane(_ m: AppModel, _ machineId: String, _ paneId: String) -> PaneCommand {
-        PaneCommand(id: "renamePane", title: PL10n.t("pane.menu.renamePane"), icon: "pencil",
+        PaneCommand(id: "renamePane", title: PL10n.t("pane.menu.renamePane"), icon: ShortcutCommand.renamePane.symbol,
                     availability: m.canRenamePane(machineId, paneId)) {
             m.beginRename(.pane, machineId: machineId, id: paneId)
         }
     }
 
     public static func closePane(_ m: AppModel, _ machineId: String, _ paneId: String) -> PaneCommand {
-        PaneCommand(id: "closePane", title: PL10n.t("pane.menu.closePane"), icon: "xmark.square",
+        PaneCommand(id: "closePane", title: PL10n.t("pane.menu.closePane"), icon: ShortcutCommand.closePane.symbol,
                     availability: m.canClosePane(machineId, paneId), destructive: true) {
             Task { await m.requestClosePane(machineId, paneId) }
         }

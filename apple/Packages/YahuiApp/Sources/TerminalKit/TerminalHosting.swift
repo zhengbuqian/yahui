@@ -192,8 +192,20 @@ import TerminalSession
         fed += data.count
         frames += 1
         if mode == .rendered, let shown = Self.cursorShown(after: data) { cursorShown = shown }
+        #if os(iOS)
+        // A plate shorter than its grid shows the rows down to the cursor's: placed again once the frame is in
+        // (`SurfaceHostView.showsRows`).
+        if let h = host as? SurfaceHostView, h.showsRows {
+            view.feed(data) { [weak self] in DispatchQueue.main.async { self?.placeInHost() } }
+            return
+        }
+        #endif
         view.feed(data)
     }
+
+    #if os(iOS)
+    private func placeInHost() { host?.setNeedsLayout() }
+    #endif
 
     /// Whether `data` leaves the cursor shown (its last DECTCEM), nil without one.
     nonisolated static func cursorShown(after data: Data) -> Bool? {

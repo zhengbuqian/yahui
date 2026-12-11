@@ -2,6 +2,7 @@
 import AppState
 import ChatHost
 import Foundation
+import PaneLayout
 import PhoneState
 import UIKit
 
@@ -11,10 +12,13 @@ import UIKit
 /// `eval.js` is evaluated in the shown pane's chat page and its result
 /// written to `eval.out`. The tests use it to read the page's own state
 /// (`yahuiChat.debug()`, the frame monitor) and to put a constructed request
-/// on the page, as the Mac's GUI checks do.
+/// on the page, as the Mac's GUI checks do. A script whose first line is
+/// `//sheet` runs in the page of the sub-agent a chat sheet shows instead.
 @MainActor enum PhoneDebugBridge {
     static func start(env: PhoneEnvironment) {
         guard let dir = ProcessInfo.processInfo.environment["YAHUI_CTL"], !dir.isEmpty else { return }
+        // With `YAHUI_UITEST_FRAMES` (PadWindowTests): every `debugFrame` (the window's columns and plates), for `geometry`.
+        if ProcessInfo.processInfo.environment["YAHUI_UITEST_FRAMES"] != nil { DebugFrames.recordsAll = true }
         Task { @MainActor in
             while true {
                 try? await Task.sleep(for: .milliseconds(250))
@@ -25,7 +29,7 @@ import UIKit
                 let req = dir + "/eval.js"
                 guard let js = try? String(contentsOfFile: req, encoding: .utf8) else { continue }
                 try? FileManager.default.removeItem(atPath: req)
-                guard let c = shownChat(env) else { write("error: no chat page shown", dir); continue }
+                guard let c = js.hasPrefix("//sheet") ? sheetChat() : shownChat(env) else { write("error: no chat page shown", dir); continue }
                 c.webView.evaluateJavaScript(js) { r, e in
                     let text: String
                     if let e { text = "error: \(e.localizedDescription)" } else if let r { text = "\(r)" } else { text = "null" }
@@ -42,6 +46,11 @@ import UIKit
         guard let tab = m.window.displayedTab(in: tabs, workspace: m.catalog.workspace(ref)),
               let pane = m.window.focusedPane(in: tab) else { return nil }
         return ChatViewRegistry.shared.existing(machineId: ref.machineId, paneId: pane)
+    }
+
+    /// The page of the sub-agent on top in a chat sheet (the sub-agent sheet, or one pushed in the tasks sheet).
+    static func sheetChat() -> ChatWebController? {
+        SubagentSheets.shared.stack.last.flatMap { ChatViewRegistry.shared.existing(machineId: $0.machineId, paneId: $0.paneKey) }
     }
 
     nonisolated static func write(_ text: String, _ dir: String, name: String = "eval.out") {
@@ -104,20 +113,13 @@ import UIKit
         if !TaskSheetGeometry.rows.isEmpty {
             out["task_rows"] = TaskSheetGeometry.rows.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
         }
+        // The views' frames by `debugFrame` id, in the window's coordinates.
+        out["frames"] = DebugFrames.shared.frames.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
+        // The last events (the shortcuts ShellUI `PadKeyMonitor` ran among them).
+        out["events"] = Array(DebugFrames.shared.events.suffix(12))
         let data = (try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }
 }
 
-/// Where the shown chat's message box was last laid out, in window points (`PhoneDebugBridge.geometry`).
-@MainActor enum ComposerGeometry {
-    static var glass = CGRect.null
-    static var box = CGRect.null
-}
-
-/// Where each row of the tasks sheet was last laid out, by task id, in window points, its indentation outside it
-/// (`PhoneDebugBridge.geometry`).
-@MainActor enum TaskSheetGeometry {
-    static var rows: [String: CGRect] = [:]
-}
 #endif

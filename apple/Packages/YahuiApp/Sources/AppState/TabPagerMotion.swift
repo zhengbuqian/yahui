@@ -1,15 +1,15 @@
-import AppState
 import Foundation
 
-/// The iPhone tab pager's motion without UI (design: Tabs › iPhone, the
-/// swipe frame): a drag on the tab capsule moves the pages with the finger;
-/// on release the tab changes at once when the drag says so
-/// (`TabSwipe.settle`) and the pages are rebased on the new tab where they
-/// are on screen, then a spring brings them to rest; a touch during the
-/// spring catches it where it is and drags on from the new tab. So quick
-/// swipes, one after another, each move on one tab without waiting for the
-/// settle. The pane screen's `TabPager` runs it on a display link. Offsets
-/// in points, negative toward the next tab; the numbers are `TabSwipe`'s.
+/// The tab pager's motion without UI (design: Tabs › iPhone, the swipe
+/// frame; the iPad's tab capsule moves the same way): a drag on the tab
+/// capsule moves the pages with the finger; on release the tab changes at
+/// once when the drag says so (`TabSwipe.settle`) and the pages are rebased
+/// on the new tab where they are on screen, then a spring brings them to
+/// rest; a touch during the spring catches it where it is and drags on from
+/// the new tab. So quick swipes, one after another, each move on one tab
+/// without waiting for the settle. `TabPager` (SharedUI) runs it on a
+/// display link. Offsets in points, negative toward the next tab; the
+/// numbers are `TabSwipe`'s.
 public struct TabPagerMotion: Equatable, Sendable {
     /// The pages' offset on screen.
     public private(set) var offset: Double = 0

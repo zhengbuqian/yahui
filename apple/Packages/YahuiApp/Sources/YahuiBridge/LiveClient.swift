@@ -284,6 +284,7 @@ public final class LiveClient: ClientAPI, @unchecked Sendable {
         outcome.errorReason = r.errorReason
         outcome.errorOverridable = r.errorOverridable
         outcome.errorDiagnosis = r.errorDiagnosis.map(LiveConversation.diagnosis)
+        outcome.errorPlaced = r.errorPlaced
         return outcome
     }
 
@@ -322,6 +323,7 @@ public final class LiveClient: ClientAPI, @unchecked Sendable {
         info.errorReason = r.errorReason
         info.errorOverridable = r.errorOverridable
         info.errorDiagnosis = r.errorDiagnosis.map(LiveConversation.diagnosis)
+        info.errorPlaced = r.errorPlaced
         return info
     }
 

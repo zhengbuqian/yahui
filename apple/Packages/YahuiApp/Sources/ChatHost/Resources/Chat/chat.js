@@ -142,6 +142,13 @@
   const P = window.YahuiChatProjection, R = window.YahuiChatRender, Q = window.YahuiChatRequests, C = window.YahuiChatCommands;
   const post = m => { try { window.webkit.messageHandlers.yahui.postMessage(m); } catch (e) { (window.__yahuiOutbox = window.__yahuiOutbox || []).push(m); } };
   const reduceMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // How the page is used, said by the host (`data-input="touch"`: the iPhone's pane, the iPad's chat plate, the
+  // sub-agent sheet): 44 pt targets, nothing shown on hover alone, the native message box and image viewer,
+  // sub-agents in the host's sheet. The layout for the width is the page's own: up to NARROW (the iPhone, a
+  // narrow plate, a sheet) the column and dock span the pane (chat.css); wider keeps a wide pane's.
+  const touch = () => document.documentElement.dataset.input === 'touch';
+  const NARROW = '(max-width: 600px)';
+  const narrowTouch = () => touch() && !!window.matchMedia && window.matchMedia(NARROW).matches;
 
   // ----------------------------------------------------------------
   // State
@@ -1171,7 +1178,7 @@
     if (dockOpen.card) { dockByKey.set(from, dockOpen.card); if (dockByKey.size > DOCK_KEEP) dockByKey.delete(dockByKey.keys().next().value); }
     dockOpen.card = dockByKey.get(to) || null;
   }
-  // The iPhone's native composer (`meta.nativeComposer`): the page keeps the
+  // The native composer on touch (`meta.nativeComposer`): the page keeps the
   // composer's state and logic (the draft, its own send, receipts, chips, the `/` menu, the breakdown)
   // and draws no `#composer`; it posts `composerState` (nativeState) and the box calls
   // `yahuiChat.composer.*`. The draft the box last told (or was told): a draft the page changed
@@ -2735,7 +2742,7 @@
     syncNative();
   }
   /** Closes the breakdown; the keyboard in it goes back where it came from (the ring, else the message
-   *  box; the phone: not the message box, which would raise the keyboard). Returns whether it was open. */
+   *  box; touch: not the message box, which would raise the keyboard). Returns whether it was open. */
   function closeCtxPop() {
     const el = ctxPop.el;
     if (!el) return false;
@@ -2746,8 +2753,8 @@
     if (ring) { if (ring.hasAttribute('aria-haspopup')) ring.setAttribute('aria-expanded', 'false'); ring.removeAttribute('aria-controls'); }
     Object.assign(ctxPop, { el: null, ring: null, keyboard: false, timer: 0, ro: null, body: null, foot: null });
     if (inside) {
-      const phone = document.documentElement.dataset.platform === 'phone';
-      const back = (keyboard || phone) && ring && ring.isConnected && !ring.hidden ? ring : phone ? null : $('#composer-input');
+      const byTouch = touch();
+      const back = (keyboard || byTouch) && ring && ring.isConnected && !ring.hidden ? ring : byTouch ? null : $('#composer-input');
       if (back && !back.disabled) back.focus({ preventScroll: true });
     }
     syncNative();
@@ -2849,12 +2856,13 @@
   function placeCtxPop() {
     const el = ctxPop.el, ring = ctxPop.ring;
     if (!el || !ring || !ring.isConnected) return;
-    // In the page's CSS pixels (the iPhone's text size zooms the page: boxScale).
+    // In the page's CSS pixels (the text size on touch zooms the page: boxScale). Narrow on touch: across
+    // the pane (chat.css).
     const k = boxScale(), rb = ring.getBoundingClientRect(), box = ring.closest('#composer');
     const edge = Math.min(rb.top, box ? box.getBoundingClientRect().top : rb.top);
     const above = edge / k - 6;
     el.style.maxHeight = Math.max(140, above - 8) + 'px';
-    if (document.documentElement.dataset.platform !== 'phone') {
+    if (!narrowTouch()) {
       const w = el.offsetWidth;
       el.style.left = Math.max(8, Math.min(rb.right / k + 12 - w, innerWidth / k - w - 8)) + 'px';
     }
@@ -2926,7 +2934,7 @@
   // same, as if it were the text: it stops before the controls when it ends before them (`.mc-empty`;
   // not `.empty`, the design's empty-conversation block), else the controls go below, so in a narrow
   // pane it is never squeezed into a sliver under them and a click on the text row is a click in the
-  // box. The iPhone puts the text on its own row anyway (phone.css).
+  // box. Narrow on touch the text has its own row anyway (chat.css).
   const CTL_GAP = 12;
   let mirror = null, composerRO = null, composerWidths = '';
   /** Where the last line of `text` ends, laid out as the textarea lays it out in `width`, the textarea
@@ -3001,7 +3009,7 @@
     // room for the controls (padding) keeps the textarea wide in a box of no width.
     if (ta.clientWidth < 40 || (box && box.clientWidth < 40)) { composerStale = true; return; }
     composerStale = false;
-    const wide = !!(box && ctl && !ta.closest('.v-body.phone'));
+    const wide = !!(box && ctl && !narrowTouch());
     if (box) {
       const empty = wide && ta.value === '';
       if (wide) {
@@ -3017,7 +3025,7 @@
     // still one line high narrows the text and wraps it differently (more lines, another last line).
     ta.style.overflowY = 'hidden';
     ta.style.height = 'auto';
-    const max = parseFloat(getComputedStyle(ta).maxHeight) || 200;   // 200px on the Mac, 30vh on the iPhone
+    const max = parseFloat(getComputedStyle(ta).maxHeight) || 200;   // 200px, 30vh narrow on touch
     // Empty: one line whatever the placeholder (a long or squeezed placeholder wraps; it never grows the box).
     const csh = getComputedStyle(ta);
     const one = Math.ceil(parseFloat(csh.lineHeight) + parseFloat(csh.paddingTop) + parseFloat(csh.paddingBottom));
@@ -3212,23 +3220,29 @@
     renderAtts(); renderSend();
     const ta = $('#composer-input'); if (ta) autosize(ta);
   }
+  const NO_ATTACHMENTS = 'This agent takes no attachments';
+  /** A refused file: read out; on touch also shown by the host (its notice). */
+  function refuseFile(text) {
+    announce(text);
+    if (touch()) post({ type: 'attachRefused', reason: text });
+  }
   /** Dropped or pasted files: checked against the limits, then their bytes to the host. */
   function attachFiles(files) {
     const pol = atts.policy;
-    if (!pol) { announce('This agent takes no attachments'); return; }
+    if (!pol) { refuseFile(NO_ATTACHMENTS); return; }
     let n = atts.chips.filter(x => x.state !== 'failed').length;
     for (const f of files) {
-      if (n >= pol.maxCount) { announce(`At most ${pol.maxCount} attachments per message`); break; }
-      if (f.size > pol.maxBytes) { announce(`${f.name || 'The file'} is larger than ${R.fmtBytes(pol.maxBytes)}: too large to attach`); continue; }
+      if (n >= pol.maxCount) { refuseFile(`At most ${pol.maxCount} attachments per message`); break; }
+      if (f.size > pol.maxBytes) { refuseFile(`${f.name || 'The file'} is larger than ${R.fmtBytes(pol.maxBytes)}: too large to attach`); continue; }
       n++;
       const r = new FileReader();
       r.onload = () => { const u = String(r.result || ''); post({ type: 'attachData', name: f.name || 'Pasted image.png', mime: f.type || null, data: u.slice(u.indexOf(',') + 1) }); };
       r.readAsDataURL(f);
     }
   }
-  /** "+": the Mac's file picker; the phone's menu (Photo Library, Choose Files). */
+  /** "+": the file picker; on touch a menu (Photo Library, Choose Files). */
   function addClick(btn) {
-    if (!document.querySelector('.v-body.phone')) { post({ type: 'attachPick', source: 'files' }); return; }
+    if (!touch()) { post({ type: 'attachPick', source: 'files' }); return; }
     closeLinkMenu();
     const el = document.createElement('div');
     el.className = 'cmdm lkm';
@@ -3242,17 +3256,94 @@
     linkMenu.el = el; linkMenu.a = null;
     el.addEventListener('click', e => { const r = e.target.closest('[data-src]'); if (!r) return; e.stopPropagation(); closeLinkMenu(); post({ type: 'attachPick', source: r.dataset.src }); });
   }
-  // Files dragged onto the pane: the composer lights up; a drop attaches them.
+  // Files dragged onto the pane: the composer lights up; a drop attaches them. On touch the whole
+  // pane is outlined in the agent's accent, or, when the agent takes no files, says so.
   let dragDepth = 0;
   const hasFiles = ev => !!(ev.dataTransfer && [...(ev.dataTransfer.types || [])].includes('Files'));
-  document.addEventListener('dragenter', ev => { if (!hasFiles(ev) || !atts.policy) return; dragDepth++; $('#composer').classList.add('drop'); });
-  document.addEventListener('dragleave', ev => { if (!hasFiles(ev)) return; if (--dragDepth <= 0) { dragDepth = 0; $('#composer').classList.remove('drop'); } });
-  document.addEventListener('dragover', ev => { if (hasFiles(ev)) { ev.preventDefault(); if (ev.dataTransfer) ev.dataTransfer.dropEffect = atts.policy ? 'copy' : 'none'; } });
+  function dragLit(on) {
+    $('#composer').classList.toggle('drop', on && !!atts.policy);
+    if (!touch()) return;
+    const pane = $('#pane');
+    pane.classList.toggle('drop-over', on && !!atts.policy);
+    pane.classList.toggle('drop-no', on && !atts.policy);
+    pane.dataset.dropReason = NO_ATTACHMENTS;
+  }
+  document.addEventListener('dragenter', ev => { if (!hasFiles(ev) || (!atts.policy && !touch())) return; dragDepth++; dragLit(true); });
+  document.addEventListener('dragleave', ev => { if (!hasFiles(ev)) return; if (--dragDepth <= 0) { dragDepth = 0; dragLit(false); } });
+  document.addEventListener('dragover', ev => {
+    if (hasFiles(ev)) { ev.preventDefault(); if (ev.dataTransfer) ev.dataTransfer.dropEffect = atts.policy ? 'copy' : 'none'; return; }
+    // A quote over a page with the native box: the box's draft takes it (below).
+    if (quoteIntoDraft(ev)) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; }
+  });
   document.addEventListener('drop', ev => {
     if (!hasFiles(ev)) return;
-    ev.preventDefault(); dragDepth = 0; $('#composer').classList.remove('drop');
+    ev.preventDefault(); dragDepth = 0; dragLit(false);
     attachFiles([...ev.dataTransfer.files]);
   });
+
+  // Touch: text dragged out of a transcript carries its quote; dropped in a composer (this pane's or
+  // another's) it arrives as a Markdown quote. Other text drops (an @file reference from
+  // Inspector › Files, text from another app) go in as typed text. With the native box (no composer in
+  // the page) a quote dropped anywhere on the page goes into the box's draft; the host is told the
+  // quote as the drag starts, so a drop on the box itself is one too (`quoteDrag`).
+  const QUOTE_TYPE = 'application/x-yahui-quote';
+  document.addEventListener('dragstart', ev => {
+    if (!touch() || !ev.dataTransfer) return;
+    const t = ev.target && (ev.target.nodeType === 1 ? ev.target : ev.target.parentElement);
+    if (!t || t.closest('#composer')) return;
+    const text = String(getSelection() || '').trim();
+    if (!text) return;
+    ev.dataTransfer.setData(QUOTE_TYPE, text);
+    post({ type: 'quoteDrag', text });
+  });
+  /** A quote carried over the page goes into the native box's draft: not over one of the page's own fields. */
+  function quoteIntoDraft(ev) {
+    if (!touch() || !nativeBox() || !ev.dataTransfer || hasFiles(ev)) return false;
+    if (![...(ev.dataTransfer.types || [])].includes(QUOTE_TYPE)) return false;
+    const t = ev.target && (ev.target.nodeType === 1 ? ev.target : ev.target.parentElement);
+    return !(t && t.closest('input, textarea, [contenteditable]'));
+  }
+  document.addEventListener('drop', ev => {
+    if (!quoteIntoDraft(ev)) return;
+    const text = ev.dataTransfer.getData(QUOTE_TYPE);
+    if (!text) return;
+    ev.preventDefault();
+    dropIntoDraft(text, true);
+  });
+  document.addEventListener('drop', ev => {
+    if (!touch() || !ev.dataTransfer || hasFiles(ev)) return;
+    const ta = $('#composer-input');
+    const t = ev.target && (ev.target.nodeType === 1 ? ev.target : ev.target.parentElement);
+    if (!ta || !t || !t.closest('#composer')) return;
+    const text = ev.dataTransfer.getData(QUOTE_TYPE);
+    if (!text) return;
+    ev.preventDefault();
+    insertQuote(ta, text);
+  });
+  /** Text into the native box's draft, at its end: a quote as a Markdown quote. The box takes the keyboard. */
+  function dropIntoDraft(text, quote) {
+    if (!nativeBox() || locked() || composer.mode !== 'send') return;
+    const add = quote ? R.quoteText(text) : String(text);
+    const lead = !draft ? '' : !quote ? (/\s$/.test(draft) ? '' : ' ') : draft.endsWith('\n\n') ? '' : draft.endsWith('\n') ? '\n' : '\n\n';
+    draft = draft + lead + add;
+    saveDraft(); cmd.sel = 0; cmd.chipMenu = null; renderMenu(); renderSend();
+    native.focus++;
+    syncNative();
+  }
+  // One of the page's own fields (a card's answer, an edit) takes or leaves the keyboard on touch: the host
+  // keeps which chat holds it (the native box says so for itself).
+  const pageField = el => !!(el && el.closest && el.closest('input, textarea, [contenteditable]'));
+  document.addEventListener('focusin', ev => { if (touch() && pageField(ev.target)) post({ type: 'pageKeyboard', on: true }); });
+  document.addEventListener('focusout', ev => { if (touch() && pageField(ev.target) && !pageField(ev.relatedTarget)) post({ type: 'pageKeyboard', on: false }); });
+  /** `text` as a Markdown quote at the field's caret (its end when it is not focused), then a blank line. */
+  function insertQuote(ta, text) {
+    const at = document.activeElement === ta ? ta.selectionStart : ta.value.length;
+    const before = ta.value.slice(0, at);
+    const lead = !before ? '' : before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+    ta.focus();
+    ta.setRangeText(lead + R.quoteText(text), at, at, 'end');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
 
   // ----------------------------------------------------------------
   // The image viewer: an image of the conversation over the pane, fit to it; zoom
@@ -3303,7 +3394,7 @@
       wireImageViewer(ov);
     }
     ov.hidden = false;
-    ov.querySelector('[data-iv="share"]').hidden = !document.querySelector('.v-body.phone');
+    ov.querySelector('[data-iv="share"]').hidden = !touch();
     showImage();
     ov.focus && ov.focus();
   }
@@ -4043,7 +4134,7 @@
     if (!(ev.target.closest && ev.target.closest('a[data-link]'))) postContextMessage(ev.target, 'contextmenu');
     else menuPress = null;
   }, true);
-  // A long press (the phone): held still about 450 ms.
+  // A long press (touch): held still about 450 ms.
   let press = null;
   document.addEventListener('touchstart', ev => {
     const p = ev.touches && ev.touches[0];
@@ -4579,7 +4670,7 @@
   // A subagent's conversation: a read-only panel from the right (Subagents).
 
   const child = { open: false, store: new Store(), title: '', loads: new WorkLoads(true), noticeKeys: new Map() };
-  // The iPhone: a sub-agent opens in the app's native sheet, not in the page;
+  // Touch: a sub-agent opens in the app's native sheet, not in the page;
   // the page says which, with its task's state, and keeps that state current while it is shown.
   let sheetChild = null;
   function taskStateOf(id) {
@@ -4592,7 +4683,7 @@
     if (s !== sheetChild.state) { sheetChild.state = s; post({ type: 'childState', conversationId: sheetChild.id, state: s }); }
   }
   function openChild(id, title) {
-    if (document.querySelector('.v-body.phone')) {
+    if (touch()) {
       sheetChild = { id, state: taskStateOf(id) };
       post({ type: 'openChild', conversationId: id, title: title || 'Subagent', sheet: true, state: sheetChild.state });
       return;
@@ -4628,7 +4719,7 @@
   function layoutChildBeside() {
     const root = document.documentElement, sc = $('.scroller'), body = document.body;
     const off = () => { body.classList.remove('sa-beside', 'sa-shift'); };
-    if (!child.open || !sc || document.querySelector('.v-body.phone')) return off();
+    if (!child.open || !sc || touch()) return off();
     const W = sc.clientWidth;
     // The message width's maximum (Settings › Chat); Full has none (the pane's width).
     const max = getComputedStyle(root).getPropertyValue('--chat-content-max-width').trim();
@@ -4791,6 +4882,8 @@
       cancelQueued() { if (nativeBox() && atts.queued) { atts.queued = false; renderAtts(); renderSend(); announce('Send cancelled'); } },
       /** The box took the keyboard: the page's popovers over it close. */
       focused() { if (nativeBox()) { closeLinkMenu(); closeCtxPop(); } },
+      /** Text dropped on the box: at the draft's end, a quote out of a transcript as a Markdown quote. */
+      drop(text, quote) { if (text) dropIntoDraft(String(text), !!quote); },
       /** A sub-agent row of the box's task sheet: its conversation, shown by the app inside that sheet
        *  (`openChild` with `sheet`, as the phone's own Open; the page keeps its state chip current). */
       task(id) {
@@ -4950,7 +5043,7 @@
       if (toggled) quietRows = true;
       if ((toggled || looks) && child.open) renderChild();
       document.documentElement.dataset.provider = m.provider || '';
-      // The iPhone's sub-agent sheet: this page shows a sub-agent, read-only: no composer, one footer note.
+      // The sub-agent sheet (touch): this page shows a sub-agent, read-only: no composer, one footer note.
       document.body.classList.toggle('sa-sheet', !!meta.subagentSheet);
       // Settings › Chat: what came before a compaction greyed (the default) or as the rest.
       document.documentElement.dataset.compacted = meta.dimCompacted === false ? 'plain' : 'dim';
@@ -5040,7 +5133,7 @@
       takeBackIntoComposer(r && r.texts);
       renderOutbox();
     },
-    /** The sheet showing `id` was closed (iPhone). */
+    /** The sheet showing `id` was closed (touch). */
     sheetClosed(id) { if (sheetChild && sheetChild.id === id) sheetChild = null; },
     /** `agent.commands` for this conversation (null: unavailable). */
     commands(list) {

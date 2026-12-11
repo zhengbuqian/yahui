@@ -269,7 +269,7 @@ public struct TrackedCommand: Identifiable, Equatable, Sendable {
             // `details.conflict` is not in the FFI result: the backend's own rule on the message.
             if code == "name_taken", intent.kind == "worktree.create", Self.pathConflict(outcome.errorMessage) { code = "name_taken.path" }
             let reason = Self.reason(code: code, message: outcome.errorMessage)
-            if reportFailure { reportFailed(intent, code: code, reason: reason, commandId: id) }
+            if reportFailure { reportFailed(intent, code: code, reason: reason, commandId: id, placed: outcome.errorPlaced) }
             return .failed(code: code, reason: reason)
         case .outcomeUnknown:
             if intent.effect.observed(in: catalogOf?(intent.machineId)) {
@@ -338,13 +338,18 @@ public struct TrackedCommand: Identifiable, Equatable, Sendable {
                     details: details(t.intent, commandId: t.commandId, code: "outcome_unknown"))
     }
 
-    func reportFailed(_ intent: CommandIntent, code: String, reason: String, commandId: String?) {
+    func reportFailed(_ intent: CommandIntent, code: String, reason: String, commandId: String?, placed: String? = nil) {
         nonce += 1
         shake = (intent.target, nonce)
         // The layout or the runtime changed under the command: the client
         // re-reads the catalog and never retries on its own.
         switch code {
         case "layout_conflict":
+            // A move the runtime composes stopped part-way: where the pane is now.
+            if let message = Self.partMove(placed, name: intent.name) {
+                toasts.show(.error, message, details: details(intent, commandId: commandId, code: code))
+                return
+            }
             let key = intent.kind == "workspace.move" ? "toast.orderChanged" : "toast.layoutChanged"
             toasts.show(.error, L10n.t(key), details: details(intent, commandId: commandId, code: code))
             return
@@ -437,7 +442,8 @@ public struct TrackedCommand: Identifiable, Equatable, Sendable {
             remove(id)
             toasts.dismiss(key: toastKey(id))
             let code = record.errorCode ?? "failed"
-            reportFailed(t.intent, code: code, reason: Self.reason(code: code, message: record.errorMessage), commandId: t.commandId)
+            reportFailed(t.intent, code: code, reason: Self.reason(code: code, message: record.errorMessage), commandId: t.commandId,
+                         placed: record.errorPlaced)
         case .outcomeUnknown:
             if t.state != .unknown { becomeUnknown(id) }
         case .accepted, .dispatching, .other:
@@ -536,6 +542,20 @@ public struct TrackedCommand: Identifiable, Equatable, Sendable {
             }
             return L10n.t("reason.generic")
         }
+    }
+
+    /// Where a move the runtime composes left the pane when it stopped part-way (`layout_conflict` with
+    /// `details.placed`), in a sentence; nil for no word or one not known.
+    public static func partMove(_ placed: String?, name: String) -> String? {
+        let key: String
+        switch placed {
+        case "right": key = "toast.partMove.right"
+        case "down": key = "toast.partMove.down"
+        case "own_tab": key = "toast.partMove.ownTab"
+        case "new_tab": key = "toast.partMove.newTab"
+        default: return nil
+        }
+        return L10n.t(key, name)
     }
 
     /// A `worktree.create` `name_taken` about the folder, not the branch

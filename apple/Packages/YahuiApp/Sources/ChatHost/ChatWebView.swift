@@ -99,7 +99,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     public private(set) var messages = 0
     /// The last message the page said a menu is opening on.
     public private(set) var contextMessage: ContextMessage?
-    /// The iPhone's native message box: the page draws no composer of its own
+    /// The native message box on touch: the page draws no composer of its own
     /// (`meta.nativeComposer`) and the box follows the page's `composerState`.
     public let composerLink = ChatComposerLink()
     /// The pane shows the native box (its meta says `nativeComposer`): the keyboard handoff and the
@@ -165,7 +165,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
         (webView as? ChatWKWebView)?.paneKey = "\(machineId)/\(paneId)"
         #endif
         #else
-        PhoneChatPage.configure(config)
+        TouchChatPage.configure(config)
         webView = ChatPhoneWebView(frame: .zero, configuration: config)
         #endif
         super.init()
@@ -189,7 +189,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
         #else
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        PhoneChatPage.configure(webView)
+        TouchChatPage.configure(webView)
         // A sub-agent sheet's page is told apart from the pane's page behind it (VoiceOver, UI tests).
         if paneId.hasPrefix(SubagentSheets.panePrefix) { webView.accessibilityLabel = "Sub-agent conversation" }
         #endif
@@ -334,7 +334,18 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     /// The composer is to take the keyboard once the page is ready (a handoff to a page still loading).
     var composerFocusPending = false
     /// The user hid this pane's composer (Show or Hide Composer).
-    public internal(set) var composerHidden = false
+    public internal(set) var composerHidden = false { didSet { composerLink.hidden = composerHidden } }
+    #if os(iOS)
+    /// The page draws under the safe areas (`TouchChatPage.viewport`): set by each host as it takes the web
+    /// view (the iPhone's full-screen pane, not an iPad plate), so a kept page moved to another host follows it.
+    private(set) var coversSafeArea = false
+
+    func setCoversSafeArea(_ on: Bool) {
+        guard on != coversSafeArea else { return }
+        coversSafeArea = on
+        call(TouchChatPage.viewport(cover: on))
+    }
+    #endif
 
     func call(_ js: String) {
         // Before the page is ready nothing is sent: `ready` replays the whole state.
@@ -358,6 +369,9 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
             ready = true
             queued = []
             composerLink.pageLoaded()
+            #if os(iOS)
+            call(TouchChatPage.viewport(cover: coversSafeArea))
+            #endif
             if let theme { call("yahuiChat.setTheme(\(Self.js(theme)))") }
             if let metaJSON { call("yahuiChat.setMeta(\(metaJSON))") }
             // Before the reset: its first frame is the pane's `pane.open` paint.
@@ -374,6 +388,15 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
                 composerFocusPending = false
                 focusComposer()
             }
+        #if os(iOS)
+        case "quoteDrag":
+            // A selection dragged out of the transcript: dropped on a native box, it is that quote.
+            if let t = m["text"] as? String { QuoteDrag.started(t) }
+        case "pageKeyboard":
+            // One of the page's own fields (a card's answer, an edit) took or left the keyboard: the native
+            // box's holds it otherwise (KeyboardHandoff).
+            KeyboardHandoff.chatFocus("\(machineId)/\(paneId)", m["on"] as? Bool == true)
+        #endif
         case "loadEarlier":
             // Traced (`history.older`): its requests carry the trace; the page's paint ends it.
             let trace = traceBegin("history.older")
@@ -777,11 +800,13 @@ extension ChatWebController {
         if !composerHidden, let w = webView.window, !ChatPaneContent.holds(w, webView) { w.makeFirstResponder(webView) }
         #endif
         call("yahuiChat.setComposerHidden(\(composerHidden))")
+        // The native box shown again takes the keyboard, as the page's composer does.
+        if nativeComposer, !composerHidden { composerLink.requestFocus() }
     }
 
     /// Focuses the composer (caret in it): the keyboard handoff from the pane's terminal, and checks.
     public func focusComposer() {
-        // The iPhone's native box: its field.
+        // The native box (touch): its field.
         if nativeComposer { composerLink.requestFocus(); return }
         // A page still loading takes it once ready (the handoff comes as the pane's chat first appears).
         guard isReady else { composerFocusPending = true; return }

@@ -18,6 +18,9 @@ struct GroupPicker: View {
     let lifted: Bool
     /// The Groups item's centre in window coordinates, read from the tab bar (`TabItemCenter`).
     let anchor: CGFloat?
+    /// The bar under the column: iOS 26's floating tab bar; 0 in the iPad's sidebar, where the
+    /// column stands on the list's foot, above the sidebar's own bar.
+    var barHeight: CGFloat = GroupPicker.bar
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -33,12 +36,12 @@ struct GroupPicker: View {
                 // Beside the column, not over the tab bar: a tap on another tab goes to the bar.
                 Color.clear.contentShape(Rectangle())
                     .onTapGesture { close() }
-                    .padding(.bottom, Self.bar)
+                    .padding(.bottom, barHeight)
                     .accessibilityHidden(true)
                     .accessibilityIdentifier("groups.outside")
                 column
                     .offset(x: (anchor.map { $0 - geo.frame(in: .global).minX } ?? Self.tabCenter(width: geo.size.width)) - geo.size.width / 2)
-                    .padding(.bottom, Self.bar + Self.spacing + (lifted ? Self.accessory : 0))
+                    .padding(.bottom, barHeight + Self.spacing + (lifted ? Self.accessory : 0))
             }
         }
     }

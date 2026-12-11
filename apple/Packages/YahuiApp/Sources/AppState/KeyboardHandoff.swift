@@ -60,13 +60,15 @@ import Foundation
     }
 
     /// For tests.
-    public static func reset() { terminal = nil; chat = nil }
+    public static func reset() { terminal = nil; chat = nil; paneViewLeft = nil }
 }
 
 // The keyboard follows the focused pane (after a split by shortcut the new pane was
 // drawn focused while typing still went to the old one). Whatever moves the focused pane (a split, a new
 // tab, Back / Forward, ⌥⌘arrows, a closed neighbour), its view takes the keyboard as soon as it is in the
 // window: from nothing, or from another pane's view. Never from a text field, the sidebar or the viewer.
+// iPad: from nothing only with a hardware keyboard; the software keyboard is never raised by a focus change,
+// only kept up for the pane the focus moved to.
 
 /// A view that holds a pane's keyboard: its terminal or its chat page.
 @MainActor public protocol PaneKeyboardView: AnyObject {}
@@ -84,8 +86,45 @@ extension KeyboardHandoff {
         case elsewhere
     }
 
-    /// Whether the focused pane's view takes the keyboard from `holder`.
-    public nonisolated static func focusedPaneTakes(from holder: Holder) -> Bool {
-        holder == .nothing || holder == .otherPane
+    /// Whether the focused pane's view takes the keyboard from `holder`. From another pane always: the
+    /// keyboard is in use and goes with the focus. From nothing only with a hardware keyboard (always on the
+    /// Mac): taking it there would raise the software keyboard by itself. From a text field, the sidebar or the
+    /// viewer only when the user moved the focus there on purpose (`explicit`: Back / Forward, a workspace or
+    /// pane picked in a list).
+    public nonisolated static func focusedPaneTakes(from holder: Holder, hardwareKeyboard: Bool = true,
+                                                    explicit: Bool = false) -> Bool {
+        switch holder {
+        case .thisPane: false
+        case .otherPane: true
+        case .nothing: hardwareKeyboard
+        case .elsewhere: explicit
+        }
+    }
+
+    /// iPad: when a pane's view last left the window while it held the keyboard (its tab or workspace was
+    /// switched away, the pane closed). The software keyboard goes down with it; the focused pane's view
+    /// that comes in just after takes it up again (`holderOfNothing`).
+    public private(set) static var paneViewLeft: Date?
+
+    public static func paneViewLeftHolding(now: Date = Date()) { paneViewLeft = now }
+
+    /// A pane's terminal or chat page holds the keyboard now.
+    public static var paneHolds: Bool { terminal?.held == true || chat?.held == true }
+
+    /// iPad: a passing panel (the tab overview) that took the keyboard from a pane's view lets it go. The
+    /// focused pane's view takes it, wherever the focus went while the panel was up, as after a pane's view
+    /// left the window holding it; the shell follows `passedOn`.
+    public static func passOn(now: Date = Date()) {
+        paneViewLeft = now
+        NotificationCenter.default.post(name: passedOn, object: nil)
+    }
+
+    public nonisolated static let passedOn = Notification.Name("KeyboardHandoff.passedOn")
+
+    /// What held the keyboard when no view holds it now: a pane's, if a pane's view left the window holding
+    /// it at most `window` seconds ago.
+    public nonisolated static func holderOfNothing(left: Date?, now: Date, window: TimeInterval = removalWindow) -> Holder {
+        guard let left, now.timeIntervalSince(left) >= 0, now.timeIntervalSince(left) <= window else { return .nothing }
+        return .otherPane
     }
 }

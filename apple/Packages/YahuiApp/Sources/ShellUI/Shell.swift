@@ -17,11 +17,18 @@ import TerminalSession
 /// drag, and whether the window can be seen. The displayed tab's view is
 /// shown only while the window is visible and the app is not hidden;
 /// otherwise it is hidden (kept connected) or closed.
+///
+/// The Mac's window has surfaces and a session pool of its own. On iOS the
+/// iPad's window shares the app's one runtime, surfaces and pool with the
+/// iPhone's screens (`init(model:surfaces:sessions:)`): one shell for the
+/// app's life, shown or not as the size class changes (`shown`).
 @MainActor @Observable public final class Shell {
     public let model: AppModel
     public let runtime: GhosttyRuntime
     public let surfaces: SurfaceRegistry
     public let pool: TerminalSessionPool
+    /// The pool as the screens that show it take turns (on the Mac this window is the only one).
+    public let sessions: SharedSessionPool
     public let ratioDrag: RatioDrag
     /// Its window's identifier: `yahui-main` for the app's window; the Test Run window's shell has its own.
     public let windowIdentifier: String
@@ -35,6 +42,18 @@ import TerminalSession
     public var appHidden = false { didSet { tellWindowVisible() } }
     public var windowOccluded = false { didSet { tellWindowVisible() } }
     public var windowMiniaturized = false { didSet { tellWindowVisible() } }
+    /// The window is the app's screen. iOS: false while the iPhone's screens show in its place (a
+    /// compact width: the Duo folded, a narrow window); its view is then hidden, unless they show
+    /// the shared pool's view by then. The model's `windowVisible` is not this window's to say
+    /// then. Always true on the Mac.
+    public var shown: Bool {
+        didSet {
+            guard shown != oldValue else { return }
+            // The grid's size is unknown until it reports again.
+            if !shown { paneArea = nil }
+            syncDisplay()
+        }
+    }
     /// The main window is in full screen: no traffic lights to clear, no toolbar (a toolbar drew a black band
     /// over the top when the menu bar slid down).
     public var windowFullScreen = false
@@ -73,20 +92,31 @@ import TerminalSession
     /// The selected workspace's Changes (while the right sidebar shows: its tab's count, its list).
     public internal(set) var changes: ChangesModel?
 
-    public init(model: AppModel, runtime: GhosttyRuntime, windowIdentifier: String = Shell.mainWindowIdentifier) {
+    /// A window with surfaces and a session pool of its own on `runtime` (the Mac's windows).
+    public convenience init(model: AppModel, runtime: GhosttyRuntime, windowIdentifier: String = Shell.mainWindowIdentifier) {
+        let t = Shell.terminals(model: model, runtime: runtime)
+        self.init(model: model, surfaces: t.surfaces, sessions: t.sessions, windowIdentifier: windowIdentifier)
+    }
+
+    /// A window on surfaces and a session pool made by `Shell.terminals` (iOS: the app's one,
+    /// shared with the iPhone's screens, which may be the ones shown: `shown`).
+    public init(model: AppModel, surfaces: SurfaceRegistry, sessions: SharedSessionPool, shown: Bool = true,
+                windowIdentifier: String = Shell.mainWindowIdentifier) {
         self.model = model
-        self.runtime = runtime
+        self.shown = shown
+        self.runtime = surfaces.runtime
         self.windowIdentifier = windowIdentifier
-        let surfaces = SurfaceRegistry(runtime: runtime)
-        if let k = ProcessInfo.processInfo.environment["YAHUI_EXP_KEEP"].flatMap(Int.init) { surfaces.keep = k }
         self.surfaces = surfaces
-        pool = TerminalSessionPool(makeSurface: surfaces.factory)
-        ratioDrag = RatioDrag { [weak model] p in
+        self.sessions = sessions
+        pool = sessions.pool
+        ratioDrag = RatioDrag(rest: .shared) { [weak model] p in
             await model?.setRatio(tabId: p.tabId, path: p.path, ratio: p.ratio)
         }
-        pool.onNotice = { [weak model] title, message in model?.commands.notice(title, message) }
-        // Latency traces: the views carry the trace of the pane they open for and say when it is drawn.
-        pool.follow(model.traces)
+        // A layout change Herdr accepted (a zoom, a ratio): the tab's size goes right after it.
+        ratioDrag.catalogRatio = { [weak model] tabId, path in model?.displayedCatalog?.tab(tabId)?.layout?.split(at: path)?.ratio }
+        ratioDrag.sizeTab = { [weak self] tabId in self?.sizeShown(tabId) }
+        model.zoomChanges.sizeTab = { [weak self] tabId in self?.sizeShown(tabId) }
+        model.zoomChanges.platesMove = { PaneGrid.holdForChange() }
         model.commands.toasts.copy = { text in Platform.copy(text) }
         #if os(macOS)
         // The Mac draws the agent choice (AgentPickSheet); ⌥ held inverts Settings › Agents for one create.
@@ -95,11 +125,32 @@ import TerminalSession
         // The key press being handled: ⌥ in a bound shortcut (⌥/ for Split Down) is no inversion.
         model.keyPressed = { NSApp.currentEvent.flatMap { $0.type == .keyDown ? KeyChord(event: $0) : nil } }
         #endif
-        surfaces.onFocus = { [weak self] tid in self?.terminalFocused(tid) }
-        model.traces.isDrawn = { [weak self] m, p in self?.paneDrawn(m, p) ?? false }
         #if os(macOS)
         TerminalSurfaceView.reservesKey = { KeyChord(event: $0)?.isTerminalReserved ?? false }
         #endif
+    }
+
+    /// Surfaces on `runtime` and a session pool over them for `model`'s screens, wired once: the
+    /// pool's notices and latency traces, the terminals' focus to the screen that shows them,
+    /// the kept surfaces dropped with a new client. The Mac's window makes its own; on iOS the
+    /// iPhone's screens and the iPad's window share the app's one.
+    public static func terminals(model: AppModel, runtime: GhosttyRuntime) -> (surfaces: SurfaceRegistry, sessions: SharedSessionPool) {
+        let surfaces = SurfaceRegistry(runtime: runtime)
+        if let k = ProcessInfo.processInfo.environment["YAHUI_EXP_KEEP"].flatMap(Int.init) { surfaces.keep = k }
+        let pool = TerminalSessionPool(makeSurface: surfaces.factory)
+        // A terminal's size reaches the runtime only while the layout is at rest.
+        pool.rest = .shared
+        pool.onNotice = { [weak model] title, message in model?.commands.notice(title, message) }
+        // Latency traces: the views carry the trace of the pane they open for and say when it is drawn.
+        pool.follow(model.traces)
+        let sessions = SharedSessionPool(pool: pool)
+        sessions.onNewClient = { [weak surfaces] in surfaces?.dropKept() }
+        surfaces.onFocus = { [weak sessions] tid in sessions?.terminalFocused(tid) }
+        model.traces.isDrawn = { [weak model, weak pool] m, p in
+            guard let model, let pool else { return false }
+            return Shell.paneDrawn(m, p, model: model, pool: pool)
+        }
+        return (surfaces, sessions)
     }
 
     public var windowVisible: Bool { !appHidden && !windowOccluded && !windowMiniaturized }
@@ -109,8 +160,8 @@ import TerminalSession
     }
 
     /// Latency traces (`pane.open` ends `cached`): the pane's content is on screen without waiting, its
-    /// chat page showed the conversation, or a session kept here holds its terminal's screen.
-    func paneDrawn(_ machineId: String, _ paneId: String) -> Bool {
+    /// chat page showed the conversation, or a session kept in the pool holds its terminal's screen.
+    static func paneDrawn(_ machineId: String, _ paneId: String, model: AppModel, pool: TerminalSessionPool) -> Bool {
         if model.paneMode(machineId, paneId) == .chat {
             return ChatViewRegistry.shared.existing(machineId: machineId, paneId: paneId, model: model)?.firstContentMs != nil
         }
@@ -132,21 +183,22 @@ import TerminalSession
                    // tab being created here (pending) has no view until the catalog lists it.
                    tabId: model.selectedMachine?.readOnly == true ? nil
                        : model.displayedTab.flatMap { model.displayedCatalog?.tab($0.id) }?.id,
-                   visible: windowVisible)
+                   visible: windowVisible && shown)
     }
 
     /// Opens the displayed tab's session (closing any other) or closes it.
     func syncDisplay() {
         let k = displayKey
-        let before = pool.current
+        let before = sessions.current(for: self)
         // Kept surfaces and hidden views belong to the client that made them:
         // a new client (or none, disconnected) closes them all.
-        if k.client != keptFor {
-            pool.closeAll()
-            surfaces.dropKept()
-            keptFor = k.client
+        sessions.follow(model.client)
+        guard k.visible else {
+            // Hidden (kept connected) or closed; not when another screen shows the shared pool's view by now.
+            sessions.leave(self)
+            return
         }
-        let s = pool.display(client: k.visible ? model.client : nil, machineId: k.machineId, tabId: k.tabId)
+        let s = sessions.display(for: self, client: model.client, machineId: k.machineId, tabId: k.tabId)
         if let s, s !== before, let terminalTheme { s.setTheme(terminalTheme) }
         // A session made or shown here opens (or is sized) at once. The grid
         // does the same when its session changes, but SwiftUI skips an
@@ -156,11 +208,18 @@ import TerminalSession
         // new one, then the new one); the grid's report was skipped and the
         // new tab's view never opened (no terminal, typed keys went nowhere).
         if let s, s !== before, let area = paneArea, let tab = model.displayedTab {
-            PaneGrid.size(s, tab: tab, area: area, cell: runtime.cellSize)
+            PaneGrid.size(s, tab: tab, model: model, ratioDrag: ratioDrag, area: area, cell: runtime.cellSize)
         }
         syncFocusedTerminal()
     }
-    @ObservationIgnored private var keptFor: ObjectIdentifier?
+
+    /// Reports the size of tab `tabId` now if this window shows it (`ZoomChanges.sizeTab`,
+    /// `RatioDrag.sizeTab`): it goes when the layout is at rest.
+    func sizeShown(_ tabId: String) {
+        guard shown, let s = sessions.current(for: self), s.tabId == tabId, let area = paneArea,
+              let tab = model.displayedTab, tab.id == tabId else { return }
+        PaneGrid.size(s, tab: tab, model: model, ratioDrag: ratioDrag, area: area, cell: runtime.cellSize)
+    }
 
     /// The displayed session and the terminal of the window's focused pane.
     struct FocusKey: Equatable {
@@ -172,7 +231,7 @@ import TerminalSession
         // In a tab zoomed in Herdr, the zoomed pane: focusing another there
         // would move Herdr's zoom for every client.
         let pane = model.displayedTab.flatMap { model.terminalFocusPane(in: $0) }
-        return FocusKey(session: pool.current.map { ObjectIdentifier($0) },
+        return FocusKey(session: sessions.current(for: self).map { ObjectIdentifier($0) },
                         terminal: pane.flatMap { model.displayedCatalog?.pane($0)?.terminalId })
     }
 
@@ -180,8 +239,23 @@ import TerminalSession
     /// closed neighbour, a restored window), is the view's focused terminal:
     /// Herdr focuses its pane and draws the tab's cursor there.
     func syncFocusedTerminal() {
-        pool.current?.focusTerminal(focusKey.terminal)
+        sessions.current(for: self)?.focusTerminal(focusKey.terminal)
+        #if os(iOS)
+        // A chat pane the focus moved to takes the keyboard if it was in use (a terminal's view claims it
+        // itself: `TerminalPaneContent`).
+        keyboardFollowsFocus(explicit: false, chatOnly: true)
+        // A passing panel (the tab overview) let a pane's keyboard go: the focused pane's view takes it.
+        if keyboardPassedOn == nil {
+            keyboardPassedOn = NotificationCenter.default.addObserver(forName: KeyboardHandoff.passedOn, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.keyboardFollowsFocus(explicit: false) }
+            }
+        }
+        #endif
     }
+
+    #if os(iOS)
+    @ObservationIgnored private var keyboardPassedOn: NSObjectProtocol?
+    #endif
 
     /// Gives the keyboard to the displayed tab's focused pane: its chat page
     /// or its terminal (a workspace switched to with a click on its row; the
@@ -196,8 +270,30 @@ import TerminalSession
         } else if let tid = model.displayedCatalog?.pane(paneId)?.terminalId, let s = surfaces.surface(tid), let w = s.view.window {
             if w.firstResponder !== s.view { w.makeFirstResponder(s.view) }
         }
+        #else
+        keyboardFollowsFocus(explicit: true)
         #endif
     }
+
+    #if os(iOS)
+    /// iPad: the displayed tab's focused pane takes the keyboard when the focus moved there without a tap
+    /// in it (`PaneKeyboard`): from another pane's view always, from nothing only with a hardware keyboard
+    /// (the software keyboard is never raised by it), from a text field or the sidebar only when the user
+    /// moved the focus on purpose (`explicit`: Back / Forward). A terminal not in the window yet claims it as
+    /// it enters (`TerminalPaneContent`); a chat page still loading gives it to its composer once ready.
+    func keyboardFollowsFocus(explicit: Bool, chatOnly: Bool = false) {
+        guard shown, model.focusArea == .panes, let tab = model.displayedTab, let paneId = model.window.focusedPane(in: tab),
+              let m = model.window.selectedWorkspace?.machineId else { return }
+        if model.paneMode(m, paneId) == .chat {
+            guard let c = ChatViewRegistry.shared.existing(machineId: m, paneId: paneId, model: model),
+                  PaneKeyboard.takes(own: c.webView, paneKey: "\(m)/\(paneId)", explicit: explicit) else { return }
+            c.focusComposer()
+        } else if !chatOnly, let tid = model.displayedCatalog?.pane(paneId)?.terminalId, let s = surfaces.surface(tid),
+                  s.view.window != nil, PaneKeyboard.takes(own: s.view, explicit: explicit) {
+            s.view.becomeFirstResponder()
+        }
+    }
+    #endif
 
     /// Back / Forward: the keyboard goes with the pane shown, wherever it was in the main window (the
     /// sidebar included). The pane's view takes it now if it is in the window, else when it enters it
@@ -212,7 +308,7 @@ import TerminalSession
 
     /// A terminal became the first responder: its pane is the focused one,
     /// and this client takes the tab (Herdr's focus rule).
-    func terminalFocused(_ terminalId: String) {
+    public func terminalFocused(_ terminalId: String) {
         guard let tab = model.displayedTab, let c = model.displayedCatalog,
               let pane = tab.paneIds.first(where: { c.pane($0)?.terminalId == terminalId }) else { return }
         model.window.focusPane(pane, in: tab.id)
@@ -230,7 +326,7 @@ import TerminalSession
             let v = TerminalTheme.value(for: theme, prefs: prefs)
             guard v != terminalTheme else { return }
             terminalTheme = v
-            pool.current?.setTheme(v)
+            sessions.current(for: self)?.setTheme(v)
             return
         }
         // OSC 52 through rendered views (Herdr forwards its panes' writes).
@@ -251,10 +347,9 @@ import TerminalSession
         terminalTheme = v
         appliedConfig = text
         runtime.updateConfig(text)
-        if let session = pool.current, let tab = model.displayedTab, let area = paneArea {
-            PaneGrid.size(session, tab: tab, area: area, cell: runtime.cellSize)
-        }
-        pool.current?.setTheme(v)
+        // A new font size changes the cell: the shown tab's size in cells follows it.
+        if let tab = model.displayedTab { sizeShown(tab.id) }
+        sessions.current(for: self)?.setTheme(v)
     }
 
 
@@ -284,3 +379,6 @@ import TerminalSession
         #endif
     }
 }
+
+/// The window is one of the screens that show the terminal views of its pool (`SharedSessionPool`).
+extension Shell: SessionScreen {}

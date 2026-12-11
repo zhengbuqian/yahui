@@ -1,32 +1,53 @@
 #if os(iOS)
-import ChatHost
+import AppState
 import DesignSystem
-import PhoneState
+import SharedUI
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The chat pane's message box (after the
-/// Claude iOS app's): one glass box under the page, the message on top and
+/// A chat pane's message box on touch (the iPhone's pane, the iPad's chat plate): one glass box
+/// under the page, the message on top and
 /// under it "+", the model and effort capsule, the context ring, the tasks
 /// button (how many run; its sheet lists every task) and Send.
 /// The page above keeps the tray, the request cards, the `/` menu and its
 /// hints; the box draws the page's `composerState` (why Send is off among it:
 /// the tray's line, drawn here in its place) and hands every action back to
 /// it (`ChatComposerLink`), so the send flow is the page's.
-struct ComposerBoxView: View {
-    let env: PhoneEnvironment
+public struct ComposerBoxView: View {
+    let app: AppModel
     let link: ChatComposerLink
-    /// False for a neighbour page of the tab pager: drawn, never focused.
-    var interactive = true
+    /// False for a neighbour page of the iPhone's tab pager: drawn, never focused.
+    let interactive: Bool
+    /// The pane is the focused one (always on the iPhone). Of several plates only the focused one's box holds
+    /// the keyboard: a box whose plate loses the focus gives it up, and a focus request waits for the focus.
+    let focusedPane: Bool
+    /// The box's widest (a wide iPad plate): the page's text column (`ChatColumn.boxMaxWidth`), centred. Nil: the pane's width.
+    let maxWidth: CGFloat?
+
+    public init(app: AppModel, link: ChatComposerLink, interactive: Bool = true, focusedPane: Bool = true, maxWidth: CGFloat? = nil) {
+        self.app = app; self.link = link; self.interactive = interactive; self.focusedPane = focusedPane
+        self.maxWidth = maxWidth
+    }
 
     @State private var model = ComposerBoxModel()
     /// Send anyway's question answered here (the page's state may still carry it for a moment).
     @State private var anywayAnswered = false
+    /// Something is dragged over the box.
+    @State private var dropTargeted = false
     @FocusState private var focused: Bool
     @Environment(\.theme) private var theme
 
+    /// The box that draws its geometry and asks Send anyway: the shown pane's.
+    private var active: Bool { interactive && focusedPane }
+
     private var box: ComposerBox { model.box }
 
-    var body: some View {
+    public var body: some View {
+        // Show or Hide Composer: hidden, the page's messages take its place.
+        if !link.hidden { content }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             if box.readOnly {
                 HStack(spacing: 8) {
@@ -52,25 +73,34 @@ struct ComposerBoxView: View {
             }
         }
         #if DEBUG
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if interactive { ComposerGeometry.glass = $0 } }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if active { ComposerGeometry.glass = $0 } }
         #endif
         // Its shadow reaches past the pane's bottom: the tab pager clips only its sides (PagerPages).
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        // Files, images and text dropped on it (an iPad plate): as a drop on the page.
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(theme.color(.link), lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.item], isTargeted: $dropTargeted) { link.drop($0) }
+        .frame(maxWidth: maxWidth ?? .infinity)
         .padding(.horizontal, 10)
         .padding(.top, 4)
         .padding(.bottom, 6)
         #if DEBUG
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if interactive { ComposerGeometry.box = $0 } }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if active { ComposerGeometry.box = $0 } }
         #endif
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(interactive ? "composer.box" : "composer.box.neighbour")
         .accessibilityHidden(!interactive)
         .sheet(isPresented: $model.sheet) { ModelSheet(model: model, link: link) }
         // Closed, the page under it is where it was: the sheet never touches the page's reading position.
-        .sheet(isPresented: $model.tasksOpen) { TaskSheet(env: env, model: model, link: link) }
+        .sheet(isPresented: $model.tasksOpen) { TaskSheet(app: app, model: model, link: link) }
         // Send anyway (03.03 §9): asked once, the page's one sentence and the two answers. Answered, it is not put
         // again while the page's state still carries the question.
-        .alert(box.anywayQuestion ?? "", isPresented: Binding(get: { interactive && box.anywayQuestion != nil && !anywayAnswered },
+        .alert(box.anywayQuestion ?? "", isPresented: Binding(get: { active && box.anywayQuestion != nil && !anywayAnswered },
                                                               set: { _ in })) {
             Button("Send anyway") { anywayAnswered = true; link.act("anyway-go") }
                 .accessibilityIdentifier("composer.anyway.go")
@@ -81,8 +111,17 @@ struct ComposerBoxView: View {
         .onAppear { model.attach(link) }
         .onChange(of: ObjectIdentifier(link)) { model.attach(link) }
         .onChange(of: model.text) { model.edited() }
-        .onChange(of: model.focusTick) { if interactive { focused = true } }
-        .onChange(of: focused) { _, on in if on { link.focused() } }
+        .onChange(of: model.focusTick) { if active { focused = true } }
+        .onChange(of: focused) { _, on in
+            // Which chat holds the keyboard (KeyboardHandoff): the box is not inside the page's web view.
+            if let key = link.paneKey { KeyboardHandoff.chatFocus(key, on) }
+            if on { link.focused() }
+        }
+        // Another plate took the focus: the keyboard leaves this box unless that pane took it already.
+        .onChange(of: focusedPane) { _, f in
+            guard !f else { return }
+            DispatchQueue.main.async { if !focusedPane, focused { focused = false } }
+        }
         .onChange(of: model.contextOpen) { _, open in link.context(open) }
     }
 
@@ -106,7 +145,7 @@ struct ComposerBoxView: View {
 
     private func textField(text: Binding<String>) -> some View {
         TextField(text: text, prompt: Text(box.placeholder).foregroundStyle(.secondary), axis: .vertical) {
-            Text(PL10n.t("composer.message"))
+            Text(L10n.t("composer.message"))
         }
     }
 
@@ -139,11 +178,11 @@ struct ComposerBoxView: View {
             if box.attach.can {
                 if interactive {
                     Menu {
-                        Button { link.attach("photos") } label: { Label(PL10n.t("composer.photos"), systemImage: "photo.on.rectangle") }
-                        Button { link.attach("files") } label: { Label(PL10n.t("composer.files"), systemImage: "folder") }
+                        Button { link.attach("photos") } label: { Label(L10n.t("composer.photos"), systemImage: "photo.on.rectangle") }
+                        Button { link.attach("files") } label: { Label(L10n.t("composer.files"), systemImage: "folder") }
                     } label: { addLabel }
                     .tint(.primary)
-                    .accessibilityLabel(PL10n.t("composer.attach"))
+                    .accessibilityLabel(L10n.t("composer.attach"))
                     .accessibilityIdentifier("composer.add")
                 } else {
                     addLabel
@@ -204,7 +243,7 @@ struct ComposerBoxView: View {
         .buttonStyle(.plain)
         .disabled(!c.enabled)
         .accessibilityLabel([c.model, c.effort].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityHint(PL10n.t("composer.selectModel"))
+        .accessibilityHint(L10n.t("composer.selectModel"))
         .accessibilityIdentifier("composer.models")
     }
 
@@ -218,7 +257,7 @@ struct ComposerBoxView: View {
             .buttonStyle(.borderless)
             .accessibilityIdentifier("composer.link")
         } else if ls.count > 1 {
-            let label = Text(PL10n.t(ls.allSatisfy { $0.kind == "pull_request" } ? "composer.prs" : "composer.links", ls.count))
+            let label = Text(L10n.t(ls.allSatisfy { $0.kind == "pull_request" } ? "composer.prs" : "composer.links", ls.count))
                 .font(.subheadline).padding(.horizontal, 10).frame(minHeight: 44)
             if interactive {
                 Menu {
@@ -252,8 +291,8 @@ struct ComposerBoxView: View {
             ForEach(link.files) { f in FileChip(file: f, locked: box.locked, remove: { link.removeFile(f.id) }, retry: { link.retryFile(f.id) }) }
             if box.attach.queued {
                 HStack(spacing: 6) {
-                    Text(PL10n.t("composer.queued")).font(.footnote).foregroundStyle(.secondary)
-                    Button(PL10n.t("composer.cancel")) { link.cancelQueued() }.font(.footnote).frame(minHeight: 44)
+                    Text(L10n.t("composer.queued")).font(.footnote).foregroundStyle(.secondary)
+                    Button(L10n.t("composer.cancel")) { link.cancelQueued() }.font(.footnote).frame(minHeight: 44)
                 }
                 .accessibilityIdentifier("composer.queued")
             }
@@ -333,6 +372,19 @@ struct ComposerBoxView: View {
         if let r = e.report { link?.input(r) }
     }
 }
+
+#if DEBUG
+/// Where the shown chat's message box was last laid out, in window points (the UI tests' debug bridge).
+@MainActor public enum ComposerGeometry {
+    public static var glass = CGRect.null
+    public static var box = CGRect.null
+}
+
+/// Where each row of the tasks sheet was last laid out, by task id, in window points, its indentation outside it.
+@MainActor public enum TaskSheetGeometry {
+    public static var rows: [String: CGRect] = [:]
+}
+#endif
 
 /// The line over the message: its own send's result, or a refused one, and what can be done.
 private struct StatusLine: View {
@@ -467,7 +519,7 @@ private struct TasksButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(PL10n.t("composer.tasks", running))
+        .accessibilityLabel(L10n.t("composer.tasks", running))
         .accessibilityIdentifier("composer.tasks")
     }
 }
@@ -553,7 +605,7 @@ private struct ContextPopover: View {
                 Text(d.message ?? "").font(.subheadline).foregroundStyle(theme.color(.danger))
                 Spacer(minLength: 0)
                 if d.state == "failed" {
-                    Button(PL10n.t("composer.tryAgain"), action: retry).font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                    Button(L10n.t("composer.tryAgain"), action: retry).font(.subheadline.weight(.medium)).frame(minHeight: 44)
                 }
             }
         default:
@@ -689,12 +741,12 @@ private struct FileChip: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.name).font(.footnote.weight(.medium)).lineLimit(1).truncationMode(.middle)
                 if file.state == "failed" {
-                    Text(file.error ?? PL10n.t("composer.failed")).font(.caption).foregroundStyle(theme.color(.danger)).lineLimit(1)
+                    Text(file.error ?? L10n.t("composer.failed")).font(.caption).foregroundStyle(theme.color(.danger)).lineLimit(1)
                 }
             }
             .frame(maxWidth: 140, alignment: .leading)
             if file.state == "failed" && file.canRetry {
-                Button(PL10n.t("composer.retry"), action: retry).font(.footnote).disabled(locked)
+                Button(L10n.t("composer.retry"), action: retry).font(.footnote).disabled(locked)
             }
             Button(action: remove) {
                 Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
@@ -702,7 +754,7 @@ private struct FileChip: View {
             }
             .buttonStyle(.plain)
             .disabled(locked)
-            .accessibilityLabel(PL10n.t("composer.remove", file.name))
+            .accessibilityLabel(L10n.t("composer.remove", file.name))
         }
         .padding(.leading, 4)
         .padding(.trailing, 2)
@@ -733,7 +785,7 @@ struct ModelSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle(PL10n.t("composer.selectModel"))
+            .navigationTitle(L10n.t("composer.selectModel"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -743,6 +795,7 @@ struct ModelSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .touchSheet(swipe: .closes) { dismiss() }
     }
 
     private var busy: Bool { box.capsule?.busy == true }
@@ -779,7 +832,7 @@ struct ModelSheet: View {
             NavigationLink {
                 EffortList(rows: rows, busy: busy) { link.setting("effort", $0) }
             } label: {
-                LabeledContent(PL10n.t("composer.effort")) {
+                LabeledContent(L10n.t("composer.effort")) {
                     HStack(spacing: 6) {
                         if box.chip("effort")?.busy == true { ProgressView().controlSize(.small) }
                         Text(value)
@@ -790,13 +843,13 @@ struct ModelSheet: View {
             .accessibilityIdentifier("modelSheet.effort")
         case .terminal:
             Button { link.picker("effort"); dismiss() } label: {
-                LabeledContent(PL10n.t("composer.effort")) {
+                LabeledContent(L10n.t("composer.effort")) {
                     HStack(spacing: 6) { Text(value); Image(systemName: "terminal") }
                 }
             }
             .accessibilityIdentifier("modelSheet.effort")
         case .fixed:
-            LabeledContent(PL10n.t("composer.effort"), value: value).accessibilityIdentifier("modelSheet.effort")
+            LabeledContent(L10n.t("composer.effort"), value: value).accessibilityIdentifier("modelSheet.effort")
         }
     }
 }
@@ -839,7 +892,7 @@ private struct EffortList: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle(PL10n.t("composer.effort"))
+        .navigationTitle(L10n.t("composer.effort"))
         .navigationBarTitleDisplayMode(.inline)
     }
 }

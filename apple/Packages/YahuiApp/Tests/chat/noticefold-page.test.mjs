@@ -158,10 +158,9 @@ for (const engine of ['chromium', 'webkit']) {
     const t = await openPage({engine, width: 390, height: 760, touch: true, media: {reducedMotion: 'reduce'}});
     try {
       await t.page.evaluate(z => new Promise(r => {
-        document.getElementById('pane').classList.add('v-body', 'phone');
-        document.documentElement.dataset.platform = 'phone';
+        document.documentElement.dataset.input = 'touch';
         document.documentElement.style.zoom = String(z);
-        const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+        r();
       }), zoom);
       // One short turn, all of it on the screen: the launch, the answer, two notices of the sub-agent.
       const c = pagedConversation();

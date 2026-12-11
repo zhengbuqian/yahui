@@ -23,7 +23,9 @@ struct TabMenu: View {
         // `machine:workspace:tab` (`Local:w1:t2`); hidden off Herdr.
         if let address = model.herdrAddress(machineId, tab: tab.id) {
             Divider()
-            ActionItem(L10n.t("menu.copyHerdrAddress"), model.canCopyHerdrAddress(machineId, tab: tab.id)) { Platform.copy(address) }
+            ActionItem(L10n.t("menu.copyHerdrAddress"), model.canCopyHerdrAddress(machineId, tab: tab.id), symbol: MenuSymbol.copyHerdrAddress) {
+                Platform.copy(address)
+            }
         }
         Divider()
         CommandItem(.closeTab, model, on: t, role: .destructive)
@@ -31,17 +33,29 @@ struct TabMenu: View {
     }
 }
 
-#if os(macOS)
-// The menu bar and the key monitors are the Mac's (the iPad has neither:
-// its shell shows the same actions in context menus and the controls).
-/// The menu bar: the same registry, titles, shortcuts
-/// and availability as the context menus and Settings › Shortcuts. ⌘W is
-/// Close Tab; the window closes with ⌃⌥⌘W. Every registry item runs `Shell.perform`,
-/// the dispatch the key monitor's ⌥ shortcuts run too.
+/// The menu bar (the Mac's, and the iPad's with a hardware keyboard: holding ⌘ lists it): the same
+/// registry, titles, shortcuts and availability as the context menus and Settings › Shortcuts. ⌘W is
+/// Close Tab; on the Mac the window closes with ⌃⌥⌘W. Every registry item runs `Shell.perform`, the
+/// dispatch the Mac's key monitor's ⌥ shortcuts run too. The key monitors are the Mac's only.
 public struct ShellCommands: Commands {
     let shell: Shell
+    /// iPad: opens Settings (a sheet of the window); the Mac's Settings is its own scene.
+    let openSettings: (@MainActor () -> Void)?
 
-    public init(shell: Shell) { self.shell = shell }
+    public init(shell: Shell, openSettings: (@MainActor () -> Void)? = nil) {
+        self.shell = shell
+        self.openSettings = openSettings
+    }
+
+    /// Where Next Tab, the numbered tabs and workspaces go: the Window menu, before the windows list
+    /// on the Mac, with the window arrangement items on the iPad.
+    private static var windowItems: CommandGroupPlacement {
+        #if os(macOS)
+        .windowList
+        #else
+        .windowArrangement
+        #endif
+    }
 
     #if os(macOS)
     /// Whether ⌘W closes `window` instead of a tab: another window of the app (Settings), never the
@@ -57,9 +71,11 @@ public struct ShellCommands: Commands {
     private var machineId: String { model.window.selectedWorkspace?.machineId ?? "" }
 
     /// A registry command of the menu bar: its availability from `Shell.entry`, and the same entry,
-    /// read again, when it runs.
-    private func item(_ command: ShortcutCommand, title: String? = nil) -> some View {
-        MenuBarItem(shell: shell, command: command, title: title)
+    /// read again, when it runs. The iPad leaves `ShortcutCommand.systemOnPad` to the system's items.
+    @ViewBuilder private func item(_ command: ShortcutCommand, title: String? = nil) -> some View {
+        if Platform.isMac || !ShortcutCommand.systemOnPad.contains(command) {
+            MenuBarItem(shell: shell, command: command, title: title)
+        }
     }
 
     public var body: some Commands {
@@ -120,7 +136,7 @@ public struct ShellCommands: Commands {
             item(.decreasePaneTextSize)
             item(.resetPaneTextSize)
         }
-        CommandGroup(before: .windowList) {
+        CommandGroup(before: Self.windowItems) {
             item(.nextTab)
             item(.previousTab)
             Menu(L10n.t("menu.tab")) {
@@ -139,7 +155,30 @@ public struct ShellCommands: Commands {
             item(.networkDebug)
             Divider()
         }
+        #if os(iOS)
+        CommandGroup(replacing: .appSettings) {
+            if let openSettings {
+                ActionItem(.settings, model.shortcuts, .enabled) { openSettings() }
+            }
+        }
+        #endif
     }
+}
+
+/// iPad: the window (scene) whose menu bar commands run, published by its root view
+/// (`focusedSceneValue`); none on iPhone, so the iPhone's screens get no menu bar commands.
+public struct ShellMenuTarget {
+    public let shell: Shell
+    public let openSettings: @MainActor () -> Void
+
+    public init(shell: Shell, openSettings: @escaping @MainActor () -> Void) {
+        self.shell = shell
+        self.openSettings = openSettings
+    }
+}
+
+extension FocusedValues {
+    @Entry public var shellMenuTarget: ShellMenuTarget?
 }
 
 private struct MenuBarItem: View {
@@ -160,6 +199,7 @@ extension Shell {
     /// the rest are the model's (`AppModel.entry`, the context menus' too).
     func entry(_ command: ShortcutCommand) -> CommandEntry {
         switch command {
+        #if os(macOS)
         case .closeWindow:
             return CommandEntry(.enabled) { [weak self] in self?.window?.performClose(nil) }
         case .closeTab:
@@ -169,6 +209,7 @@ extension Shell {
             if let key = NSApp.keyWindow, ShellCommands.closesWindow(key, self) {
                 return CommandEntry(.enabled) { key.performClose(nil) }
             }
+        #endif
         case .goBack, .goForward:
             // The keyboard goes with the pane shown.
             let e = model.entry(command, on: model.currentMenuTarget)
@@ -177,12 +218,23 @@ extension Shell {
                 self?.keyboardToFocusedPane()
             }
         case .networkDebug:
+            #if os(macOS)
             // Hidden, its shortcut too, until Settings' version number was clicked five times (DebugSwitches).
             guard model.debug.unlocked, let open = openWindowAction else { return CommandEntry(.hidden) }
             return CommandEntry(.enabled) { open(id: NetworkDebugView.windowId) }
+            #else
+            // iPad: Settings › Debug opens it.
+            return CommandEntry(.hidden)
+            #endif
         case .settings:
+            #if os(macOS)
             guard let open = openSettingsAction else { return CommandEntry(.hidden) }
             return CommandEntry(.enabled) { open() }
+            #else
+            // iPad: the menu bar's own Settings item (`ShellCommands.openSettings`).
+            return CommandEntry(.hidden)
+            #endif
+        #if os(macOS)
         case .increasePaneTextSize, .decreasePaneTextSize, .resetPaneTextSize:
             guard let pane = focusedPaneId, let machine = model.window.selectedWorkspace?.machineId,
                   window?.attachedSheet == nil else { return CommandEntry(.disabled(L10n.t("availability.noPane"))) }
@@ -201,6 +253,7 @@ extension Shell {
                     model.terminalSettings.value = prefs
                 }
             }
+        #endif
         default:
             break
         }
@@ -217,6 +270,7 @@ extension Shell {
     }
 }
 
+#if os(macOS)
 /// The shell's key and click monitors: the ⌃⇥ / ⌃⇧⇥ tab aliases (the menu bar cannot carry
 /// them), Return on a sidebar row, a user's ⌥ shortcuts, and where a click puts the keyboard focus.
 /// Installed once per shell; each shell's act on its own window. The menu bar is the main shell's.

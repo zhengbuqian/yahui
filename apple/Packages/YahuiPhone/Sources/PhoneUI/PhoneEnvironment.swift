@@ -101,7 +101,8 @@ public final class KeychainVault: InviteVault {
     public let nav: PhoneNavigation
     /// The workspaces shown last and their panes (the pane switcher's recent capsules; this device only).
     public let recents: RecentWorkspaces
-    /// The terminals (Ghostty runtime, session surfaces and views).
+    /// The terminals, one set for the process (Ghostty runtime, session surfaces and views),
+    /// shared by the iPhone's screens and the iPad's window (`PhoneTerminals.shell`).
     public let terminals: PhoneTerminals
     /// The file viewer of the phone's sheet (made when first shown).
     @ObservationIgnored var viewerStorage: AnyObject?
@@ -113,8 +114,19 @@ public final class KeychainVault: InviteVault {
     public private(set) var invites: [InviteSummary] = []
     /// When the app last came back to the foreground (the connection sheet's note).
     public private(set) var foregroundedAt: Date?
-    /// The iPad's window is shown (regular width: PadRoot), not the iPhone's screens.
-    public var showsWindow = false
+    /// The iPad's window is shown (regular width: PadRoot), not the iPhone's screens. A change
+    /// (the Duo folded or unfolded, a window narrowed or widened) hands over what the other
+    /// layout opens on: the focused pane (`WindowState.handOver`; the window follows Herdr's
+    /// zoom, the iPhone's screens do not), the workspace moved to in the window
+    /// (`PhoneNavigation.layoutChanged`), and the shared terminal view (`PhoneTerminals`).
+    public var showsWindow = false {
+        didSet {
+            guard showsWindow != oldValue else { return }
+            model.window.handOver(toWindow: showsWindow, displayed: model.displayedTab)
+            nav.layoutChanged(toWindow: showsWindow, sidebarTab: sidebarTab)
+            terminals.windowShown(showsWindow)
+        }
+    }
 
     /// Require Face ID (default off).
     public let lock: AppLock
@@ -141,7 +153,8 @@ public final class KeychainVault: InviteVault {
         // The iPhone's own default terminal size; the iPad keeps the Mac's.
         model = AppModel(storage: storage, windowId: "phone",
                          terminalFontSize: UIDevice.current.userInterfaceIdiom == .phone ? TerminalPreferences.phoneDefaultSize : nil)
-        // One pane at a time, chosen on the phone: no maximize, no Herdr zoom.
+        // The iPhone's screens (one pane at a time, chosen on the phone: no maximize, no Herdr
+        // zoom) until the window shows (`showsWindow`), which follows Herdr's zoom.
         model.window.followsSharedZoom = false
         // The agent choice of New Tab, Split and Start Agent… (AgentPickTouchSheet: the
         // iPhone's medium sheet, the iPad's form sheet); no ⌥ to invert it.
@@ -315,9 +328,10 @@ public final class KeychainVault: InviteVault {
         pathMonitor = m
     }
 
-    /// Forgets one hub (nil: every hub) and reconnects with what is left.
-    public func forget(gatewayId: String?) {
-        if let gatewayId, let text = vault.load(), let rest = Pairing.removing(gatewayId: gatewayId, from: text) {
+    /// Unpairs one hub paired here (with the machine hubs its directory gave) and reconnects
+    /// with what is left; the last one: nothing is kept and the app is not paired.
+    public func unpair(gatewayId: String) {
+        if let text = vault.load(), let rest = Pairing.removing(gatewayId: gatewayId, from: text) {
             try? vault.save(rest)
         } else {
             vault.clear()
@@ -364,9 +378,18 @@ public final class KeychainVault: InviteVault {
         nav.followGroups(tabGroups.map(\.id), current: current)
     }
 
-    /// The groups of the Groups tab, an iPhone's only: the iPad shows groups in the Mac's sidebar
-    /// and does not get the tab, in compact width either.
-    var tabGroups: [SidebarGroupRow] { UIDevice.current.userInterfaceIdiom == .phone ? model.sidebar.tree.groups : [] }
+    /// The groups of the Groups tab (Home on iPhone, and in the iPad's sidebar).
+    var tabGroups: [SidebarGroupRow] { model.sidebar.tree.groups }
+
+    /// The list the iPad's sidebar shows.
+    var sidebarTab: HomeTab { nav.sidebarTab(grouped: model.preferences.groupProjects, groups: tabGroups.map(\.id)) }
+
+    /// The window shows its selected workspace (picked in its sidebar, or reached another way):
+    /// the iPhone's screens open on it after a fold, from the list the sidebar shows.
+    func followWindow() {
+        guard let ref = model.window.selectedWorkspace else { return }
+        nav.followWindow(ref, sidebarTab: sidebarTab)
+    }
 
     /// The pane's mode as shown (chat or terminal), and the user's choice.
     public func mode(_ machineId: String, _ paneId: String) -> PaneMode { model.paneMode(machineId, paneId) }

@@ -238,12 +238,16 @@ public enum PaneDrop: Equatable, Sendable {
     /// A tab capsule: move to that tab.
     case tab(String)
 
-    /// Which part of a plate a point (relative 0…1) falls in: the inner
-    /// third swaps, otherwise the nearest edge.
-    public static func zone(x: Double, y: Double, plate: String) -> PaneDrop {
-        if abs(x - 0.5) < 1.0 / 6 && abs(y - 0.5) < 1.0 / 6 { return .swap(plate) }
-        let edges: [(Double, PaneDirection)] = [(x, .left), (1 - x, .right), (y, .up), (1 - y, .down)]
-        return .beside(plate, edges.min { $0.0 < $1.0 }!.1)
+    /// The zone of plate `plate` a point (relative, 0…1) falls in, of those `offer` has (the
+    /// pointer's and touch's): a swap and sides: the centre third (1/3…2/3 both ways) swaps,
+    /// elsewhere the nearest offered side (left x, right 1 − x, up y, down 1 − y); a swap alone
+    /// or sides alone: the whole plate. Nil where nothing is offered: not a target.
+    public static func zone(x: Double, y: Double, plate: String, offer: PaneDropOffer) -> PaneDrop? {
+        let centre = 1.0 / 3...2.0 / 3
+        if offer.swap, offer.sides.isEmpty || (centre.contains(x) && centre.contains(y)) { return .swap(plate) }
+        let distances: [(PaneDirection, Double)] = [(.left, x), (.right, 1 - x), (.up, y), (.down, 1 - y)]
+        guard let nearest = distances.filter({ offer.sides.contains($0.0) }).min(by: { $0.1 < $1.1 }) else { return nil }
+        return .beside(plate, nearest.0)
     }
 }
 

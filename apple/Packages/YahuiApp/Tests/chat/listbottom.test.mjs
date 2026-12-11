@@ -20,9 +20,8 @@ for (const engine of ['chromium', 'webkit']) {
         try {
           if (phone) {
             await t.page.evaluate(() => new Promise(r => {
-              document.getElementById('pane').classList.add('v-body', 'phone');
-              document.documentElement.dataset.platform = 'phone';
-              const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+              document.documentElement.dataset.input = 'touch';
+              r();
             }));
           }
           await load(t.page, Object.assign(longConversation(20), {live}));
@@ -92,10 +91,9 @@ for (const engine of ['chromium', 'webkit']) {
       const t = await openPage({engine, width: 390, height: 800, touch: engine === 'chromium'});
       try {
         await t.page.evaluate(z => new Promise(r => {
-          document.getElementById('pane').classList.add('v-body', 'phone');
-          document.documentElement.dataset.platform = 'phone';
+          document.documentElement.dataset.input = 'touch';
           document.documentElement.style.zoom = String(z);
-          const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+          r();
         }), zoom);
         await load(t.page, longConversation(20));
         await t.page.evaluate(c => yahuiChat.setComposer(c), SEND);
@@ -125,10 +123,9 @@ for (const zoom of [0.85, 1.2]) {
     const t = await openPage({engine: 'chromium', width: 390, height: 800, touch: true});
     try {
       await t.page.evaluate(z => new Promise(r => {
-        document.getElementById('pane').classList.add('v-body', 'phone');
-        document.documentElement.dataset.platform = 'phone';
+        document.documentElement.dataset.input = 'touch';
         document.documentElement.style.zoom = String(z);
-        const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+        r();
       }), zoom);
       await load(t.page, Object.assign(longConversation(20), {live}));
       await t.page.evaluate(c => yahuiChat.setComposer(c), SEND);
@@ -163,10 +160,9 @@ for (const dark of [false, true]) {
     const t = await openPage({engine: 'chromium', width: 390, height: 800, touch: true});
     try {
       await t.page.evaluate(d => new Promise(r => {
-        document.getElementById('pane').classList.add('v-body', 'phone');
-        document.documentElement.dataset.platform = 'phone';
+        document.documentElement.dataset.input = 'touch';
         document.documentElement.dataset.theme = d ? 'dark' : 'light';
-        const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+        r();
       }), dark);
       await load(t.page, longConversation(4));
       for (let i = 0; i < 3; i++) await t.frame();

@@ -218,7 +218,7 @@ struct PaneSwitcher: View {
             if toggle.isEnabled {
                 let mode = model.paneMode(machineId, id)
                 Button(mode == .chat ? PL10n.t("pane.showTerminal") : PL10n.t("pane.showChat"),
-                       systemImage: mode == .chat ? "terminal" : "bubble.left.and.text.bubble.right") {
+                       systemImage: mode == .chat ? MenuSymbol.showTerminal : MenuSymbol.showChat) {
                     env.setMode(mode == .chat ? .terminal : .chat, machineId, id)
                     model.window.focusPane(id, in: tab.id)
                     close()
@@ -332,20 +332,20 @@ struct PaneMenu: View {
     var items: [Item] {
         let m = env.model, mid = ref.machineId
         var out: [Item] = [
-            Item(id: "newTab", title: PL10n.t("pane.menu.newTab"), icon: "plus.square.on.square", availability: m.canNewTab(ref)) {
+            Item(id: "newTab", title: PL10n.t("pane.menu.newTab"), icon: ShortcutCommand.newTab.symbol, availability: m.canNewTab(ref)) {
                 Task { await m.newTab(in: ref) }
             },
             Item(PaneCommands.splitRight(m, mid, pane)),
             Item(PaneCommands.splitDown(m, mid, pane)),
             // An idle shell pane: start an agent in it (the agent choice without Shell).
-            Item(id: "startAgent", title: L10n.t("menu.startAgent"), icon: "sparkles", availability: m.canStartAgent(mid, pane)) {
+            Item(id: "startAgent", title: L10n.t("menu.startAgent"), icon: MenuSymbol.startAgent, availability: m.canStartAgent(mid, pane)) {
                 m.openStartAgent(mid, pane)
             },
         ]
         let toggle = m.canToggleChat(mid, pane)
         let chat = m.paneMode(mid, pane) == .chat
         out.append(Item(id: chat ? "toTUI" : "toGUI", title: PL10n.t(chat ? "pane.menu.toTUI" : "pane.menu.toGUI"),
-                        icon: chat ? "terminal" : "bubble.left.and.text.bubble.right", availability: toggle, group: 1) { [env] in
+                        icon: chat ? MenuSymbol.showTerminal : MenuSymbol.showChat, availability: toggle, group: 1) { [env] in
             env.setMode(chat ? .terminal : .chat, mid, pane)
         })
         // Changes…: when the workspace is a repository with changes (uncommitted or on the branch).

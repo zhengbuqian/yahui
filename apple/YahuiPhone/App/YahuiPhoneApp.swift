@@ -30,5 +30,7 @@ struct YahuiPhoneApp: App {
         WindowGroup {
             PhoneRoot(env: env)
         }
+        // iPad with a hardware keyboard: the Mac's menu bar commands.
+        .commands { PadCommands() }
     }
 }

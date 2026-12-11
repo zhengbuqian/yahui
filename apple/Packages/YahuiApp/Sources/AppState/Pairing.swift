@@ -22,6 +22,8 @@ public struct InviteSummary: Equatable, Sendable, Identifiable {
     public var deviceId: String
     public var addresses: [String]
     public var readOnly: Bool
+    /// The hub whose directory gave this credential (a machine hub); nil: paired on this device.
+    public var manager: String? = nil
     public var id: String { "\(gatewayId)/\(deviceId)" }
 }
 
@@ -92,7 +94,22 @@ public enum Pairing {
 
     static func summary(_ o: [String: Any]) -> InviteSummary {
         InviteSummary(gatewayId: o["gateway_id"] as? String ?? "", deviceId: o["device_id"] as? String ?? "",
-                      addresses: o["addresses"] as? [String] ?? [], readOnly: (o["permission"] as? String) == "read")
+                      addresses: o["addresses"] as? [String] ?? [], readOnly: (o["permission"] as? String) == "read",
+                      manager: (o["manager"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+    }
+
+    /// The hubs paired on this device (Settings › Machines › Unpair), one per hub, in pairing
+    /// order: machine hubs a Mac's directory gave are not listed (they go with that Mac).
+    public static func pairedHubs(_ invites: [InviteSummary]) -> [InviteSummary] {
+        var seen = Set<String>()
+        return invites.filter { $0.manager == nil && seen.insert($0.gatewayId).inserted }
+    }
+
+    /// A paired hub's name for its Unpair button: the hub's own name (its Mac's), else, until
+    /// the hub has answered, the start of its id.
+    public static func hubName(_ gatewayId: String, hubs: [HubInfo]) -> String {
+        if let n = hubs.first(where: { $0.gatewayId == gatewayId })?.name, !n.isEmpty { return n }
+        return String(gatewayId.prefix(8))
     }
 
     /// The invites already kept plus the new ones, as the JSON array the

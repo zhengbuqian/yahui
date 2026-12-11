@@ -62,6 +62,10 @@ import WebKit
         if platform == "phone" {
             config.userContentController.addUserScript(WKUserScript(source: PageZoom.script(PageZoom.current()), injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         }
+        if platform == "pad" {
+            // The iPad's viewer is a plate: two fingers on it pinch the plate (maximize and restore), never zoom the page.
+            config.userContentController.addUserScript(WKUserScript(source: TouchChatPage.viewport(cover: false), injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
         webView = WKWebView(frame: .zero, configuration: config)
         #endif
         super.init()

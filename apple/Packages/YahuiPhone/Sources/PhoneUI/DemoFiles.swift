@@ -1,0 +1,177 @@
+#if os(iOS) && DEBUG
+import AppState
+import Foundation
+
+// The demo's files and changes (PadInspectorTests: the inspector's Files and Changes): the meadow
+// workspace has a small made-up tree and an uncommitted change in each section; every other
+// workspace has neither (its Files and Changes say so, as before).
+
+extension DemoClient: FilesAPI, GitAPI {
+    /// The demo workspace with files and changes.
+    private func demoFiles(_ machineId: String, _ workspaceId: String?) -> Bool {
+        guard let workspaceId else { return false }
+        return catalog(machineId: machineId)?.workspaces.first { $0.id == workspaceId }?.label == "meadow"
+    }
+
+    func fileTree(machineId: String, scope: FileScope) -> (any FileTreeHandle)? {
+        demoFiles(machineId, scope.workspaceId) ? DemoTree(scope: scope) : nil
+    }
+
+    func filesResolve(machineId: String, link: String, workspaceId: String?, terminalId: String?,
+                      conversationId: String?) async throws -> ResolvedFile {
+        throw FilesError(code: "not_found")
+    }
+
+    func filesStat(machineId: String, scope: FileScope, path: String) async throws -> FileStat {
+        guard demoFiles(machineId, scope.workspaceId), let text = DemoTree.texts[path] else { throw FilesError(code: "not_found") }
+        return FileStat(kind: "file", size: UInt64(text.utf8.count), revision: "r1")
+    }
+
+    func filesRead(machineId: String, scope: FileScope, path: String, offset: UInt64, maxBytes: UInt64?,
+                   revision: String?) async throws -> FileChunk {
+        guard demoFiles(machineId, scope.workspaceId), let text = DemoTree.texts[path] else { throw FilesError(code: "not_found") }
+        let size = UInt64(text.utf8.count)
+        return FileChunk(root: FileRoot(scope: scope, dir: DemoTree.dir), path: path, kind: "text", mime: "text/plain", size: size,
+                         revision: "r1", offset: 0, nextOffset: size, eof: true, text: text)
+    }
+
+    func watchFile(machineId: String, scope: FileScope, path: String) -> (any FileWatchHandle)? { nil }
+
+    func changes(machineId: String, workspaceId: String) -> (any ChangesHandle)? {
+        demoFiles(machineId, workspaceId) ? DemoChanges() : nil
+    }
+
+    func readSide(machineId: String, workspaceId: String, side: GitSide) async throws -> SideContent {
+        guard let text = DemoTree.texts[side.path] else { throw FilesError(code: "not_found") }
+        return SideContent(text: text, size: UInt64(text.utf8.count), revision: "r1")
+    }
+
+    func gitDiff(machineId: String, workspaceId: String, file: ChangedFile, mergeBase: String?) async throws -> GitPatch {
+        GitPatch(patch: "")
+    }
+}
+
+/// The meadow checkout's tree: everything listed at once, nothing changes.
+private final class DemoTree: FileTreeHandle, @unchecked Sendable {
+    static let dir = "/Users/example/src/meadow"
+    static let dirs: [String: [FileEntry]] = [
+        "": [FileEntry(name: "docs", kind: "dir"), FileEntry(name: "Sources", kind: "dir"), FileEntry(name: "Tests", kind: "dir"),
+             FileEntry(name: ".gitignore", kind: "file", size: 24, hidden: true), FileEntry(name: "Package.swift", kind: "file", size: 410),
+             FileEntry(name: "README.md", kind: "file", size: 620)],
+        "docs": [FileEntry(name: "compaction.md", kind: "file", size: 900), FileEntry(name: "design.md", kind: "file", size: 1200)],
+        "Sources": [FileEntry(name: "Meadow", kind: "dir")],
+        "Sources/Meadow": [FileEntry(name: "Index", kind: "dir"), FileEntry(name: "Compaction.swift", kind: "file", size: 2100),
+                           FileEntry(name: "Store.swift", kind: "file", size: 1800)],
+        "Sources/Meadow/Index": [FileEntry(name: "Segment.swift", kind: "file", size: 1300)],
+        "Tests": [FileEntry(name: "MeadowTests", kind: "dir")],
+        "Tests/MeadowTests": [FileEntry(name: "CompactionTests.swift", kind: "file", size: 950)],
+    ]
+    static let texts: [String: String] = [
+        ".gitignore": ".build/\n*.xcodeproj\n",
+        "README.md": "# Meadow\n\nA small key-value store with background compaction.\n\n## Build\n\n    swift build\n",
+        "Package.swift": "// swift-tools-version:6.0\nimport PackageDescription\n\nlet package = Package(name: \"Meadow\", targets: [\n    .target(name: \"Meadow\"),\n    .testTarget(name: \"MeadowTests\", dependencies: [\"Meadow\"]),\n])\n",
+        "docs/compaction.md": "# Compaction\n\nSegments are merged when more than four share a level.\n",
+        "docs/design.md": "# Design\n\nWrites go to a log; a background task folds the log into segments.\n",
+        "Sources/Meadow/Compaction.swift": "/// Merges segments of one level.\nstruct Compaction {\n    var level: Int\n    var threshold = 4\n\n    func due(_ count: Int) -> Bool { count > threshold }\n}\n",
+        "Sources/Meadow/Store.swift": "/// The store: a log and its segments.\nfinal class Store {\n    var segments: [Segment] = []\n\n    func put(_ key: String, _ value: String) {}\n}\n",
+        "Sources/Meadow/Index/Segment.swift": "/// One sorted run of keys.\nstruct Segment {\n    var keys: [String]\n}\n",
+        "Tests/MeadowTests/CompactionTests.swift": "import Testing\n@testable import Meadow\n\n@Test func dueAboveThreshold() {\n    #expect(Compaction(level: 0).due(5))\n}\n",
+    ]
+
+    private let scope: FileScope
+    private let cont: AsyncStream<FileTreeEvent>.Continuation
+    private var it: AsyncStream<FileTreeEvent>.Iterator
+
+    init(scope: FileScope) {
+        self.scope = scope
+        let (s, c) = AsyncStream<FileTreeEvent>.makeStream()
+        cont = c
+        it = s.makeAsyncIterator()
+        // The root is known with its first listing.
+        c.yield(.loaded([""]))
+    }
+
+    func root() -> FileRoot? { FileRoot(scope: scope, dir: Self.dir) }
+    func dir(_ path: String) -> FileDir? { Self.dirs[path].map { FileDir(path: path, revision: "r1", entries: $0) } }
+    func loading(_ path: String) -> Bool { false }
+    func expand(_ path: String) -> FileDir? { dir(path) }
+    func collapse(_ path: String) {}
+    func refresh() {}
+    func loadMore(_ path: String) async throws -> FileDir? { dir(path) }
+    func next() async -> FileTreeEvent? { await it.next() }
+    func close() { cont.finish() }
+}
+
+/// The meadow checkout's changes: one file in each uncommitted section, a rename, and the branch's files.
+private final class DemoChanges: ChangesHandle, @unchecked Sendable {
+    private static func file(_ path: String, _ section: String, _ status: String, _ add: UInt64?, _ del: UInt64?,
+                             old: String? = nil) -> ChangedFile {
+        ChangedFile(path: path, oldPath: old, section: section, status: status, additions: add, deletions: del,
+                    old: status == "added" || status == "untracked" ? nil : GitSide(version: section == "unstaged" ? .index : .head, path: old ?? path),
+                    new: status == "deleted" ? nil : GitSide(version: section == "staged" ? .index : .worktree, path: path))
+    }
+
+    private static let uncommitted = [
+        file("Sources/Meadow/Compaction.swift", "staged", "modified", 12, 3),
+        file("docs/compaction.md", "staged", "renamed", 2, 1, old: "docs/merging.md"),
+        file("Sources/Meadow/Store.swift", "unstaged", "modified", 5, 2),
+        file("README.md", "unstaged", "modified", 1, 0),
+        file("Tests/MeadowTests/CompactionTests.swift", "untracked", "untracked", 6, nil),
+    ]
+    private static let branch = [
+        file("Sources/Meadow/Compaction.swift", "branch", "modified", 40, 8),
+        file("Sources/Meadow/Index/Segment.swift", "branch", "added", 4, nil),
+    ]
+
+    private static func status(_ comparison: String) -> GitStatus {
+        let repo = GitRepoState(topLevel: DemoTree.dir, head: "4f2c9e1", branch: "main", upstream: "origin/main", ahead: 2, behind: 0)
+        if comparison == "branch" {
+            return GitStatus(root: DemoTree.dir, comparison: "branch", repo: repo, stamp: "s1",
+                             base: GitBase(ref: "refs/remotes/origin/main", mergeBase: "9a81d03"),
+                             counts: GitCounts(uncommitted: 5, staged: 2, unstaged: 2, untracked: 1, branch: 2), files: branch)
+        }
+        return GitStatus(root: DemoTree.dir, comparison: "uncommitted", repo: repo, stamp: "s1",
+                         counts: GitCounts(uncommitted: 5, staged: 2, unstaged: 2, untracked: 1, branch: 2), files: uncommitted)
+    }
+
+    private let lock = NSLock()
+    private var comparison = "uncommitted"
+    private let cont: AsyncStream<ChangesEvent>.Continuation
+    private var it: AsyncStream<ChangesEvent>.Iterator
+
+    init() {
+        let (s, c) = AsyncStream<ChangesEvent>.makeStream()
+        cont = c
+        it = s.makeAsyncIterator()
+    }
+
+    func status() -> GitStatus? { lock.withLock { Self.status(comparison) } }
+    func loading() -> Bool { false }
+    func load() { cont.yield(.loaded) }
+    func setComparison(_ comparison: String, base: String?) {
+        lock.withLock { self.comparison = comparison }
+        cont.yield(.loaded)
+    }
+
+    func file(section: String, path: String) -> FileLoad? {
+        guard let f = (Self.uncommitted + Self.branch).first(where: { $0.section == section && $0.path == path }) else { return nil }
+        let text = DemoTree.texts[path] ?? ""
+        let old: SideState = f.old == nil ? .absent : .loaded(SideContent(text: Self.before(text), revision: "r0"))
+        let new: SideState = f.new == nil ? .absent : .loaded(SideContent(text: text, revision: "r1"))
+        return .loaded(FileDiff(file: f, old: old, new: new, stamp: "s1"))
+    }
+
+    /// The older side: the file without its last line.
+    private static func before(_ text: String) -> String {
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.count > 2 { lines.remove(at: lines.count - 2) }
+        return lines.joined(separator: "\n")
+    }
+
+    func open(section: String, path: String) -> FileLoad? { file(section: section, path: path) }
+    func prefetch(_ count: UInt32) {}
+    func patch(section: String, path: String) async throws -> GitPatch { GitPatch(patch: "") }
+    func next() async -> ChangesEvent? { await it.next() }
+    func close() { cont.finish() }
+}
+#endif

@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import AppState
 import DesignSystem
 import SwiftUI
 
@@ -91,6 +92,8 @@ final class WindowConfigurationView: NSView {
     private var observers: [NSObjectProtocol] = []
     /// Full screen only: watches whether the menu bar (and the titlebar with it) is revealed.
     private var revealTimer: Timer?
+    /// A full screen transition holds the layout (`LayoutRest`) from its start to its end.
+    private var transitionHold: LayoutHold?
     /// Where kept terminal surfaces wait (hidden, in the window): a surface
     /// taken out of every window kept AppKit ordering the main window over
     /// Settings on a click there (macOS 26).
@@ -166,6 +169,16 @@ final class WindowConfigurationView: NSView {
             MainActor.assumeIsolated {
                 guard let self, let w = self.window else { return }
                 let on = name == NSWindow.willEnterFullScreenNotification || name == NSWindow.didEnterFullScreenNotification
+                let starts = name == NSWindow.willEnterFullScreenNotification || name == NSWindow.willExitFullScreenNotification
+                self.transitionHold?.release()
+                self.transitionHold = starts ? LayoutRest.shared.hold() : nil
+                // A transition that never ends (it failed) holds no longer than this.
+                if starts, let h = self.transitionHold {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(3))
+                        h.release()
+                    }
+                }
                 self.applyFullScreen(w, on)
                 self.shell?.windowFullScreen = on
                 self.watchReveal(on && name == NSWindow.didEnterFullScreenNotification)

@@ -102,9 +102,9 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: ghosttyLinks
         ),
-        .target(name: "ChatHost", dependencies: ["AppState", "DesignSystem"],
+        .target(name: "ChatHost", dependencies: ["AppState", "DesignSystem", "SharedUI"],
                 resources: [.copy("Resources/Brands"), .copy("Resources/Chat"), .copy("Resources/Viewer")]),
-        .target(name: "PaneLayout", dependencies: ["AppState", "TerminalSession", "TerminalKit", "DesignSystem", "ChatHost"]),
+        .target(name: "PaneLayout", dependencies: ["AppState", "TerminalSession", "TerminalKit", "DesignSystem", "ChatHost", "SharedUI"]),
         // SwiftUI content the design draws the same on every device (pairing
         // form, machine routes, hubs); each platform's shell wraps it.
         .target(name: "SharedUI", dependencies: ["AppState", "DesignSystem"]),
@@ -123,7 +123,7 @@ let package = Package(
         // The Mac window's split view columns, hosted in a real window.
         .testTarget(name: "ShellUITests", dependencies: ["ShellUI", "DesignSystem", "AppState", "PaneLayout", "TerminalKit"]),
         // The QR code round trip (CoreImage → PNG → Vision), macOS and iOS only.
-        .testTarget(name: "SharedUITests", dependencies: ["SharedUI"]),
+        .testTarget(name: "SharedUITests", dependencies: ["SharedUI", "AppState", "DesignSystem"]),
         // The kept credential's round trip through the library (relay included).
         .testTarget(name: "YahuiBridgeTests", dependencies: ["YahuiBridge", "AppState", .product(name: "YahuiKit", package: "YahuiKit")])
     ]

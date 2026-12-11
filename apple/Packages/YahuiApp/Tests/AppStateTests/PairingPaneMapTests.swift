@@ -60,6 +60,24 @@ private let reader = #"{"gateway_id":"g2","addresses":["10.0.0.2:7443"],"cert_sh
         #expect(try Pairing.summaries(other).map(\.gatewayId) == ["g1", "g3"])
     }
 
+    /// Settings › Machines: one Unpair per hub paired here (not per machine hub a Mac's directory
+    /// gave), named by the hub; unpairing each in turn ends with nothing kept (not paired).
+    @Test func unpairsEachPairedHubThenNothingIsLeft() throws {
+        let machine = #"{"gateway_id":"g3","addresses":["10.0.0.3:7443"],"cert_sha256":"ef","device_id":"d1","device_key":"SECRET","permission":"control","manager":"g1"}"#
+        let all = try Pairing.merged(existing: try Pairing.merged(existing: invite, adding: reader), adding: machine)
+        let summaries = try Pairing.summaries(all)
+        #expect(summaries.map(\.manager) == [nil, nil, "g1"])
+        #expect(Pairing.pairedHubs(summaries).map(\.gatewayId) == ["g1", "g2"])
+        let hubs = [HubInfo(index: 0, gatewayId: "g1", connected: true, name: "machine-a"), HubInfo(index: 1, gatewayId: "g2", connected: false)]
+        #expect(Pairing.hubName("g1", hubs: hubs) == "machine-a")
+        #expect(Pairing.hubName("g2", hubs: hubs) == "g2")
+        // Unpair machine-a: its machine hub goes with it; the other hub stays paired.
+        let rest = try #require(Pairing.removing(gatewayId: "g1", from: all))
+        #expect(Pairing.pairedHubs(try Pairing.summaries(rest)).map(\.gatewayId) == ["g2"])
+        // Unpair the last one: nothing is kept (the app clears the vault: not paired).
+        #expect(Pairing.removing(gatewayId: "g2", from: rest) == nil)
+    }
+
     @Test func summariesNeverCarryTheKey() throws {
         let s = try Pairing.summaries(invite)[0]
         #expect(!"\(s)".contains("SECRET"))

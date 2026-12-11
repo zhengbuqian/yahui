@@ -25,16 +25,16 @@ body { color: var(--text); font: 13.5px/1.5 var(--font-sans); -webkit-font-smoot
 /* The list fades out at its end, so a line is never seen cut by a strip's or the composer's edge.
  * --dock-over: how far the dock reaches above the list's bottom (its top padding); the fade (14 px) stays
  * inside the column's bottom padding (--turn-gap, 16 px), so the last line at the bottom is never faded.
- * The Mac only: on iOS WebKit a mask on the scrolling element stays at the content's top instead of
+ * Not on touch: on iOS WebKit a mask on the scrolling element stays at the content's top instead of
  * following the scroll, so a conversation scrolled to its end was drawn fully transparent (on
  * the iPhone: no messages at all, only the composer). iPhone and iPad have no fade. */
-html:not([data-platform]) .scroller { --dock-over: max(0px, calc(var(--dock-h) - var(--list-bottom, 0px)));
+html:not([data-input="touch"]) .scroller { --dock-over: max(0px, calc(var(--dock-h) - var(--list-bottom, 0px)));
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dock-over) - 14px), transparent calc(100% - var(--dock-over)));
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dock-over) - 14px), transparent calc(100% - var(--dock-over))); }
 /* Settings › Chat › Message width: the column's (and the composer's) maximum width, gutters included.
  * Standard is the default (no attribute: the token). Full: the pane's width. */
-:root[data-msg-width="narrow"] { --chat-content-max-width: 760px; }
-:root[data-msg-width="wide"] { --chat-content-max-width: 1240px; }
+:root[data-msg-width="narrow"] { --chat-content-max-width: var(--chat-content-max-width-narrow); }
+:root[data-msg-width="wide"] { --chat-content-max-width: var(--chat-content-max-width-wide); }
 :root[data-msg-width="full"] { --chat-content-max-width: none; }
 .col { max-width: var(--chat-content-max-width); margin: 0 auto; padding: 12px var(--chat-content-gutter) calc(var(--dock-h) - var(--list-bottom, 0px) + var(--turn-gap, 16px)); box-sizing: border-box; }
 /* Rows sliding to their place (chat.js, motion) are cut at the column's top and bottom: a slide never
@@ -179,8 +179,8 @@ a.mdimg-r { text-decoration: none; cursor: pointer; }
 
 /* The subagent panel. */
 #child[hidden] { display: none; }
-/* The iPhone's sub-agent sheet: the page shows the sub-agent itself, read-only (no composer). The sheet
- * alone decides it, in every state (loading, failed, loaded): no composer rule (the phone's
+/* The sub-agent sheet on touch: the page shows the sub-agent itself, read-only (no composer). The sheet
+ * alone decides it, in every state (loading, failed, loaded): no composer rule (the narrow touch
  * `#composer:not(.ro)`, shown before a snapshot gives the composer its state) brings it back. */
 .sa-sheet-note { display: none; }
 body.sa-sheet #composer { display: none !important; }
@@ -196,7 +196,7 @@ body.sa-beside #child .sa-panel { left: var(--sa-left); right: auto; width: var(
 /* Over the column (a pane too narrow for both side by side): an opaque plate with its shadow edge, so
  * the transcript under it reads as covered, not as cut mid-line; the
  * column keeps its layout under it. Beside the column nothing is behind the panel. */
-body:not(.sa-beside) #child .sa-panel:not(.v-body.phone *) { background: color-mix(in srgb, var(--agent) 5%, Canvas);
+body:not(.sa-beside) #child .sa-panel:not([data-input="touch"] .kf-pane *) { background: color-mix(in srgb, var(--agent) 5%, Canvas);
   -webkit-backdrop-filter: none; backdrop-filter: none; }
 #child .sa-panel .bd { overflow: auto; }
 #child .sa-panel .hd .sa-back { white-space: nowrap; }
@@ -384,13 +384,13 @@ body:not(.sa-beside) #child .sa-panel:not(.v-body.phone *) { background: color-m
 /* With a pointer, a message's footer (its time, Copy after the final answer; user and assistant: the
  * same footer) shows while the pointer is over the message or its footer, or the keyboard is inside
  * it, and while Copy shows its check. Hidden by opacity only: it keeps its height (nothing shifts)
- * and Copy stays reachable by Tab. Touch (no hover) and the phone layout: always shown. */
+ * and Copy stays reachable by Tab. Touch (no hover, or the touch input the host sets): always shown. */
 @media (hover: hover) {
   .row > .msg-f, .wk-b > .msg-f { opacity: 0; transition: opacity 120ms ease; }
   .row:hover > .msg-f, .row:focus-within > .msg-f, .row > .msg-f:has(.cpy.done) { opacity: 1; }
   /* In an open Worked: the footer of the message under the pointer (the message or its footer). */
   .wk-b > .ans:hover + .msg-f, .wk-b > .msg-f:hover, .wk-b > .msg-f:focus-within, .wk-b > .msg-f:has(.cpy.done) { opacity: 1; }
-  .v-body.phone .row > .msg-f, .v-body.phone .wk-b > .msg-f { opacity: 1; }
+  [data-input="touch"] .kf-pane .row > .msg-f, [data-input="touch"] .kf-pane .wk-b > .msg-f { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) { .row > .msg-f, .wk-b > .msg-f { transition: none; } }
 .msg-f .msg-copy { appearance: none; border: 0; background: none; padding: 0; font: inherit; font-size: 11.5px; color: var(--link); cursor: pointer; }
@@ -461,10 +461,17 @@ body:not(.sa-beside) #child .sa-panel:not(.v-body.phone *) { background: color-m
 #composer .att-x:hover { background: var(--neutral-hover); color: var(--text); }
 #composer .att-q { flex: 1 0 100%; font-size: 11.5px; color: var(--secondary); }
 #composer.drop { border-color: var(--link); box-shadow: 0 0 0 3px color-mix(in srgb, var(--link) 22%, transparent); }
+/* Touch: files dragged over the pane outline the whole pane in the agent's accent; an agent that takes
+   no files says so in the middle of the pane instead. */
+html[data-input="touch"] #pane.drop-over::before { content: ''; position: fixed; inset: 0; z-index: 80; pointer-events: none;
+  border: 2px solid var(--agent); }
+html[data-input="touch"] #pane.drop-no::after { content: attr(data-drop-reason); position: fixed; left: 50%; top: 50%; z-index: 80;
+  transform: translate(-50%, -50%); pointer-events: none; padding: 8px 14px; border-radius: 999px; font-size: 13px; color: var(--text);
+  border: 1px solid var(--neutral-border); background: color-mix(in srgb, Canvas 94%, transparent); box-shadow: var(--shadow-menu); }
 #composer button.snd.uploading { background: conic-gradient(var(--agent, var(--link)) var(--p, 0%), color-mix(in srgb, var(--agent, var(--link)) 35%, transparent) 0); }
 #composer .mc-add[hidden] { display: none; }
 #composer button.mc-add { border: 0; padding: 0; background: transparent; }
-.v-body.phone #composer .mc-att { flex: 1 0 100%; order: -2; padding-top: 0; }
+@media (max-width: 600px) { [data-input="touch"] .kf-pane #composer .mc-att { flex: 1 0 100%; order: -2; padding-top: 0; } }
 /* Sending: until the receipt is final the text stays, read-only and dimmed, and Send is a
  * spinner. A result not known yet, or why it was not sent, is a line above the text inside the composer.
  * A send the record does not show yet is a user message, with what is known of it in a line under it. */
@@ -479,10 +486,10 @@ body:not(.sa-beside) #child .sa-panel:not(.v-body.phone *) { background: color-m
 .row > .unkb { margin-top: 4px; flex-wrap: wrap; }
 #composer .mc-st > span, .row > .unkb > span { min-width: 0; overflow-wrap: anywhere; }
 .node-user .sent-att { color: var(--secondary); }
-.v-body.phone #composer .mc-st { flex: 1 0 100%; order: -3; padding: 0; }
-/* Its links: 44 pt targets on the phone. */
-.v-body.phone .mc-st .lnk, .v-body.phone .row > .unkb .lnk { position: relative; }
-.v-body.phone .mc-st .lnk::after, .v-body.phone .row > .unkb .lnk::after { content: ''; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+@media (max-width: 600px) { [data-input="touch"] .kf-pane #composer .mc-st { flex: 1 0 100%; order: -3; padding: 0; } }
+/* Its links: 44 pt targets on touch. */
+[data-input="touch"] .kf-pane .mc-st .lnk, [data-input="touch"] .kf-pane .row > .unkb .lnk { position: relative; }
+[data-input="touch"] .kf-pane .mc-st .lnk::after, [data-input="touch"] .kf-pane .row > .unkb .lnk::after { content: ''; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
 
 /* The image viewer: an image over the pane, fit; zoom and pan; ← → through the conversation's images.
  * The image's box keeps its natural size (the fit and the zoom are a transform about its centre): the
@@ -515,37 +522,37 @@ body:not(.sa-beside) #child .sa-panel:not(.v-body.phone *) { background: color-m
 .nl.rq-ans .rq-a { color: var(--text); }
 
 /* Live work above the last turn: one compact row above the composer; the whole row goes to its
- * fold. On the phone the row itself is the 44 pt target. */
+ * fold. On touch the row itself is the 44 pt target. */
 /* The goal pin in the dock (design goalchip; ok / paused come with design.css's .pin). A stopped
    goal (blocked, failed, a budget or usage limit) in danger, as .pin.ok is in success. */
 /* The pins (goal, schedules) in the dock's column, as wide as the messages: in its flow, not floated
    over the pane as design.css's .pins (which also spanned the pane's whole width). */
 .dock-wrap .pins { position: relative; inset: auto; margin: 0; }
-/* A goal no longer pursued: ✕ dismisses it (on the phone a 44 pt touch). */
+/* A goal no longer pursued: ✕ dismisses it (on touch a 44 pt target). */
 .pin .goal-x { appearance: none; border: 0; background: none; padding: 0; font: inherit; font-size: 12px; line-height: 1; }
 .pin .goal-x:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
-.v-body.phone .pin .goal-x { position: relative; width: 28px; height: 28px; }
-.v-body.phone .pin .goal-x::after { content: ''; position: absolute; inset: -8px; }
+[data-input="touch"] .kf-pane .pin .goal-x { position: relative; width: 28px; height: 28px; }
+[data-input="touch"] .kf-pane .pin .goal-x::after { content: ''; position: absolute; inset: -8px; }
 .pin.goal.fail { border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
 .pin.goal.fail .pi-ic, .pin.goal.fail b { color: var(--danger); }
 .pin.goal.ok b { color: var(--success); }
 .pin.goal.paused b { color: var(--attention); }
 .pin.goal .pwhy { color: var(--danger); }
 /* The work strip (every task, sub-agents and background work; chat.js stripHtml): the first running
- * task's elapsed time after its name; on the phone the row is 44 pt to tap at every text size. */
+ * task's elapsed time after its name; on touch the row is 44 pt to tap at every text size. */
 .tb.work b { flex: none; }
 .tb.work > .el { flex: none; color: var(--secondary); font-variant-numeric: tabular-nums; }
-.v-body.phone .tb.work { box-sizing: border-box; min-height: max(44px, calc(44px / var(--view-scale, 1))); }
+[data-input="touch"] .kf-pane .tb.work { box-sizing: border-box; min-height: max(44px, calc(44px / var(--view-scale, 1))); }
 /* A task beneath its listed parent (`parent_task_id`, chat.js cardHtml): indented one step per level. (Not the
    design's `.nest`: that is the nested calls' column.) */
 .sarow.sa-sub { margin-left: calc(20px * var(--nest, 1)); }
-/* A task's kind under its name, and ↑ to the call that launched it (a 44 pt touch on the phone). */
+/* A task's kind under its name, and ↑ to the call that launched it (a 44 pt target on touch). */
 .sarow .sa-kind { color: var(--secondary); }
 .sarow .sa-go { position: relative; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: var(--secondary); cursor: pointer; }
 .sarow .sa-go i { font-style: normal; font-size: 12px; line-height: 1; }
 .sarow .sa-go::after { content: ''; position: absolute; inset: -4px; }
 .sarow .sa-go:hover { background: var(--neutral-hover); color: var(--text); }
-.v-body.phone .sarow .sa-go::after { inset: auto; left: 50%; top: 50%;
+[data-input="touch"] .kf-pane .sarow .sa-go::after { inset: auto; left: 50%; top: 50%;
   width: max(44px, calc(44px / var(--view-scale, 1))); height: max(44px, calc(44px / var(--view-scale, 1))); transform: translate(-50%, -50%); }
 /* A strip's leading ✓ keeps its size (its spinner does by the rule in shared.css). design.css lets
  * every span of a .tb shrink (min-width: 0, overflow: hidden) so a long detail ends in an ellipsis;
@@ -553,44 +560,44 @@ body:not(.sa-beside) #child .sa-panel:not(.v-body.phone *) { background: color-m
 .tb > .ok { flex: none; }
 
 /* A strip's expand / collapse control: the design's small disclosure on the Mac, its hit area larger
- * than its look; on the phone a round plate (28 pt drawn, 44 pt to hit). */
+ * than its look; on touch a round plate (28 pt drawn, 44 pt to hit). */
 .strip-x { appearance: none; border: 0; background: none; font: inherit; color: var(--secondary); padding: 0 6px; position: relative; cursor: pointer; }
 .strip-x::after { content: ''; position: absolute; inset: -8px -4px; }
-.v-body.phone .strip-x { width: 28px; height: 28px; padding: 0; margin-right: -2px; border-radius: 50%; display: grid; place-items: center;
+[data-input="touch"] .kf-pane .strip-x { width: 28px; height: 28px; padding: 0; margin-right: -2px; border-radius: 50%; display: grid; place-items: center;
   background: var(--neutral-hover); border: 1px solid var(--neutral-border); color: var(--text); }
-.v-body.phone .strip-x::after { inset: -8px; }
-.v-body.phone .strip-x i { font-style: normal; font-size: 12px; line-height: 1; }
-/* Phone: every control of the page takes a 44 pt touch (the look unchanged). */
-.v-body.phone .sa-x, .v-body.phone .sa-all, .v-body.phone .msg-copy, .v-body.phone .cb-copy,
-.v-body.phone .yx-card.req .yx-btn, .v-body.phone .yx-card.req .yx-choice, .v-body.phone .acts2 .yx-btn, .v-body.phone .lnk[role="button"] { position: relative; }
-.v-body.phone .sa-x::after, .v-body.phone .sa-all::after, .v-body.phone .msg-copy::after, .v-body.phone .cb-copy::after,
-.v-body.phone .lnk[role="button"]::after, .v-body.phone #latest::after { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+[data-input="touch"] .kf-pane .strip-x::after { inset: -8px; }
+[data-input="touch"] .kf-pane .strip-x i { font-style: normal; font-size: 12px; line-height: 1; }
+/* Touch: every control of the page takes a 44 pt touch (the look unchanged). */
+[data-input="touch"] .kf-pane .sa-x, [data-input="touch"] .kf-pane .sa-all, [data-input="touch"] .kf-pane .msg-copy, [data-input="touch"] .kf-pane .cb-copy,
+[data-input="touch"] .kf-pane .yx-card.req .yx-btn, [data-input="touch"] .kf-pane .yx-card.req .yx-choice, [data-input="touch"] .kf-pane .acts2 .yx-btn, [data-input="touch"] .kf-pane .lnk[role="button"] { position: relative; }
+[data-input="touch"] .kf-pane .sa-x::after, [data-input="touch"] .kf-pane .sa-all::after, [data-input="touch"] .kf-pane .msg-copy::after, [data-input="touch"] .kf-pane .cb-copy::after,
+[data-input="touch"] .kf-pane .lnk[role="button"]::after, [data-input="touch"] .kf-pane #latest::after { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
 .yx-steer { font: inherit; font-size: 12px; font-weight: 600; color: var(--link); background: none; border: 1px solid var(--neutral-border); border-radius: var(--radius-option, 6px); padding: 2px 8px; cursor: pointer; white-space: nowrap; }
 .yx-steer:disabled { opacity: .5; cursor: default; }
 .yx-steer:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-/* The queued bubble's "Send now": 44 pt on the phone. */
-.v-body.phone .yx-steer { min-height: 44px; min-width: 44px; padding: 0 12px; }
+/* The queued bubble's "Send now": 44 pt on touch. */
+[data-input="touch"] .kf-pane .yx-steer { min-height: 44px; min-width: 44px; padding: 0 12px; }
 /* "Edit" (a held message back into the composer): icon + label, beside Send now. */
 .yx-edit { display: inline-flex; align-items: center; gap: 4px; }
 .yx-edit .ki { width: 12px; height: 12px; color: currentColor; }
 .yx-qi:has(> .yx-edit) { grid-template-columns: auto minmax(0, 1fr) auto auto; }
-.v-body.phone .yx-card.req .yx-btn, .v-body.phone .yx-card.req .yx-choice, .v-body.phone .acts2 .yx-btn { min-height: 44px; }
-/* A card's typed answer at 16 px on the phone: smaller text makes the web view zoom in when it takes the keyboard. */
-.v-body.phone .yx-card.req .yq-text { font-size: 16px; }
+[data-input="touch"] .kf-pane .yx-card.req .yx-btn, [data-input="touch"] .kf-pane .yx-card.req .yx-choice, [data-input="touch"] .kf-pane .acts2 .yx-btn { min-height: 44px; }
+/* A card's typed answer at 16 px on touch: smaller text makes the web view zoom in when it takes the keyboard. */
+[data-input="touch"] .kf-pane .yx-card.req .yq-text { font-size: 16px; }
 /* The sign-in card (design `logincard`): docked above the composer; the agent's own line, one line. */
 .yx-card.auth { margin-bottom: 8px; }
 .yx-card.auth .yx-title { margin: 2px 0 0; overflow-wrap: anywhere; }
 .yx-card.auth .auth-detail { margin: 2px 0 0; color: var(--secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .yx-card.auth .yx-actions { margin-top: 8px; }
-.v-body.phone .yx-card.auth .yx-btn { min-height: 44px; padding: 0 16px; }
+[data-input="touch"] .kf-pane .yx-card.auth .yx-btn { min-height: 44px; padding: 0 16px; }
 /* A message held while signed out: its state, the text, then Send (once signed in), Edit, Dismiss. */
 .yx-qi.held { grid-template-columns: auto minmax(0, 1fr) auto; }
 .yx-qi.held .held-acts { display: flex; align-items: center; gap: 6px; }
-/* The phone: the buttons on a row of their own under the text (they never squeeze it away). */
-.v-body.phone .yx-qi.held .held-acts { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; }
+/* Narrow, on touch: the buttons on a row of their own under the text (they never squeeze it away). */
+@media (max-width: 600px) { [data-input="touch"] .kf-pane .yx-qi.held .held-acts { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; } }
 .yx-qi.held .state.ok { color: var(--success); font-weight: 600; }
 .yx-qi .yx-held-send { height: 24px; padding: 0 10px; font-size: 12px; font-weight: 600; }
-.v-body.phone .yx-qi .yx-held-send { min-height: 44px; min-width: 44px; padding: 0 14px; }
+[data-input="touch"] .kf-pane .yx-qi .yx-held-send { min-height: 44px; min-width: 44px; padding: 0 14px; }
 /* A launch (chat.js launchHtml): in the middle of the pane above the dock, in place of the empty list. Starting:
  * the agent's mark in a turning ring and one line; an ask or why the terminal is needed: one card. */
 .launch { position: absolute; left: 0; right: 0; top: 0; bottom: var(--list-bottom, 0px); display: flex; padding: 16px var(--chat-content-gutter) 6vh;
@@ -610,14 +617,18 @@ body:not(.sa-beside) #child .sa-panel:not(.v-body.phone *) { background: color-m
 .lc-center .yx-title { margin: 2px 0 6px; overflow-wrap: anywhere; }
 .yx-card.lc-term .lc-detail { margin: 2px 0 0; font: 11.5px/1.45 var(--font-mono); color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .yx-card.lc-term .yx-actions, .yx-card.lc-ask .yx-actions { margin-top: 10px; }
-/* The phone: the card across the pane, larger text, one full-width button per row (44 pt and more). */
-.v-body.phone .launch .lc-center { width: 100%; }
-.v-body.phone .launch .yx-card { font-size: 15px; padding: 16px 18px; border-radius: 24px; }
-.v-body.phone .launch .yx-kicker { font-size: 13px; }
-.v-body.phone .launch .yx-title { font-size: 17px; }
-.v-body.phone .launch .yx-actions { flex-direction: column; align-items: stretch; }
-.v-body.phone .launch .yx-actions > .grow { display: none; }
-.v-body.phone .launch .yx-actions .yx-btn { min-height: 46px; justify-content: center; font-size: 15px; border-radius: 23px; }
+/* Touch: its buttons 44 pt. Narrow: the card across the pane, larger text, one full-width button per row
+ * (44 pt and more). */
+[data-input="touch"] .kf-pane .launch .yx-actions .yx-btn { min-height: 44px; }
+@media (max-width: 600px) {
+  [data-input="touch"] .kf-pane .launch .lc-center { width: 100%; }
+  [data-input="touch"] .kf-pane .launch .yx-card { font-size: 15px; padding: 16px 18px; border-radius: 24px; }
+  [data-input="touch"] .kf-pane .launch .yx-kicker { font-size: 13px; }
+  [data-input="touch"] .kf-pane .launch .yx-title { font-size: 17px; }
+  [data-input="touch"] .kf-pane .launch .yx-actions { flex-direction: column; align-items: stretch; }
+  [data-input="touch"] .kf-pane .launch .yx-actions > .grow { display: none; }
+  [data-input="touch"] .kf-pane .launch .yx-actions .yx-btn { min-height: 46px; justify-content: center; font-size: 15px; border-radius: 23px; }
+}
 /* The sub-agent's loading state appears after 200 ms (a quick load does not flash). */
 .sa-loading { animation: sa-in 1ms linear 200ms both; }
 @keyframes sa-in { from { opacity: 0; } to { opacity: 1; } }
@@ -631,7 +642,7 @@ body:not(.sa-beside) #child .sa-panel:not(.v-body.phone *) { background: color-m
 /* The context ring is a button. Without the agent's breakdown it looks like the design's ring and nothing
  * else: no pointer, no hover fill. With one (`aria-haspopup`, chat.js) it opens the breakdown: the pointer,
  * and on hover or while open the round fill of the composer's other round controls (the "+": 26 px), its
- * hole filled the same; the press area as large as the fill (the phone: 44 pt, the ring moved off its
+ * hole filled the same; the press area as large as the fill (touch: 44 pt, the ring moved off its
  * neighbours so the area covers none of them). Its tooltip is the page's own (chat.js showCtxTip). */
 #composer button.mc-ctx { -webkit-appearance: none; appearance: none; border: 0; padding: 0; font: inherit; cursor: default; }
 #composer button.mc-ctx:focus-visible { border-radius: 50%; }
@@ -645,8 +656,8 @@ body:not(.sa-beside) #child .sa-panel:not(.v-body.phone *) { background: color-m
   #composer button.mc-ctx[aria-haspopup]:hover::after { background: color-mix(in srgb, var(--neutral-muted) 13%, Canvas); }
 }
 @media (prefers-reduced-motion: reduce) { #composer button.mc-ctx[aria-haspopup] { transition: none; } }
-html[data-platform="phone"] #composer button.mc-ctx[aria-haspopup] { margin-left: 8px; margin-right: 8px; }
-html[data-platform="phone"] #composer button.mc-ctx[aria-haspopup]::before { inset: auto; left: 50%; top: 50%;
+html[data-input="touch"] #composer button.mc-ctx[aria-haspopup] { margin-left: 8px; margin-right: 8px; }
+html[data-input="touch"] #composer button.mc-ctx[aria-haspopup]::before { inset: auto; left: 50%; top: 50%;
   width: max(44px, calc(44px / var(--view-scale, 1))); height: max(44px, calc(44px / var(--view-scale, 1))); transform: translate(-50%, -50%); }
 .ctx-tip { position: fixed; z-index: 40; pointer-events: none; }
 
@@ -708,10 +719,10 @@ html[data-platform="phone"] #composer button.mc-ctx[aria-haspopup]::before { ins
 .cbd-retry { appearance: none; -webkit-appearance: none; border: 0; background: none; padding: 0; font: inherit; font-weight: 500; color: var(--link); cursor: pointer; }
 .cbd-retry:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 3px; }
 @media (prefers-reduced-motion: reduce) { .cbd-body { transition: none; } }
-/* The phone: the screen's width (the composer's inset), a group's row a 44 pt target. */
-html[data-platform="phone"] .cbd { left: 8px; right: 8px; width: auto; max-width: none; font-size: 13px; }
-html[data-platform="phone"] .cbd-gh { min-height: max(44px, calc(44px / var(--view-scale, 1))); }
-html[data-platform="phone"] .cbd-retry { min-height: max(44px, calc(44px / var(--view-scale, 1))); }
+/* Touch: a group's row a 44 pt target; narrow, the pane's width (the composer's inset). */
+@media (max-width: 600px) { html[data-input="touch"] .cbd { left: 8px; right: 8px; width: auto; max-width: none; font-size: 13px; } }
+html[data-input="touch"] .cbd-gh { min-height: max(44px, calc(44px / var(--view-scale, 1))); }
+html[data-input="touch"] .cbd-retry { min-height: max(44px, calc(44px / var(--view-scale, 1))); }
 
 /* Gap retry: in flight, and why it did not recover. */
 .gap .gap-retry.busy{color:var(--secondary);cursor:default;pointer-events:none;text-decoration:none}
@@ -735,8 +746,8 @@ html[data-platform="phone"] .cbd-retry { min-height: max(44px, calc(44px / var(-
    opened, the earlier ones under it, from the latest's words (past its mark). */
 .nl .nt-more { position: relative; white-space: nowrap; cursor: pointer; }
 .nl .nt-more .yx-badge { padding: 0 6px; margin-right: 3px; }
-/* On the phone a 44 pt touch, its look unchanged, as the task row's ↑ (.sarow .sa-go). */
-.v-body.phone .nl .nt-more::after { content: ''; position: absolute; left: 50%; top: 50%;
+/* On touch a 44 pt target, its look unchanged, as the task row's ↑ (.sarow .sa-go). */
+[data-input="touch"] .kf-pane .nl .nt-more::after { content: ''; position: absolute; left: 50%; top: 50%;
   width: max(44px, calc(44px / var(--view-scale, 1))); height: max(44px, calc(44px / var(--view-scale, 1))); transform: translate(-50%, -50%); }
 .nt-earlier { margin-left: 23px; }
 /* A status notice (render.js noticeLine): its text wraps the same way; its mark on the first line. */
@@ -785,12 +796,52 @@ html[data-platform="phone"] .cbd-retry { min-height: max(44px, calc(44px / var(-
 .cmdm.lkm.lks a.r b { overflow: hidden; text-overflow: ellipsis; }
 .cmdm.lkm.lks a.r:hover, .cmdm.lkm.lks a.r:focus-visible { background: var(--link); color: var(--on-status); outline: none; }
 .cmdm.lkm.lks a.r:hover::before, .cmdm.lkm.lks a.r:focus-visible::before { color: inherit; }
-html[data-platform="phone"] .cmdm.lkm.lks a.r { min-height: 44px; box-sizing: border-box; }
-/* A narrow pane (not the phone, whose controls have a row of their own): the link's mark only, so the
- * message keeps its room; the label (the links chip: its count too) stays for screen readers. */
+html[data-input="touch"] .cmdm.lkm.lks a.r { min-height: 44px; box-sizing: border-box; }
+/* A narrow pane (not on touch, whose narrow composer gives the controls a row of their own): the link's
+ * mark only, so the message keeps its room; the label (the links chip: its count too) stays for screen readers. */
 @media (max-width: 420px) {
-  html:not([data-platform="phone"]) #composer .mc-links .lt, html:not([data-platform="phone"]) #composer .mc-links .lc { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  html:not([data-platform="phone"]) #composer .mc-links a.lk::before, html:not([data-platform="phone"]) #composer .mc-links .lk-sum::before { margin-right: 0; }
+  html:not([data-input="touch"]) #composer .mc-links .lt, html:not([data-input="touch"]) #composer .mc-links .lc { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  html:not([data-input="touch"]) #composer .mc-links a.lk::before, html:not([data-input="touch"]) #composer .mc-links .lk-sum::before { margin-right: 0; }
 }
-.v-body.phone #composer .mc-links { height: 32px; }
-.v-body.phone #composer .mc-links a.lk, .v-body.phone #composer .mc-links .lk-sum { display: inline-flex; align-items: center; min-height: 32px; }
+@media (max-width: 600px) {
+  [data-input="touch"] .kf-pane #composer .mc-links { height: 32px; }
+  [data-input="touch"] .kf-pane #composer .mc-links a.lk, [data-input="touch"] .kf-pane #composer .mc-links .lk-sum { display: inline-flex; align-items: center; min-height: 32px; }
+}
+
+/* Touch (the host sets `data-input="touch"`: the iPhone's pane, the iPad's chat plate, the sub-agent
+ * sheet): 44 pt targets, nothing shown on hover alone. The layout for the width is the page's own: a
+ * viewport up to 600 px (the iPhone, a narrow plate, a sheet) gets the narrow one below; a wider plate
+ * keeps the column and dock of a wide pane. */
+html[data-input="touch"] { -webkit-text-size-adjust: 100%; }
+html[data-input="touch"] body { overscroll-behavior: none; }
+/* Shown without hover: a code block's Copy (shared.css shows it on hover). */
+[data-input="touch"] .kf-pane .cb-copy { opacity: 1; }
+/* Over the native composer (meta.nativeComposer) the page ends under the dock: room for the strips'
+ * and cards' shadow (3 px down, 12 px blur) to fade out in the page, not to be cut at its edge. */
+[data-input="touch"] .kf-pane .dock-wrap .pdock-col:has(> #composer[hidden]) { padding-bottom: 16px; }
+/* A field at 16 px: smaller text makes the web view zoom in when it takes the keyboard. */
+[data-input="touch"] .kf-pane #composer textarea { font-size: 16px; }
+/* Menus over the keyboard. */
+[data-input="touch"] .kf-pane #cmdmenu .cmdm { max-height: 36vh; }
+/* The user's bubble on the opaque ground of a touch pane (white, or OLED black in dark mode): the
+ * glass-ground fill (--user-bubble, 12%) was nearly invisible there; the opaque-ground token keeps >= 1.25:1. */
+[data-input="touch"] .kf-pane .node-user { background: var(--user-bubble-opaque); }
+/* Narrow (one pane fills the screen, or a narrow plate): the column and the dock across the pane, the
+ * text larger. Design: Workspace window › iPhone "Agent pane: one pane at a time", Composer › iPhone. */
+@media (max-width: 600px) {
+  [data-input="touch"] .kf-pane { font-size: 15px; }
+  [data-input="touch"] .kf-pane .col { padding-left: 16px; padding-right: 16px; max-width: none; }
+  [data-input="touch"] .kf-pane .dock-wrap .pdock-col { max-width: none; padding: 6px 10px 8px; }
+  /* The page's composer: the message on its own line, the controls under it (design: "Write a message,
+   * or type / for commands…", then + · model · effort · send). */
+  [data-input="touch"] .kf-pane #composer:not(.ro) { display: flex; flex-wrap: wrap; align-items: center; border-radius: 22px; padding: 10px 10px 8px 14px; row-gap: 6px; }
+  [data-input="touch"] .kf-pane #composer .mc-ctl { display: contents; }
+  [data-input="touch"] .kf-pane #composer .mc-ctx { margin-bottom: 6px; }
+  [data-input="touch"] .kf-pane #composer textarea { flex: 1 0 100%; order: -1; line-height: 1.4; max-height: 30vh; padding: 2px 0 4px; }
+  [data-input="touch"] .kf-pane #composer .chips-c { height: 32px; }
+  [data-input="touch"] .kf-pane #composer button:not(.mc-ctx), [data-input="touch"] .kf-pane #composer .snd { min-width: 32px; min-height: 32px; }
+  [data-input="touch"] .kf-pane #composer .snd { margin-left: auto; }
+  /* A request card's kicker ("Needs permission · <the dialog's title>") wraps: the design's nowrap kept a
+   * long title past the card's edge. */
+  [data-input="touch"] .kf-pane .yx-card.req .yx-kicker { white-space: normal; }
+}

@@ -219,7 +219,7 @@ test('the phone: Open asks for the native sheet (no page panel), with the task s
       page.on('pageerror', e => errors.push(String(e)));
       await page.addInitScript(() => { window.__posts = []; window.webkit = {messageHandlers: {yahui: {postMessage: m => window.__posts.push(m)}}}; });
       await page.goto(pathToFileURL(pagePath).href);
-      await page.evaluate(() => { document.getElementById('pane').classList.add('v-body', 'phone'); document.documentElement.dataset.platform = 'phone'; });
+      await page.evaluate(() => { document.documentElement.dataset.input = 'touch'; });
       const c = parent('running');
       await page.evaluate(c => {
         yahuiChat.setMeta({agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'm', home: '/h', markHtml: ''});
@@ -257,9 +257,8 @@ for (const engine of ['chromium', 'webkit']) {
       const t = await pk.openPage({engine, width: 390, height: 800, touch: true});
       try {
         await t.page.evaluate(() => new Promise(r => {
-          document.getElementById('pane').classList.add('v-body', 'phone');
-          document.documentElement.dataset.platform = 'phone';
-          const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+          document.documentElement.dataset.input = 'touch';
+          r();
         }));
         // As the host does on `ready`: the meta, the reset, no session yet.
         await t.page.evaluate(() => {

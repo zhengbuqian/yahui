@@ -50,6 +50,16 @@ struct TerminalKeyBarLayoutTests {
 
     /// ••• and hide keyboard sit at the row's trailing end, outside its
     /// scrolling, hide keyboard last, open or closed.
+    /// A floating keyboard's shortcuts area shows the base row in its groups (no separators, nothing left out).
+    @Test func theShortcutsAreaGetsTheBaseRowInGroups() {
+        let l = Layout(pad: true)
+        let groups = l.groups
+        #expect(groups.count == 4, "esc ⇥ | modifiers | symbols | arrows")
+        #expect(groups.flatMap { $0 } == l.base.filter { $0 != .separator })
+        #expect(groups[1] == TerminalKeyBarState.order.map { Layout.Item.mod($0) })
+        #expect(Layout(pad: true, hardwareKeyboard: true).groups.count == 1)
+    }
+
     @Test func hideKeyboardIsAlwaysTheLastFixedKey() {
         #expect(Layout.fixed == [.more, .hideKeyboard])
     }

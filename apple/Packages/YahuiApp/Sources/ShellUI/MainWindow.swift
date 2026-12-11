@@ -5,31 +5,51 @@ import AppState
 import ChatHost
 import DesignSystem
 import PaneLayout
+#if os(iOS)
+import SharedUI
+#endif
 import SwiftUI
 import TerminalSession
 
 /// The main window: a transparent window (opaque with the Opaque pane
 /// background) with no visible toolbar or title row; the tab capsule and the
-/// pane plates share one inset, one top line and `radius-plate`. The sidebar
-/// and the inspector are the split view's own glass panels, which their
-/// content fills; both reach the window's top.
+/// pane plates share one inset, one top line and `radius-plate`. The Mac's
+/// sidebar and inspector are the split view's own glass panels, which their
+/// content fills; both reach the window's top. Touch draws its own: the sidebar
+/// card at the left edge (`TouchSidebarColumns`), the inspector panel at the
+/// right (`InspectorPanelOverlay`).
 /// Structure ported from the old app's MacWindow.
 public struct MainWindow: View {
     let shell: Shell
+    let touchSidebar: AnyView?
+    let notice: AnyView?
 
     public static let space = "yahui-window-content"
 
     public init(shell: Shell) {
         self.shell = shell
+        touchSidebar = nil
+        notice = nil
+    }
+
+    /// Touch (iPad, the iPhone Duo laid flat): `sidebar` in the sidebar card instead of the Mac
+    /// sidebar; `notice` (the app's toasts) at the top of the pane area, under the tab row.
+    public init<S: View, N: View>(shell: Shell, @ViewBuilder touchSidebar: () -> S, @ViewBuilder notice: () -> N) {
+        self.shell = shell
+        self.touchSidebar = AnyView(touchSidebar())
+        self.notice = AnyView(notice())
     }
 
     public var body: some View {
-        MainWindowContent(shell: shell).yahuiThemeRoot()
+        MainWindowContent(shell: shell, touchSidebar: touchSidebar, notice: notice).yahuiThemeRoot()
     }
 }
 
 struct MainWindowContent: View {
     let shell: Shell
+    /// The touch sidebar (`MainWindow(shell:touchSidebar:notice:)`); nil: the Mac sidebar.
+    var touchSidebar: AnyView? = nil
+    var notice: AnyView? = nil
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -41,30 +61,51 @@ struct MainWindowContent: View {
     // Widened again after being narrow, the columns stay at their minimum widths unless the user had
     // dragged them (the split view keeps dragged widths, not ones set from SwiftUI: a fixed width given
     // back was undone at its next layout). Left as it is.
-    /// The pane area's size told to Herdr while the sidebar column slides (`PaneAreaHold`: one resize per slide).
-    @State private var hold: PaneAreaHold
-    /// The pane area's latest measured width (read when a slide ends; not observed).
-    @State private var areaWidth = MeasuredWidth()
+    /// The room the sidebar takes when shown (`SidebarColumnWidth`).
+    @State private var sidebarColumn: SidebarColumnWidth
+    /// Touch: a live resize of the window under way holds the layout (`LayoutRest`) until it ends.
+    @State private var resizeHold: LayoutHold?
+    /// Touch: the inspector as a column or sliding over the plates (`InspectorPlacementTracker`).
+    @State private var inspectorPlacement: InspectorPlacement?
+    /// Touch: where the inspector's panel is on screen (`InspectorPanelOverlay`).
+    @State private var inspectorSlide = InspectorSlide()
+    /// Touch: the sidebar card beside the plates or over them (`SidebarFit`), from the window's width.
+    @State private var sidebarPlacement: SidebarPlacement?
+    /// Touch: the window's latest width (read when another input changes; not observed).
+    @State private var windowWidth = MeasuredWidth()
+    #if os(iOS)
+    /// Touch: where the sidebar card is on screen.
+    @State private var sidebarSlide = EdgePanelSlide(edge: .leading, travel: TouchSidebar.travel)
+    #endif
+    /// Touch: the tab overview, pulled down from the tab capsule.
+    @State private var tabMotion = TabMotion()
 
-    init(shell: Shell) {
+    init(shell: Shell, touchSidebar: AnyView? = nil, notice: AnyView? = nil) {
         self.shell = shell
-        // Until the column has been shown, it is expected to open at its ideal width.
-        _hold = State(initialValue: PaneAreaHold(sidebarVisible: shell.model.window.sidebarVisible,
-                                                 sidebarWidth: DesignTokens.Layout.macSidebarIdeal))
+        self.touchSidebar = touchSidebar
+        self.notice = notice
+        // The Mac: until the column has been shown, it is expected to open at its ideal width.
+        // Touch: the room comes from the placement (`placeSidebar`).
+        _sidebarColumn = State(initialValue: SidebarColumnWidth(sidebarVisible: shell.model.window.sidebarVisible,
+                                                                width: touchSidebar == nil ? DesignTokens.Layout.macSidebarIdeal : 0))
     }
 
-    private func measured(area: Double? = nil, sidebar: Double? = nil) {
-        if let area { areaWidth.value = area }
-        var h = hold
-        h.measured(area: area, sidebar: sidebar, visible: model.window.sidebarVisible)
-        if h != hold { hold = h }
+    private func measured(sidebar: Double) {
+        var c = sidebarColumn
+        c.measured(sidebar, visible: model.window.sidebarVisible)
+        if c != sidebarColumn { sidebarColumn = c }
     }
 
-    /// The column slides for `splitColumn` (or the toggle's `durBase`): the area's own size is told after.
+    /// How long a side column slides (`splitColumn`, or the toggle's `durBase`), and a little more.
+    private static var columnSlide: Double { max(DesignTokens.Motion.splitColumn, DesignTokens.Motion.durBase) + 0.1 }
+
+    /// The column slides: the layout is held meanwhile (`LayoutRest`: the pane area's size is
+    /// reported once, at rest), and its width is measured again after.
     private func sidebarToggled(_ visible: Bool) {
-        let settle = { [areaWidth] in hold.settle(visible: visible, area: areaWidth.value) }
+        let settle = { sidebarColumn.settle(visible: visible) }
         if reduceMotion { settle(); return }
-        let wait = max(DesignTokens.Motion.splitColumn, DesignTokens.Motion.durBase) + 0.1
+        let wait = Self.columnSlide
+        LayoutRest.shared.hold(.sidebar, for: .seconds(wait))
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(wait))
             if model.window.sidebarVisible == visible { settle() }
@@ -83,11 +124,52 @@ struct MainWindowContent: View {
     /// columns' sum while they do not fit (wide dragged columns never measured narrow; l1b-after2).
     private func windowResized(_ measured: CGFloat) {
         let w = windowWidth(measured)
+        windowWidth.value = Double(w)
+        placeSidebar()
         let narrow = Platform.isMac && w < MainWindowContent.narrowBelow
         ColumnDebug.state = ["window": w, "measured": measured, "narrow": narrowWindow]
         guard narrow != narrowWindow else { return }
         narrowWindow = narrow
         ColumnDebug.note("w=\(Int(w)) narrow=\(narrow)")
+    }
+
+    /// Touch: the sidebar's placement from the window's width and the pane font's cell width, and the
+    /// room it takes (the inspector's rule reads it). A sidebar beside the plates when the window
+    /// turns or narrows past the line goes away rather than lying over them.
+    private func placeSidebar() {
+        #if os(iOS)
+        guard touchSidebar != nil, let w = windowWidth.value else { return }
+        let fit = SidebarFit(cellWidth: Double(shell.runtime.cellSize.width), plateInset: PaneGrid.terminalInset,
+                             gap: Double(Layout.macSidebarInset), sidebarWidth: Double(TouchSidebar.travel))
+        let p = fit.placement(window: w)
+        let old = sidebarPlacement
+        if p != old {
+            sidebarPlacement = p
+            if old == .beside, p == .over, model.window.sidebarVisible {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { model.window.sidebarVisible = false }
+            }
+        }
+        var c = sidebarColumn
+        c.takes(fit.room(p))
+        if c != sidebarColumn { sidebarColumn = c }
+        #endif
+    }
+
+    /// Touch: a live resize of the window began or ended (one terminal resize when it ends).
+    private func interactiveResize(_ resizing: Bool) {
+        resizeHold = LayoutRest.shared.held(resizeHold, while: resizing)
+    }
+
+    /// The Mac's sidebar column (on iPad only without a touch sidebar).
+    private func macSidebar(_ toggle: Binding<NavigationSplitViewVisibility>) -> some View {
+        SidebarView(shell: shell, visibility: toggle)
+            .toolbar(removing: .sidebarToggle)
+            .hidesNavigationBarOnPad()
+            // Last on the column: the split view reads its width range from the column's root only
+            // (a modifier after it, the measuring one of ad339ea, let a drag shrink it below its minimum).
+            .modifier(SidebarWidth(narrow: narrowWindow) { measured(sidebar: $0) })
     }
 
     var body: some View {
@@ -96,63 +178,20 @@ struct MainWindowContent: View {
         let toggle = Binding<NavigationSplitViewVisibility>(
             get: { model.window.sidebarVisible ? .all : .detailOnly },
             set: { model.window.sidebarVisible = $0 != .detailOnly })
-        // The split view's own changes. On the Mac it never shows the collapsed column itself: its
-        // native peek (the pointer resting at the window's left edge) revealed it and pinned the
-        // sidebar; the edge is the peek panel's (`SidebarPeekPanel`). The iPad's system shows it.
-        let columns = Binding<NavigationSplitViewVisibility>(
-            get: { model.window.sidebarVisible ? .all : .detailOnly },
-            set: { v in
-                #if os(macOS)
-                if model.window.sidebarVisible != (v != .detailOnly) {
-                    DebugFrames.shared.event("split view \(v == .detailOnly ? "hides" : "shows (refused)") the sidebar column")
-                }
-                if v != .detailOnly, !model.window.sidebarVisible { return }
-                #endif
-                model.window.sidebarVisible = v != .detailOnly
-            })
-        let inspector = Binding(get: { model.window.inspectorVisible }, set: { model.window.inspectorVisible = $0 })
-        NavigationSplitView(columnVisibility: columns) {
-            SidebarView(shell: shell, visibility: toggle)
-                .toolbar(removing: .sidebarToggle)
-                .hidesNavigationBarOnPad()
-                // Last on the column: the split view reads its width range from the column's root only
-                // (a modifier after it, the measuring one of ad339ea, let a drag shrink it below its minimum).
-                .modifier(SidebarWidth(narrow: narrowWindow) { measured(sidebar: $0) })
-        } detail: {
-            VStack(spacing: 0) {
-                TabStrip(shell: shell, sidebarVisibility: toggle, inspectorPresented: inspector)
-                // The file viewer beside the panes or over them (docs/01-overview/01.04).
-                PaneAreaWithViewer(shell: shell) {
-                    DetailContent(shell: shell)
-                        .debugFrame("pane-area")
-                }
-                // Laid out at the column's width every frame of a slide; Herdr is told the end size once.
-                .environment(\.paneAreaSlide, hold.change(visible: model.window.sidebarVisible))
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured(area: $0) }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            // A disabled control's reason (`hoverTip`), over the tab strip and every pane.
-            .hoverTipHost()
-            .ignoresSafeArea(.container, edges: Platform.titleBarEdges)
-            .background(BehindWindowBackdrop().ignoresSafeArea())
-            .modifier(WorkspaceTitle(model: model))
-            .hidesNavigationBarOnPad()
-            .inspector(isPresented: inspector) {
-                InspectorView(shell: shell)
-                    .modifier(InspectorWidth(narrow: narrowWindow))
-            }
-        }
+        columns(toggle)
+        .modifier(InspectorPlacementTracker(shell: shell, sidebarWidth: sidebarColumn.width, resizing: resizeHold != nil,
+                                            placement: $inspectorPlacement))
         #if os(macOS)
         // The collapsed sidebar as its own panel from the window's left edge: above the split
         // view, not in it (no column shows, the panes keep their size).
         .overlay(alignment: .topLeading) {
-            SidebarPeekPanel(shell: shell, visibility: toggle, width: hold.sidebarWidth.map { CGFloat($0) } ?? Layout.macSidebarIdeal)
+            SidebarPeekPanel(shell: shell, visibility: toggle, width: sidebarColumn.width.map { CGFloat($0) } ?? Layout.macSidebarIdeal)
         }
         #endif
         // A narrow window (at the 760 pt minimum): the columns keep the widths they had, and the
         // right panel ran past the window's right edge. Below `narrowBelow` both side columns take
         // their minimum widths, so the pane area keeps its own minimum inside the window.
-        // The Mac only: the iPad's system window sizes its columns itself (portrait included).
+        // The Mac only; touch places its sidebar by the same width (`placeSidebar`).
         // The window's own width decides (the split view's stays at its columns' sum while they do not
         // fit, and does not change while the window shrinks further): its resizes, and the view's.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowResized($0) }
@@ -160,12 +199,22 @@ struct MainWindowContent: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification)) { n in
             if let w = n.object as? NSWindow, w === shell.window { windowResized(w.contentLayoutRect.width) }
         }
+        #else
+        .onChange(of: model.terminalSettings.value.fontSize) { _, _ in placeSidebar() }
+        .onInteractiveResizeChange { interactiveResize($0) }
         #endif
         .animation(reduceMotion ? nil : .easeInOut(duration: DesignTokens.Motion.splitColumn), value: model.window.sidebarVisible)
         .onChange(of: model.window.sidebarVisible) { _, v in sidebarToggled(v) }
+        // The Mac's inspector column slides too.
+        .onChange(of: model.window.inspectorVisible) { _, _ in
+            if Platform.isMac, !reduceMotion { LayoutRest.shared.hold(.inspector, for: .seconds(Self.columnSlide)) }
+        }
         // Full screen with the menu bar revealed: below it and the titlebar, with them.
         .padding(.top, shell.fullScreenTopInset)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: shell.fullScreenTopInset)
+        .onChange(of: shell.fullScreenTopInset) { _, _ in
+            if !reduceMotion { LayoutRest.shared.hold(.topInset, for: .milliseconds(200)) }
+        }
         .coordinateSpace(name: MainWindow.space)
         .modifier(MacWindowChrome(shell: shell))
         .managementDialogs(model)
@@ -184,8 +233,96 @@ struct MainWindowContent: View {
         // iPad: a localhost link of another machine opens in the app (the forward lives here).
         .sheet(item: Binding(get: { model.forwards.webSheet }, set: { model.forwards.webSheet = $0 })) { s in
             ForwardWebSheet(model: model, sheet: s)
+                .closeKeys(L10n.t("forward.done")) { model.forwards.webSheet = nil }
         }
         #endif
+    }
+
+    /// The window's columns: touch, the detail and the sidebar card; the Mac, the split view.
+    @ViewBuilder private func columns(_ toggle: Binding<NavigationSplitViewVisibility>) -> some View {
+        #if os(iOS)
+        if let touchSidebar {
+            TouchSidebarColumns(shell: shell, sidebar: touchSidebar, slide: sidebarSlide, placement: sidebarPlacement) {
+                detail(toggle)
+            }
+            .background(BehindWindowBackdrop().ignoresSafeArea())
+        } else {
+            split(toggle)
+        }
+        #else
+        split(toggle)
+        #endif
+    }
+
+    private func split(_ toggle: Binding<NavigationSplitViewVisibility>) -> some View {
+        // The split view's own changes. On the Mac it never shows the collapsed column itself: its
+        // native peek (the pointer resting at the window's left edge) revealed it and pinned the
+        // sidebar; the edge is the peek panel's (`SidebarPeekPanel`).
+        let columns = Binding<NavigationSplitViewVisibility>(
+            get: { model.window.sidebarVisible ? .all : .detailOnly },
+            set: { v in
+                #if os(macOS)
+                if model.window.sidebarVisible != (v != .detailOnly) {
+                    DebugFrames.shared.event("split view \(v == .detailOnly ? "hides" : "shows (refused)") the sidebar column")
+                }
+                if v != .detailOnly, !model.window.sidebarVisible { return }
+                #endif
+                model.window.sidebarVisible = v != .detailOnly
+            })
+        return NavigationSplitView(columnVisibility: columns) {
+            macSidebar(toggle)
+        } detail: {
+            detail(toggle)
+        }
+    }
+
+    /// The tab row and the pane area, with the inspector.
+    private func detail(_ toggle: Binding<NavigationSplitViewVisibility>) -> some View {
+        let touch = touchSidebar != nil
+        // The Mac's inspector is the split view's column; touch draws its own panel (`InspectorPanelOverlay`).
+        let inspectorColumn = Platform.isMac
+        let inspector = Binding(get: { model.window.inspectorVisible && inspectorColumn },
+                                set: { if $0 || inspectorColumn { model.window.inspectorVisible = $0 } })
+        return VStack(spacing: 0) {
+            // The model's visibility, not the column's: Show Inspector is in the tab row only while the
+            // inspector is hidden, whether it shows as a column or slides over (or a finger brings it in).
+            TabStrip(shell: shell, sidebarVisibility: toggle,
+                     inspectorPresented: Binding(get: { model.window.inspectorVisible || inspectorSlide.present },
+                                                 set: { model.window.inspectorVisible = $0 }),
+                     motion: tabMotion)
+            .modifier(InspectorTabRowRoom(slide: inspectorSlide))
+            // The file viewer beside the panes or over them (docs/01-overview/01.04).
+            PaneAreaWithViewer(shell: shell) {
+                DetailContent(shell: shell)
+                    .debugFrame("pane-area")
+            }
+            // Touch: the overview comes down over the plates (inside the inspector's room).
+            .modifier(TabMotionArea(shell: shell, motion: tabMotion))
+            .modifier(InspectorPaneArea(shell: shell, slide: inspectorSlide, placement: inspectorPlacement))
+            #if os(iOS)
+            .modifier(SidebarEdgeSwipe(shell: shell, slide: touch ? sidebarSlide : nil))
+            #endif
+            // A refused action's reason, over the plates and clear of the tab row.
+            .overlay(alignment: .top) { notice }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // A disabled control's reason (`hoverTip`), over the tab strip and every pane.
+        .hoverTipHost()
+        // The column keeps its size with the software keyboard up: the grid draws the plates above it
+        // itself (`TouchLayout.keyboardPlates`), and no terminal is resized for it.
+        .modifier(FootInset(touch: touch, keyboard: true))
+        .ignoresSafeArea(.container, edges: Platform.titleBarEdges)
+        .background(BehindWindowBackdrop().ignoresSafeArea())
+        .modifier(WorkspaceTitle(model: model))
+        .hidesNavigationBarOnPad()
+        .inspector(isPresented: inspector) {
+            InspectorView(shell: shell)
+                .modifier(InspectorWidth(narrow: narrowWindow))
+        }
+        .overlay(alignment: .topTrailing) {
+            InspectorPanelOverlay(shell: shell, slide: inspectorSlide, placement: inspectorPlacement)
+                .modifier(FootInset(touch: touch))
+        }
     }
 }
 
@@ -217,6 +354,25 @@ private struct ShellSync: ViewModifier {
             .onChange(of: shell.focusKey, initial: true) { _, _ in shell.syncFocusedTerminal() }
             .onChange(of: theme.id, initial: true) { _, _ in shell.applyTheme(theme) }
             .onChange(of: model.terminalSettings.value) { _, _ in shell.applyTheme(theme, force: true) }
+    }
+}
+
+/// Touch: the detail column runs to the window's bottom edge, under the bottom safe area, so the
+/// plates (their outer gap) and the inspector panel (its inset) end the gap above it, as the sidebar
+/// card does (`TouchSidebarColumns`): all three by layout. `keyboard`: under the keyboard too, in
+/// the same modifier (a separate `.ignoresSafeArea(.keyboard)` around it left the column the home
+/// indicator's inset short while the keyboard was up).
+private struct FootInset: ViewModifier {
+    let touch: Bool
+    var keyboard = false
+    func body(content: Content) -> some View {
+        if touch {
+            content.ignoresSafeArea(keyboard ? [.container, .keyboard] : .container, edges: .bottom)
+        } else if keyboard {
+            content.ignoresSafeArea(.keyboard)
+        } else {
+            content
+        }
     }
 }
 
@@ -413,7 +569,7 @@ private struct DetailContent: View {
                 // selection remain anyway, show nothing. (A workspace just created shows its pending pane.)
                 Color.clear
             } else if let tab = model.displayedTab {
-                let session = shell.pool.current.flatMap { $0.tabId == tab.id ? $0 : nil }
+                let session = shell.sessions.current(for: shell).flatMap { $0.tabId == tab.id ? $0 : nil }
                 PaneGrid(model: model, tab: tab, session: session, surfaces: shell.surfaces, ratioDrag: shell.ratioDrag) { shell.paneArea = $0 }
             } else {
                 let a = model.canNewTab(ref)

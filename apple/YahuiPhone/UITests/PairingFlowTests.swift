@@ -148,6 +148,20 @@ final class PairingFlowTests: XCTestCase {
         XCTAssertTrue(row.label.contains("127.0.0.1") || row.label.lowercased().contains("direct") || row.label.lowercased().contains("mac"),
                       "the route shown: \(row.label)")
         shot("p1-routes")
+        // The one paired hub has its own Unpair, named by the hub; confirmed, the app is not paired.
+        let unpair = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings.unpair.' AND identifier != 'settings.unpair.confirm'")).firstMatch
+        var swipes = 0
+        while !unpair.waitForExistence(timeout: 2) && swipes < 4 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(unpair.label.hasPrefix("Unpair ") && unpair.label.count > "Unpair ".count, "Unpair with the hub's name: \(unpair.label)")
+        unpair.tap()
+        // The dialog's button (its identifier, or its label when the action sheet drops the identifier).
+        let confirm = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'settings.unpair.confirm' OR (elementType == %d AND label == %@ AND NOT (identifier BEGINSWITH 'settings.unpair.'))",
+            XCUIElement.ElementType.button.rawValue, unpair.label)).firstMatch
+        wait(confirm, 5, "the confirmation naming the hub").tap()
+        app.showHomeTab("Machines")
+        wait(el("home.pair"), 15, "the not-paired state after unpairing the last hub")
+        shot("p1-unpaired")
     }
 
     // 2. Choose Image: the QR code from Photos.

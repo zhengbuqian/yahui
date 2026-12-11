@@ -83,6 +83,9 @@ extension AppModel {
         // A pane opened or switched to (`pane.open`).
         traces.focusChanged()
         if historySkipNext { historySkipNext = false; return }
+        // A tab a carried pane sprang open is no visit: the drag either goes back from it or, taking a
+        // drop there, records it as it ends (`WindowState.endSpringOpen`).
+        if window.sprangOpen { return }
         // A pane focused as it is made (a split's result) before the catalog lists it: the tab shows its
         // first pane meanwhile, which is no visit (Back from the new pane went there, not to the pane
         // split). Recorded once listed (each catalog flush schedules a record), or as

@@ -4,6 +4,7 @@ import AppState
 import ChatHost
 import DesignSystem
 import PhoneState
+import SharedUI
 import SwiftUI
 
 /// Home (the HIG's tab bar): Needs you, Projects (while projects are grouped
@@ -32,29 +33,29 @@ struct HomeTabs: View {
         let groups = env.tabGroups
         // Through `tapTab`: a tap on the shown tab sets it again, which is how Groups' second tap reaches the column.
         TabView(selection: Binding(get: { nav.tab }, set: { nav.tapTab($0) })) {
-            Tab(PL10n.t("home.needsYou"), systemImage: "hand.raised.fill", value: HomeTab.needsYou) {
+            Tab(HomeTab.needsYou.title, systemImage: HomeTab.needsYou.symbol, value: HomeTab.needsYou) {
                 stack(.needsYou, status: status)
             }
             .badge(needs)
             if nav.showsProjectsTab(grouped: model.preferences.groupProjects) {
-                Tab(L10n.t("sidebar.section.projects"), systemImage: "folder.fill", value: HomeTab.projects) {
+                Tab(HomeTab.projects.title, systemImage: HomeTab.projects.symbol, value: HomeTab.projects) {
                     stack(.projects, status: status)
                 }
             }
-            Tab(L10n.t("sidebar.section.machines"), systemImage: "desktopcomputer", value: HomeTab.machines) {
+            Tab(HomeTab.machines.title, systemImage: HomeTab.machines.symbol, value: HomeTab.machines) {
                 stack(.machines, status: status)
             }
             if nav.showsGroupsTab(groups: groups.map(\.id)) {
-                Tab(PL10n.t("home.groups"), systemImage: "square.stack.3d.up.fill", value: HomeTab.groups) {
+                Tab(HomeTab.groups.title, systemImage: HomeTab.groups.symbol, value: HomeTab.groups) {
                     stack(.groups, status: status)
                         // Where the Groups item is in the bar: the column stands over it.
-                        .background(TabItemCenter(item: PL10n.t("home.groups")) { groupsTabX = $0 }
+                        .background(TabItemCenter(item: HomeTab.groups.title) { groupsTabX = $0 }
                             .frame(width: 0, height: 0).accessibilityHidden(true))
                 }
             }
             // The `.search` role only for its place: the bar's detached button. Settings has no
             // search field, so the button does not turn into one.
-            Tab(PL10n.t("settings.title"), systemImage: "gearshape.fill", value: HomeTab.settings, role: .search) {
+            Tab(HomeTab.settings.title, systemImage: HomeTab.settings.symbol, value: HomeTab.settings, role: .search) {
                 SettingsView(env: env)
             }
         }
@@ -72,20 +73,63 @@ struct HomeTabs: View {
             .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.3), value: nav.groupPickerOpen)
         }
         .sheet(isPresented: $showConnection) { ConnectionSheet(env: env) }
+        // What Home's row actions and New Workspace… open.
+        .modifier(HomeDialogs(env: env, phone: true))
         .onChange(of: model.preferences.groupProjects, initial: true) { _, on in nav.followProjects(grouped: on) }
     }
 
     private func stack(_ tab: HomeTab, status: StatusSlot) -> some View {
-        NavigationStack(path: Binding(get: { env.nav.path(for: tab) }, set: { env.nav.setPath($0, for: tab) })) {
-            HomeList(env: env, tab: tab, search: search[tab] ?? "")
+        HomeStack(env: env, tab: tab, path: Binding(get: { env.nav.path(for: tab) }, set: { env.nav.setPath($0, for: tab) }),
+                  search: Binding(get: { search[tab] ?? "" }, set: { search[tab] = $0 })) {
+            // iOS 26.0 has no bottom accessory that comes and goes: the slot sits at the list's foot.
+            if #available(iOS 26.1, *) {} else if status.shows { status.padding(.horizontal, 8).glassEffect(.regular, in: Capsule()) }
+        }
+    }
+}
+
+extension HomeTab {
+    /// The tab's name in the tab bar.
+    var title: String {
+        switch self {
+        case .needsYou: PL10n.t("home.needsYou")
+        case .projects: L10n.t("sidebar.section.projects")
+        case .machines: L10n.t("sidebar.section.machines")
+        case .groups: PL10n.t("home.groups")
+        case .settings: PL10n.t("settings.title")
+        }
+    }
+
+    /// The tab's symbol in the tab bar.
+    var symbol: String {
+        switch self {
+        case .needsYou: "hand.raised.fill"
+        case .projects: "folder.fill"
+        case .machines: "desktopcomputer"
+        case .groups: "square.stack.3d.up.fill"
+        case .settings: "gearshape.fill"
+        }
+    }
+}
+
+/// One Home tab's navigation stack: its list with the search field pulled down from the top, then
+/// a group's list. On iPhone a workspace's panes are pushed on it too; in the iPad's sidebar a
+/// workspace opens beside it (`HomeSidebarPick`), so only lists are pushed there.
+struct HomeStack<Foot: View>: View {
+    let env: PhoneEnvironment
+    let tab: HomeTab
+    @Binding var path: [PhoneRoute]
+    @Binding var search: String
+    /// Under the list (iOS 26.0's status slot on iPhone).
+    @ViewBuilder let foot: () -> Foot
+    @Environment(\.homeSidebarPick) private var sidebarPick
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            HomeList(env: env, tab: tab, search: search)
                 .navigationBarTitleDisplayMode(.inline)
                 // The list's own search field, under the (empty) navigation bar: pulled down to show.
-                .searchable(text: Binding(get: { search[tab] ?? "" }, set: { search[tab] = $0 }),
-                            placement: .navigationBarDrawer(displayMode: .automatic), prompt: PL10n.t("home.search"))
-                // iOS 26.0 has no bottom accessory that comes and goes: the slot sits at the list's foot.
-                .safeAreaInset(edge: .bottom) {
-                    if #available(iOS 26.1, *) {} else if status.shows { status.padding(8).glassEffect(.regular, in: Capsule()) }
-                }
+                .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: PL10n.t("home.search"))
+                .safeAreaInset(edge: .bottom) { foot() }
                 .navigationDestination(for: PhoneRoute.self) { route in
                     switch route {
                     case let .group(rowId, title): GroupView(env: env, rowId: rowId, title: title)
@@ -95,9 +139,21 @@ struct HomeTabs: View {
                 // The system's back swipe from the left edge also on screens without the navigation bar.
                 .background(InteractivePop().frame(width: 0, height: 0).accessibilityHidden(true))
                 // The search field hidden at rest, until pulled down.
-                .background(SearchDrawerHidden().frame(width: 0, height: 0).accessibilityHidden(true))
+                .background(SearchDrawerHidden(settles: sidebarPick != nil).frame(width: 0, height: 0).accessibilityHidden(true))
         }
     }
+}
+
+/// Home in the iPad's sidebar: a workspace row opens the workspace in the window beside the
+/// sidebar instead of pushing its panes on Home's stack, and stays marked while it is shown.
+struct HomeSidebarPick: Sendable {
+    let open: @MainActor @Sendable (HomeRow, WorkspaceRef) -> Void
+    let isPicked: @MainActor @Sendable (HomeRow) -> Bool
+}
+
+extension EnvironmentValues {
+    /// Set by the iPad's sidebar (`PadSidebar`); nil on iPhone.
+    @Entry var homeSidebarPick: HomeSidebarPick? = nil
 }
 
 extension View {
@@ -136,12 +192,15 @@ struct StatusSlot: View {
                         .foregroundStyle(tone)
                         .padding(.horizontal, 10).padding(.vertical, 4)
                         .background(Capsule().fill(tone.opacity(0.14)))
+                        // The pill as drawn; the touch target around it.
+                        .frame(maxWidth: .infinity, minHeight: DesignTokens.Layout.touchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("home.status")
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.Layout.touchTarget)
     }
 }
 
@@ -153,10 +212,13 @@ struct HomeList: View {
     let tab: HomeTab
     let search: String
     @State private var showPairing = false
+    @Environment(\.homeSidebarPick) private var sidebarPick
 
     var body: some View {
         let model = env.model
         let sections = HomeModel.sections(tab, model: model, search: search, group: env.nav.group)
+        // The Groups tab's group: its rows' menus offer Remove from it.
+        let listGroup = tab == .groups ? HomeModel.chosenGroup(model: model, group: env.nav.group) : nil
         List {
             switch model.connection.phase {
             case .noInvite:
@@ -170,16 +232,21 @@ struct HomeList: View {
             }
             ForEach(sections) { s in
                 Section {
-                    ForEach(s.rows) { row in HomeRowLink(env: env, row: row) }
+                    ForEach(s.rows) { row in HomeRowLink(env: env, row: row, listGroup: listGroup) }
                 } header: {
                     // The Projects tab's one section: the tab already says "Projects".
-                    if tab != .projects { Text(s.title) }
+                    if tab != .projects {
+                        MachineHeader(model: model, title: s.title, detail: s.detail, stacked: sidebarPick != nil, machineId: s.machineId)
+                    }
                 } footer: {
                     if let f = s.footer { Text(f) }
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .modifier(HomeListStyle(metrics: model.preferences.rowDensity.metrics))
+        // In the iPad's sidebar the system sidebar's material shows through.
+        .scrollContentBackground(sidebarPick == nil ? .automatic : .hidden)
+        .toolbar { NewWorkspaceButton(model: model) }
         .overlay {
             if case .ready = model.connection.phase, sections.isEmpty { empty }
         }
@@ -228,7 +295,10 @@ struct HomeList: View {
 struct HomeRowLink: View {
     let env: PhoneEnvironment
     let row: HomeRow
+    /// The group whose list the row is in (the Groups tab).
+    var listGroup: SidebarGroupRow? = nil
     @Environment(\.theme) private var theme
+    @Environment(\.homeSidebarPick) private var sidebarPick
 
     var body: some View {
         if row.expandsInPlace {
@@ -242,6 +312,7 @@ struct HomeRowLink: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("home.row.\(row.title)")
                 .accessibilityValue(env.nav.isExpanded(row.id) ? "expanded" : "collapsed")
+                .modifier(HomeRowActions(env: env, row: row, listGroup: listGroup))
             }
             .opacity(row.disabled ? 0.5 : 1)
         } else {
@@ -253,6 +324,10 @@ struct HomeRowLink: View {
         Button {
             switch row.kind {
             case .workspace(let ref):
+                if let sidebarPick {
+                    sidebarPick.open(row, ref)
+                    return
+                }
                 if row.id.hasPrefix("needs/") { HomeModel.focusAgent(model: env.model, rowId: row.id) }
                 env.nav.openWorkspace(ref)
             case .group:
@@ -262,21 +337,35 @@ struct HomeRowLink: View {
         .buttonStyle(.plain)
         .opacity(row.disabled ? 0.5 : 1)
         .accessibilityIdentifier("home.row.\(row.title)")
+        .modifier(PickedRow(picked: sidebarPick?.isPicked(row) == true))
+        // The long-press menu and the left swipe (Close Workspace…, More).
+        .modifier(HomeRowActions(env: env, row: row, listGroup: listGroup))
     }
 
+    /// Two lines (title, then the secondary text), or one (the secondary text after the title,
+    /// smaller and grey): Settings › Appearance › Row Density.
     private var face: some View {
-            HStack(spacing: 12) {
-                icon.frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
+        let m = env.model.preferences.rowDensity.metrics
+        return HStack(spacing: 12) {
+            icon.frame(width: 24)
+            if m.twoLines {
+                VStack(alignment: .leading, spacing: m.cards ? 2 : 0) {
                     Text(row.title).foregroundStyle(theme.color(.text)).lineLimit(1)
                     if let s = row.subtitle { Text(s).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
                 }
-                Spacer(minLength: 4)
-                if row.attention, row.icon != "dot" {
-                    Circle().fill(theme.color(.attention)).frame(width: 8, height: 8).accessibilityLabel(L10n.t("status.blocked"))
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(row.title).foregroundStyle(theme.color(.text)).lineLimit(1).layoutPriority(1)
+                    if let s = row.subtitle { Text(s).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
                 }
             }
-            .contentShape(Rectangle())
+            Spacer(minLength: 4)
+            if row.attention, row.icon != "dot" {
+                Circle().fill(theme.color(.attention)).frame(width: 8, height: 8).accessibilityLabel(L10n.t("status.blocked"))
+            }
+        }
+        .contentShape(Rectangle())
+        .listRowInsets(.vertical, m.rowInset)
     }
 
     @ViewBuilder private var icon: some View {
@@ -305,18 +394,45 @@ struct HomeRowLink: View {
     }
 }
 
+/// A Home list's style for the Row density: inset grouped cards (Roomy) or a plain sidebar list.
+private struct HomeListStyle: ViewModifier {
+    let metrics: RowMetrics
+
+    func body(content: Content) -> some View {
+        if metrics.cards {
+            content.listStyle(.insetGrouped)
+        } else {
+            content.listStyle(.sidebar)
+        }
+    }
+}
+
+/// The sidebar's row of what the window shows: the system's selected-row look.
+private struct PickedRow: ViewModifier {
+    let picked: Bool
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .listRowBackground(picked ? RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.color(.link).opacity(0.18)) : nil)
+            .accessibilityAddTraits(picked ? .isSelected : [])
+    }
+}
+
 /// A project's (or a workspace's with linked worktrees) workspaces.
 struct GroupView: View {
     let env: PhoneEnvironment
     let rowId: String
     let title: String
+    @Environment(\.homeSidebarPick) private var sidebarPick
 
     var body: some View {
         let rows = HomeModel.find(rowId, in: HomeModel.sections(model: env.model))?.children ?? []
         List {
             Section { ForEach(rows) { HomeRowLink(env: env, row: $0) } }
         }
-        .listStyle(.insetGrouped)
+        .modifier(HomeListStyle(metrics: env.model.preferences.rowDensity.metrics))
+        .scrollContentBackground(sidebarPick == nil ? .automatic : .hidden)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }

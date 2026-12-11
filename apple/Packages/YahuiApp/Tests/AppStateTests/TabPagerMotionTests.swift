@@ -1,7 +1,6 @@
-import AppState
 import Foundation
 import Testing
-@testable import PhoneState
+@testable import AppState
 
 // The tab pager's motion (drag the tab capsule): the tab changes on release, the pages rebased on it where
 // they are on screen, so a swipe during the settle moves on from the new tab. Width 400, tabs 0…4.

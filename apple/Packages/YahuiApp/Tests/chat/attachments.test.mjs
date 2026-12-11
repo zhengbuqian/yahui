@@ -10,18 +10,18 @@
 // the menu.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {openPage, load, longConversation, skip} from './pagekit.mjs';
+import {openPage, load, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
 const SEND = {mode: 'send', canSend: true, sendReason: null};
 const POLICY = {maxBytes: 20 * 1024 * 1024, maxCount: 10};
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP8z8Dwn4GBgYGJAQoAHxcCAgfDZGYAAAAASUVORK5CYII=';
 
-async function setUp({phone = false, width = 1000, conv} = {}) {
-  const t = await openPage(phone ? {width: 390, height: 800, touch: true} : {width, height: 800});
+async function setUp({phone = false, width = 1000, conv, engine = 'chromium'} = {}) {
+  const t = await openPage(phone ? {width: 390, height: 800, touch: true, engine} : {width, height: 800, engine});
   if (phone) {
     await t.page.evaluate(() => new Promise(r => {
-      document.getElementById('pane').classList.add('v-body', 'phone');
-      const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'phone.css'; l.onload = r; document.head.appendChild(l);
+      document.documentElement.dataset.input = 'touch';
+      r();
     }));
   }
   const c = conv || longConversation(2);
@@ -139,6 +139,81 @@ test('drop and paste: files go to the host as bytes; the limits first', {skip}, 
     assert.deepEqual(t.errors, []);
   } finally { await t.browser.close(); }
 });
+
+// The iPad's and the Mac's web views are WebKit: the drop tests run in both engines.
+for (const engine of ['chromium', 'webkit']) {
+  const skipEngine = engine === 'webkit' ? skipWebKit : skip;
+
+  test(`iPad (${engine}): files over the pane outline it, or say the agent takes none; a quote drop; other text as typed`, {skip: skipEngine}, async () => {
+    const t = await setUp({engine});
+    try {
+      await t.page.evaluate(() => { document.documentElement.dataset.input = 'touch'; });
+      const drag = () => t.page.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['hello'], 'hello.txt', {type: 'text/plain'}));
+        const c = document.getElementById('composer'), pane = document.getElementById('pane');
+        c.dispatchEvent(new DragEvent('dragenter', {dataTransfer: dt, bubbles: true}));
+        const lit = {over: pane.classList.contains('drop-over'), no: pane.classList.contains('drop-no'), reason: pane.dataset.dropReason};
+        c.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true}));
+        lit.after = pane.classList.contains('drop-over') || pane.classList.contains('drop-no');
+        return lit;
+      });
+      // No policy: the pane says why, and a drop is refused with that reason for the host's notice.
+      await t.set({chips: [], policy: null});
+      const refused = await drag();
+      assert.deepEqual(refused, {over: false, no: true, reason: 'This agent takes no attachments', after: false});
+      assert.deepEqual(t.sent('attachRefused').map(m => m.reason), ['This agent takes no attachments']);
+      // With a policy: the agent-accent outline, then the bytes to the host.
+      await t.set({chips: [], policy: POLICY});
+      const taken = await drag();
+      assert.equal(taken.over, true);
+      assert.equal(taken.no, false);
+      await new Promise(r => setTimeout(r, 300));
+      assert.deepEqual(t.sent('attachData').map(m => m.name), ['hello.txt']);
+      // Transcript text carrying the quote type: a Markdown quote after what is typed.
+      const quoted = await t.page.evaluate(() => {
+        const ta = document.getElementById('composer-input');
+        ta.value = 'see this'; ta.dispatchEvent(new Event('input', {bubbles: true}));
+        const dt = new DataTransfer();
+        dt.setData('application/x-yahui-quote', 'line one\nline two');
+        dt.setData('text/plain', 'line one\nline two');
+        ta.dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true}));
+        return ta.value;
+      });
+      assert.equal(quoted, 'see this\n\n> line one\n> line two\n\n');
+      // Plain text (an @file reference from Inspector › Files): left to the field.
+      const plain = await t.page.evaluate(() => {
+        const ta = document.getElementById('composer-input');
+        const dt = new DataTransfer();
+        dt.setData('text/plain', '@src/main.rs ');
+        const ev = new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true});
+        ta.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      assert.equal(plain, false, 'not taken by the page');
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  test(`the Mac (${engine}): files over the pane light only the composer, never the pane outline`, {skip: skipEngine}, async () => {
+    const t = await setUp({engine});
+    try {
+      await t.set({chips: [], policy: null});
+      const lit = await t.page.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['hello'], 'hello.txt', {type: 'text/plain'}));
+        const c = document.getElementById('composer'), pane = document.getElementById('pane');
+        c.dispatchEvent(new DragEvent('dragenter', {dataTransfer: dt, bubbles: true}));
+        const r = {composer: c.classList.contains('drop'), pane: pane.classList.contains('drop-over') || pane.classList.contains('drop-no')};
+        c.dispatchEvent(new DragEvent('dragleave', {dataTransfer: dt, bubbles: true}));
+        return r;
+      });
+      assert.deepEqual(lit, {composer: false, pane: false});
+      assert.deepEqual(t.sent('attachRefused'), []);
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+}
 
 test('the phone: the chips row first, "+" offers Photo Library and Choose Files', {skip}, async () => {
   const t = await setUp({phone: true});

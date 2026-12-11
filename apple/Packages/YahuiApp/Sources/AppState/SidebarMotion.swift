@@ -1,75 +1,37 @@
 import Foundation
 
-/// The pane area's size told to Herdr while the sidebar column slides in or out.
-///
-/// The split view animates the column, and the detail column's width with it, frame by frame.
-/// The pane area follows it: every frame lays the plates out again (the chat pages with them),
-/// so they slide with the column. Only the size sent to Herdr stands still: sent at each of
-/// those widths, the tab's cell size changed on every frame (pty resizes, agents redrawing).
-/// The slide's end size is sent once when it starts (a collapse the wide area, an expand the
-/// narrow one) and nothing during it. Meanwhile a terminal keeps its grid: top-left in a plate
-/// wider than it, clipped at the right by a narrower one (`SurfaceContainerView`).
-public struct PaneAreaHold: Equatable, Sendable {
-    /// The sidebar visibility the area was last laid out for.
+/// The room the sidebar takes from the pane area when shown (the inspector's rule and the peek
+/// panel read it). The Mac: the column's width when last measured at rest; until then the one it
+/// is expected to open at. Touch: from `SidebarFit` (0 over the plates). A width measured while
+/// the column slides is a frame of the slide, not kept.
+public struct SidebarColumnWidth: Equatable, Sendable {
+    /// The sidebar visibility the column last came to rest at.
     public private(set) var settledVisible: Bool
-    /// The area's width then (what the detail column gave it).
-    public private(set) var settledWidth: Double?
-    /// The sidebar column's width when last shown (until then, the one it is expected to open at).
-    public private(set) var sidebarWidth: Double?
+    public private(set) var width: Double?
 
-    public init(sidebarVisible: Bool, sidebarWidth: Double? = nil) {
+    public init(sidebarVisible: Bool, width: Double? = nil) {
         settledVisible = sidebarVisible
-        self.sidebarWidth = sidebarWidth
+        self.width = width
     }
 
     /// The column is moving: the visibility asked differs from the settled one.
     public func moving(visible: Bool) -> Bool { visible != settledVisible }
 
-    /// The area's width once the column has moved, nil while settled (what it is given).
-    public func width(visible: Bool) -> Double? {
-        guard let w = settledWidth, let d = change(visible: visible) else { return nil }
-        return w + d
+    /// The Mac: the column measured `sidebar` wide; kept while it is shown at rest.
+    public mutating func measured(_ sidebar: Double, visible: Bool) {
+        guard !moving(visible: visible), visible, sidebar > 0 else { return }
+        width = sidebar
     }
 
-    /// How much the slide changes the area's width: the column's width, gained by a collapse,
-    /// given up by an expand; nil while settled.
-    public func change(visible: Bool) -> Double? {
-        guard moving(visible: visible), let s = sidebarWidth else { return nil }
-        return visible ? -s : s
+    /// Touch: the room it takes (`SidebarFit.room`). From the window's width, not measured: kept at
+    /// once, hidden or moving too.
+    public mutating func takes(_ room: Double) {
+        guard room >= 0 else { return }
+        width = room
     }
 
-    /// The area or the sidebar measured: kept only while settled (the frames of the slide are not sizes).
-    public mutating func measured(area: Double? = nil, sidebar: Double? = nil, visible: Bool) {
-        guard !moving(visible: visible) else { return }
-        if let area, area > 0 { settledWidth = area }
-        if let sidebar, sidebar > 0, visible { sidebarWidth = sidebar }
-    }
-
-    /// The slide is over: the area takes what the column gives it (`area`, its width now).
-    public mutating func settle(visible: Bool, area: Double?) {
-        settledVisible = visible
-        measured(area: area, visible: visible)
-    }
-}
-
-/// The width a pane grid reports to Herdr: its own while settled; while the sidebar slides
-/// (`change`, `PaneAreaHold.change`), the width it had when the slide began plus the change,
-/// kept until the slide ends. The grid's own width is only a difference away from the area's
-/// (a file viewer beside the panes keeps its width), so the end width needs no other measure.
-public struct SlideReport: Equatable, Sendable {
-    /// The width reported during the current slide.
-    public private(set) var held: Double?
-
-    public init() {}
-
-    public mutating func width(measured: Double, change: Double?) -> Double {
-        guard let change else {
-            held = nil
-            return measured
-        }
-        if held == nil { held = measured + change }
-        return held!
-    }
+    /// The slide is over.
+    public mutating func settle(visible: Bool) { settledVisible = visible }
 }
 
 /// The collapsed sidebar shown for a moment as its own panel over the panes, from the window's

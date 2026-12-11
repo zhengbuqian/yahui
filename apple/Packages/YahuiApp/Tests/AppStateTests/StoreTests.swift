@@ -280,27 +280,49 @@ struct PreferenceTests {
 
 @Suite("Dragging a gap") @MainActor
 struct RatioDragTests {
-    @Test func trailingDebounceSendsTheLastValue() async {
+    /// A drag draws its ratio and sends nothing; the release sends it once, when the layout is at rest.
+    @Test func aDragSendsOnceAfterTheRelease() async {
         var sent: [Double] = []
-        let d = RatioDrag(delay: .milliseconds(30), settle: .seconds(1)) { sent.append($0.ratio) }
+        let clock = ManualClock()
+        let rest = LayoutRest(schedule: clock.schedule)
+        let d = RatioDrag(settle: .seconds(1), rest: rest) { sent.append($0.ratio); return .done(resultJSON: nil) }
+        // The gap's drag, then the plates' spring after the release, hold the layout.
+        let motion = rest.hold()
         for r in stride(from: 0.5, through: 0.7, by: 0.02) {
-            d.changed(tabId: "t1", path: [], ratio: r)
+            d.preview(tabId: "t1", path: [], ratio: r)
             #expect(d.ratio(tabId: "t1", path: [], catalog: 0.5) == r, "the preview follows the pointer")
         }
-        #expect(sent.isEmpty)
-        await settle { sent.count == 1 }
-        #expect(sent.count == 1)
-        #expect(abs((sent.first ?? 0) - 0.7) < 1e-9)
         #expect(d.ratio(tabId: "t1", path: [.first], catalog: 0.4) == 0.4, "other splits draw the catalog's ratio")
-        d.ended(tabId: "t1", path: [], ratio: 0.72)
-        await settle { sent.count == 2 }
-        #expect(sent.count == 2)
+        d.ended(tabId: "t1", path: [], ratio: 0.72, catalog: 0.5)
+        clock.advance(.seconds(1))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(sent.isEmpty && d.sent == 0, "nothing while the layout moves")
+        #expect(d.ratio(tabId: "t1", path: [], catalog: 0.5) == 0.72, "the released ratio is drawn meanwhile")
+        motion.release()
+        clock.advance()
+        await settle { sent.count == 1 }
+        #expect(sent == [0.72])
         #expect(d.ratio(tabId: "t1", path: [], catalog: 0.7) == 0.72,
                 "an older catalog echo after the release is not drawn (the divider stayed under the pointer)")
         #expect(d.ratio(tabId: "t1", path: [], catalog: 0.72) == 0.72)
         for _ in 0..<100 where d.preview != nil { try? await Task.sleep(for: .milliseconds(50)) }
         #expect(d.preview == nil, "then (after `settle`) the catalog's ratio is drawn")
         #expect(d.ratio(tabId: "t1", path: [], catalog: 0.72) == 0.72)
+    }
+
+    /// A gap let go where it was sends nothing.
+    @Test func aReleaseWhereItStartedSendsNothing() async {
+        var sent: [Double] = []
+        let clock = ManualClock()
+        let rest = LayoutRest(schedule: clock.schedule)
+        let d = RatioDrag(rest: rest) { sent.append($0.ratio); return .done(resultJSON: nil) }
+        d.preview(tabId: "t1", path: [], ratio: 0.6)
+        d.preview(tabId: "t1", path: [], ratio: 0.5)
+        d.ended(tabId: "t1", path: [], ratio: 0.5, catalog: 0.5)
+        clock.advance()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(sent.isEmpty && d.sent == 0)
+        #expect(d.preview == nil, "the catalog's ratio is drawn")
     }
 
     /// The divider helper (file viewer, plate gaps): 1:1 with the pointer, clamped,
@@ -320,9 +342,10 @@ struct RatioDragTests {
 
     @Test func oneInFlightNewestNext() async {
         var sent: [Double] = []
-        let d = RatioDrag(delay: .milliseconds(5)) { p in
+        let d = RatioDrag { p in
             sent.append(p.ratio)
             try? await Task.sleep(for: .milliseconds(60))
+            return .done(resultJSON: nil)
         }
         d.ended(tabId: "t", path: [], ratio: 0.3)
         d.ended(tabId: "t", path: [], ratio: 0.4)

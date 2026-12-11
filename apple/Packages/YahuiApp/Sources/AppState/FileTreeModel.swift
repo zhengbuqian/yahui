@@ -31,6 +31,9 @@ import Observation
     public private(set) var failures: [String: FilesError] = [:]
     /// Rows to draw (directories first; expanded ones followed by their entries).
     public private(set) var rows: [Row] = []
+    /// The picked row (its path), as the Changes list keeps its own (`ChangesModel.selection`): it
+    /// lives with the tree, so it is there again when the inspector comes back, and goes with it.
+    public var selection: String?
     /// The root's first listing arrived (or failed): the time to first paint is measured from `started`.
     public private(set) var firstPaint: Date?
     public let started = Date()
@@ -118,11 +121,15 @@ import Observation
     /// The path of a child of `dir`.
     public static func join(_ dir: String, _ name: String) -> String { dir.isEmpty ? name : dir + "/" + name }
 
+    /// Whether the panel shows an entry: everything the source lists except git's own `.git` (a
+    /// directory, or a file in a linked worktree), at any depth. Other dot names stay (dimmed).
+    public static func listed(_ e: FileEntry) -> Bool { e.name != ".git" }
+
     func rebuild() {
         var out: [Row] = []
         func walk(_ path: String, _ depth: Int) {
             guard let d = dirs[path] else { return }
-            for e in d.entries {
+            for e in d.entries where Self.listed(e) {
                 let p = Self.join(path, e.name)
                 let open = e.isDirectory && expanded.contains(p)
                 out.append(Row(id: p, name: e.name, depth: depth, entry: e, expanded: open,

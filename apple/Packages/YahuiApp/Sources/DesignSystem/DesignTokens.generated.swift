@@ -7,6 +7,10 @@ public enum DesignTokens {
     public enum Spacing {
         /// Max width of the transcript column and composer mount (`--chat-content-max-width`).
         public static let chatContentMaxWidth: CGFloat = 948
+        /// The column's max width for Message width Narrow (`--chat-content-max-width` under `data-msg-width`).
+        public static let chatContentMaxWidthNarrow: CGFloat = 760
+        /// The column's max width for Message width Wide (`--chat-content-max-width` under `data-msg-width`).
+        public static let chatContentMaxWidthWide: CGFloat = 1240
         /// Side gutter of the transcript column and composer (`--chat-content-gutter`).
         public static let chatContentGutter: CGFloat = 24
         /// Space below each turn; transcript header top padding; Latest pill bottom offset.
@@ -569,6 +573,45 @@ public enum DesignTokens {
         public static let macConnectionBannerPaddingTrailing: CGFloat = 10
         /// Gap between the degraded connection banner's spinner, text and Retry now.
         public static let macConnectionBannerSpacing: CGFloat = 10
+        /// Width of the area that grabs a gap between plates with a pointer (the 8pt gap and 4pt on either side).
+        public static let macGapHit: CGFloat = 16
+        /// Touch: the smallest hit area of any control, row, tab or handle.
+        public static let touchTarget: CGFloat = 44
+        /// Touch: pane plate header height, and the folded line.
+        public static let touchPlateHeaderHeight: CGFloat = 44
+        /// Touch: drawn size of the round glass controls in a plate header (their hit area is `touch-target`).
+        public static let touchPaneControl: CGFloat = 30
+        /// Touch: glyph size of the plate header controls.
+        public static let touchPaneControlIcon: CGFloat = 17
+        /// Touch: the gap drawn between plates (the same as `mac-sidebar-inset`).
+        public static let touchGap: CGFloat = 8
+        /// Touch: width of the area that grabs a gap along its grabber band (`touch-grabber-band`).
+        public static let touchGapHit: CGFloat = 44
+        /// Touch: width of the area that grabs a gap outside its grabber band.
+        public static let touchGapHitEdge: CGFloat = 24
+        /// Touch: thickness of the grabber drawn in the middle of a gap (text at `opacity-grabber`).
+        public static let touchGrabberThickness: CGFloat = 5
+        /// Touch: length of the grabber drawn in the middle of a gap.
+        public static let touchGrabberLength: CGFloat = 36
+        /// Touch: length of the gap, centred on its grabber, that has the full hit width `touch-gap-hit`.
+        public static let touchGrabberBand: CGFloat = 120
+        /// Touch: a dragged gap within this distance of 1/3, 1/2 or 2/3 of its split settles there, with a haptic tick.
+        public static let touchSnapCatch: CGFloat = 12
+        /// Touch: sidebar and inspector row height.
+        public static let touchRow: CGFloat = 44
+        /// Touch: inspector Files and Changes row height at Row density Compact (Roomy: `touch-row`).
+        public static let touchRowCompact: CGFloat = 32
+        /// Touch: inspector Files and Changes row height at Row density Standard, the default.
+        public static let touchRowStandard: CGFloat = 38
+        /// Touch: top and bottom inset of a Home list row at Row density Standard.
+        public static let touchRowInsetStandard: CGFloat = 4
+        /// Touch: width of the sidebar card (beside the plates it takes this and the gap to the window's edge).
+        public static let touchSidebarWidth: CGFloat = 320
+    }
+
+    public enum Scale {
+        /// Touch: a plate or tab picked up by a long press (with the menu shadow).
+        public static let touchLift: CGFloat = 1.03
     }
 
     public enum Motion {
@@ -750,6 +793,10 @@ public enum DesignTokens {
         public static let paneBackgroundDefault: Double = 0.8
         /// Flat pane background: the focused plate's fill is this much more opaque than the unfocused plates' (at most 1).
         public static let plateFocusedLift: Double = 0.08
+        /// Touch: the grabber in the middle of a gap between plates, `text` at 30%.
+        public static let grabber: Double = 0.3
+        /// Touch: content of a plate that would fold when the dragged gap is let go (it dims to its header line).
+        public static let foldPreview: Double = 0.4
     }
 }
 
@@ -985,6 +1032,8 @@ public enum TypeToken: String, CaseIterable, Sendable {
     case macShortcutKey = "mac-shortcut-key"
     /// SF Symbol size of the pane plate controls (split, maximize, close, mode).
     case macPaneControlGlyph = "mac-pane-control-glyph"
+    /// Touch: SF Symbol size of the plate header controls (mode, •••).
+    case touchPaneControlGlyph = "touch-pane-control-glyph"
     /// SF Symbol size in the 40pt round glass buttons (New Tab, inspector).
     case macRoundButtonGlyph = "mac-round-button-glyph"
     /// SF Symbol size of `terminal` inside a tab tile.
@@ -1055,6 +1104,7 @@ public enum TypeToken: String, CaseIterable, Sendable {
         case .macSheetTitle: TypeStyle(textStyle: .title2, weight: .semibold)
         case .macShortcutKey: TypeStyle(size: 12, weight: .regular)
         case .macPaneControlGlyph: TypeStyle(size: 15, weight: .regular)
+        case .touchPaneControlGlyph: TypeStyle(size: 17, weight: .regular)
         case .macRoundButtonGlyph: TypeStyle(size: 15, weight: .medium)
         case .macTabTileGlyph: TypeStyle(size: 12, weight: .medium)
         case .macToastSymbol: TypeStyle(size: 18, weight: .regular)

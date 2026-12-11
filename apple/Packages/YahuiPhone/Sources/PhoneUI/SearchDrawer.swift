@@ -9,12 +9,26 @@ import UIKit
 /// first appears at its top with an empty, inactive field, the list's scroll
 /// view is moved by the field's height, which is the scroll that hides it;
 /// from then on the field is UIKit's (a pull-down shows it, scrolling hides it).
+/// `settles` (the iPad's sidebar card): there the bar takes the field out of
+/// the list's inset instead of shrinking with the scroll, and UIKit keeps the
+/// distance scrolled, which put the first rows under the bar; once the inset
+/// has dropped by the field's height, the list's top goes to the inset's top.
 struct SearchDrawerHidden: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> Hook { Hook() }
-    func updateUIViewController(_ controller: Hook, context: Context) {}
+    var settles = false
+
+    func makeUIViewController(context: Context) -> Hook {
+        let hook = Hook()
+        hook.settles = settles
+        return hook
+    }
+
+    func updateUIViewController(_ controller: Hook, context: Context) { controller.settles = settles }
 
     final class Hook: UIViewController {
+        var settles = false
         private var done = false
+        /// Until the inset drops by the field's height or the list is touched.
+        private var settle: NSKeyValueObservation?
 
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
@@ -40,7 +54,23 @@ struct SearchDrawerHidden: UIViewControllerRepresentable {
             done = true
             guard !search.isActive, (bar.text ?? "").isEmpty,
                   abs(list.contentOffset.y + list.adjustedContentInset.top) < 1 else { return }
-            list.setContentOffset(CGPoint(x: list.contentOffset.x, y: list.contentOffset.y + bar.frame.height), animated: false)
+            let inset = list.adjustedContentInset.top, height = bar.frame.height
+            list.setContentOffset(CGPoint(x: list.contentOffset.x, y: list.contentOffset.y + height), animated: false)
+            guard settles else { return }
+            settle = list.observe(\.contentOffset) { [weak self] list, _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if list.isTracking { self.settle?.invalidate(); return }
+                    guard list.adjustedContentInset.top <= inset - height + 1 else { return }
+                    self.settle?.invalidate()
+                    // After UIKit's own move of the offset, which this change is part of.
+                    DispatchQueue.main.async {
+                        let top = list.adjustedContentInset.top
+                        guard !list.isTracking, abs(list.contentOffset.y + top) > 1 else { return }
+                        list.setContentOffset(CGPoint(x: list.contentOffset.x, y: -top), animated: false)
+                    }
+                }
+            }
         }
 
         /// The first scroll view under `v`, breadth first (the list's collection view).
