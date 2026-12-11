@@ -3,9 +3,15 @@ import XCTest
 
 // The pane screen on the debug build's made-up fleet (YAHUI_UITEST_DEMO, DemoClient: no hub; its
 // commands are submitted and fail, the debug state names the last one): the tab list's "+" and its
-// press-drag-release from the tab capsule, Rename Pane / Rename Tab in the pane menu, the system's
-// interactive pop from the screen's left edge, quick swipes on the tab capsule, and Home's tab bar on
-// the way back. meadow on studio has five tabs: bench (an agent waiting: a Needs-you row), logs, notes, deploy, docs.
+// press-drag-release from the tab capsule, the recent workspaces under the tab list and the dim behind it,
+// Rename Pane / Rename Tab in the pane menu, the system's interactive pop from the screen's left edge, quick
+// swipes on the tab capsule, the capsule's lines (the pane's title, then the tab's), Home's tab bar on the
+// way back, a pull from the tab capsule taken back up in one press (the list goes with the finger) and its
+// selection ticks, a tab row carried to another place in the list at rest (drawn opaque), the new-tab
+// capsule pulled out past the last tab, a long tab list scrolled by a swipe that starts on a row, and a long tab
+// list opened with the shown tab's row in view.
+// meadow on studio has five tabs: bench (an agent waiting: a Needs-you row), logs, notes (two panes: a
+// shell, zsh, and Scratch), deploy, docs. kingfish is on build-box.
 
 final class PaneScreenTests: XCTestCase {
     let env = ProcessInfo.processInfo.environment
@@ -67,6 +73,38 @@ final class PaneScreenTests: XCTestCase {
 
     /// A tap beside the popup (it closes).
     func tapBeside() { point(window.midX, window.maxY - 120).tap() }
+
+    /// How much of the dim over the content behind a popup is drawn (`dim` in the debug state; 0: none).
+    func dim() -> Double { Double(debugState("dim")) ?? -1 }
+
+    /// A point of the window as the screen's touches take it (`TouchPath`).
+    func screen(_ p: CGPoint) -> CGPoint { point(p.x, p.y).screenPoint }
+
+    /// The pull's phase and the dim once `reached` holds for them while the finger of `touch` is down, else as they
+    /// were when it lifted. Waited for, not read at a time on the path: XCTest plays a path's moves slower than
+    /// its timeline (each step takes longer than its share), so the finger is late by an amount that varies.
+    func pullState(_ touch: TouchPath.Running, until reached: (_ pull: String, _ dim: Double) -> Bool) -> (pull: String, dim: Double) {
+        var s = (pull: debugState("pull"), dim: dim())
+        while !reached(s.pull, s.dim), !touch.done {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            s = (debugState("pull"), dim())
+        }
+        return s
+    }
+
+    /// The selection ticks played on the pane screen so far.
+    func ticks() -> Int { Int(debugState("ticks")) ?? -1 }
+
+    /// The ticks once there are at least `count` while the finger of `touch` is down, else as they were when it
+    /// lifted (waited for, as `pullState`).
+    func ticks(_ touch: TouchPath.Running, reaching count: Int) -> Int {
+        var n = ticks()
+        while n < count, !touch.done {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            n = ticks()
+        }
+        return n
+    }
 
     /// The tab list ends with a "+" capsule like the tabs' own; it asks for a new tab.
     func test1TabListNewTab() {
@@ -205,5 +243,334 @@ final class PaneScreenTests: XCTestCase {
         }
         XCTAssertTrue(waitFor(5) { self.tabTitle() == "deploy" }, "three swipes: bench → deploy (\(tabTitle()))")
         XCTAssertEqual(Int(debugState("commits")), before + 3, "one tab change per swipe")
+    }
+
+    /// Under the tabs and the "+", past a hairline: the recent workspaces (the pane switcher's section, each
+    /// with its machine), and the content behind the list dimmed a little (not behind the pane menu). Letting
+    /// go on one during the pull from the tab capsule opens that workspace, as letting go on a tab selects it.
+    func test7TabListRecentWorkspaces() {
+        launch()
+        // kingfish shown, then meadow: kingfish is one of meadow's recent workspaces.
+        app.showHomeTab("Machines")
+        wait(el("home.row.kingfish"), 15, "kingfish").tap()
+        wait(el("pane.tabCapsule"), 10, "kingfish's pane screen")
+        el("pane.back").tap()
+        XCTAssertTrue(waitFor(10) { self.app.onHome }, "Home")
+        app.showHomeTab("Needs you")
+        let capsule = openMeadow()
+        XCTAssertEqual(dim(), 0, accuracy: 0.001, "at rest: no dim")
+        el("pane.map").tap()
+        wait(el("pane.menu.switchPane"), 5, "the pane menu")
+        XCTAssertEqual(dim(), 0, accuracy: 0.001, "no dim behind the pane menu")
+        tapBeside()
+        XCTAssertTrue(waitFor(3) { !self.el("pane.menu").exists }, "the menu closed")
+        // The tab list: the tabs, the "+", then the recent workspaces.
+        capsule.tap()
+        let add = wait(el("tablist.add"), 5, "the + under the tabs")
+        let section = wait(el("tablist.recent.all"), 5, "the recent workspaces under the tab list")
+        let kingfish = wait(el("tablist.recent.all.kingfish"), 5, "kingfish among them")
+        XCTAssertGreaterThan(section.frame.minY, add.frame.maxY, "under the +")
+        let title = section.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Recent Workspaces")).firstMatch
+        XCTAssertTrue(title.exists, "the section's title")
+        XCTAssertTrue(kingfish.label.contains("build-box"), "kingfish with its machine: \(kingfish.label)")
+        XCTAssertTrue(waitFor(3) { self.dim() > 0 }, "the content behind the list dimmed: \(dim())")
+        shot("panescreen-7-tab-list-recents")
+        let entry = kingfish.frame
+        tapBeside()
+        XCTAssertTrue(waitFor(3) { !self.el("tablist.add").exists }, "the list closed")
+        XCTAssertEqual(dim(), 0, accuracy: 0.001, "and the dim with it")
+        // The first pull from the capsule, let go on kingfish: kingfish, not through Home.
+        let from = capsule.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.1, thenDragTo: point(entry.midX, entry.midY), withVelocity: .slow, thenHoldForDuration: 0.4)
+        XCTAssertTrue(waitFor(5) { self.tabTitle() == "1" }, "let go on kingfish: kingfish (\(tabTitle()))")
+        XCTAssertTrue(waitFor(3) { !self.el("tablist.add").exists }, "and the list closed")
+        XCTAssertFalse(app.onHome, "not through Home")
+    }
+
+    /// The tab capsule's main line is the shown pane's (its agent's mark and title), the tab's title under it:
+    /// VoiceOver reads them in that order (the value stays the tab's title), and both follow a tab or a pane switch.
+    func test8CapsulePaneThenTab() {
+        launch()
+        let capsule = openMeadow()
+        XCTAssertTrue(capsule.label.hasPrefix("Compaction, bench"), "the pane's title, then the tab's: \(capsule.label)")
+        capsule.tap()
+        wait(el("tablist.notes"), 5, "notes in the tab list").tap()
+        XCTAssertTrue(waitFor(5) { self.tabTitle() == "notes" }, "notes: \(tabTitle())")
+        for pane in ["Scratch", "zsh"] {
+            wait(el("pane.map"), 5, "the pane button").tap()
+            wait(el("pane.menu.switchPane"), 5, "Switch Pane…").tap()
+            wait(el("switcher.tile.\(pane)"), 5, "\(pane)'s tile").tap()
+            XCTAssertTrue(waitFor(5) { capsule.label.hasPrefix("\(pane), notes") }, "\(pane), then notes: \(capsule.label)")
+            XCTAssertEqual(tabTitle(), "notes", "the value: the tab's title")
+        }
+        shot("panescreen-8-capsule-pane-then-tab")
+    }
+
+    /// One press on the tab capsule, pulled down, back up to where it came down and let go: the list came and
+    /// went with the finger, the dim with it, and nothing changed. Then one press pulled down, back up, down
+    /// again onto a row and let go: the list came back with the finger, and that row's tab is shown. Then one
+    /// press down onto the first row, resting there, on down past the next row onto the third, let go: a
+    /// selection tick on each row arrived on, none while resting on one.
+    func test9TabListPullBackCloses() throws {
+        launch()
+        let capsule = openMeadow()
+        // Where the rows are: open the list once to read them, then close it.
+        capsule.tap()
+        let deploy = wait(el("tablist.deploy"), 5).frame
+        let bench = wait(el("tablist.bench"), 5).frame
+        let notes = wait(el("tablist.notes"), 5).frame
+        tapBeside()
+        XCTAssertTrue(waitFor(3) { !self.el("tablist.deploy").exists }, "closed")
+        let start = CGPoint(x: capsule.frame.midX, y: capsule.frame.midY)
+        let below = CGPoint(x: start.x, y: deploy.maxY + 120)
+        let last = debugState("last")
+
+        // Down, held; back up to where it came down, held; let go.
+        var path = TouchPath(down: screen(start), hold: 0.1)
+        path.move(to: screen(below), speed: 400, rest: 1.5)
+        path.move(to: screen(start), speed: 400, rest: 1.5)
+        let touch = try path.start(in: app)
+        let pulled = pullState(touch) { pull, dim in pull == "open" && dim > 0.9 }
+        let returned = pullState(touch) { pull, _ in pull == "closed" }
+        try touch.wait()
+        XCTAssertEqual(pulled.pull, "open", "pulled down: the pull is open")
+        XCTAssertGreaterThan(pulled.dim, 0.9, "pulled down: the dim in full: \(pulled.dim)")
+        XCTAssertEqual(returned.pull, "closed", "back where it came down: closed")
+        XCTAssertEqual(returned.dim, 0, accuracy: 0.001, "back where it came down: the dim gone with the list")
+        XCTAssertTrue(waitFor(3) { !self.el("tablist.deploy").exists && self.debugState("pull") == "none" }, "let go there: the list closed")
+        XCTAssertEqual(dim(), 0, accuracy: 0.001, "no dim")
+        XCTAssertEqual(tabTitle(), "bench", "the same tab")
+        XCTAssertEqual(debugState("last"), last, "nothing asked for")
+        shot("panescreen-9-pulled-back")
+
+        // Down, back up, down again onto deploy, let go: deploy.
+        var again = TouchPath(down: screen(start), hold: 0.1)
+        again.move(to: screen(below), speed: 400, rest: 0.6)
+        again.move(to: screen(start), speed: 400, rest: 1.2)
+        again.move(to: screen(CGPoint(x: deploy.midX, y: deploy.midY)), speed: 400, rest: 1.5)
+        let touch2 = try again.start(in: app)
+        let opened = pullState(touch2) { pull, _ in pull == "open" }
+        let between = pullState(touch2) { pull, _ in pull == "closed" }
+        let down = pullState(touch2) { pull, _ in pull == "open" }
+        try touch2.wait()
+        XCTAssertEqual(opened.pull, "open", "pulled down: open")
+        XCTAssertEqual(between.pull, "closed", "back up in the same press: closed")
+        XCTAssertEqual(between.dim, 0, accuracy: 0.001, "no dim then")
+        XCTAssertEqual(down.pull, "open", "down again: open again")
+        XCTAssertGreaterThan(down.dim, 0, "and the dim with it")
+        XCTAssertTrue(waitFor(5) { self.tabTitle() == "deploy" }, "let go on deploy: deploy (\(tabTitle()))")
+        XCTAssertTrue(waitFor(3) { !self.el("tablist.deploy").exists }, "and the list closed")
+
+        // Down onto bench, resting; on down past logs onto notes, resting; let go: notes. A tick on bench, none
+        // while resting there, then one each for logs and notes.
+        let before = ticks()
+        var third = TouchPath(down: screen(start), hold: 0.1)
+        third.move(to: screen(CGPoint(x: bench.midX, y: bench.midY)), speed: 300, rest: 2.0)
+        third.move(to: screen(CGPoint(x: notes.midX, y: notes.midY)), speed: 300, rest: 1.5)
+        let touch3 = try third.start(in: app)
+        let onBench = ticks(touch3, reaching: before + 1)
+        // Well inside the rest on bench (the moves run late, the rests keep their length).
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        let atRest = ticks()
+        let past = ticks(touch3, reaching: before + 3)
+        try touch3.wait()
+        XCTAssertEqual(onBench, before + 1, "onto bench: one tick")
+        XCTAssertEqual(atRest, onBench, "resting on bench: none more")
+        XCTAssertEqual(past, before + 3, "past logs onto notes: one each")
+        XCTAssertTrue(waitFor(5) { self.tabTitle() == "notes" }, "let go on notes: notes (\(tabTitle()))")
+        XCTAssertEqual(ticks(), before + 3, "letting go adds none")
+    }
+
+    /// The list pulled open and left open; a long press on bench (the first row) lifts it, a drag below logs
+    /// carries it there with a tick as it takes logs' place, and letting go moves it there (one `tab.move`), the
+    /// list staying open with logs first; bench is still the shown tab, and a tap on a row still switches.
+    func test10TabListLongPressReorder() throws {
+        launch()
+        let capsule = openMeadow()
+        let from = capsule.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.1, thenDragTo: point(window.midX, window.maxY - 100), withVelocity: .slow, thenHoldForDuration: 0.3)
+        let bench = wait(el("tablist.bench"), 3, "let go beside the rows: the list stays open").frame
+        let logs = wait(el("tablist.logs"), 3).frame
+        XCTAssertLessThan(bench.minY, logs.minY, "bench first")
+        XCTAssertTrue(waitFor(3) { self.debugState("pull") == "none" }, "the pull ended")
+        let before = ticks()
+        shot("panescreen-10-list-open")
+
+        var carry = TouchPath(down: screen(CGPoint(x: bench.midX, y: bench.midY)), hold: 0.8)
+        carry.move(to: screen(CGPoint(x: bench.midX, y: logs.midY + 14)), speed: 150, rest: 0.5)
+        try carry.perform(in: app)
+        XCTAssertTrue(waitFor(5) { self.el("tablist.logs").frame.minY < self.el("tablist.bench").frame.minY },
+                      "logs, then bench: \(el("tablist.logs").frame) \(el("tablist.bench").frame)")
+        XCTAssertTrue(waitFor(5) { self.debugState("last") == "tab.move" }, "one tab.move: \(debugState("last"))")
+        XCTAssertEqual(ticks(), before + 1, "one tick: bench took logs' place")
+        XCTAssertEqual(tabTitle(), "bench", "bench is still the shown tab")
+        XCTAssertTrue(el("tablist.notes").exists, "the list stays open")
+        shot("panescreen-10-reordered")
+
+        // A tap still switches.
+        el("tablist.notes").tap()
+        XCTAssertTrue(waitFor(5) { self.tabTitle() == "notes" }, "a tap on notes: notes (\(tabTitle()))")
+        XCTAssertTrue(waitFor(3) { !self.el("tablist.notes").exists }, "and the list closed")
+    }
+
+    /// On the last tab (docs), a short swipe toward a next tab springs back and opens nothing; a long one pulls the
+    /// new-tab capsule out past its armed point (one tick) and letting go starts the new-tab flow.
+    func test11NewTabPastTheLastTab() {
+        launch()
+        let capsule = openMeadow()
+        capsule.tap()
+        wait(el("tablist.docs"), 5, "docs, the last tab").tap()
+        XCTAssertTrue(waitFor(5) { self.tabTitle() == "docs" }, "docs: \(tabTitle())")
+        let last = debugState("last")
+        let before = ticks()
+        let c = capsule.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
+
+        c.press(forDuration: 0.05, thenDragTo: c.withOffset(CGVector(dx: -40, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        XCTAssertEqual(tabTitle(), "docs", "a short swipe: still docs")
+        XCTAssertEqual(debugState("last"), last, "a short swipe: no new tab")
+        XCTAssertEqual(ticks(), before, "short of the armed point: no tick")
+
+        c.press(forDuration: 0.05, thenDragTo: c.withOffset(CGVector(dx: -220, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(waitFor(5) { self.debugState("last") == "tab.create" }, "a long swipe: the new-tab flow (\(debugState("last")))")
+        XCTAssertEqual(ticks(), before + 1, "one tick as it was armed")
+        shot("panescreen-11-new-tab")
+    }
+
+    /// A tab list longer than its room scrolls under a swipe that starts on a row (the long press that lifts a
+    /// row does not hold the list still), and stays open: no tab change, nothing asked for.
+    func test12LongTabListScrollsUnderARow() throws {
+        launch()
+        let capsule = openMeadow()
+        // Six more tabs: more rows than the list has room for. The last is shown, so the list opens with its row in
+        // view, the rows scrolled toward their end.
+        addTabs(6)
+        let shown = tabTitle()
+        capsule.tap()
+        let row = wait(el("tablist.\(shown)"), 5, "the shown tab's row").frame
+        sleep(1)
+        let last = debugState("last")
+        func rowY() -> CGFloat? { let r = el("tablist.\(shown)"); return r.exists ? r.frame.minY : nil }
+
+        // Down from the shown tab's row by 150 points, held there, then let go.
+        var path = TouchPath(down: screen(CGPoint(x: row.midX, y: row.midY)), hold: 0.05)
+        path.move(to: screen(CGPoint(x: row.midX, y: row.midY + 150)), speed: 300, rest: 1.5)
+        let touch = try path.start(in: app)
+        let moved = waitFor(path.duration + 2) { (rowY() ?? row.minY) > row.minY + 60 }
+        try touch.wait()
+        XCTAssertTrue(moved, "the rows went down with the finger: \(shown) at \(String(describing: rowY())), from \(row.minY)")
+        sleep(1)
+        XCTAssertTrue(el("tablist.docs").exists, "the list stays open")
+        XCTAssertEqual(tabTitle(), shown, "no tab change")
+        XCTAssertEqual(debugState("last"), last, "nothing asked for")
+        shot("panescreen-12-long-list-scrolled")
+    }
+
+    /// `count` new tabs from the tab list's "+", one at a time (each new tab is shown). Once the rows scroll, the
+    /// list opens at the shown tab with the "+" under its foot: the rows are swiped up to the "+" first.
+    func addTabs(_ count: Int) {
+        let capsule = el("pane.tabCapsule")
+        for _ in 0..<count {
+            capsule.tap()
+            let add = wait(el("tablist.add"), 5, "the +")
+            sleep(1)
+            if add.frame.maxY > listRows().frame.maxY {
+                listRows().swipeUp(velocity: .slow)
+                sleep(1)
+            }
+            XCTAssertLessThanOrEqual(add.frame.maxY, listRows().frame.maxY + 1, "the + in view")
+            add.tap()
+            XCTAssertTrue(waitFor(3) { !self.el("tablist.add").exists }, "the list closed")
+            sleep(1)
+        }
+    }
+
+    /// With more tabs than the list has room for, it opens with the shown tab's row in view: the last of six new
+    /// tabs shown (its row further down the rows than the list is tall), the list tapped open: that row is inside
+    /// the rows' frame, scrolled to by the least (the list's padding under it). Pulled out of the tab capsule the
+    /// list opens the same way: letting go on the row above it picks that tab.
+    func test13ListOpensAtTheShownTab() {
+        launch()
+        let capsule = openMeadow()
+        addTabs(6)
+        let labels = ["bench", "logs", "notes", "deploy", "docs"] + (6...11).map { "\($0)" }
+        XCTAssertEqual(tabTitle(), labels.last, "the last new tab shown")
+        capsule.tap()
+        let rows = listRows().frame
+        let row = wait(el("tablist.\(labels[10])"), 5, "the shown tab's row").frame
+        let first = wait(el("tablist.bench"), 5, "the first row").frame
+        XCTAssertGreaterThan(row.maxY - first.minY, rows.height, "the shown tab's row further down the rows than the list is tall")
+        XCTAssertGreaterThanOrEqual(row.minY, rows.minY - 1, "the shown tab's row inside the list: \(row) in \(rows)")
+        XCTAssertLessThanOrEqual(row.maxY, rows.maxY + 1, "the shown tab's row inside the list: \(row) in \(rows)")
+        XCTAssertEqual(row.maxY, rows.maxY - 8, accuracy: 2, "scrolled by the least: the list's padding under it")
+        shot("panescreen-13-opens-at-the-shown-tab")
+        let above = wait(el("tablist.\(labels[9])"), 5, "the row above it").frame
+        tapBeside()
+        XCTAssertTrue(waitFor(3) { !self.el("tablist").exists }, "closed")
+
+        // Pulled out of the capsule onto the row above, let go there: that tab.
+        capsule.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: point(above.midX, above.midY), withVelocity: .slow, thenHoldForDuration: 0.4)
+        XCTAssertTrue(waitFor(5) { self.tabTitle() == labels[9] }, "let go on \(labels[9]): \(tabTitle())")
+        XCTAssertTrue(waitFor(3) { !self.el("tablist").exists }, "and the list closed")
+    }
+
+    /// The tab list's rows as they scroll: the scroll view in the list (the list itself when nothing else is in it).
+    func listRows() -> XCUIElement {
+        let list = wait(el("tablist"), 5, "the tab list")
+        return list.elementType == .scrollView ? list : list.scrollViews.firstMatch
+    }
+
+    /// A row lifted and carried over the next one is opaque: down its empty end, where the next row lies under its
+    /// lower part and nothing under its upper part, one colour (the row it passes over does not show through).
+    func test14CarriedRowIsOpaque() throws {
+        launch()
+        let capsule = openMeadow()
+        let from = capsule.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.1, thenDragTo: point(window.midX, window.maxY - 100), withVelocity: .slow, thenHoldForDuration: 0.3)
+        let bench = wait(el("tablist.bench"), 3, "let go beside the rows: the list stays open").frame
+        let logs = wait(el("tablist.logs"), 3).frame
+        XCTAssertTrue(waitFor(3) { self.debugState("pull") == "none" }, "the pull ended")
+        sleep(1)
+
+        // bench carried down short of logs' middle (logs stays in its place, under bench's lower part), held there.
+        let dy = logs.midY - 10 - bench.midY
+        var carry = TouchPath(down: screen(CGPoint(x: bench.midX, y: bench.midY)), hold: 0.8)
+        carry.move(to: screen(CGPoint(x: bench.midX, y: bench.midY + dy)), speed: 120, rest: 2.5)
+        let touch = try carry.start(in: app)
+        RunLoop.current.run(until: touch.started.addingTimeInterval(carry.duration - 1.0))
+        let screenshot = XCUIScreen.main.screenshot()
+        try touch.wait()
+        let carried = bench.offsetBy(dx: 0, dy: dy)
+        XCTAssertGreaterThan(carried.maxY, logs.minY + 20, "logs under the carried row's lower part")
+        let x = carried.minX + carried.width * 0.78
+        let line = column(screenshot, x: x, from: carried.minY + 8, to: carried.maxY - 8)
+        XCTAssertFalse(line.isEmpty, "the screen's pixels")
+        let spread = (0..<3).map { c in (line.map { Int($0[c]) }.max() ?? 0) - (line.map { Int($0[c]) }.min() ?? 0) }.max() ?? 0
+        XCTAssertLessThanOrEqual(spread, 3, "one colour down the carried row: \(line.first ?? []) to \(line.last ?? [])")
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "panescreen-14-carried-row"
+        add(attachment)
+    }
+
+    /// The screen's colours (red, green, blue) down the vertical line at `x` from `from` to `to` (window points), a
+    /// pixel each.
+    func column(_ shot: XCUIScreenshot, x: CGFloat, from: CGFloat, to: CGFloat) -> [[UInt8]] {
+        guard let image = shot.image.cgImage, window.width > 0 else { return [] }
+        let w = image.width, h = image.height, scale = CGFloat(w) / window.width
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn = data.withUnsafeMutableBytes { bytes -> Bool in
+            guard let ctx = CGContext(data: bytes.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return [] }
+        let px = min(max(Int(x * scale), 0), w - 1)
+        return (Int(from * scale)..<Int(to * scale)).filter { $0 >= 0 && $0 < h }.map { y in
+            let i = (y * w + px) * 4
+            return [data[i], data[i + 1], data[i + 2]]
+        }
     }
 }

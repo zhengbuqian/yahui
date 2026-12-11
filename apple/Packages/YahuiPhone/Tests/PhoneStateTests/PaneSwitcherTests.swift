@@ -3,8 +3,8 @@ import Foundation
 import Testing
 @testable import PhoneState
 
-// The pane switcher's model: the recent workspaces under the layout (kept on the device), the
-// workspace a capsule opens, and the long-press menu's pane commands.
+// The pane switcher's model: the recent workspaces under the layout and the tab list (kept on the
+// device), the workspace a capsule opens, and the long-press menu's pane commands.
 
 @MainActor @Suite struct RecentWorkspacesTests {
     func ws(_ m: String, _ w: String) -> WorkspaceRef { WorkspaceRef(machineId: m, workspaceId: w) }
@@ -83,8 +83,8 @@ import Testing
         #expect(r.visits.count == 40, "kept to a bound")
     }
 
-    /// One column when the current workspace is in no group; two when it is: every recent workspace,
-    /// and the group's own. A workspace the catalogs no longer have is left out.
+    /// One column when the current workspace is in no group; two when it is and the group has one to show:
+    /// every recent workspace, and the group's own. A workspace the catalogs no longer have is left out.
     @Test func columns() {
         let m = model()
         let r = RecentWorkspaces(storage: MemoryStorage())
@@ -107,6 +107,41 @@ import Testing
         #expect(docs.group?.name == "Docs" && docs.inGroup.map(\.workspace.workspaceId) == ["w3"])
         let lab = r.columns(current: ws("m1", "w1"), model: m, chosenGroup: "group:m2/lab")
         #expect(lab.group?.name == "Release", "Lab does not hold yahui: the first that does")
+    }
+
+    /// A group with no recent workspace to show besides the current one has no column: one column, across the
+    /// width, as outside any group.
+    @Test func aGroupWithNothingToShowHasNoColumn() {
+        let m = model()
+        let r = RecentWorkspaces(storage: MemoryStorage())
+        r.visit(ws("m1", "w2"), paneId: "p3")
+        r.visit(ws("m2", "v1"), paneId: "q1")
+        // carousel (v1) is in Release (with yahui, not visited) and Lab (only carousel).
+        let release = r.columns(current: ws("m2", "v1"), model: m, chosenGroup: nil)
+        #expect(release.all.map(\.workspace.workspaceId) == ["w2"])
+        #expect(release.group == nil && release.inGroup.isEmpty, "nothing of Release to show: no column")
+        let lab = r.columns(current: ws("m2", "v1"), model: m, chosenGroup: "group:m2/lab")
+        #expect(lab.group == nil, "Lab holds only the current workspace: no column")
+        // yahui visited: Release has one to show again.
+        r.visit(ws("m1", "w1"), paneId: "p1")
+        r.visit(ws("m2", "v1"), paneId: "q1")
+        let again = r.columns(current: ws("m2", "v1"), model: m, chosenGroup: nil)
+        #expect(again.group?.name == "Release" && again.inGroup.map(\.workspace.workspaceId) == ["w1"])
+    }
+
+    /// An entry: the workspace's name and its machine's as the rest of the app names it (the
+    /// machine's label), in both columns; a machine the connection does not list: its id.
+    @Test func entriesNameTheirMachine() {
+        let m = model()
+        let r = RecentWorkspaces(storage: MemoryStorage())
+        r.visit(ws("m2", "v1"), paneId: "q1")
+        r.visit(ws("m1", "w3"), paneId: "p4")
+        r.visit(ws("m1", "w1"), paneId: "p1")
+        let notes = r.columns(current: ws("m1", "w2"), model: m, chosenGroup: nil)
+        #expect(notes.all.map { "\($0.name) · \($0.machine)" } == ["yahui · studio", "meadow · studio", "carousel · build-box"])
+        let yahui = r.columns(current: ws("m1", "w1"), model: m, chosenGroup: nil)
+        #expect(yahui.inGroup.map { "\($0.name) · \($0.machine)" } == ["carousel · build-box"], "the group's column too")
+        #expect(RecentWorkspaces.entry(ws("m9", "x"), model: m).machine == "m9", "an unknown machine: its id, as machineLabel says")
     }
 
     /// A capsule opens its workspace on the pane it showed last, in place of the shown workspace

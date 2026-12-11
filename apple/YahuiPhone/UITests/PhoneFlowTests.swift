@@ -895,9 +895,10 @@ final class PhoneFlowTests: XCTestCase {
         dragCapsule(from: 0.95, dx: -300, hold: 0.3)
         XCTAssertTrue(waitFor(5) { self.tabTitle() == "empty" }, "past half: the next tab (\(tabTitle()))")
         XCTAssertEqual(pagerState().commits, before.commits + 1, "the selection changed exactly once")
-        // Last tab, dragged outward: rubber band, stays.
+        // Last tab, dragged outward short of the new-tab capsule's armed point (further, letting go opens a new
+        // tab): rubber band, stays.
         ctl("shoot", "p2-edge")
-        dragCapsule(from: 0.9, dx: -250, hold: 0.6)
+        dragCapsule(from: 0.9, dx: -45, hold: 0.6)
         ctl("shoot", nil)
         XCTAssertTrue(waitFor(3) { self.tabTitle() == "empty" }, "the last tab stays")
         XCTAssertEqual(pagerState().commits, before.commits + 1)
@@ -970,7 +971,8 @@ final class PhoneFlowTests: XCTestCase {
         check("long")
         select(tab: "rich")
         wait(composer("composer.field"), 15, "the rich tab's message box")
-        XCTAssertTrue(waitFor(5) { self.count("composer.box.neighbour") == 1 }, "rich is the first tab: one neighbour")
+        // rich is the first tab: long beside it, and empty, now two away, keeps the page it loaded (the pager keeps five).
+        XCTAssertTrue(waitFor(5) { self.count("composer.box.neighbour") == 2 }, "rich: long's box and empty's: \(count("composer.box.neighbour"))")
         XCTAssertTrue(waitFor(5) { self.count("composer.box") == 1 }, "after the switch, one message box: \(count("composer.box"))")
         XCTAssertEqual(onScreen("composer.field"), 1, "after the switch, one message field on the screen")
         XCTAssertLessThanOrEqual(onScreen("composer.add"), 1, "after the switch, at most one \"+\" on the screen")
@@ -1286,7 +1288,7 @@ final class PhoneFlowTests: XCTestCase {
     }
 
     /// The pane button is always there; a tap opens its menu (the Mac's commands); the content
-    /// steps back while a popup is in front (no dimmed screen) and a tap beside it closes it;
+    /// steps back while a popup is in front (behind the menu not dimmed) and a tap beside it closes it;
     /// the tab list the same; a drag from the pane button shows the switcher and letting go on
     /// a pane switches to it; let go elsewhere, the switcher stays.
     func test9ePaneButtonAndPopups() throws {

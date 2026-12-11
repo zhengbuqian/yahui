@@ -34,6 +34,10 @@ public struct TabPagerMotion: Equatable, Sendable {
 
     public init(width: Double = 390) { self.width = width }
 
+    /// How far the finger is past the last tab, toward a next tab there is not (points, 0 or more; 0 once
+    /// it lifted, and on a tab with a next one): what pulls out the new-tab capsule (`TabPagerAdd`).
+    public var pastLast: Double { moving && !settling && !hasNext ? max(0, -raw) : 0 }
+
     /// A finger came down on the capsule (or its drag was recognised), on
     /// the shown tab with these neighbours. A running spring stops where it is.
     public mutating func begin(hasPrevious: Bool, hasNext: Bool) {
@@ -70,8 +74,8 @@ public struct TabPagerMotion: Equatable, Sendable {
         }
         // Past an edge the finger's speed is not the page's.
         velocity = (raw < 0 ? hasNext : hasPrevious) ? v : 0
-        // At most a page away: the pager holds the shown tab and its two
-        // neighbours, so a swipe caught early brings the pages that far first.
+        // At most a page away: one page per swipe, so a swipe caught early
+        // brings the pages that far first.
         offset = min(max(offset - TabSwipe.target(s, width: width), -width), width)
         settling = true
         return change
@@ -104,5 +108,57 @@ public struct TabPagerMotion: Equatable, Sendable {
         offset = r.x
         velocity = r.v
         return false
+    }
+}
+
+/// The pages the tab pager keeps (design: Tabs › iPhone): the shown tab's
+/// and up to two on each side, each in its slot, -2…2 (at the list's ends,
+/// those there are). A page is its tab's: a tab that stays in the range keeps
+/// its page, with what it loaded, whatever slot it moves to; a tab that leaves
+/// the range loses it and comes back as a fresh page. A page loads its pane
+/// (its chat page, its terminal) once the pager is at rest with it shown or
+/// a direct neighbour (`loadReach`), and keeps it while it stays in the range;
+/// a tab that only passes by during quick swipes, or is two away, loads
+/// nothing. The pager moves one page per swipe (`TabPagerMotion`): the pages
+/// two away are off screen, kept for a swipe back.
+public struct TabPagerPages: Equatable, Sendable {
+    /// A kept tab's page.
+    public struct Page: Equatable, Sendable, Identifiable {
+        public let tabId: String
+        /// 0 the shown tab; negative toward the first tab.
+        public let slot: Int
+        /// Its pane is drawn (else a placeholder).
+        public let loaded: Bool
+        public var id: String { tabId }
+    }
+
+    /// Pages kept on each side of the shown one.
+    public static let reach = 2
+    /// Pages on each side of the shown one that load once the pager is at rest.
+    public static let loadReach = 1
+
+    /// The kept tabs whose pages have loaded.
+    public private(set) var loaded: Set<String> = []
+
+    public init() {}
+
+    /// The tabs kept around `current` among `tabs` (in order), with their slots, in slot order; none when
+    /// `current` is not among them.
+    public static func slots(current: String?, in tabs: [String]) -> [(tabId: String, slot: Int)] {
+        guard let current, let i = tabs.firstIndex(of: current) else { return [] }
+        return (max(0, i - reach)...min(tabs.count - 1, i + reach)).map { (tabs[$0], $0 - i) }
+    }
+
+    /// The pages to draw for `current` among `tabs` while the pager is `atRest` (no finger on the capsule,
+    /// no spring) or moving.
+    public func pages(current: String?, in tabs: [String], atRest: Bool) -> [Page] {
+        Self.slots(current: current, in: tabs).map { tab, slot in
+            Page(tabId: tab, slot: slot, loaded: loaded.contains(tab) || (atRest && abs(slot) <= Self.loadReach))
+        }
+    }
+
+    /// The pages drawn (`pages`): the loaded ones stay loaded while they are kept; the rest are forgotten.
+    public mutating func drew(_ pages: [Page]) {
+        loaded = Set(pages.filter(\.loaded).map(\.tabId))
     }
 }

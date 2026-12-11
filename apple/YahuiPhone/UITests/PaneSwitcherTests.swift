@@ -3,9 +3,12 @@ import XCTest
 
 // The pane switcher on the debug build's made-up fleet (YAHUI_UITEST_DEMO, DemoClient: no hub; commands are
 // submitted and fail, the debug state names the last one): the long-press menu on a pane's tile, the
-// recent workspaces under the layout (one column, or the workspace's group beside it), a capsule tapped
-// or let go on from the pane button, and the keyboard put away when the switcher opens.
+// recent workspaces under the layout (one column, or the workspace's group beside it when the group has one to
+// show; each with its machine), a capsule tapped or let go on from the pane button, the dim behind the switcher, the keyboard put
+// away when the switcher opens, a drag from the pane button taken back to it (the switcher goes with the
+// finger) in one press, and the selection ticks of a drag over the tiles.
 // meadow (studio) and carousel (build-box) are in the group Release; kingfish (build-box, a chat pane) in Lab.
+// studio has a carousel too.
 
 final class PaneSwitcherTests: XCTestCase {
     let env = ProcessInfo.processInfo.environment
@@ -49,9 +52,40 @@ final class PaneSwitcherTests: XCTestCase {
     var window: CGRect { app.windows.firstMatch.frame }
     func tabTitle() -> String { el("pane.tabCapsule").value as? String ?? "" }
 
+    /// A point of the window as the screen's touches take it (`TouchPath`).
+    func screen(_ p: CGPoint) -> CGPoint { point(p.x, p.y).screenPoint }
+
+    /// The pull's phase and how much of the dim is drawn once `reached` holds for them while the finger of `touch`
+    /// is down, else as they were when it lifted. Waited for, not read at a time on the path: XCTest plays a path's
+    /// moves slower than its timeline (each step takes longer than its share), so the finger is late by an amount
+    /// that varies.
+    func pullState(_ touch: TouchPath.Running, until reached: (_ pull: String, _ dim: Double) -> Bool) -> (pull: String, dim: Double) {
+        func read() -> (pull: String, dim: Double) { (debugState("pull"), Double(debugState("dim")) ?? -1) }
+        var s = read()
+        while !reached(s.pull, s.dim), !touch.done {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            s = read()
+        }
+        return s
+    }
+
     func debugState(_ name: String) -> String {
         let v = el("pane.pagerState").value as? String ?? ""
         return v.split(separator: " ").first { $0.hasPrefix(name + "=") }.map { String($0.dropFirst(name.count + 1)) } ?? ""
+    }
+
+    /// The selection ticks played on the pane screen so far.
+    func ticks() -> Int { Int(debugState("ticks")) ?? -1 }
+
+    /// The ticks once there are at least `count` while the finger of `touch` is down, else as they were when it
+    /// lifted (waited for, as `pullState`).
+    func ticks(_ touch: TouchPath.Running, reaching count: Int) -> Int {
+        var n = ticks()
+        while n < count, !touch.done {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            n = ticks()
+        }
+        return n
     }
 
     func openSwitcher() {
@@ -111,8 +145,10 @@ final class PaneSwitcherTests: XCTestCase {
         XCTAssertTrue(waitFor(3) { !self.el("switcher.done").exists }, "a tap switches and closes")
     }
 
-    /// The recent capsules: one column outside any group; in a group, the group's column beside it. A tap on a
-    /// capsule opens that workspace on the pane it showed last, without Home in between.
+    /// The recent capsules under "Recent Workspaces", each with its machine: one column outside any group; in a
+    /// group, the group's column beside it, none when the group has nothing else to show; the content behind the
+    /// switcher dimmed a little. A tap on a capsule opens that workspace on the pane it showed last, without Home
+    /// in between.
     func test2RecentCapsules() {
         launch()
         // sensors is not reachable; kingfish (Lab), carousel (Release), then meadow (Release).
@@ -136,14 +172,24 @@ final class PaneSwitcherTests: XCTestCase {
         XCTAssertFalse(el("switcher.recent.group.kingfish").exists, "kingfish is not in Release")
         XCTAssertFalse(el("switcher.recent.all.meadow").exists, "not the current workspace")
         XCTAssertLessThan(carousel.frame.minY, el("switcher.recent.all.kingfish").frame.minY, "most recent first")
+        let title = all.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Recent Workspaces")).firstMatch
+        XCTAssertTrue(title.exists, "the section's title")
+        XCTAssertTrue(carousel.label.contains("build-box"), "carousel with its machine (not studio's carousel): \(carousel.label)")
+        XCTAssertTrue(el("switcher.recent.all.kingfish").label.contains("build-box"), "kingfish with its machine")
+        XCTAssertGreaterThan(Double(debugState("dim")) ?? 0, 0, "the content behind the switcher dimmed")
         shot("switcher-2-recents-two-columns")
         // A capsule: its workspace at once, Home not shown on the way.
         el("switcher.recent.all.kingfish").tap()
         XCTAssertTrue(waitFor(5) { self.tabTitle() == "1" && !self.el("switcher.done").exists }, "kingfish: \(tabTitle())")
         XCTAssertFalse(app.onHome, "not through Home")
-        // kingfish is in Lab, where nothing else was visited: Lab's column empty, Recent with meadow first.
+        XCTAssertEqual(Double(debugState("dim")) ?? -1, 0, accuracy: 0.001, "no dim once the switcher closed")
+        // kingfish is in Lab, where nothing else was visited: no column for Lab, Recent across the panel with meadow
+        // first.
         openSwitcher()
+        let recent = wait(el("switcher.recent.all"), 5, "the recent column")
         wait(el("switcher.recent.all.meadow"), 5, "meadow, now the most recent")
+        XCTAssertFalse(el("switcher.recent.group").exists, "Lab has nothing to show: no column for it")
+        XCTAssertGreaterThan(recent.frame.width, window.width * 0.7, "one column across the panel: \(recent.frame) in \(window)")
         shot("switcher-2-recents-kingfish")
         // Back from the workspace opened in place: where the replaced one led (Needs you's list).
         el("switcher.done").tap()
@@ -173,10 +219,99 @@ final class PaneSwitcherTests: XCTestCase {
         let from = el("pane.map").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         from.press(forDuration: 0.1, thenDragTo: point(window.midX, window.maxY - 60), withVelocity: .slow, thenHoldForDuration: 0.3)
         XCTAssertTrue(el("switcher.done").waitForExistence(timeout: 3), "let go beside: the switcher stays")
+        XCTAssertGreaterThan(Double(debugState("dim")) ?? 0, 0, "opened by the drag: the content behind dimmed")
         XCTAssertTrue(waitFor(5) { !self.app.keyboards.firstMatch.exists }, "the keyboard put away (drag)")
         el("switcher.done").tap()
         from.press(forDuration: 0.1, thenDragTo: point(meadow.midX, meadow.midY), withVelocity: .slow, thenHoldForDuration: 0.4)
         XCTAssertTrue(waitFor(5) { self.tabTitle() == "bench" }, "let go on meadow: meadow (\(tabTitle()))")
         XCTAssertFalse(el("switcher.done").exists, "and the switcher closed")
+    }
+
+    /// One press on the pane button, dragged out, back to the button and let go: the switcher came and went with
+    /// the finger, the dim with it, and the pane stayed. Then one press out, back and out again onto the other
+    /// pane's tile, let go: that pane. Then one press along the top (no target), down onto that tile and resting
+    /// there, over to the first pane's tile, let go: a selection tick on each tile, none while resting on one.
+    /// On notes (two panes side by side: zsh and Scratch).
+    func test4DragBackCloses() throws {
+        launch()
+        openMeadow()
+        let capsule = el("pane.tabCapsule")
+        capsule.tap()
+        wait(el("tablist.notes"), 5, "notes in the tab list").tap()
+        XCTAssertTrue(waitFor(5) { self.tabTitle() == "notes" }, "notes: \(tabTitle())")
+        let shown = capsule.label
+        let first = shown.hasPrefix("Scratch") ? "Scratch" : "zsh"
+        let other = first == "Scratch" ? "zsh" : "Scratch"
+        // Where the tiles are: open the switcher once to read them, then close it.
+        openSwitcher()
+        let tile = wait(el("switcher.tile.\(other)"), 5, "\(other)'s tile").frame
+        let firstTile = wait(el("switcher.tile.\(first)"), 5, "\(first)'s tile").frame
+        el("switcher.done").tap()
+        XCTAssertTrue(waitFor(3) { !self.el("switcher.done").exists }, "closed")
+        let button = el("pane.map").frame
+        let start = CGPoint(x: button.midX, y: button.midY)
+        let out = CGPoint(x: window.midX, y: window.maxY - 120)
+        let last = debugState("last")
+
+        // Out, held; back to the button, held; let go.
+        var path = TouchPath(down: screen(start), hold: 0.1)
+        path.move(to: screen(out), speed: 500, rest: 1.5)
+        path.move(to: screen(start), speed: 500, rest: 1.5)
+        let touch = try path.start(in: app)
+        let pulled = pullState(touch) { pull, dim in pull == "open" && dim > 0.9 }
+        let returned = pullState(touch) { pull, _ in pull == "closed" }
+        try touch.wait()
+        XCTAssertEqual(pulled.pull, "open", "dragged out: the pull is open")
+        XCTAssertGreaterThan(pulled.dim, 0.9, "dragged out: the dim in full: \(pulled.dim)")
+        XCTAssertEqual(returned.pull, "closed", "back on the button: closed")
+        XCTAssertEqual(returned.dim, 0, accuracy: 0.001, "back on the button: the dim gone with the switcher")
+        XCTAssertTrue(waitFor(3) { !self.el("switcher.done").exists && self.debugState("pull") == "none" }, "let go there: the switcher closed")
+        XCTAssertFalse(el("pane.menu").exists, "a drag, not a tap: no pane menu")
+        XCTAssertEqual(capsule.label, shown, "the same pane")
+        XCTAssertEqual(debugState("last"), last, "nothing asked for")
+        shot("switcher-4-dragged-back")
+
+        // Out, back, out again onto the other pane's tile, let go: that pane.
+        var again = TouchPath(down: screen(start), hold: 0.1)
+        again.move(to: screen(out), speed: 500, rest: 0.6)
+        again.move(to: screen(start), speed: 500, rest: 1.2)
+        again.move(to: screen(CGPoint(x: tile.midX, y: tile.midY)), speed: 500, rest: 1.5)
+        let touch2 = try again.start(in: app)
+        let opened = pullState(touch2) { pull, _ in pull == "open" }
+        let between = pullState(touch2) { pull, _ in pull == "closed" }
+        let down = pullState(touch2) { pull, _ in pull == "open" }
+        try touch2.wait()
+        XCTAssertEqual(opened.pull, "open", "dragged out: open")
+        XCTAssertEqual(between.pull, "closed", "back on the button in the same press: closed")
+        XCTAssertEqual(between.dim, 0, accuracy: 0.001, "no dim then")
+        XCTAssertEqual(down.pull, "open", "out again: open again")
+        XCTAssertGreaterThan(down.dim, 0, "and the dim with it")
+        XCTAssertTrue(waitFor(5) { capsule.label.hasPrefix("\(other), notes") }, "let go on \(other): \(other) (\(capsule.label))")
+        XCTAssertFalse(el("switcher.done").exists, "and the switcher closed")
+
+        // Along the top, above the switcher (no target there); down onto the shown pane's tile, resting; over to
+        // the first pane's tile, resting; let go: the first pane. One tick per tile arrived on, none at rest.
+        let before = ticks()
+        var third = TouchPath(down: screen(start), hold: 0.1)
+        third.move(to: screen(CGPoint(x: tile.midX, y: start.y)), speed: 500, rest: 0.8)
+        third.move(to: screen(CGPoint(x: tile.midX, y: tile.midY)), speed: 500, rest: 2.0)
+        third.move(to: screen(CGPoint(x: firstTile.midX, y: firstTile.midY)), speed: 500, rest: 1.5)
+        let touch3 = try third.start(in: app)
+        // The pull opens along the top, before the finger comes down onto a tile.
+        let atTop = pullState(touch3) { pull, _ in pull == "open" }
+        let ticksAtTop = ticks()
+        let onShown = ticks(touch3, reaching: before + 1)
+        // Well inside the rest on the tile (the moves run late, the rests keep their length).
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        let atRest = ticks()
+        let onOther = ticks(touch3, reaching: before + 2)
+        try touch3.wait()
+        XCTAssertEqual(atTop.pull, "open", "along the top: the switcher is out")
+        XCTAssertEqual(ticksAtTop, before, "above the switcher: no target, no tick")
+        XCTAssertEqual(onShown, before + 1, "onto \(other)'s tile: one tick")
+        XCTAssertEqual(atRest, onShown, "resting on it: none more")
+        XCTAssertEqual(onOther, before + 2, "over to \(first)'s tile: one more")
+        XCTAssertTrue(waitFor(5) { capsule.label.hasPrefix("\(first), notes") }, "let go on \(first): \(first) (\(capsule.label))")
+        XCTAssertEqual(ticks(), before + 2, "letting go adds none")
     }
 }

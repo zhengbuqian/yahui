@@ -1000,6 +1000,8 @@ public enum ColorToken: String, CaseIterable, Sendable {
     case nativeShadowTabSelected = "native-shadow-tab-selected"
     /// Shadow color of the directory suggestion list.
     case nativeShadowDirectorySuggestions = "native-shadow-directory-suggestions"
+    /// The iPhone pane screen's dim over the content behind the tab list and the pane switcher (black at 12% light, 24% dark), drawn as far as the popup is in front; not behind the pane menu, never over the popup itself.
+    case nativePopupDim = "native-popup-dim"
     /// Light scrim behind the glass image viewer (the blur does the separation).
     case scrimViewer = "scrim-viewer"
     /// Dark overlay carrying "+N" on the third user image thumbnail.
@@ -1361,6 +1363,7 @@ extension Theme {
             .nativeShadowPlate: .hex(0x00000012),
             .nativeShadowTabSelected: .hex(0x0000001F),
             .nativeShadowDirectorySuggestions: .hex(0x00000024),
+            .nativePopupDim: .hex(0x0000001F),
             .scrimViewer: .hex(0x0000001F),
             .overlayMore: .hex(0x00000073),
         ]),
@@ -1464,6 +1467,7 @@ extension Theme {
             .nativeShadowPlate: .hex(0x00000012),
             .nativeShadowTabSelected: .hex(0x0000001F),
             .nativeShadowDirectorySuggestions: .hex(0x00000024),
+            .nativePopupDim: .hex(0x0000003D),
             .scrimViewer: .hex(0x0000001F),
             .overlayMore: .hex(0x00000073),
         ])

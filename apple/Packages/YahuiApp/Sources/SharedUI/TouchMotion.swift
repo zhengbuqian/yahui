@@ -102,6 +102,9 @@ import UIKit
 
     public var settling: Bool { motion.settling }
 
+    /// How far the finger is past the last tab (`TabPagerMotion.pastLast`), read as it moves.
+    public var pastLast: CGFloat { CGFloat(motion.pastLast) }
+
     /// A finger came down on the capsule (or the drag was recognised); a
     /// running spring stops where it is.
     public func begin(hasPrevious: Bool, hasNext: Bool) {

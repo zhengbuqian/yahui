@@ -59,10 +59,14 @@ struct PaneScreen: View {
         let tab = model.window.displayedTab(in: tabs, workspace: ws)
         let pane = tab.flatMap { model.window.focusedPane(in: $0) }
         let rm = reduceMotion || PhoneLaunch.reduceMotion
-        // The popups' presence: the drag from the pane button drives it while
-        // the finger is down, else it springs to 1 (open) or 0.
+        // The popups' presence: the finger pulling one out drives it while it is down (`PopupPull`), else it
+        // springs to 1 (open) or 0. The popup, the dim behind it and the content stepping back follow it together.
         let open = env.nav.popupOpen
-        let progress = stage.dragProgress ?? (open ? 1 : 0)
+        let progress = stage.pull.map { CGFloat($0.progress) } ?? (open ? 1 : 0)
+        let motion = PopupMotion.animation(pulling: stage.pull != nil, reduceMotion: rm)
+        // The tab list and the pane switcher dim what is behind them a little (the pane menu does not): how much
+        // of the dim is drawn, 0…1.
+        let dim = (env.nav.tabListOpen && tab != nil) || (env.nav.paneSwitcherOpen && pane != nil) ? progress : 0
         ZStack(alignment: .top) {
             ZStack(alignment: .top) {
                 Group {
@@ -82,34 +86,40 @@ struct PaneScreen: View {
                         .padding(.top, 60)
                 }
             }
-            // The content steps back a little while a popup is in front (no dim).
+            // The content steps back a little while a popup is in front (the dim over it is the outside layer's).
             .modifier(Recede(progress: progress, reduceMotion: rm))
-            .animation(stage.dragProgress == nil ? .spring(duration: 0.38, bounce: 0.18) : .interactiveSpring(duration: 0.18), value: progress)
+            .animation(motion, value: progress)
             // Its spring and a finger dragging a popup hold the layout (`LayoutRest`): a tab picked in the
             // list reports its size once the content is back.
             .onChange(of: open) { _, _ in
                 if !rm { LayoutRest.shared.hold(.popup, settling: Spring(duration: 0.38, bounce: 0.18)) }
             }
-            .holdsLayout(stage.dragProgress != nil)
+            .holdsLayout(stage.pull != nil)
             #if DEBUG
-            // The UI tests read the pager's counters here, and the kind of the last command asked for.
+            // The UI tests read the pager's counters here, the dim behind a popup (how much of it is drawn), the
+            // phase of a finger pulling a popup out (`none` without one), the kind of the last command asked for,
+            // and the selection ticks played.
             Text(verbatim: "pager").font(.system(size: 1)).opacity(0.02).frame(width: 2, height: 2)
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("pane.pagerState")
-                .accessibilityValue("commits=\(pager.commits) catches=\(pager.catches) recede=\(String(format: "%.2f", progress)) last=\(model.commands.log.last?.kind ?? "")")
+                .accessibilityValue("commits=\(pager.commits) catches=\(pager.catches) recede=\(String(format: "%.2f", progress)) dim=\(String(format: "%.2f", dim)) pull=\(stage.pull?.phase.rawValue ?? "none") last=\(model.commands.log.last?.kind ?? "") ticks=\(stage.ticker.count)")
             #endif
-            if open || stage.dragProgress != nil {
-                // A tap beside a popup closes it; nothing is drawn here.
-                Color.clear.contentShape(Rectangle()).ignoresSafeArea()
+            if open || stage.pull != nil {
+                // A tap beside a popup closes it. Behind the tab list and the pane switcher the dim is drawn under
+                // it, at the popup's progress (Reduce Motion: they fade together).
+                Color.clear.contentShape(Rectangle())
+                    .background(theme.color(.nativePopupDim).opacity(dim).animation(motion, value: dim))
+                    .ignoresSafeArea()
                     .onTapGesture { withAnimation(.spring(duration: 0.3)) { env.nav.closePopups() } }
+                    .transition(.opacity)
                     .accessibilityHidden(true)
                     .accessibilityIdentifier("popup.outside")
             }
             if env.nav.tabListOpen, let tab {
-                TabList(env: env, ref: ref, tabs: tabs, current: tab.id, stage: stage, reduceMotion: rm)
+                TabList(env: env, ref: ref, tabs: tabs, current: tab.id, stage: stage, reduceMotion: rm, progress: progress, motion: motion)
             }
             if env.nav.paneSwitcherOpen, let tab, let pane {
-                PaneSwitcher(env: env, ref: ref, tab: tab, current: pane, stage: stage, reduceMotion: rm)
+                PaneSwitcher(env: env, ref: ref, tab: tab, current: pane, stage: stage, reduceMotion: rm, progress: progress, motion: motion)
             }
             if env.nav.paneMenuOpen, let tab, let pane {
                 PaneMenu(env: env, ref: ref, tab: tab, pane: pane, reduceMotion: rm)
@@ -177,33 +187,98 @@ struct PaneScreen: View {
     }
 }
 
-/// The popups' shared state on the pane screen: a drag from the pane button
-/// or down from the tab capsule (how far: 0…1, and over which tile of the
-/// pane switcher, recent capsule under it, or row of the tab list), and where
-/// the tiles, capsules and rows are, in the screen's coordinate space.
+/// The popups' shared state on the pane screen: a finger pulling one out
+/// from the pane button or down from the tab capsule (`PopupPull`: how far,
+/// and over which tile of the pane switcher, row of the tab list, or recent
+/// capsule under either), and where the tiles, capsules and rows are, in the
+/// screen's coordinate space.
 @MainActor @Observable final class PopupStage {
     static let space = "paneScreen"
     /// The tab list's "+" row (a new tab), among its rows.
     static let newTabRow = "+"
-    /// Set while a finger drags from the pane button or the tab capsule (the popup follows it).
-    var dragProgress: CGFloat?
-    /// The tile or row under the finger during that drag.
+    /// The popup a recent capsule is in (`RecentSection`): its key and identifier start with it.
+    enum Place: String { case paneSwitcher = "switcher", tabList = "tablist" }
+    /// Set while a finger pulls a popup out of the pane button or the tab capsule (the popup follows it).
+    private(set) var pull: PopupPull?
+    /// The tile, row or recent capsule a release of that finger picks (marked).
     var hover: String?
     @ObservationIgnored var tiles: [String: CGRect] = [:]
-    /// The pane switcher's recent capsules (`capsuleKey`) and the workspace each opens.
+    /// The recent capsules of both popups (`capsuleKey`) and the workspace each opens.
     @ObservationIgnored var capsules: [String: (frame: CGRect, workspace: WorkspaceRef)] = [:]
     /// The tab list's rows (tab ids, and `newTabRow`), and the part of the list on screen.
     @ObservationIgnored var rows: [String: CGRect] = [:]
     @ObservationIgnored var list: CGRect = .null
+    /// The selection ticks of the screen's switching gestures: the pulls here, the tab capsule's swipes and the
+    /// new-tab capsule past the last tab, a tab row carried in the tab list.
+    let ticker = SelectionTicker()
 
     func tile(at p: CGPoint) -> String? { tiles.first { $0.value.contains(p) }?.key }
-    /// A capsule's key: its column's and its workspace's (one workspace can be in both columns).
-    static func capsuleKey(_ column: String, _ ws: WorkspaceRef) -> String { "recent:\(column):\(ws.machineId)/\(ws.workspaceId)" }
-    func capsule(at p: CGPoint) -> String? { capsules.first { $0.value.frame.contains(p) }?.key }
+    /// A capsule's key: its popup's, its column's and its workspace's (one workspace can be in both columns).
+    static func capsuleKey(_ place: Place, _ column: String, _ ws: WorkspaceRef) -> String {
+        "\(capsulePrefix(place))\(column):\(ws.machineId)/\(ws.workspaceId)"
+    }
+    static func capsulePrefix(_ place: Place) -> String { "recent:\(place.rawValue):" }
+    /// The capsule of `place` under `p`, and the workspace it opens.
+    func capsule(at p: CGPoint, in place: Place) -> String? {
+        capsules.first { $0.key.hasPrefix(Self.capsulePrefix(place)) && $0.value.frame.contains(p) }?.key
+    }
+    func recent(at p: CGPoint, in place: Place) -> WorkspaceRef? { capsule(at: p, in: place).flatMap { capsules[$0]?.workspace } }
+    /// The capsules of `place` gone (its popup closed): the other popup's stay, as one opens while the other closes.
+    func forgetCapsules(in place: Place) { capsules = capsules.filter { !$0.key.hasPrefix(Self.capsulePrefix(place)) } }
     /// The row under `p`, where the list shows it (not a row scrolled out of the list).
     func row(at p: CGPoint) -> String? {
         guard list.contains(p) else { return nil }
         return rows.first { $0.value.contains(p) }?.key
+    }
+
+    /// A finger starts pulling a popup out (`direction`: `PopupPull.Direction`); `present` puts it up, in place and
+    /// at the pull's progress (no timed transition), so it and the dim behind it follow the finger from the first point.
+    func begin(_ direction: PopupPull.Direction, reduceMotion: Bool, present: () -> Void) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            pull = PopupPull(direction, reduceMotion: reduceMotion)
+            hover = nil
+            present()
+        }
+        ticker.begin()
+    }
+
+    /// The pulling finger is `dx`, `dy` from where it came down, over `target` (what a release there would pick):
+    /// a selection tick each time the marked target changes to another.
+    func move(dx: CGFloat, dy: CGFloat, over target: String?) {
+        guard var p = pull else { return }
+        p.move(dx: Double(dx), dy: Double(dy), over: target)
+        pull = p
+        if hover != p.target { hover = p.target }
+        ticker.over(p.target)
+    }
+
+    /// The pulling finger lifted, or its touch was taken away (`PopupPull.release`): in the start region `close`
+    /// closes the popup and nothing else changes; on a target `pick` takes it, a recent capsule opening its
+    /// workspace (`open`); elsewhere the popup stays open. The popup and the dim go on from where the finger left them.
+    func release(close: () -> Void, pick: (String) -> Void, open: (WorkspaceRef) -> Void) {
+        guard let p = pull else { return }
+        ticker.end()
+        hover = nil
+        withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
+            pull = nil
+            switch p.release {
+            case .close: close()
+            case .stay: break
+            case .pick(let target):
+                if let ws = capsules[target]?.workspace { open(ws) } else { pick(target) }
+            }
+        }
+    }
+}
+
+/// The popups' motion (`PopupPull`): under the finger the progress is drawn as it is, with nothing timed (Reduce
+/// Motion: a fade where the phase changes); once the finger is up, a spring takes it to 1 or 0.
+enum PopupMotion {
+    static func animation(pulling: Bool, reduceMotion: Bool) -> Animation? {
+        if pulling { return reduceMotion ? .easeInOut(duration: 0.2) : nil }
+        return .spring(duration: 0.38, bounce: 0.18)
     }
 }
 
@@ -214,11 +289,13 @@ enum PhoneLaunch {
     static let reduceMotion = ProcessInfo.processInfo.arguments.contains("-YahuiReduceMotion")
 }
 
-/// The shown tab's pane and its neighbours' (previous, next), each a full
-/// page, side by side: the pager moves them with the capsule. The pages
-/// are keyed by tab, so the page a drag brings in is the same view when it
-/// becomes the shown one (its web view or terminal is not made again). A
-/// page that comes in while the pager moves loads once it is at rest.
+/// The shown tab's pane and up to two tabs' on each side (`TabPagerPages`),
+/// each a full page, side by side: the pager moves them with the capsule.
+/// The pages are keyed by tab, so the page a drag brings in is the same view
+/// when it becomes the shown one, and a page two away is still the one a
+/// swipe back brings (its web view or terminal is not made again, and it does
+/// not go back to the placeholder). A page that comes in while the pager
+/// moves loads once it is at rest, shown or a direct neighbour.
 struct PagerPages: View {
     let env: PhoneEnvironment
     let machineId: String
@@ -226,18 +303,20 @@ struct PagerPages: View {
     let current: TabInfo
     let pager: TabPager
     let reduceMotion: Bool
+    /// Which of the kept pages have loaded.
+    @State private var kept = TabPagerPages()
     @Environment(\.theme) private var theme
 
     var body: some View {
-        let n = TabCarousel.neighbours(of: current.id, in: tabs.map(\.id))
-        let slots: [PagerSlotItem] = [(n.previous, -1), (current.id, 0), (n.next, 1)].compactMap { id, slot in
-            id.flatMap { i in tabs.first { $0.id == i } }.map { PagerSlotItem(tab: $0, slot: slot) }
+        let shown = kept.pages(current: current.id, in: tabs.map(\.id), atRest: !pager.moving)
+        let slots: [PagerSlotItem] = shown.compactMap { p in
+            tabs.first { $0.id == p.tabId }.map { PagerSlotItem(tab: $0, slot: p.slot, loaded: p.loaded) }
         }
         let rm = reduceMotion || PhoneLaunch.reduceMotion
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 ForEach(slots) { item in
-                    PagerPage(atRest: !pager.moving) { page(item.tab, active: item.slot == 0) }
+                    PagerPage(loaded: item.loaded) { page(item.tab, slot: item.slot) }
                         .frame(width: geo.size.width, height: geo.size.height)
                         // The divider between two pages (design: the swipe frame).
                         .overlay(alignment: .leading) {
@@ -258,11 +337,15 @@ struct PagerPages: View {
         // The neighbour pages' sides only: the message box's glass shadow fades out past the pane's
         // bottom instead of being cut there in a straight line.
         .clipShape(SidesOnly())
+        .onChange(of: shown, initial: true) { _, drawn in kept.drew(drawn) }
     }
 
-    @ViewBuilder private func page(_ t: TabInfo, active: Bool) -> some View {
+    /// The page of the tab in `slot`: the shown one is active; a direct neighbour's terminal is drawn while the
+    /// pager moves; a page two away stays off screen.
+    @ViewBuilder private func page(_ t: TabInfo, slot: Int) -> some View {
         if let p = env.model.window.focusedPane(in: t) {
-            PaneBody(env: env, machineId: machineId, tab: t, paneId: p, active: active, previewing: !active && pager.moving)
+            PaneBody(env: env, machineId: machineId, tab: t, paneId: p, active: slot == 0, previewing: abs(slot) == 1 && pager.moving,
+                     slot: slot)
         } else {
             Color.clear
         }
@@ -274,10 +357,11 @@ private struct SidesOnly: Shape {
     func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: 0, dy: -80)) }
 }
 
-/// A tab in one of the pager's three slots (-1, 0, 1).
+/// A tab in one of the pager's slots (-2…2, `TabPagerPages`), and whether its page has loaded.
 struct PagerSlotItem: Identifiable {
     let tab: TabInfo
     let slot: Int
+    var loaded = true
     var id: String { tab.id }
 }
 
@@ -330,9 +414,15 @@ struct TopBar: View {
 /// The tab capsule: the current tab in the middle, the neighbours' capsules
 /// beside it with their edges showing (design: Tabs › iPhone). A drag
 /// sideways that starts here is the tab pager (the capsules move with the
-/// pages); a tap opens every tab; a drag down opens them under the finger,
-/// and letting go on one switches to it at once (elsewhere: the list stays
-/// open), as the pane button does with the panes; VoiceOver: adjustable.
+/// pages); a tap opens every tab; a drag down opens them under the finger
+/// and back up closes them again (`PopupPull`), and letting go on one switches
+/// to it at once, and on a recent capsule under them opens that workspace
+/// (elsewhere: the list stays open; back where it began: it closes), as the
+/// pane button does with the panes; VoiceOver: adjustable. On the last tab,
+/// where the runtime offers a new tab, a further swipe toward the next tab
+/// pulls a new-tab capsule out of the strip's right end (`TabPagerAdd`).
+/// A selection tick for each tab change a swipe makes, and as the new-tab
+/// capsule is armed and disarmed.
 struct TabCapsule: View {
     let env: PhoneEnvironment
     let ref: WorkspaceRef
@@ -350,12 +440,19 @@ struct TabCapsule: View {
     @GestureState private var touching = false
     /// The pull down opened the tab list (it follows the finger).
     @State private var pulling = false
+    /// The new-tab capsule a swipe past the last tab pulls out.
+    @State private var add = TabPagerAdd(lastTab: false, canAdd: false)
     @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// How much of each neighbour's capsule shows beside the current one
     /// (next to the buttons), and the gap between capsules.
     static let peek: CGFloat = 14
     static let gap: CGFloat = 8
+    /// The new-tab capsule's way under the pane button before it pushes the
+    /// strip, and its width: armed (`TabPagerAdd.armAt`), it is all in view.
+    static let addHidden: CGFloat = peek + 2
+    static let addWidth = CGFloat(TabPagerAdd.armAt) - addHidden
 
     /// The current capsule's frame in the strip: between the buttons' room,
     /// less a peek and a gap at each end. The same for every tab.
@@ -368,12 +465,17 @@ struct TabCapsule: View {
         let model = env.model
         let ids = tabs.map(\.id)
         let n = TabCarousel.neighbours(of: tab?.id, in: ids)
-        let slots: [PagerSlotItem] = [(n.previous, -1), (tab?.id, 0), (n.next, 1)].compactMap { id, slot in
-            id.flatMap { i in tabs.first { $0.id == i } }.map { PagerSlotItem(tab: $0, slot: slot) }
+        // The pages' range: a drag of a whole page shows the edge of the capsule two away where it rests after the swipe.
+        let slots: [PagerSlotItem] = TabPagerPages.slots(current: tab?.id, in: ids).compactMap { id, slot in
+            tabs.first { $0.id == id }.map { PagerSlotItem(tab: $0, slot: slot) }
         }
         GeometryReader { geo in
             let f = Self.frame(area: geo.size.width, leading: leading, trailing: trailing)
             let w = max(geo.size.width, 1)
+            let rm = reduceMotion || PhoneLaunch.reduceMotion
+            // The new-tab capsule comes out from under the pane button, then the strip makes room for it as the
+            // finger goes on; Reduce Motion: it takes the current capsule's place, faded in while armed.
+            let room = rm ? 0 : max(0, CGFloat(add.pulled) - Self.addHidden)
             ZStack(alignment: .topLeading) {
                 if tab == nil {
                     face(nil, current: true).frame(width: f.width, height: 44).offset(x: f.x)
@@ -381,11 +483,21 @@ struct TabCapsule: View {
                 ForEach(slots) { item in
                     face(item.tab, current: item.slot == 0)
                         .frame(width: f.width, height: 44)
-                        .offset(x: f.x)
+                        .offset(x: f.x - room)
                         .modifier(PagerSlot(pager: pager, slot: item.slot, pitch: f.width + Self.gap, reduceMotion: false))
                         .opacity(item.slot == 0 || !pager.reduceMotion ? 1 : 0)
+                        .opacity(item.slot == 0 && rm ? 1 - add.shown : 1)
+                }
+                if add.shown > 0 {
+                    newTabFace(armed: add.armed)
+                        .frame(width: rm ? f.width : Self.addWidth, height: 44)
+                        .offset(x: rm ? f.x : f.x + f.width + Self.gap + max(0, Self.addHidden - CGFloat(add.pulled)) - room)
+                        .modifier(PagerSlot(pager: pager, slot: 0, pitch: f.width + Self.gap, reduceMotion: false))
+                        .opacity(add.shown)
+                        .transition(.opacity)
                 }
             }
+            .animation(rm ? .easeInOut(duration: 0.2) : nil, value: add.shown)
             .frame(width: geo.size.width, height: 44, alignment: .topLeading)
             // Shown only between the buttons (a capsule that slides past one
             // goes under it), softened over the last few points.
@@ -398,17 +510,22 @@ struct TabCapsule: View {
                                  startPoint: .leading, endPoint: .trailing))
             .contentShape(Rectangle())
             .gesture(drag(hasPrevious: n.previous != nil, hasNext: n.next != nil, ids: ids))
-            // A touch taken away (the system, a lift): the pager settles from where it is (and lets the layout rest).
+            // A touch taken away (the system, a lift): the pager settles from where it is (and lets the layout rest);
+            // a pull ends as a release where the finger was.
             .onChange(of: touching) { _, t in
                 if !t, axis == .horizontal {
                     axis = nil
                     pager.end(velocity: 0) { s in settled(s, ids: ids) }
+                    endSwipe(cancelled: true)
+                } else if !t, pulling {
+                    axis = nil
+                    endPull()
                 }
             }
         }
         .frame(height: 44)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(capsuleLabel(model: model))
+        .accessibilityLabel(faceText(tab, current: true).text.spoken)
         .accessibilityIdentifier("pane.tabCapsule")
         .accessibilityValue(tab?.label ?? "")
         .accessibilityAddTraits(.isButton)
@@ -420,21 +537,10 @@ struct TabCapsule: View {
         }
     }
 
-    /// What VoiceOver reads (and the UI tests see): the tab, and the
-    /// connection state while it is not healthy.
-    private func capsuleLabel(model: AppModel) -> String {
-        let slot = ConnectionSlot.of(phase: model.connection.phase, hubs: model.connection.hubs,
-                                     machines: model.connection.machines, settled: model.connection.discoverySettled)
-        let words = [tab?.label ?? model.catalog.workspace(ref)?.label ?? "", slot != .healthy ? (slot.text ?? "") : ""]
-        return words.filter { !$0.isEmpty }.joined(separator: ", ")
-    }
-
-    /// How far down the finger travels for the list to be fully in front.
-    static let pullTravel: CGFloat = 110
-
     /// One gesture for the capsule: a touch during a settle catches it; a
     /// sideways move is the pager; a tap opens the tab list; a drag down
-    /// opens it under the finger, and letting go on a row picks it.
+    /// opens it under the finger, back up closes it, and letting go on a row
+    /// picks it (on a recent capsule: opens its workspace).
     private func drag(hasPrevious: Bool, hasNext: Bool, ids: [String]) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(PopupStage.space))
             .updating($touching) { _, t, _ in t = true }
@@ -442,16 +548,14 @@ struct TabCapsule: View {
                 let dx = v.translation.width, dy = v.translation.height
                 if axis == nil {
                     if pager.settling {
-                        axis = .horizontal
-                        pager.begin(hasPrevious: hasPrevious, hasNext: hasNext)
+                        beginSwipe(hasPrevious: hasPrevious, hasNext: hasNext)
                     } else if hypot(dx, dy) >= 10 {
-                        axis = abs(dx) > abs(dy) ? .horizontal : .vertical
-                        if axis == .horizontal { pager.begin(hasPrevious: hasPrevious, hasNext: hasNext) }
+                        if abs(dx) > abs(dy) { beginSwipe(hasPrevious: hasPrevious, hasNext: hasNext) } else { axis = .vertical }
                     }
                 }
                 switch axis {
-                case .horizontal?: pager.change(dx)
-                case .vertical?: pull(dy: dy, at: v.location)
+                case .horizontal?: swipe(dx)
+                case .vertical?: pull(dx: dx, dy: dy, at: v.location)
                 case nil: break
                 }
             }
@@ -462,70 +566,124 @@ struct TabCapsule: View {
                 switch was {
                 case .horizontal?:
                     pager.end(velocity: v.velocity.width) { s in settled(s, ids: ids) }
+                    endSwipe(cancelled: false)
                 case .vertical?:
-                    guard pulling else { return }
-                    pulling = false
-                    let target = stage.row(at: v.location)
-                    stage.hover = nil
-                    withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
-                        stage.dragProgress = nil
-                        if let target { pick(target) }
-                    }
+                    if pulling { endPull() }
                 case nil:
                     if hypot(dx, dy) < 10 { open() }
                 }
             }
     }
 
-    /// The finger went down from the capsule: the tab list opens and follows it (the row under it marked).
-    private func pull(dy: CGFloat, at p: CGPoint) {
+    /// A sideways move, or a touch during a settle: the pager follows the finger (from the shown tab, for the
+    /// selection ticks). On the last tab, where the runtime offers a new tab (the "+" row's capability), the
+    /// finger past it pulls out the new-tab capsule.
+    private func beginSwipe(hasPrevious: Bool, hasNext: Bool) {
+        axis = .horizontal
+        pager.begin(hasPrevious: hasPrevious, hasNext: hasNext)
+        add = TabPagerAdd(lastTab: tab != nil && !hasNext, canAdd: env.model.canNewTab(ref).isEnabled,
+                          reduceMotion: reduceMotion || PhoneLaunch.reduceMotion)
+        stage.ticker.begin(on: tab?.id)
+    }
+
+    /// The swiping finger moved `dx` from where it came down: the pager, and the new-tab capsule past the last
+    /// tab (a tick as it is armed, and as it is disarmed).
+    private func swipe(_ dx: CGFloat) {
+        pager.change(dx)
+        var a = add
+        a.move(pastLast: Double(pager.pastLast))
+        guard a != add else { return }
+        add = a
+        stage.ticker.over(a.armed ? PopupStage.newTabRow : tab?.id)
+    }
+
+    /// The swiping finger lifted, or its touch was taken away (`cancelled`): the new-tab capsule goes back, and
+    /// a new tab is asked for only when it was armed and the finger lifted.
+    private func endSwipe(cancelled: Bool) {
+        let release = add.release(cancelled: cancelled)
+        withAnimation(reduceMotion || PhoneLaunch.reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.35, bounce: 0.15)) {
+            add = TabPagerAdd(lastTab: false, canAdd: false)
+        }
+        stage.ticker.end()
+        if release == .newTab { newTab() }
+    }
+
+    /// The new-tab flow: the tab list's "+" (the agent choice when Settings asks for one).
+    private func newTab() {
+        let m = env.model, ws = ref
+        Task { await m.newTab(in: ws) }
+    }
+
+    /// The finger went down from the capsule: the tab list comes under it and follows it both ways (`PopupPull`;
+    /// the row or recent capsule under it marked once the pull is open).
+    private func pull(dx: CGFloat, dy: CGFloat, at p: CGPoint) {
         if !pulling {
             guard dy > 0 else { return }
             pulling = true
-            stage.dragProgress = 0
-            open()
+            stage.begin(.down, reduceMotion: reduceMotion || PhoneLaunch.reduceMotion) {
+                env.nav.closePopups()
+                env.nav.tabListOpen = true
+            }
         }
-        stage.dragProgress = min(1, max(0, dy) / Self.pullTravel)
-        stage.hover = stage.row(at: p)
+        stage.move(dx: dx, dy: dy, over: stage.row(at: p) ?? stage.capsule(at: p, in: .tabList))
+    }
+
+    /// The pulling finger lifted: back where it began the list closes; on a row its tab (or a new tab), on a
+    /// recent capsule its workspace on the pane it showed last; elsewhere the list stays open.
+    private func endPull() {
+        pulling = false
+        stage.release(close: { env.nav.tabListOpen = false }, pick: pick,
+                      open: { env.recents.open($0, model: env.model, nav: env.nav) })
     }
 
     /// A row of the tab list, let go on: its tab, or a new tab (the "+").
     private func pick(_ row: String) {
         env.nav.tabListOpen = false
         if row == PopupStage.newTabRow {
-            let m = env.model, ws = ref
-            Task { await m.newTab(in: ws) }
+            newTab()
         } else if let t = tabs.first(where: { $0.id == row }) {
             env.model.window.selectTab(t.id, in: t.workspaceId)
         }
     }
 
+    /// The pager committed a swipe: its tab, with a selection tick (none for a swipe that went back).
     private func settled(_ s: TabSwipe.Settle, ids: [String]) {
         let n = TabCarousel.neighbours(of: tab?.id, in: ids)
         guard let ws = tab?.workspaceId, let t = s == .next ? n.next : s == .previous ? n.previous : nil else { return }
+        stage.ticker.over(t)
         env.model.window.selectTab(t, in: ws)
     }
 
     private func open() { withAnimation(.spring(duration: 0.35)) { env.nav.closePopups(); env.nav.tabListOpen = true } }
 
-    /// A tab's capsule: its title, and under it the connection state (the
-    /// current tab, when not healthy) or its pane's agent and title.
-    private func face(_ t: TabInfo?, current: Bool) -> some View {
+    /// What a tab's capsule says (`TabCapsuleFace`; VoiceOver and the UI tests read the current one's), and
+    /// the facts of the pane it shows. The connection state only on the current tab's, while not healthy.
+    private func faceText(_ t: TabInfo?, current: Bool) -> (text: TabCapsuleFace, facts: PaneFacts?) {
         let model = env.model
         let slot = ConnectionSlot.of(phase: model.connection.phase, hubs: model.connection.hubs,
                                      machines: model.connection.machines, settled: model.connection.discoverySettled)
-        let pane = t.flatMap { model.window.focusedPane(in: $0) }
-        let facts = pane.map { PaneFacts(model: model, machineId: ref.machineId, paneId: $0) }
+        let facts = t.flatMap { model.window.focusedPane(in: $0) }.map { PaneFacts(model: model, machineId: ref.machineId, paneId: $0) }
+        let text = TabCapsuleFace(paneTitle: facts?.title, tabTitle: t?.label ?? model.catalog.workspace(ref)?.label ?? "",
+                                  connection: current && slot != .healthy ? slot.text : nil)
+        return (text, facts)
+    }
+
+    /// A tab's capsule: its pane's agent mark and title (the main line, with the attention dot), and under
+    /// it the tab's title, or the connection state (the current tab, when not healthy).
+    private func face(_ t: TabInfo?, current: Bool) -> some View {
+        let (text, facts) = faceText(t, current: current)
         return VStack(spacing: 1) {
-            Text(t?.label ?? model.catalog.workspace(ref)?.label ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
-                .foregroundStyle(theme.color(.text))
-            if current, let text = slot.text, slot != .healthy {
-                Text(text).font(.caption2).foregroundStyle(theme.color(.attention)).lineLimit(1)
-            } else if let facts {
-                HStack(spacing: 4) {
-                    if facts.agentKind != nil { AgentMark(kind: facts.agentKind, size: 11) }
-                    Text(facts.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                    if facts.attention { Circle().fill(theme.color(.attention)).frame(width: 6, height: 6) }
+            HStack(spacing: 4) {
+                if let kind = facts?.agentKind { AgentMark(kind: kind, size: 13) }
+                Text(text.main).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    .foregroundStyle(theme.color(.text))
+                if facts?.attention == true { Circle().fill(theme.color(.attention)).frame(width: 6, height: 6) }
+            }
+            if let second = text.second {
+                if text.secondIsConnection {
+                    Text(second).font(.caption2).foregroundStyle(theme.color(.attention)).lineLimit(1)
+                } else {
+                    Text(second).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
         }
@@ -534,13 +692,23 @@ struct TabCapsule: View {
         .frame(maxWidth: .infinity)
         .glassEffect(.regular.interactive(), in: Capsule())
     }
+
+    /// The new-tab capsule pulled out past the last tab: "+" on the capsules' glass, filled a little once armed.
+    private func newTabFace(armed: Bool) -> some View {
+        Image(systemName: "plus").font(.system(size: 17, weight: .semibold)).foregroundStyle(theme.color(.link))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Capsule().fill(theme.color(.link).opacity(armed ? 0.16 : 0)))
+            .glassEffect(.regular, in: Capsule())
+            .animation(.spring(duration: 0.2), value: armed)
+    }
 }
 
 /// The collapsed pane map: the tab's split tree in miniature, the current
 /// pane filled; always shown. A tap opens the pane menu; a
-/// drag from it shows the pane switcher under the finger, and letting go on
-/// a pane switches to it at once, and on a recent capsule opens that workspace
-/// (elsewhere: the switcher stays open).
+/// drag from it shows the pane switcher under the finger and back to the
+/// button hides it again (`PopupPull`), and letting go on a pane switches to
+/// it at once, and on a recent capsule opens that workspace (elsewhere: the
+/// switcher stays open; back where it began: it closes).
 struct PaneButton: View {
     let env: PhoneEnvironment
     let ref: WorkspaceRef
@@ -548,10 +716,10 @@ struct PaneButton: View {
     let current: String
     let stage: PopupStage
     @State private var dragging = false
+    /// A finger is on the button (reset when the touch ends or is taken away).
+    @GestureState private var touching = false
     @Environment(\.theme) private var theme
-
-    /// How far the finger travels for the popup to be fully in front.
-    static let travel: CGFloat = 110
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let rects = PaneMap.rects(tab.layout, paneIds: tab.paneIds, gap: 0.08)
@@ -561,22 +729,22 @@ struct PaneButton: View {
             .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 12))
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(PopupStage.space))
+                .updating($touching) { _, t, _ in t = true }
                 .onChanged { v in
-                    let d = hypot(v.translation.width, v.translation.height)
-                    if !dragging, d > 12 {
+                    let dx = v.translation.width, dy = v.translation.height
+                    // Out of the start region: a drag (shorter, a tap).
+                    if !dragging, hypot(dx, dy) > PopupPull.startRadius {
                         dragging = true
-                        stage.dragProgress = 0
-                        withAnimation(.spring(duration: 0.3)) {
+                        stage.begin(.away, reduceMotion: reduceMotion || PhoneLaunch.reduceMotion) {
                             env.nav.tabListOpen = false
                             env.nav.paneMenuOpen = false
                             env.nav.paneSwitcherOpen = true
                         }
                     }
                     guard dragging else { return }
-                    stage.dragProgress = min(1, d / Self.travel)
-                    stage.hover = stage.tile(at: v.location) ?? stage.capsule(at: v.location)
+                    stage.move(dx: dx, dy: dy, over: stage.tile(at: v.location) ?? stage.capsule(at: v.location, in: .paneSwitcher))
                 }
-                .onEnded { v in
+                .onEnded { _ in
                     guard dragging else {
                         // A tap: the pane menu (or closes it).
                         withAnimation(.spring(duration: 0.32)) {
@@ -586,26 +754,27 @@ struct PaneButton: View {
                         }
                         return
                     }
-                    dragging = false
-                    let target = stage.tile(at: v.location)
-                    let recent = target == nil ? stage.capsule(at: v.location).flatMap { stage.capsules[$0]?.workspace } : nil
-                    stage.hover = nil
-                    withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
-                        stage.dragProgress = nil
-                        if let target {
-                            env.model.window.focusPane(target, in: tab.id)
-                            env.nav.paneSwitcherOpen = false
-                        } else if let recent {
-                            // A recent capsule: its workspace on the pane it showed last.
-                            env.recents.open(recent, model: env.model, nav: env.nav)
-                        }
-                    }
+                    endDrag()
                 })
+            // A touch taken away: the drag ends as a release where the finger was.
+            .onChange(of: touching) { _, t in if !t, dragging { endDrag() } }
             .accessibilityLabel(PL10n.t("pane.menu"))
             .accessibilityValue(PL10n.count("tab.panes", tab.paneIds.count))
             .accessibilityIdentifier("pane.map")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { withAnimation { env.nav.closePopups(); env.nav.paneMenuOpen = true } }
+    }
+
+    /// The dragging finger lifted: back where it began the switcher closes; on a tile its pane, on a recent
+    /// capsule its workspace on the pane it showed last; elsewhere the switcher stays open.
+    private func endDrag() {
+        dragging = false
+        stage.release(close: { env.nav.paneSwitcherOpen = false },
+                      pick: { pane in
+                          env.model.window.focusPane(pane, in: tab.id)
+                          env.nav.paneSwitcherOpen = false
+                      },
+                      open: { env.recents.open($0, model: env.model, nav: env.nav) })
     }
 }
 
@@ -637,6 +806,8 @@ struct PaneBody: View {
     var active = true
     /// The pager is moving (a neighbour's terminal is drawn).
     var previewing = false
+    /// Its slot in the tab pager (`TabPagerPages`; 0: the shown tab's).
+    var slot = 0
     @Environment(\.theme) private var theme
 
     var body: some View {

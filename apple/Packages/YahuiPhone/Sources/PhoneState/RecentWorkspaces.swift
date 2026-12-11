@@ -3,7 +3,8 @@ import Foundation
 import Observation
 
 /// The workspaces this device showed, most recent first, each with the pane it showed last: the
-/// pane switcher's recent capsules. Kept on the device (its preferences), never sent to a hub.
+/// Recent Workspaces under the pane switcher and the tab list. Kept on the device (its preferences),
+/// never sent to a hub.
 @MainActor @Observable public final class RecentWorkspaces {
     public struct Visit: Codable, Equatable, Sendable {
         public var workspace: WorkspaceRef
@@ -51,15 +52,32 @@ import Observation
         Array(visits.filter { $0.workspace != current && keep($0.workspace) }.prefix(Self.shown))
     }
 
-    // MARK: The switcher's columns
+    // MARK: The switchers' columns
 
-    /// The recent capsules under the pane switcher's layout: every workspace (left), and, when
-    /// the current workspace is in a Workspace Group, that group's (right).
+    /// A recent workspace as an entry shows it: its name, and its machine's as the rest of the app
+    /// names that machine (`AppModel.machineLabel`: the machine's id when the connection does not list it).
+    public struct Entry: Equatable, Sendable {
+        public var workspace: WorkspaceRef
+        public var name: String
+        public var machine: String
+    }
+
+    /// The entry for `workspace`.
+    public static func entry(_ workspace: WorkspaceRef, model: AppModel) -> Entry {
+        Entry(workspace: workspace, name: model.workspaceName(model.catalog.workspace(workspace)),
+              machine: model.machineLabel(workspace.machineId))
+    }
+
+    /// The recent workspaces under the pane switcher's layout and the tab list's tabs: every
+    /// workspace (left), and, when the current workspace is in a Workspace Group that has a recent
+    /// workspace to show, that group's (right).
     public struct Columns: Equatable {
-        public var all: [Visit]
-        /// The current workspace's group (nil: one column).
+        public var all: [Entry]
+        /// The current workspace's group, when it has an entry (nil: one column, across the width).
         public var group: SidebarGroupRow?
-        public var inGroup: [Visit]
+        public var inGroup: [Entry]
+        /// No recent workspace to show (the section is left out).
+        public var isEmpty: Bool { all.isEmpty && inGroup.isEmpty }
     }
 
     /// The group whose column shows beside the recent workspaces: the one the Groups tab shows
@@ -70,15 +88,18 @@ import Observation
         return holding.first { $0.id == chosen } ?? holding.first
     }
 
-    /// The columns for the pane switcher of `current`: workspaces the catalogs still have.
+    /// The columns for the switchers of `current`: workspaces the catalogs still have. A group with no
+    /// recent workspace to show besides the current one has no column (a title over nothing).
     public func columns(current: WorkspaceRef, model: AppModel, chosenGroup: String?) -> Columns {
         let known = { (r: WorkspaceRef) in model.catalog.workspace(r) != nil }
-        let all = list(excluding: current, where: known)
+        let entries = { (visits: [Visit]) in visits.map { Self.entry($0.workspace, model: model) } }
+        let all = entries(list(excluding: current, where: known))
         guard let g = Self.group(of: current, groups: model.sidebar.tree.groups, chosen: chosenGroup) else {
             return Columns(all: all, group: nil, inGroup: [])
         }
         let members = Set(g.members.compactMap { r in r.machineId.flatMap { m in r.workspaceId.map { WorkspaceRef(machineId: m, workspaceId: $0) } } })
-        return Columns(all: all, group: g, inGroup: list(excluding: current, where: { members.contains($0) && known($0) }))
+        let inGroup = entries(list(excluding: current, where: { members.contains($0) && known($0) }))
+        return Columns(all: all, group: inGroup.isEmpty ? nil : g, inGroup: inGroup)
     }
 
     /// The pane a capsule opens: the one shown last while the workspace still has it, else the
