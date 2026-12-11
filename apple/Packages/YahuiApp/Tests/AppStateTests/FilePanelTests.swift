@@ -179,4 +179,46 @@ import Testing
         #expect(p.opened == 1, "not even for a file that was not open")
         #expect(p.mode == .expanded)
     }
+
+    /// "Show right sidebar on launch" decides the right sidebar at launch for every owner, whatever each
+    /// one remembers from before; an open viewer comes back. The first owner shown at launch is often
+    /// `m/t/-` (the workspace's tabs not known yet), which remembered hidden from a launch with the
+    /// setting off and hid the sidebar at every launch after.
+    @Test func theLaunchSettingDecidesTheRightSidebarWhateverAnOwnerRemembers() {
+        let storage = MemoryStorage()
+        let m = AppModel(storage: storage)
+        let early = m.filePanel.ownerKey(machineId: "m", workspaceId: "w", tabId: nil)
+        let t1 = m.filePanel.ownerKey(machineId: "m", workspaceId: "w", tabId: "t1")
+        let t2 = m.filePanel.ownerKey(machineId: "m", workspaceId: "w", tabId: "t2")
+        // A launch with the setting off: every owner shown remembers hidden.
+        m.filePanel.show(key: early, fallback: .collapsed)
+        m.filePanel.show(key: t1, fallback: .collapsed)
+        m.preferences.showInspectorOnLaunch = true
+
+        let on = AppModel(storage: storage)
+        #expect(on.window.inspectorVisible)
+        #expect(on.filePanel.show(key: early, fallback: .narrow) == .narrow, "not hidden by what it remembered")
+        #expect(on.filePanel.show(key: t1, fallback: .narrow) == .narrow)
+        // Hidden on t1 before quitting: the setting still shows it at the next launch.
+        on.window.inspectorVisible = false
+        on.filePanel.setMode(.collapsed)
+        // t2 with a file open in the viewer.
+        on.filePanel.show(key: t2, fallback: .narrow)
+        let tab = open(on.filePanel, "a")
+        on.filePanel.pageTabsChanged(page([tab]))
+        #expect(on.filePanel.mode == .expanded)
+
+        let again = AppModel(storage: storage)
+        #expect(again.filePanel.show(key: t1, fallback: .narrow) == .narrow)
+        #expect(again.filePanel.show(key: t2, fallback: .narrow) == .expanded, "the viewer comes back")
+        #expect(again.filePanel.file(tab)?.path == "a")
+        again.preferences.showInspectorOnLaunch = false
+
+        let off = AppModel(storage: storage)
+        #expect(!off.window.inspectorVisible)
+        #expect(off.filePanel.show(key: t1, fallback: .collapsed) == .collapsed, "remembered shown, hidden at launch")
+        #expect(off.filePanel.show(key: t2, fallback: .collapsed) == .expanded)
+        off.filePanel.closeViewer()
+        #expect(off.filePanel.mode == .collapsed, "closing the viewer keeps the sidebar hidden")
+    }
 }

@@ -135,8 +135,9 @@ import Observation
         debug = DebugSwitches(storage: storage)
         launches = LaunchStore(storage: storage)
         filePanel = FilePanelStore(storage: storage, windowId: windowId)
-        // "Show right sidebar on launch" decides the inspector at launch.
+        // "Show right sidebar on launch" decides the inspector at launch, whatever each owner of file tabs remembers.
         window.inspectorVisible = preferences.showInspectorOnLaunch
+        filePanel.launch(sidebarShown: window.inspectorVisible)
         // "Show Home first" shapes the sidebar projection (Mac, iPad and iPhone share it).
         sidebar.setHomeFirst(preferences.showHomeFirst)
         preferences.onShowHomeFirst = { [weak self] in self?.sidebar.setHomeFirst($0) }

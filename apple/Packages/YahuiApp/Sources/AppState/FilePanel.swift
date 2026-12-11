@@ -224,6 +224,21 @@ public struct FileViewerSnapshot: Codable, Equatable, Sendable {
         return current.mode
     }
 
+    /// At launch "Show right sidebar on launch" decides the right sidebar (`AppModel`), for every owner:
+    /// the sidebar each owner remembers from before, shown or hidden (under an open viewer too, what
+    /// closing it goes back to), becomes `sidebarShown`; its file tabs and viewer stay. From then on each
+    /// owner keeps its own as the shown owner changes. Without this, the first owner shown at launch (often
+    /// `m/t/-`, a workspace whose tabs are not known yet) hid or showed the sidebar by what it remembered.
+    public func launch(sidebarShown: Bool) {
+        let resting: FilePanelMode = sidebarShown ? .narrow : .collapsed
+        func take(_ s: inout FileViewerSnapshot) {
+            if s.mode.showsViewer { s.closedMode = resting } else { s.mode = resting }
+        }
+        for k in snapshots.keys { take(&snapshots[k]!) }
+        take(&current)
+        save()
+    }
+
     public var mode: FilePanelMode { current.mode }
     /// The width state under a maximised viewer (the panes keep that layout).
     public private(set) var maximizedFrom: FilePanelMode = .expanded
