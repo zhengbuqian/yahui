@@ -113,6 +113,31 @@ final class PhoneComposerTests: XCTestCase {
         app.webViews.firstMatch.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", s)).firstMatch
     }
 
+    /// A tap on the page left of the ring's popover (it stands over the page's right part, as high as Account Usage
+    /// takes it): it closes the popover.
+    func tapOutsidePopover() {
+        app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.2)).tap()
+    }
+
+    /// An element inside `parent`, by its identifier.
+    func el(_ id: String, in parent: XCUIElement) -> XCUIElement {
+        parent.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    /// Whether an element inside `parent` has `text` in its label (a container's own label is empty).
+    func has(_ parent: XCUIElement, _ text: String) -> Bool {
+        parent.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.exists
+    }
+
+    /// The chat page's header info as the demo conversation has it, with `extra` (a JS object's members) added and
+    /// without its context reading when `context` is false; put into the shown page (PhoneDebugBridge, YAHUI_CTL).
+    func putInfo(context: Bool = true, _ extra: String = "") {
+        let info = "{cwd:'/Users/example/src/kingfish',settings:[{category:'model',value:'opus'},{category:'effort',value:'medium'}]"
+            + (context ? ",context:{used_tokens:52000,window_tokens:200000}" : "") + (extra.isEmpty ? "" : "," + extra) + "}"
+        let js = "(()=>{const at=s=>new Date(Date.now()+s*1000).toISOString();yahuiChat.apply({header:{info:\(info)}});return 'ok'})()"
+        XCTAssertTrue(waitFor(20) { self.page(js) == "ok" }, "the info in the page")
+    }
+
     func dismissKeyboard() {
         // A tap on the conversation (the page) puts the keyboard away.
         if app.keyboards.firstMatch.exists { app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap() }
@@ -301,7 +326,7 @@ final class PhoneComposerTests: XCTestCase {
         XCTAssertLessThanOrEqual(pop.frame.maxY, ring.frame.minY + 1, "above the ring: \(pop.frame) ring \(ring.frame)")
         XCTAssertLessThan(pop.frame.width, app.frame.width, "a popover, not a sheet: \(pop.frame)")
         shot("composer-11-context-light")
-        app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        tapOutsidePopover()
         XCTAssertTrue(waitFor(5) { !pop.exists }, "a tap outside closes it")
 
         // With the keyboard up: opened and closed, the draft kept.
@@ -312,7 +337,7 @@ final class PhoneComposerTests: XCTestCase {
         wait(pop, 5, "the popover over the keyboard")
         XCTAssertLessThanOrEqual(pop.frame.maxY, ring.frame.minY + 1, "above the ring: \(pop.frame) ring \(ring.frame)")
         shot("composer-12-context-keyboard-light")
-        app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        tapOutsidePopover()
         XCTAssertTrue(waitFor(5) { !pop.exists }, "closed")
         XCTAssertEqual(value(field), "Keep this draft")
 
@@ -323,6 +348,117 @@ final class PhoneComposerTests: XCTestCase {
         ring.tap()
         XCTAssertTrue(waitFor(5) { !pop.exists }, "the ring again closes it")
         XCTAssertEqual(value(field), "Keep this draft")
+    }
+
+    /// Account Usage under the context (DemoAccountUsage): kingfish's agent is Claude Code on build-box, and Claude
+    /// Code is read on studio with one account, so the block is that account's, headed by the agent, the account and
+    /// the machine that reads it, never as this session's. The block shows Claude Code whole, so the entry under it
+    /// is Other Agents: it opens the list of the other agents in place (the settings' order; Claude Code not
+    /// repeated, Grok Build, read nowhere, not in it) and closes it; it is closed again each time the popover opens.
+    func test5bAccountUsageBlockAndOtherAgents() {
+        launch()
+        openChat()
+        let ring = el("composer.ring"), pop = el("composer.context")
+        ring.tap()
+        wait(pop, 5, "the popover")
+        XCTAssertTrue(app.staticTexts["26% used"].exists, "the context first")
+        let block = wait(el("usage.block", in: pop), 5, "the block of the pane's account")
+        let heading = el("usage.block.heading", in: pop).label
+        XCTAssertTrue(heading.contains("Claude Code") && heading.contains("first@example.com") && heading.contains("Max"), heading)
+        XCTAssertTrue(heading.contains("studio"), "read on another machine than the pane's: it is named: \(heading)")
+        XCTAssertFalse(heading.contains("This Session"), heading)
+        XCTAssertTrue(el("usage.window.five_hour", in: block).label.contains("40%"), el("usage.window.five_hour", in: block).label)
+        XCTAssertTrue(el("usage.window.seven_day", in: block).label.contains("62%"), el("usage.window.seven_day", in: block).label)
+        XCTAssertLessThan(app.staticTexts["26% used"].frame.minY, block.frame.minY, "the context above Account Usage")
+
+        let all = el("usage.all", in: pop)
+        XCTAssertEqual(all.label, "Other Agents", "the block shows the pane's agent whole")
+        XCTAssertEqual(all.value as? String, "collapsed")
+        XCTAssertFalse(el("usage.agent.codex").exists, "the list closed")
+        shot("composer-11b-usage-light")
+        all.tap()
+        let codex = wait(el("usage.agent.codex", in: pop), 5, "the list open")
+        XCTAssertEqual(all.value as? String, "expanded")
+        let agy = el("usage.agent.agy", in: pop)
+        XCTAssertTrue(agy.exists, "every other agent read somewhere")
+        XCTAssertFalse(el("usage.agent.claude").exists, "the block's agent is not repeated")
+        XCTAssertFalse(el("usage.agent.grok").exists, "an agent read nowhere is not listed")
+        XCTAssertLessThan(codex.frame.minY, agy.frame.minY, "the settings' order")
+        XCTAssertTrue(has(codex, "studio") && has(agy, "build-box"), "each with the machine that reads it")
+        XCTAssertTrue(has(agy, "first@example.com") && has(agy, "third@example.com"), "both of agy's accounts")
+        shot("composer-11c-usage-others-light")
+        all.tap()
+        XCTAssertTrue(waitFor(5) { !self.el("usage.agent.codex").exists }, "closed again")
+        XCTAssertEqual(all.value as? String, "collapsed")
+
+        // Opened again: closed, whatever it was.
+        all.tap()
+        wait(el("usage.agent.codex", in: pop), 5, "the list open")
+        ring.tap()
+        XCTAssertTrue(waitFor(5) { !pop.exists }, "the popover closed")
+        ring.tap()
+        wait(pop, 5, "the popover again")
+        XCTAssertEqual(el("usage.all", in: pop).value as? String, "collapsed", "closed each time the popover opens")
+        XCTAssertFalse(el("usage.agent.codex").exists)
+    }
+
+    /// The session's own rate limits (put into the page, PhoneDebugBridge): the block is This Session, its windows
+    /// those of the session. Without a context reading the ring stays while there is account usage: drawn empty, its
+    /// popover says there is no reading yet, Account Usage under it.
+    func test5cAccountUsageSessionAndNoReading() {
+        guard env["YAHUI_CTL"] != nil else { return XCTFail("no control directory (YAHUI_CTL): the readings are put into the page") }
+        launch()
+        openChat()
+        putInfo("rate_limits:[{window:'five_hour',used_percent:15,resets_at:at(7800),observed_at:at(-30)}]")
+        let ring = el("composer.ring"), pop = el("composer.context")
+        ring.tap()
+        wait(pop, 5, "the popover")
+        wait(el("usage.block", in: pop), 5, "the block")
+        XCTAssertTrue(waitFor(5) { self.el("usage.block.heading", in: pop).label.contains("This Session") }, el("usage.block.heading", in: pop).label)
+        let five = el("usage.window.five_hour", in: el("usage.block", in: pop))
+        XCTAssertTrue(five.label.contains("15%"), "the session's own window: \(five.label)")
+        XCTAssertFalse(el("usage.window.seven_day", in: el("usage.block", in: pop)).exists, "only the session's windows")
+        shot("composer-11d-usage-session-light")
+        ring.tap()
+        XCTAssertTrue(waitFor(5) { !pop.exists }, "closed")
+
+        // No context reading, no session reading: the ring for the account usage alone.
+        putInfo(context: false)
+        XCTAssertTrue(waitFor(10) { ring.label == "Account Usage" }, "the ring without a reading: \(ring.label)")
+        XCTAssertTrue(ring.isEnabled, "the ring stays for the account usage")
+        ring.tap()
+        wait(pop, 5, "the popover")
+        wait(el("composer.context.none", in: pop), 5, "no reading yet")
+        XCTAssertFalse(app.staticTexts["26% used"].exists)
+        XCTAssertTrue(el("usage.block.heading", in: pop).label.contains("first@example.com"), "the account's block again")
+        shot("composer-11e-usage-no-reading-light")
+    }
+
+    /// Antigravity CLI is signed in to two accounts (DemoAccountUsage): on the fix-sync agent's pane the block says
+    /// which one the session uses is not confirmed, and draws no windows; the accounts are in All Agents, which lists
+    /// every agent, the pane's first.
+    func test5dAccountUsageNotConfirmed() {
+        launch()
+        app.showHomeTab("Machines")
+        if !el("home.row.fix-sync").waitForExistence(timeout: 3) { el("home.row.yahui").tap() }
+        wait(el("home.row.fix-sync"), 10, "fix-sync on studio").tap()
+        let ring = wait(el("composer.ring"), 15, "the ring of the agent's box")
+        ring.tap()
+        let pop = wait(el("composer.context"), 5, "the popover")
+        let block = wait(el("usage.block", in: pop), 5, "the block")
+        let heading = el("usage.block.heading", in: pop).label
+        XCTAssertTrue(heading.contains("Antigravity CLI") && heading.contains("build-box"), heading)
+        XCTAssertFalse(heading.contains("@example.com"), "no account named as the session's: \(heading)")
+        XCTAssertTrue(el("usage.block.text", in: block).label.contains("Not confirmed which of 2 accounts"), el("usage.block.text", in: block).label)
+        XCTAssertFalse(el("usage.window.five_hour", in: block).exists, "no windows in the block")
+        shot("composer-11f-usage-unconfirmed-light")
+        let all = el("usage.all", in: pop)
+        XCTAssertEqual(all.label, "All Agents", "not confirmed: the pane's agent stays in the list")
+        all.tap()
+        let agy = wait(el("usage.agent.agy", in: pop), 5, "the list open")
+        XCTAssertTrue(has(agy, "first@example.com") && has(agy, "third@example.com"), "both accounts in the list")
+        let claude = el("usage.agent.claude", in: pop)
+        XCTAssertTrue(claude.exists && agy.frame.minY < claude.frame.minY, "every agent, the pane's first")
     }
 
     /// The tasks button and its sheet, with made-up tasks put into the page (PhoneDebugBridge, YAHUI_CTL): the

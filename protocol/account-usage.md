@@ -102,9 +102,23 @@ Agent kinds: `claude` (Claude Code), `codex` (Codex), `agy` (Antigravity CLI), `
 
 The client library watches every machine whose route speaks `account_usage` and projects, per agent it can be read for, the agent's kind and name, its assignment from the newest copy (also from its own cache of the newest copy, for a cold start), and the reading of the assigned machine: that machine's `AgentUsageReading`, or `offline` (keeping the last reading it saw from that machine) when no route reaches it. Never another machine's reading. After a change of machine the projection shows `waiting` until the new machine's reading arrives.
 
-**One display for account usage.** The sidebar footer's usage meters (03.03 §7.2) take an agent kind with an assignment from this projection: one meter per account of the reading, labelled with the plan and the account's label in the popover, and the session readings (`info.rate_limits`) of that kind are not drawn. An agent kind without an assignment keeps the session readings as before (only Codex records them). So each agent kind has one source for its meter, never two.
+**The Mac's sidebar footer: one display for account usage.** The sidebar footer's usage meters (03.03 §7.2) take an agent kind with an assignment from this projection: one meter per account of the reading, labelled with the plan and the account's label in the popover, and the session readings (`info.rate_limits`) of that kind are not drawn. An agent kind without an assignment keeps the session readings as before (only Codex records them). So each agent kind has one source for its meter, never two.
 
-Settings (Mac and iPad, Settings › Agents › Account Usage): per agent, the machine (Off or one machine; offered: the machines whose route speaks `account_usage`, the assigned one even when offline) and the interval; per machine, the installed tokscale version, its state or error; the latest version across machines with an Update button; Check Now (`account_usage.check` on every machine with an assignment).
+**Touch (iPhone and iPad).** The context ring's popover (the native composer's) keeps the session's context under its own heading. Under a second heading, Account Usage, it shows the block of the pane's account, then one entry that expands a list of agents and collapses it again (collapsed each time the popover opens): All Agents, the list of every agent; or, when the block is the agent kind's one account or its reading's state (the block shows that kind's reading whole), Other Agents, the list without that kind, and no entry when no other agent is listed. The iPad inspector's Info tab has an Account Usage section: the session's own reading first, as This Session, when the focused pane's session carries one, then the list of every agent with the focused pane's agent first; its rows keep the tab's row height, so a window there is one line: its name, the percent and the time left, without a bar or the clock time. Both are drawn from one rule (`AccountUsageRules.pane`) over the pane's agent kind and machine, the session's own `info.rate_limits`, this projection and the kinds hidden on this device; it never looks at an agent's name. The device only displays: no tokscale, no quota request, no credentials.
+
+| Case | The block of the pane's account |
+| --- | --- |
+| The session carries its own `rate_limits` | Those windows, headed This Session, with their `observed_at` ("Updated …") when it is more than 10 minutes old |
+| No session reading; the agent kind's reading has exactly one account | That account's windows, headed by the agent's name, the account's label and plan, and the reading machine when it is not the pane's machine; never headed as this session's |
+| No session reading; the reading has several accounts | One line: which of them the session uses is not confirmed. No windows |
+| No session reading; the agent kind is assigned and the reading is not `ok` | The reading's state in words (waiting, signed out, offline, …) |
+| The agent kind is assigned nowhere | Nothing |
+
+The pane without an agent, or with an agent kind hidden on this device, has no block. The list: every agent kind that is assigned and not hidden, the pane's kind first, then the order of Settings; per agent its name and the machine that reads it, then per account its label, plan and windows, or the reading's state when it is not `ok`. No account in the list is marked as the session's. In the popover a window is a row: its name, a bar, the percent, and the time left to `resets_at` with its clock time (as in the Mac's meter card). The ring, offered with a context reading, is also offered when the block or the list has something to show: it is then drawn empty, and the popover's context part says there is no reading yet. On a read-only device the ring's rule is unchanged: account usage alone does not offer it.
+
+**Shown on this device.** Settings › Account Usage (iPhone and iPad) lists the agents the sources can read (`AccountUsageState.agents`), each with a switch. Off: that agent's account usage is shown nowhere on this device (no block, no entry in the list, also for its sessions' own readings). The switches are kept on the device and never synced; every agent is shown by default, so an agent a source starts to read shows.
+
+Settings (Mac, Settings › Agents › Account Usage): per agent, the machine (Off or one machine; offered: the machines whose route speaks `account_usage`, the assigned one even when offline) and the interval; per machine, the installed tokscale version, its state or error; the latest version across machines with an Update button; Check Now (`account_usage.check` on every machine with an assignment).
 
 ## Reason codes (`ApiError.code`)
 
@@ -117,17 +131,17 @@ Settings (Mac and iPad, Settings › Agents › Account Usage): per agent, the m
 
 ## Field classes
 
-How the clients use each wire field (AGENTS.md section 3). These types never reach the chat page, so they are not in `agent-field-claims.json`; Swift tests of the settings and the meter cover the display and control fields.
+How the clients use each wire field (AGENTS.md section 3). These types never reach the chat page, so they are not in `agent-field-claims.json`; Swift tests of the settings, the meter and the touch rule cover the display and control fields.
 
 | Field | Class | Use |
 | --- | --- | --- |
 | `UsageSettings.revision` | control | the newest copy is in force; an older copy is brought up to date |
 | `UsageSettings.tool_version` | display | Settings: the version in force |
 | `UsageAssignment.agent` | control | matches readings and `agents` |
-| `UsageAssignment.machine_id` | display | Settings: the machine picker; the meter's popover names the machine; control: whose reading is shown |
+| `UsageAssignment.machine_id` | display | Settings: the machine picker; the meter's popover names the machine; touch: the list names it, the block when it is not the pane's machine; control: whose reading is shown, which agents are listed |
 | `UsageAssignment.interval_s` | display | Settings: the interval |
-| `UsageAgent.kind` | control | the agent's identity, its mark |
-| `UsageAgent.name` | display | Settings rows, the meter's popover |
+| `UsageAgent.kind` | control | the agent's identity, its mark; touch: matched to the pane's agent kind and to the kinds hidden on the device |
+| `UsageAgent.name` | display | Settings rows, the meter's popover; touch: the block's and the list's headings, the switches of Settings › Account Usage |
 | `UsageTool.state` | display | Settings: per machine |
 | `UsageTool.version` | display | Settings: installed version per machine |
 | `UsageTool.latest` | display | Settings: latest version, offers Update when above `tool_version` |
@@ -135,13 +149,13 @@ How the clients use each wire field (AGENTS.md section 3). These types never rea
 | `ToolError.code` | control | picks the remedy text (proxy, platform) |
 | `ToolError.message` | display | Settings and the meter's popover |
 | `AgentUsageReading.agent` | control | which meter |
-| `AgentUsageReading.status` | display | the meter's state (offline, signed out, error, waiting) |
+| `AgentUsageReading.status` | display | the meter's state (offline, signed out, error, waiting); touch: the state in words in the block and the list; control: `ok` shows the accounts |
 | `AgentUsageReading.attempted_at` | display | popover: "Tried …" when it differs from `read_at` |
 | `AgentUsageReading.read_at` | display | popover: "Updated …" |
-| `AgentUsageReading.message` | display | popover: the provider's error |
-| `UsageAccount.label` | display | popover: the account |
-| `UsageAccount.plan` | display | popover: the plan |
-| `UsageAccount.windows` (`window`, `used_percent`, `resets_at`, `observed_at`) | display | the meter's bars, as for session readings |
+| `AgentUsageReading.message` | display | popover and touch: the provider's error |
+| `UsageAccount.label` | display | popover and touch: the account |
+| `UsageAccount.plan` | display | popover and touch: the plan |
+| `UsageAccount.windows` (`window`, `used_percent`, `resets_at`, `observed_at`) | display | the meter's bars, as for session readings; touch: one row per window |
 | `watch_id`, `cache_epoch`, `seq` | control | as for catalog watches |
 
 ## Example

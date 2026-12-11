@@ -191,14 +191,7 @@ public struct ComposerBoxView: View {
             if let c = box.capsule { capsule(c) }
             links
             Spacer(minLength: 0)
-            if let ctx = box.context, box.ringEnabled {
-                ContextRing(context: ctx, open: model.contextOpen) { model.contextOpen.toggle() }
-                    // Anchored at the ring, above it where there is room; a popover on the iPhone too, never a sheet.
-                    .popover(isPresented: $model.contextOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
-                        ContextPopover(context: ctx, retry: { link.context(true) })
-                            .presentationCompactAdaptation(.popover)
-                    }
-            }
+            ContextRingSlot(app: app, link: link, model: model)
             tasksButton
             SendButton(control: box.control, text: theme.color(.text)) { link.send() }
         }
@@ -356,7 +349,9 @@ public struct ComposerBoxView: View {
         taken = (json, epoch)
         guard let json, let s = ComposerBox.decode(json) else { box = .initial; sheet = false; contextOpen = false; return }
         box = s
-        if !s.ringEnabled { contextOpen = false }
+        // A device that only views has no ring (the controls are not drawn); a ring no longer offered for want of
+        // a reading or account usage closes its popover where it is drawn (`ContextRingSlot`).
+        if s.readOnly { contextOpen = false }
         let t = sync.take(s, epoch: epoch)
         if let x = t.text, x != text { text = x }
         if t.focus && s.fieldEditable { focusTick += 1 }
@@ -524,9 +519,49 @@ private struct TasksButton: View {
     }
 }
 
-/// The context ring: how full the window is; a tap opens its popover.
+/// The pane's account usage at `now` (`AppModel.paneAccountUsage`), with the session's own rate limits the page
+/// passed; nil while the page has no pane.
+@MainActor private func paneUsage(_ app: AppModel, _ link: ChatComposerLink, _ box: ComposerBox, now: Date) -> PaneAccountUsage? {
+    link.controller.map { app.paneAccountUsage(machineId: $0.machineId, paneId: $0.paneId, session: box.sessionWindows, now: now) }
+}
+
+/// The context ring's place in the controls: the ring while it is offered (`ComposerBox.ringOffered`: a context
+/// reading, or the pane's account usage to show), else its room kept empty, so the ring comes and goes without
+/// moving the box's other controls. A read-only box has neither. The pane's account usage is read here, so its
+/// changes redraw this alone.
+private struct ContextRingSlot: View {
+    let app: AppModel
+    let link: ChatComposerLink
+    @Bindable var model: ComposerBoxModel
+
+    var body: some View {
+        let box = model.box
+        if !box.readOnly { slot(box) }
+    }
+
+    private func slot(_ box: ComposerBox) -> some View {
+        let offered = box.ringOffered(accountUsage: paneUsage(app, link, box, now: Date())?.hasContent == true)
+        return ZStack {
+            if offered {
+                ContextRing(context: box.context, open: model.contextOpen) { model.contextOpen.toggle() }
+                    // Anchored at the ring, above it where there is room; a popover on the iPhone too, never a sheet.
+                    .popover(isPresented: $model.contextOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+                        ContextPopover(app: app, link: link, model: model)
+                            .presentationCompactAdaptation(.popover)
+                    }
+            }
+        }
+        .frame(width: ComposerMetrics.buttonTarget, height: ComposerMetrics.buttonTarget)
+        .onChange(of: offered) { _, on in if !on { model.contextOpen = false } }
+        // A reading came while the popover is open without one: the page reads the agent's breakdown now.
+        .onChange(of: box.context != nil) { _, has in if has && model.contextOpen { link.context(true) } }
+    }
+}
+
+/// The context ring: how full the window is; a tap opens its popover. Without a context reading (the ring offered
+/// for the pane's account usage) it is drawn empty.
 private struct ContextRing: View {
-    let context: ComposerBox.Context
+    let context: ComposerBox.Context?
     let open: Bool
     let toggle: () -> Void
     @Environment(\.theme) private var theme
@@ -535,7 +570,7 @@ private struct ContextRing: View {
         Button(action: toggle) {
             ZStack {
                 Circle().stroke(Color.secondary.opacity(0.3), lineWidth: 3)
-                Circle().trim(from: 0, to: CGFloat(min(max(context.percent, 0), 100)) / 100)
+                Circle().trim(from: 0, to: CGFloat(min(max(context?.percent ?? 0, 0), 100)) / 100)
                     .stroke(open ? theme.color(.link) : Color.secondary, style: .init(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
@@ -544,56 +579,161 @@ private struct ContextRing: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(context.label)
+        .accessibilityLabel(context?.label ?? L10n.t("accountUsage.title"))
         .accessibilityAddTraits(open ? .isSelected : [])
         .accessibilityIdentifier("composer.ring")
     }
 }
 
-/// The ring's popover: the reading ("25% used", used / window); with the agent's breakdown, one bar of
-/// what the context holds, a row per category (the room and the deferred ones apart), the detail lists
-/// folded, and when it was reported. Colours by the category's kind.
+/// The ring's popover. The context: the reading ("25% used", used / window); with the agent's breakdown, one bar
+/// of what the context holds, a row per category (the room and the deferred ones apart), the detail lists folded,
+/// and when it was reported, colours by the category's kind; without a reading, one line that there is none yet.
+/// Under it, when the pane has account usage to show (`PaneAccountUsage`), Account Usage: the block of the pane's
+/// account, then All Agents (Other Agents when the block shows the pane's agent whole: `PaneAccountUsage.entry`),
+/// which opens its list of agents in place and closes it again (closed each time the popover opens). The context
+/// part has its heading only when Account Usage follows. The rows' words follow the clock
+/// (`PaneAccountUsage.nextTick`).
 private struct ContextPopover: View {
-    let context: ComposerBox.Context
-    let retry: () -> Void
+    let app: AppModel
+    let link: ChatComposerLink
+    let model: ComposerBoxModel
+    /// The entry's list is open.
+    @State private var allOpen = false
     @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var context: ComposerBox.Context? { model.box.context }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            content
-            ScrollView { content }.scrollBounceBehavior(.basedOnSize)
+        let box = model.box
+        TimelineView(PaneUsageTicks(usage: paneUsage(app, link, box, now: Date()))) { tl in
+            let usage = paneUsage(app, link, box, now: tl.date)
+            ViewThatFits(in: .vertical) {
+                content(usage)
+                ScrollView { content(usage) }.scrollBounceBehavior(.basedOnSize)
+            }
         }
         .frame(width: 300)
         .frame(maxHeight: 460)
+        .onAppear { allOpen = false }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer.context")
     }
 
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let t = context.top {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(t.head).font(.headline)
-                    Spacer(minLength: 0)
-                    if let a = t.amount { Text(a).font(.subheadline).monospacedDigit().foregroundStyle(.secondary) }
+    private func content(_ usage: PaneAccountUsage?) -> some View {
+        let account = usage.flatMap { $0.hasContent ? $0 : nil }
+        return VStack(alignment: .leading, spacing: 10) {
+            if account != nil { heading(L10n.t("composer.context")) }
+            if let context {
+                if let t = context.top {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(t.head).font(.headline)
+                        Spacer(minLength: 0)
+                        if let a = t.amount { Text(a).font(.subheadline).monospacedDigit().foregroundStyle(.secondary) }
+                    }
+                    .accessibilityElement(children: .combine)
                 }
-                .accessibilityElement(children: .combine)
+                if let d = context.detail { detail(d) } else { usedBar(context.percent) }
+            } else {
+                Text(L10n.t("composer.context.none")).font(.subheadline).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("composer.context.none")
             }
-            if let d = context.detail { detail(d) } else { usedBar }
+            if let account {
+                Divider().padding(.vertical, 4)
+                heading(L10n.t("accountUsage.title"))
+                if let b = account.block { block(b) }
+                if !account.entryAgents.isEmpty { agentList(account.entry, account.entryAgents) }
+            }
         }
         .padding(16)
     }
 
+    /// A part's heading: Context, Account Usage.
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
     /// Without a breakdown: how much of the window is used.
-    private var usedBar: some View {
+    private func usedBar(_ percent: Int) -> some View {
         GeometryReader { g in
             Capsule().fill(Color(uiColor: .tertiarySystemFill))
                 .overlay(alignment: .leading) {
-                    Capsule().fill(Color.secondary).frame(width: g.size.width * CGFloat(min(max(context.percent, 0), 100)) / 100)
+                    Capsule().fill(Color.secondary).frame(width: g.size.width * CGFloat(min(max(percent, 0), 100)) / 100)
                 }
         }
         .frame(height: 8)
         .accessibilityHidden(true)
+    }
+
+    /// The pane's account: its heading, then its windows, or one line (not confirmed which account, or the
+    /// reading's state).
+    private func block(_ b: PaneAccountUsage.Block) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            UsageHeading(heading: b.heading).accessibilityIdentifier("usage.block.heading")
+            switch b {
+            case .session(_, let w), .account(_, let w):
+                AccountUsageWindowsView(windows: w)
+            case .unconfirmed(_, _, let text), .status(_, let text):
+                Text(text).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("usage.block.text")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("usage.block")
+    }
+
+    /// All Agents or Other Agents (`PaneAccountUsage.entry`): a tap opens its list in place, another closes it.
+    private func agentList(_ entry: PaneAccountUsage.ListEntry, _ agents: [PaneAccountUsage.Agent]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                withAnimation(reduceMotion ? nil : .default) { allOpen.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(entry.title)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(allOpen ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .font(.subheadline)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(allOpen ? "expanded" : "collapsed")
+            .accessibilityIdentifier("usage.all")
+            if allOpen {
+                ForEach(Array(agents.enumerated()), id: \.offset) { i, a in
+                    if i > 0 { Divider() }
+                    agent(a)
+                }
+            }
+        }
+    }
+
+    /// One agent of the list: its name and the machine that reads it, then per account its label, plan and
+    /// windows, or the reading's state.
+    private func agent(_ a: PaneAccountUsage.Agent) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            UsageHeading(heading: a.heading)
+            if let s = a.status {
+                Text(s).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(a.accounts) { acc in
+                VStack(alignment: .leading, spacing: 8) {
+                    if acc.label != nil || acc.plan != nil {
+                        AccountLine(label: acc.label, plan: acc.plan).accessibilityElement(children: .combine)
+                    }
+                    AccountUsageWindowsView(windows: acc.windows)
+                }
+                .accessibilityElement(children: .contain)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("usage.agent.\(a.heading.kind)")
     }
 
     @ViewBuilder private func detail(_ d: ComposerBox.Context.Detail) -> some View {
@@ -605,7 +745,7 @@ private struct ContextPopover: View {
                 Text(d.message ?? "").font(.subheadline).foregroundStyle(theme.color(.danger))
                 Spacer(minLength: 0)
                 if d.state == "failed" {
-                    Button(L10n.t("composer.tryAgain"), action: retry).font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                    Button(L10n.t("composer.tryAgain")) { link.context(true) }.font(.subheadline.weight(.medium)).frame(minHeight: 44)
                 }
             }
         default:
@@ -677,6 +817,56 @@ private struct ContextPopover: View {
         case "autocompact_buffer": theme.color(.neutralBorder)
         default: theme.color(.neutralMuted)
         }
+    }
+}
+
+/// The moments the popover's account usage changes its words (`PaneAccountUsage.nextTick`); none once every reset
+/// has passed.
+private struct PaneUsageTicks: TimelineSchedule {
+    let usage: PaneAccountUsage?
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> UnfoldFirstSequence<Date> {
+        let usage = usage
+        return sequence(first: startDate) { usage?.nextTick(after: $0) }
+    }
+}
+
+/// What an account block or an agent of the list is headed by: the agent's mark and its title (its name, or This
+/// Session), the machine that reads it on the right when it is named; under it the account and its plan when
+/// they are named.
+private struct UsageHeading: View {
+    let heading: PaneAccountUsage.Heading
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                AgentMark(kind: heading.kind, size: 16, tint: .nativeText)
+                Text(heading.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Spacer(minLength: 8)
+                if let m = heading.machine {
+                    Text(m).font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            if heading.account != nil || heading.plan != nil {
+                AccountLine(label: heading.account, plan: heading.plan)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// An account: its label (an e-mail address), its plan on the right.
+private struct AccountLine: View {
+    let label: String?
+    let plan: String?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let label { Text(label).lineLimit(1).truncationMode(.middle) }
+            Spacer(minLength: 8)
+            if let plan { Text(plan).foregroundStyle(.secondary).lineLimit(1) }
+        }
+        .font(.footnote)
     }
 }
 

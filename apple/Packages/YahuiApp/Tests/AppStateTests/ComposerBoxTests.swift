@@ -251,12 +251,71 @@ import Testing
             o["context"] = ["percent": 25, "label": "Context 50k / 200k · 25%", "breakdown": false, "open": false,
                             "top": ["head": "25% used", "amount": "50k / 200k"], "detail": NSNull()]
         }
-        #expect(overview.ringEnabled, "a reading without a breakdown still opens the popover")
+        #expect(overview.ringOffered(accountUsage: false), "a reading without a breakdown still opens the popover")
         #expect(overview.context?.top == .init(head: "25% used", amount: "50k / 200k"))
         #expect(overview.context?.detail == nil)
-        #expect(Self.state().ringEnabled, "with a breakdown")
-        #expect(!Self.state { o in o["context"] = NSNull() }.ringEnabled, "no reading: no ring")
-        #expect(!Self.state { o in o["mode"] = "readonly"; o["chips"] = []; o["context"] = NSNull() }.ringEnabled)
+        #expect(Self.state().ringOffered(accountUsage: false), "with a breakdown")
+        #expect(!Self.state { o in o["context"] = NSNull() }.ringOffered(accountUsage: false), "no reading, no account usage: no ring")
+        #expect(!Self.state { o in o["mode"] = "readonly"; o["chips"] = []; o["context"] = NSNull() }.ringOffered(accountUsage: false))
+    }
+
+    // The ring is also offered for the pane's account usage alone (protocol/account-usage.md › What the client
+    // shows): drawn empty, its popover saying there is no reading yet. A device that only views keeps the rule of
+    // the context reading alone.
+    @Test func theRingIsOfferedForAccountUsageWithoutAReading() {
+        let none = Self.state { o in o["context"] = NSNull() }
+        #expect(none.ringOffered(accountUsage: true), "account usage to show, no context reading: the ring, empty")
+        #expect(!none.ringOffered(accountUsage: false), "neither: no ring")
+        #expect(Self.state().ringOffered(accountUsage: true), "both")
+        let viewOnly = Self.state { o in o["mode"] = "readonly"; o["chips"] = []; o["context"] = NSNull() }
+        #expect(!viewOnly.ringOffered(accountUsage: true), "read-only: account usage alone does not offer it")
+    }
+
+    // The page passes the session's own rate limits (`info.rate_limits`) as the protocol has them; the box reads
+    // them as windows with dates, for the popover's This Session (AccountUsageRules.pane).
+    @Test func theSessionsOwnRateLimitsAreReadAsWindows() {
+        let s = Self.state { o in
+            o["rateLimits"] = [
+                ["window": "five_hour", "used_percent": 15, "resets_at": "2030-01-01T16:00:00Z", "observed_at": "2030-01-01T10:00:00Z"] as [String: Any],
+                ["window": "10080m", "used_percent": NSNull(), "resets_at": NSNull(), "observed_at": NSNull()] as [String: Any],
+            ]
+        }
+        #expect(s.sessionWindows == [
+            RateLimitWindowInfo(window: "five_hour", usedPercent: 15, resetsAt: Date(timeIntervalSince1970: 1_893_513_600),
+                                observedAt: Date(timeIntervalSince1970: 1_893_492_000)),
+            RateLimitWindowInfo(window: "10080m", usedPercent: nil),
+        ])
+        #expect(Self.state { o in o["rateLimits"] = [] }.sessionWindows.isEmpty, "the session carries none")
+        #expect(Self.state().sessionWindows.isEmpty, "a state without them")
+        #expect(Self.state { o in o["rateLimits"] = NSNull() }.sessionWindows.isEmpty)
+    }
+
+    // What the popover and the Info tab draw for a pane: the pane's agent kind from the catalog, the labels of the
+    // machines, the kinds this device hides, the session's own windows.
+    @MainActor @Test func aPanesAccountUsageGathersItsInputs() async {
+        let c = Fixture.client()
+        c.machineList = [Fixture.machine, MachineInfo(id: "m2", label: "build-box", reachable: true, link: "online")]
+        c.accountUsageInfo = AccountUsageTests.info()
+        let m = await startedModel(c)
+        await settle { m.accountUsage.info == AccountUsageTests.info() && m.catalog.catalog("m1") != nil && m.connection.machines.count == 2 }
+        let now = AccountUsageTests.now
+        // p2 runs Claude Code on m1; Claude Code is read on m2 (one account).
+        let q = m.paneAccountUsage(machineId: "m1", paneId: "p2", session: [], now: now)
+        #expect(q.block?.heading == PaneAccountUsage.Heading(kind: "claude", title: "Claude Code", account: "user@example.com",
+                                                              plan: "Max 5x", machine: "build-box"))
+        #expect(q.agents.first?.heading.kind == "claude", "the pane's agent first")
+        // Its session's own reading: This Session.
+        let own = [RateLimitWindowInfo(window: "five_hour", usedPercent: 15, resetsAt: now.addingTimeInterval(3600), observedAt: now)]
+        #expect(m.paneAccountUsage(machineId: "m1", paneId: "p2", session: own, now: now).session?.rows.map(\.percentText) == ["15%"])
+        // A shell: no block, the list still.
+        let shell = m.paneAccountUsage(machineId: "m1", paneId: "p1", session: [], now: now)
+        #expect(shell.block == nil && !shell.agents.isEmpty && shell.hasContent)
+        // Hidden on this device: no block and not in the list.
+        m.preferences.setUsageShown("claude", false)
+        let hidden = m.paneAccountUsage(machineId: "m1", paneId: "p2", session: own, now: now)
+        #expect(hidden.block == nil)
+        #expect(!hidden.agents.contains { $0.heading.kind == "claude" })
+        m.stop()
     }
 
     @Test func theOpenPopoverCarriesTheBreakdownInItsThreeBlocks() {

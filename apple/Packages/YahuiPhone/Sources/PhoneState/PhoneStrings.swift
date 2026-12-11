@@ -68,6 +68,7 @@ public enum PL10n {
         "settings.terminalFontSize": "Font Size",
         "settings.newTabsAndPanes": "New Tabs and Panes",
         "settings.yoloByDefault": "YOLO by default",
+        "settings.accountUsage.notRead": "No machine reads account usage.",
         "settings.lockImmediately": "Immediately",
         "settings.lockAfter60": "After 60 Seconds",
         "lock.passcode": "Passcode",

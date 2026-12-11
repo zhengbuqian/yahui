@@ -352,6 +352,34 @@ for (const engine of ['chromium', 'webkit']) {
     } finally { await t.browser.close(); }
   });
 
+  // The session's own rate limits (`info.rate_limits`) are account level: the page draws none, and passes them to
+  // the box as the protocol has them, whose context popover shows them under Account Usage as this session's.
+  test(`${engine}: the session's own rate limits go to the box; none: an empty list; the page draws none`, opts, async () => {
+    const RL = [{window: 'five_hour', used_percent: 15, resets_at: '2030-01-01T16:00:00Z', observed_at: '2030-01-01T10:00:00Z'},
+      {window: '10080m', used_percent: 41}];
+    const ctx = {used_tokens: 50000, window_tokens: 200000};
+    const t = await setUp(engine, {info: {cwd: '/w', settings: [{category: 'model', value: 'big'}], context: ctx, rate_limits: RL}});
+    try {
+      let s = await t.state();
+      assert.deepEqual(s.rateLimits, [
+        {window: 'five_hour', used_percent: 15, resets_at: '2030-01-01T16:00:00Z', observed_at: '2030-01-01T10:00:00Z'},
+        {window: '10080m', used_percent: 41, resets_at: null, observed_at: null}]);
+      const page = () => t.page.evaluate(() => document.body.innerText);
+      assert.doesNotMatch(await page(), /15%|41%|5-hour|Weekly/, 'no meter in the page');
+      // A new reading follows.
+      await t.page.evaluate(i => yahuiChat.apply({header: {info: i}}),
+        {cwd: '/w', context: ctx, rate_limits: [{window: 'five_hour', used_percent: 100, resets_at: '2030-01-01T16:00:00Z'}]});
+      s = await t.state();
+      assert.deepEqual(s.rateLimits, [{window: 'five_hour', used_percent: 100, resets_at: '2030-01-01T16:00:00Z', observed_at: null}]);
+      // None: an empty list (the box shows no This Session).
+      await t.page.evaluate(i => yahuiChat.apply({header: {info: i}}), {cwd: '/w', context: ctx});
+      s = await t.state();
+      assert.deepEqual(s.rateLimits, []);
+      assert.doesNotMatch(await page(), /100%/);
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
   test(`${engine}: "+" asks the host's pickers; an upload shows on Send; a chip's × waits while its message is on its way`, opts, async () => {
     const t = await setUp(engine);
     try {

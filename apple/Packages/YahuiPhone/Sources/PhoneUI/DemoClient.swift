@@ -10,7 +10,7 @@ import Foundation
 /// catalogs and the sidebar projection are made here the way the library
 /// makes them (rules 1–5 of `yahui_client::sidebar`, machine order included,
 /// so a drag in Settings › Machines reorders the Machines tab). One
-/// conversation (kingfish's agent, DemoConversation) and each repository's
+/// conversation (DemoConversation: kingfish's agent, and fix-sync's Antigravity CLI) and each repository's
 /// checkouts (Open Worktree); commands and views fail. All names are made up.
 final class DemoClient: ClientAPI, @unchecked Sendable {
     /// `chat`: the pane's terminal is bound to a demo conversation (DemoConversation: the chat page and the
@@ -38,7 +38,7 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
             Work(label: "yahui", repo: "yahui", tabs: [("review", Pane(title: "Tab bar", agent: "claude", status: "blocked")),
                                                        ("2", Pane())]),
             Work(label: "tab-bar", repo: "yahui", linked: true, tabs: [("1", Pane(agent: "codex", status: "blocked"))]),
-            Work(label: "fix-sync", repo: "yahui", linked: true, tabs: [("sync", Pane(title: "Sync", agent: "claude", status: "working"))]),
+            Work(label: "fix-sync", repo: "yahui", linked: true, tabs: [("sync", Pane(title: "Sync", agent: "agy", status: "working", chat: true))]),
             Work(label: "meadow", repo: "meadow", tabs: [("bench", Pane(title: "Compaction", agent: "claude", status: "blocked")),
                                                          ("logs", Pane()), ("notes", Pane()), ("deploy", Pane()), ("docs", Pane())],
                  split: ["notes"], second: Pane(title: "Scratch", agent: "claude", chat: true)),

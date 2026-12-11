@@ -4,7 +4,8 @@ import XCTest
 // Home's tab bar on the debug build's made-up fleet (YAHUI_UITEST_DEMO, DemoClient:
 // no hub, no gateway): the five tabs (Settings detached at the end; Projects only while Settings › Appearance ›
 // Group matching projects across machines is on), each list's search field, Needs you by project with "pane · tab" titles, rows that open in
-// place, the machine order dragged in Settings › Machines and followed by the Machines tab, the status
+// place, the machine order dragged in Settings › Machines and followed by the Machines tab, an agent switched
+// off in Settings › Account Usage left out of a chat's context popover, the status
 // slot above the tab bar; a screenshot of every tab, light and dark (YAHUI_SHOTS, tabs-*.png).
 
 final class PhoneTabsTests: XCTestCase {
@@ -179,6 +180,36 @@ final class PhoneTabsTests: XCTestCase {
         XCTAssertTrue(el("home.row.Compaction · bench").waitForExistence(timeout: 5), "the row that matches")
         XCTAssertTrue(el("home.row.Tab bar · review").waitForNonExistence(timeout: 5), "only what matches")
         shot("tabs-9-needs-you-search")
+        app.terminate()
+    }
+
+    /// Settings › Account Usage: a switch per agent the demo reads, on by default; Claude Code switched off is gone
+    /// from the context popover's All Agents on kingfish's chat, though its agent is Claude Code, and the others stay.
+    func test6UsageSwitchHidesAnAgent() {
+        launch()
+        app.showHomeTab("Settings")
+        let claude = el("settings.accountUsage.claude")
+        for _ in 0..<6 where !(claude.exists && claude.isHittable) { app.swipeUp() }
+        wait(claude, 5, "Settings › Account Usage's Claude Code")
+        XCTAssertTrue(el("settings.accountUsage.codex").exists, "the other agents' switches")
+        XCTAssertEqual(claude.value as? String, "1", "shown by default")
+        if claude.switches.firstMatch.exists { claude.switches.firstMatch.tap() }
+        else { claude.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap() }
+        XCTAssertTrue(waitFor(5) { claude.value as? String == "0" }, "Claude Code switched off")
+        shot("tabs-10-account-usage")
+        app.showHomeTab("Machines")
+        wait(el("home.row.kingfish"), 15, "kingfish on build-box").tap()
+        let ring = wait(el("composer.ring"), 15, "the context ring")
+        XCTAssertTrue(waitFor(10) { ring.isEnabled }, "the ring can be pressed")
+        ring.tap()
+        wait(el("composer.context"), 5, "the popover")
+        // The popover's identifiers (ComposerBoxView): `usage.all` expands All Agents, `usage.agent.<kind>` is an agent
+        // of the list, `usage.block` the pane's account.
+        wait(el("usage.all"), 5, "All Agents").tap()
+        wait(el("usage.agent.codex"), 5, "the other agents listed")
+        XCTAssertFalse(el("usage.agent.claude").exists, "no Claude Code in All Agents")
+        XCTAssertFalse(el("usage.block").exists, "no block for the pane's agent switched off")
+        shot("tabs-11-account-usage-popover")
         app.terminate()
     }
 

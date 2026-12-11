@@ -12,7 +12,9 @@ import XCTest
 // so the file is in the viewer, while a folder opened, the pin and the menu's Keep Open leave it.
 // Files and Changes rows follow Row density, one tap on the picked row's pin keeps its tab open, and
 // the long-press menu shows the path with Keep Open and Copy Path. Info's rows are one height, with
-// Copy or without it.
+// Copy or without it, Account Usage's too; Account Usage lists the focused pane's agent first, each account
+// of an agent with its label, and leaves out an agent switched off in Settings › Account Usage; the focused chat
+// pane's own reading comes first, as This Session.
 // Screenshots inspector-*; YAHUI_SHOTS also gets `edge-swipe.start` when the edge swipe begins
 // (the runner takes frames of the screen from then on).
 
@@ -69,15 +71,17 @@ final class PadInspectorTests: XCTestCase {
         try? out.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
     }
 
-    func launch(theme: String = "light") {
+    func launch(theme: String = "light", workspace: String = "meadow") {
         app.launchArguments = ["-YahuiReset", "-appearanceTheme", theme]
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
+        // The chat page's script bridge (PhoneDebugBridge): a reading put into the page.
+        if let ctl = env["YAHUI_CTL"] { app.launchEnvironment["YAHUI_CTL"] = ctl }
         app.launch()
         // A workspace with a tab, so the inspector's Info lists the pane.
         let machines = el("sidebar.tab.machines")
         if !machines.waitForExistence(timeout: 20), app.buttons["Show Sidebar"].exists { app.buttons["Show Sidebar"].tap() }
         if machines.waitForExistence(timeout: 10) { machines.tap() }
-        let row = el("home.row.meadow")
+        let row = el("home.row.\(workspace)")
         XCTAssertTrue(row.waitForExistence(timeout: 20), "the demo workspace in the sidebar")
         row.tap()
         XCTAssertTrue(showButton.waitForExistence(timeout: 15), "Show Inspector in the tab row")
@@ -437,16 +441,151 @@ final class PadInspectorTests: XCTestCase {
         sleep(1)
         let content = el("inspector.content")
         // A row has its title and its value (LabeledContent); a section's header is a cell with its title alone.
-        let rows = content.cells.allElementsBoundByIndex.filter { $0.frame.height > 0 && $0.staticTexts.count > 1 }
-        print("PADINSPECTOR info rows \(rows.map { "\($0.label) \($0.frame)" })")
-        XCTAssertGreaterThanOrEqual(rows.count, 4, "Info's rows")
+        func rows() -> [XCUIElement] { content.cells.allElementsBoundByIndex.filter { $0.frame.height > 0 && $0.staticTexts.count > 1 } }
+        let first = rows()
+        print("PADINSPECTOR info rows \(first.map { "\($0.label) \($0.frame)" })")
+        XCTAssertGreaterThanOrEqual(first.count, 4, "Info's rows")
         // A row's controls are named by the row (LabeledContent): "Directory, Copy".
         let copies = content.buttons.matching(NSPredicate(format: "label ENDSWITH ', Copy'")).allElementsBoundByIndex.map { $0.label }
         XCTAssertTrue(["Directory", "Branch"].allSatisfy { row in copies.contains { $0.hasPrefix(row + ",") } },
                       "Copy on the Directory and Branch rows: \(copies)")
-        for r in rows {
-            XCTAssertEqual(r.frame.height, 38, accuracy: 1, "a row at the Standard density: \(r.label) \(r.frame)")
+        // Account Usage's rows too (the demo's readings), scrolled into view.
+        var usage = 0
+        for pass in 0..<4 {
+            for r in rows() {
+                XCTAssertEqual(r.frame.height, 38, accuracy: 1, "a row at the Standard density: \(r.label) \(r.frame)")
+                if r.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'inspector.usage.'")).count > 0 {
+                    usage += 1
+                }
+            }
+            if pass == 0 { shot("inspector-info-rows") }
+            content.swipeUp(velocity: .slow)
         }
-        shot("inspector-info-rows")
+        XCTAssertGreaterThan(usage, 0, "Account Usage's rows among them")
+    }
+
+    // MARK: Account Usage
+
+    /// A row of Info's Account Usage: `inspector.usage.<kind>` heads an agent's card, `.<kind>.<n>` is its account n.
+    func usageRow(_ id: String) -> XCUIElement { el("inspector.usage.\(id)") }
+    var usageHeader: XCUIElement { app.staticTexts.matching(NSPredicate(format: "label ==[c] 'Account Usage'")).firstMatch }
+
+    /// Swipes Info up until `e` is inside it (the list makes its rows as they scroll in).
+    func reveal(_ e: XCUIElement) {
+        let content = el("inspector.content")
+        func shown() -> Bool { e.exists && e.frame.minY >= content.frame.minY && e.frame.maxY <= content.frame.maxY }
+        for _ in 0..<8 where !shown() { content.swipeUp(velocity: .slow) }
+        XCTAssertTrue(shown(), "\(e.description) in view")
+    }
+
+    /// The Info tab of meadow's bench (its pane runs Claude Code; it has no chat, so no reading of its own).
+    func openInfo(_ tag: String) {
+        open(tag)
+        infoTab.tap()
+        sleep(1)
+    }
+
+    // Info ends with Account Usage on touch (the demo's readings: Claude Code and Codex on studio, Antigravity CLI on
+    // build-box with two accounts): the focused pane's agent first, under the heading; an agent with several
+    // accounts shows each with its label, none marked as the session's.
+    func test12InfoAccountUsage() throws {
+        launch()
+        openInfo("usage")
+        let claude = usageRow("claude")
+        reveal(claude)
+        XCTAssertTrue(usageHeader.exists, "Account Usage's heading on screen with the pane's agent")
+        XCTAssertGreaterThan(claude.frame.minY, usageHeader.frame.minY, "the pane's agent under the heading")
+        // Everything between the heading and the pane's agent is on screen: any other agent shown is below it.
+        for k in ["codex", "agy"] where usageRow(k).exists {
+            XCTAssertGreaterThan(usageRow(k).frame.minY, claude.frame.maxY, "\(k) after the focused pane's agent")
+        }
+        XCTAssertTrue(claude.staticTexts["Claude Code"].exists, "the agent's name")
+        XCTAssertTrue(claude.staticTexts["studio"].exists, "the machine that reads it")
+        XCTAssertFalse(app.staticTexts["This Session"].exists, "the pane's session has no reading of its own")
+        shot("inspector-info-usage")
+        reveal(usageRow("claude.0"))
+        XCTAssertTrue(usageRow("claude.0").staticTexts["first@example.com"].exists, "its account")
+        for (i, label) in ["first@example.com", "third@example.com"].enumerated() {
+            let row = usageRow("agy.\(i)")
+            reveal(row)
+            XCTAssertTrue(row.staticTexts[label].exists, "Antigravity CLI's account \(i): its label")
+            let mark = row.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'current' OR label ==[c] 'This Session'"))
+            XCTAssertEqual(mark.count, 0, "account \(i) not marked as the session's")
+            XCTAssertEqual(row.images.count, 0, "account \(i) has no mark")
+        }
+        shot("inspector-info-usage-accounts")
+    }
+
+    /// A script in the focused plate's chat page (PhoneDebugBridge, with YAHUI_CTL); its result as text.
+    func page(_ js: String, _ t: TimeInterval = 10) -> String? {
+        guard let dir = env["YAHUI_CTL"] else { return nil }
+        let out = dir + "/eval.out"
+        try? FileManager.default.removeItem(atPath: out)
+        FileManager.default.createFile(atPath: dir + "/eval.js", contents: Data(js.utf8))
+        guard waitFor(t, { FileManager.default.fileExists(atPath: out) }) else { return nil }
+        return try? String(contentsOfFile: out, encoding: .utf8)
+    }
+
+    // The focused chat pane's session carries its own reading (put into kingfish's page, PhoneDebugBridge): Info's
+    // Account Usage starts with it, headed This Session, with the session's window, before the agents' cards.
+    func test14InfoThisSession() throws {
+        guard env["YAHUI_CTL"] != nil else { return XCTFail("no control directory (YAHUI_CTL): the reading is put into the page") }
+        launch(workspace: "kingfish")
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20), "kingfish's chat page")
+        let info = "{cwd:'/Users/example/src/kingfish',settings:[{category:'model',value:'opus'},{category:'effort',value:'medium'}],"
+            + "context:{used_tokens:52000,window_tokens:200000},"
+            + "rate_limits:[{window:'five_hour',used_percent:15,resets_at:at(7800),observed_at:at(-30)}]}"
+        let js = "(()=>{const at=s=>new Date(Date.now()+s*1000).toISOString();yahuiChat.apply({header:{info:\(info)}});return 'ok'})()"
+        XCTAssertTrue(waitFor(20) { self.page(js) == "ok" }, "the reading in the page")
+        openInfo("session")
+        let session = usageRow("session")
+        reveal(session)
+        XCTAssertTrue(session.staticTexts["This Session"].exists, "the session's card is headed This Session")
+        XCTAssertGreaterThan(session.frame.minY, usageHeader.frame.minY, "under Account Usage's heading")
+        let five = usageRow("session.five_hour")
+        XCTAssertTrue(five.exists && five.staticTexts.matching(NSPredicate(format: "label CONTAINS '15%'")).count > 0,
+                      "the session's own window: \(five.staticTexts.allElementsBoundByIndex.map { $0.label })")
+        XCTAssertFalse(usageRow("session.seven_day").exists, "only the session's windows")
+        shot("inspector-info-usage-session")
+        let claude = usageRow("claude")
+        reveal(claude)
+        XCTAssertGreaterThan(claude.frame.minY, five.frame.minY, "the agents' cards after the session's")
+    }
+
+    // Settings › Account Usage: every agent the demo reads has a switch, on by default; Claude Code switched off is
+    // gone from Info's Account Usage, though the focused pane runs it, and the others stay.
+    func test13UsageSwitchHidesAnAgent() throws {
+        launch()
+        sidebar(true)
+        let settings = el("sidebar.settings")
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), "Settings at the sidebar's foot")
+        settings.tap()
+        let page = el("settings.accountUsage")
+        XCTAssertTrue(page.waitForExistence(timeout: 5), "Account Usage among the iPad's Settings pages")
+        page.tap()
+        let claude = el("settings.accountUsage.claude")
+        XCTAssertTrue(claude.waitForExistence(timeout: 5), "a switch per agent")
+        XCTAssertTrue(el("settings.accountUsage.codex").exists && el("settings.accountUsage.agy").exists, "the other agents' switches")
+        XCTAssertEqual(claude.value as? String, "1", "shown by default")
+        if claude.switches.firstMatch.exists { claude.switches.firstMatch.tap() }
+        else { claude.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap() }
+        XCTAssertTrue(waitFor(3) { claude.value as? String == "0" }, "Claude Code switched off")
+        shot("settings-account-usage")
+        el("settings.done").tap()
+        XCTAssertTrue(waitFor(5) { !self.el("settings.machines").exists }, "Settings closed")
+        openInfo("usage-off")
+        let codex = usageRow("codex")
+        reveal(codex)
+        XCTAssertTrue(usageHeader.exists, "Account Usage with the other agents")
+        XCTAssertGreaterThan(codex.frame.minY, usageHeader.frame.minY, "Codex under the heading")
+        shot("inspector-info-usage-off")
+        let content = el("inspector.content")
+        var agy = false
+        for _ in 0..<4 {
+            XCTAssertFalse(usageRow("claude").exists, "no Claude Code")
+            agy = agy || usageRow("agy").exists
+            content.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(agy, "Antigravity CLI further down")
     }
 }

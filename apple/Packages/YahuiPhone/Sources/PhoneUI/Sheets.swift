@@ -12,7 +12,7 @@ import TerminalKit
 /// (`PadSettingsView`), each page beside it. A mobile client only: nothing here configures a
 /// machine, a hub or an agent's data sources.
 enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
-    case machines, appearance, appIcon, terminal, newTabsAndPanes, paneDrops, thisDevice, security, debug, about
+    case machines, appearance, appIcon, terminal, newTabsAndPanes, accountUsage, paneDrops, thisDevice, security, debug, about
     var id: String { rawValue }
 
     /// Debug is listed once unlocked (the version tapped five times); Dragging Panes only with the window's
@@ -28,6 +28,7 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
         case .appIcon: PL10n.t("settings.appIcon")
         case .terminal: PL10n.t("settings.terminal")
         case .newTabsAndPanes: PL10n.t("settings.newTabsAndPanes")
+        case .accountUsage: L10n.t("settings.accountUsage")
         case .paneDrops: PaneDropSetting.sectionTitle
         case .thisDevice: PL10n.t("settings.thisDevice")
         case .security: PL10n.t("settings.security")
@@ -43,6 +44,7 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
         case .appIcon: "app.badge"
         case .terminal: "terminal"
         case .newTabsAndPanes: "plus.rectangle.on.rectangle"
+        case .accountUsage: "gauge.with.dots.needle.50percent"
         case .paneDrops: "rectangle.split.2x1"
         case .thisDevice: "ipad.and.iphone"
         case .security: "lock"
@@ -88,6 +90,7 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
         case .appIcon:
             Section { PhoneAppIconPicker(preference: env.model.appIcon) } header: { Text(title) }
         case .terminal: TerminalSettingsSection(env: env)
+        case .accountUsage: AccountUsageSettingsSection(model: env.model)
         case .paneDrops: PaneDropSettingsSection(preferences: env.model.preferences)
         case .thisDevice:
             Section { DeviceNameRow(env: env) } header: { Text(title) }
@@ -111,6 +114,7 @@ struct SettingsView: View {
                 SettingsPage.appIcon.section(env: env)
                 SettingsPage.terminal.section(env: env)
                 Section { SettingsPage.newTabsAndPanes.section(env: env) }
+                SettingsPage.accountUsage.section(env: env)
                 SettingsPage.thisDevice.section(env: env)
                 SettingsPage.security.section(env: env)
                 if env.model.debug.unlocked { SettingsPage.debug.section(env: env) }
@@ -193,6 +197,29 @@ struct PaneDropSettingsSection: View {
                 .accessibilityIdentifier("settings.paneDrop.\(s.rawValue)")
             }
         } header: { Text(PaneDropSetting.sectionTitle) }
+    }
+}
+
+/// Settings › Account Usage: a switch per agent the sources can read (`AccountUsageState.agents`, by their names), whether
+/// this device shows its account usage (`AppPreferences.showsUsage`), kept on this device and never synced. It configures
+/// nothing on any machine (which machine reads an agent is the Mac's Settings › Agents); when no agent is read on any
+/// machine, one line says so.
+struct AccountUsageSettingsSection: View {
+    let model: AppModel
+
+    var body: some View {
+        let info = model.accountUsage.info
+        let preferences = model.preferences
+        Section {
+            ForEach(info.agents) { a in
+                Toggle(isOn: Binding(get: { preferences.showsUsage(a.kind) }, set: { preferences.setUsageShown(a.kind, $0) })) {
+                    Label { Text(a.name) } icon: { AgentMark(kind: a.kind, size: 22, tint: .text) }
+                }
+                .accessibilityIdentifier("settings.accountUsage.\(a.kind)")
+            }
+        } header: { Text(L10n.t("settings.accountUsage")) } footer: {
+            if !info.agents.contains(where: { $0.assignment != nil }) { Text(PL10n.t("settings.accountUsage.notRead")) }
+        }
     }
 }
 

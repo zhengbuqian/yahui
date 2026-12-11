@@ -8,6 +8,8 @@ import Observation
 // (offline with its last reading when no route reaches it, waiting after a
 // machine switch). Settings › Agents edits the assignments; the sidebar
 // footer's meters of an assigned agent come from here (`AccountUsageRules.meters`).
+// On touch, the context popover and the iPad's Info tab draw `AccountUsageRules.pane`,
+// without the agent kinds this device hides (`AppPreferences.hiddenUsageAgents`).
 
 /// Which machine reads an agent, and how often.
 public struct UsageAssignmentInfo: Equatable, Hashable, Sendable {
@@ -301,5 +303,213 @@ public enum AccountUsageRules {
         case "no_route": return L10n.t("accountUsage.failure.noRoute")
         default: return e.message.isEmpty ? e.code : e.message
         }
+    }
+}
+
+// MARK: - On touch: the context popover and the iPad's Info tab
+
+/// What the context popover (iPhone and iPad) and the iPad inspector's Info
+/// tab draw of account usage for one pane (`AccountUsageRules.pane`): the
+/// block of the pane's account, and the list of every agent. Ready to draw.
+public struct PaneAccountUsage: Equatable, Sendable {
+    /// What a block or an agent of the list is headed by.
+    public struct Heading: Equatable, Sendable {
+        /// The agent kind (its mark).
+        public var kind: String
+        /// The agent's name, or "This Session".
+        public var title: String
+        /// The account as the login names it (an e-mail address).
+        public var account: String? = nil
+        public var plan: String? = nil
+        /// The machine that reads it; in the block only when it is not the pane's machine.
+        public var machine: String? = nil
+    }
+
+    /// Windows ready to draw.
+    public struct Windows: Equatable, Sendable {
+        /// Shortest first (`UsageMeters.rows`).
+        public var rows: [UsageRow]
+        /// "Updated 12:04": a session reading older than `AccountUsageRules.sessionFreshness`.
+        public var updated: String? = nil
+    }
+
+    /// The pane's account (protocol/account-usage.md › What the client shows).
+    public enum Block: Equatable, Sendable {
+        /// The session carries its own rate limits: headed "This Session".
+        case session(Heading, Windows)
+        /// The agent kind's reading has exactly one account: headed by the agent and that account,
+        /// never as this session's.
+        case account(Heading, Windows)
+        /// The reading has several accounts: which one the session uses is not confirmed. No windows.
+        case unconfirmed(Heading, accounts: Int, text: String)
+        /// The reading is not `ok`: its state in words.
+        case status(Heading, text: String)
+
+        public var heading: Heading {
+            switch self {
+            case .session(let h, _), .account(let h, _), .unconfirmed(let h, _, _), .status(let h, _): h
+            }
+        }
+    }
+
+    /// One account of an agent in the list.
+    public struct Account: Equatable, Sendable, Identifiable {
+        /// Its place in the reading.
+        public var id: Int
+        public var label: String?
+        public var plan: String?
+        public var windows: Windows
+    }
+
+    /// One agent of the list: its name and the machine that reads it, then its accounts.
+    public struct Agent: Equatable, Sendable, Identifiable {
+        public var heading: Heading
+        /// One per account of an `ok` reading.
+        public var accounts: [Account]
+        /// The reading's state in words when it is not `ok` (then no accounts).
+        public var status: String?
+
+        public var id: String { heading.kind }
+    }
+
+    /// The popover's entry under the block, which opens a list of agents in place.
+    public enum ListEntry: Equatable, Sendable {
+        /// Every agent of the list.
+        case allAgents
+        /// Every agent but the pane's kind, whose reading the block already shows whole.
+        case otherAgents
+
+        /// The entry's name.
+        public var title: String {
+            switch self {
+            case .allAgents: L10n.t("accountUsage.allAgents")
+            case .otherAgents: L10n.t("accountUsage.otherAgents")
+            }
+        }
+    }
+
+    /// nil: nothing (the pane has no agent, its kind is hidden, or the kind is read nowhere and the
+    /// session carries no reading).
+    public var block: Block?
+    /// Every agent kind that is read somewhere and not hidden: the pane's first, then the settings' order.
+    /// No account in it is the session's. The iPad's Info tab draws them all.
+    public var agents: [Agent]
+    /// The popover's entry, and the agents it opens (`agents`, without the pane's kind when the entry is
+    /// `otherAgents`). Empty: no entry.
+    public var entry: ListEntry = .allAgents
+    public var entryAgents: [Agent] = []
+    /// Every window drawn (`nextTick`).
+    var drawn: [RateLimitWindowInfo] = []
+
+    /// The context ring is offered for it.
+    public var hasContent: Bool { block != nil || !agents.isEmpty }
+
+    /// The session's own reading: the Info tab draws it first, as this session's.
+    public var session: Windows? {
+        if case .session(_, let w) = block { return w }
+        return nil
+    }
+
+    /// The next moment a row's words change after `now` (`UsageMeters.nextTick`); nil: none ahead.
+    public func nextTick(after now: Date) -> Date? {
+        UsageMeters.nextTick(after: now, [ProviderUsageInfo(machineId: "", agentKind: "", windows: drawn)])
+    }
+}
+
+extension AccountUsageRules {
+    /// A session's own reading older than this shows when it was observed: the interval an
+    /// account reading is taken at by default.
+    public static let sessionFreshness: TimeInterval = 600
+
+    /// An agent kind as compared (the catalog and the sources may differ in case).
+    static func kindKey(_ kind: String) -> String { kind.trimmingCharacters(in: .whitespaces).lowercased() }
+
+    /// The pane's account usage on touch. `kind` and `machineId`: the pane's agent kind and machine
+    /// (nil: no agent, not known). `session`: the session's own `rate_limits` (empty: none).
+    /// `hidden`: the kinds this device does not show. `labels`: machine labels by id (else the id).
+    /// The block of the pane's account:
+    /// - the session's own reading, when it carries one;
+    /// - else, the kind being read on a machine: the one account of the reading, or "not confirmed"
+    ///   when it has several, or the reading's state when it is not `ok`;
+    /// - else nothing.
+    /// The list: every kind read somewhere, per agent its accounts or its state.
+    /// The popover's entry: Other Agents, without the pane's kind, when the block is that kind's one account or
+    /// its state (the list would repeat it); else All Agents, the whole list.
+    public static func pane(kind: String?, machineId: String?, session: [RateLimitWindowInfo], info: AccountUsageInfo,
+                            hidden: Set<String>, labels: [String: String], now: Date,
+                            clock: (Date) -> String) -> PaneAccountUsage {
+        typealias P = PaneAccountUsage
+        let hiddenKeys = Set(hidden.map(kindKey))
+        let paneKey: String? = kind.map(kindKey).flatMap { $0.isEmpty || hiddenKeys.contains($0) ? nil : $0 }
+        let read = info.agents.filter { $0.assignment != nil && !hiddenKeys.contains(kindKey($0.kind)) }
+        var out = P(block: nil, agents: [])
+
+        if let k = paneKey {
+            if !session.isEmpty {
+                let at = session.compactMap(\.observedAt).max()
+                let updated = at.flatMap { now.timeIntervalSince($0) > sessionFreshness ? L10n.t("usage.updated", clock($0)) : nil }
+                out.drawn += session
+                out.block = .session(P.Heading(kind: k, title: L10n.t("accountUsage.thisSession")),
+                                     P.Windows(rows: rows(session, now: now, clock: clock), updated: updated))
+            } else if let a = read.first(where: { kindKey($0.kind) == k }), let asg = a.assignment {
+                let m = labels[asg.machineId] ?? asg.machineId
+                let r = a.reading ?? AgentUsageReadingInfo(status: "waiting")
+                var h = P.Heading(kind: a.kind, title: a.name, machine: asg.machineId == machineId ? nil : m)
+                if let s = statusText(r, machine: m) {
+                    out.block = .status(h, text: s)
+                } else if r.accounts.count == 1, let acc = r.accounts.first {
+                    h.account = acc.label
+                    h.plan = acc.plan
+                    out.drawn += acc.windows
+                    out.block = .account(h, P.Windows(rows: rows(acc.windows, now: now, clock: clock)))
+                } else if r.accounts.count > 1 {
+                    out.block = .unconfirmed(h, accounts: r.accounts.count, text: L10n.t("accountUsage.unconfirmed", r.accounts.count))
+                }
+            }
+        }
+
+        for a in read.filter({ kindKey($0.kind) == paneKey }) + read.filter({ kindKey($0.kind) != paneKey }) {
+            guard let asg = a.assignment else { continue }
+            let m = labels[asg.machineId] ?? asg.machineId
+            let r = a.reading ?? AgentUsageReadingInfo(status: "waiting")
+            let status = statusText(r, machine: m)
+            var accounts: [P.Account] = []
+            if status == nil {
+                for (i, acc) in r.accounts.enumerated() {
+                    out.drawn += acc.windows
+                    accounts.append(P.Account(id: i, label: acc.label, plan: acc.plan,
+                                              windows: P.Windows(rows: rows(acc.windows, now: now, clock: clock))))
+                }
+            }
+            out.agents.append(P.Agent(heading: P.Heading(kind: a.kind, title: a.name, machine: m), accounts: accounts, status: status))
+        }
+
+        // A block of the kind's one account or of its state shows its reading whole: the entry leaves the kind
+        // out. The session's own reading and a reading not confirmed leave the kind's accounts to the list.
+        switch out.block {
+        case .account?, .status?:
+            out.entry = .otherAgents
+            out.entryAgents = out.agents.filter { kindKey($0.heading.kind) != paneKey }
+        case .session?, .unconfirmed?, nil:
+            out.entry = .allAgents
+            out.entryAgents = out.agents
+        }
+        return out
+    }
+
+    /// Windows as rows (`UsageMeters.rows`).
+    private static func rows(_ windows: [RateLimitWindowInfo], now: Date, clock: (Date) -> String) -> [UsageRow] {
+        UsageMeters.rows(ProviderUsageInfo(machineId: "", agentKind: "", windows: windows), now: now, clock: clock)
+    }
+}
+
+extension AppPreferences {
+    /// The agent kind's account usage is shown on this device.
+    public func showsUsage(_ kind: String) -> Bool { !hiddenUsageAgents.contains(AccountUsageRules.kindKey(kind)) }
+
+    /// An agent's switch in Settings › Account Usage (iPhone and iPad).
+    public func setUsageShown(_ kind: String, _ shown: Bool) {
+        let k = AccountUsageRules.kindKey(kind)
+        if shown { hiddenUsageAgents.remove(k) } else { hiddenUsageAgents.insert(k) }
     }
 }

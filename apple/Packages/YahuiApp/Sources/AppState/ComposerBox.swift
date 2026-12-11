@@ -178,6 +178,26 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
         public var kind: String?
     }
 
+    /// One window of the session's own rate limits (`RateLimitWindow`, 03.03 §7.2), as the page passes it.
+    public struct RateLimit: Decodable, Equatable, Sendable {
+        public var info: RateLimitWindowInfo
+
+        enum CodingKeys: String, CodingKey {
+            case window
+            case usedPercent = "used_percent"
+            case resetsAt = "resets_at"
+            case observedAt = "observed_at"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            info = RateLimitWindowInfo(window: try c.decodeIfPresent(String.self, forKey: .window) ?? "",
+                                       usedPercent: try c.decodeIfPresent(Double.self, forKey: .usedPercent),
+                                       resetsAt: UsageMeters.date(try c.decodeIfPresent(String.self, forKey: .resetsAt)),
+                                       observedAt: UsageMeters.date(try c.decodeIfPresent(String.self, forKey: .observedAt)))
+        }
+    }
+
     /// `send`, `readonly` (this device only views), `disabled` (nothing can be sent; `placeholder` says why).
     public var mode: String
     public var reason: String
@@ -203,6 +223,9 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
     public var attach: Attach
     public var chips: [Chip]
     public var context: Context?
+    /// The session's own rate limits (`info.rate_limits`): account level, so drawn only in the ring's popover, under
+    /// Account Usage as this session's (`AccountUsageRules.pane`). Nil or empty: the session carries none.
+    public var rateLimits: [RateLimit]?
     public var links: [Link]
     /// The conversation's tasks: the button by the ring and its sheet (the page draws no work strip for the
     /// native box). Nil while there is none: no button.
@@ -271,9 +294,14 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
         return Hint(text: w, terminal: false, acts: [])
     }
 
-    /// The context ring can be pressed: whenever it is drawn (there is a reading), with or without the agent's
-    /// breakdown; the popover shows what there is.
-    public var ringEnabled: Bool { !readOnly && context != nil }
+    /// The context ring is drawn and opens its popover: with a context reading (with or without the agent's
+    /// breakdown), or without one when the pane has account usage to show (`accountUsage`:
+    /// `PaneAccountUsage.hasContent`): then drawn empty, the popover saying there is no reading yet. Never on a
+    /// device that only views.
+    public func ringOffered(accountUsage: Bool) -> Bool { !readOnly && (context != nil || accountUsage) }
+
+    /// The session's own rate limits (`rateLimits`); empty: none.
+    public var sessionWindows: [RateLimitWindowInfo] { (rateLimits ?? []).map(\.info) }
 
     /// The field takes edits (a change while locked is put back: the page's text stays).
     public var fieldEditable: Bool { mode == "send" && editable && !locked }

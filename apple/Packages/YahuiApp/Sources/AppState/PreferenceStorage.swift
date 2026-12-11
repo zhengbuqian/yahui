@@ -116,12 +116,13 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         var reducedPreloadOnCellular = true
         var rowDensity = RowDensity.standard
         var paneDrops: Set<PaneDropSetting> = []
+        var hiddenUsageAgents: Set<String> = []
 
         init(showAgentStatus: Bool = true, showInspectorOnLaunch: Bool = false, showUnrenderable: Bool = false, showHooks: Bool = false,
              showMessageTimes: Bool = false, keepInnerScroll: Bool = false, scrollToBottomOnSend: Bool = false, showCopyFinal: Bool = false,
              copyMarkdown: Bool = true, dimCompacted: Bool = true, autoDismissTasks: Bool = false, projectIconsFromGitHub: Bool = true, showSidebarOnHover: Bool = true, showHomeFirst: Bool = true,
              groupProjects: Bool = false, messageWidth: MessageWidth = .standard, reducedPreloadOnCellular: Bool = true,
-             rowDensity: RowDensity = .standard, paneDrops: Set<PaneDropSetting> = []) {
+             rowDensity: RowDensity = .standard, paneDrops: Set<PaneDropSetting> = [], hiddenUsageAgents: Set<String> = []) {
             self.showAgentStatus = showAgentStatus
             self.showInspectorOnLaunch = showInspectorOnLaunch
             self.showUnrenderable = showUnrenderable
@@ -141,6 +142,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
             self.reducedPreloadOnCellular = reducedPreloadOnCellular
             self.rowDensity = rowDensity
             self.paneDrops = paneDrops
+            self.hiddenUsageAgents = hiddenUsageAgents
         }
 
         // A key missing from what an earlier build saved takes its default
@@ -168,6 +170,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
             rowDensity = (try? c.decodeIfPresent(RowDensity.self, forKey: .rowDensity)) ?? .standard
             // Settings this build does not know (a later build's) are dropped, the rest kept.
             paneDrops = Set(((try? c.decodeIfPresent([String].self, forKey: .paneDrops)) ?? []).compactMap(PaneDropSetting.init(rawValue:)))
+            hiddenUsageAgents = (try? c.decodeIfPresent(Set<String>.self, forKey: .hiddenUsageAgents)) ?? []
         }
     }
 
@@ -244,6 +247,9 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
     public var rowDensity: RowDensity { didSet { save() } }
     /// The composed pane drops offered (Mac and iPad: Settings › Dragging Panes; PaneDrops.swift). None by default.
     public var paneDrops: Set<PaneDropSetting> { didSet { save() } }
+    /// The agent kinds whose account usage this device does not show (iPhone and iPad: Settings › Account
+    /// Usage; AccountUsage.swift). None by default, so an agent kind a source starts to read shows.
+    public internal(set) var hiddenUsageAgents: Set<String> { didSet { save() } }
     /// Set by AppModel: preloading plans again.
     @ObservationIgnored public var onReducedPreload: (() -> Void)?
 
@@ -273,6 +279,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         reducedPreloadOnCellular = s.reducedPreloadOnCellular
         rowDensity = s.rowDensity
         paneDrops = s.paneDrops
+        hiddenUsageAgents = s.hiddenUsageAgents
     }
 
     private func save() {
@@ -282,7 +289,8 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
                            autoDismissTasks: autoDismissTasks,
                            projectIconsFromGitHub: projectIconsFromGitHub, showSidebarOnHover: showSidebarOnHover,
                            showHomeFirst: showHomeFirst, groupProjects: groupProjects, messageWidth: messageWidth,
-                           reducedPreloadOnCellular: reducedPreloadOnCellular, rowDensity: rowDensity, paneDrops: paneDrops),
+                           reducedPreloadOnCellular: reducedPreloadOnCellular, rowDensity: rowDensity, paneDrops: paneDrops,
+                           hiddenUsageAgents: hiddenUsageAgents),
                      forKey: PreferenceKey.appearance)
     }
 }

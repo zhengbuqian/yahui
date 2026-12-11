@@ -1,4 +1,5 @@
 import AppState
+import ChatHost
 import DesignSystem
 import Observation
 import PaneLayout
@@ -25,6 +26,10 @@ import TerminalSession
 struct InspectorView: View {
     let shell: Shell
     @Environment(\.theme) private var theme
+    #if os(iOS)
+    /// Counts the moments Info's account usage changes its words (`PaneAccountUsage.nextTick`), so it draws again then.
+    @State private var usageTick = 0
+    #endif
 
     private var model: AppModel { shell.model }
 
@@ -95,6 +100,18 @@ struct InspectorView: View {
             let term = pane?.terminalId.flatMap { c.terminal($0) }
             let mark = StatusMark.aggregate(term.map { [$0] } ?? [])
             let m = model.window.selectedWorkspace?.machineId ?? ""
+            #if os(iOS)
+            let _ = usageTick
+            let now = Date()
+            // The session's own windows (`info.rate_limits`): the focused pane's chat page passes them in its composer
+            // state, which is observed, so Info follows it. No pane: no agent, the list alone.
+            let link = paneId.flatMap { ChatViewRegistry.shared.existing(machineId: m, paneId: $0, model: model)?.composerLink }
+            let session = link?.stateJSON.flatMap(ComposerBox.decode)?.sessionWindows ?? []
+            let usage = model.paneAccountUsage(machineId: m, paneId: paneId ?? "", session: session, now: now)
+            // A chat pane whose page is made in this same update (the registry is not observed): read once more after it.
+            let pageDue = link == nil && paneId.map { model.paneMode(m, $0) == .chat } == true ? paneId : nil
+            let redraw = InfoUsageRedraw(tick: usage.nextTick(after: now), pageDue: pageDue)
+            #endif
             Form {
                 Section(L10n.t("inspector.pane")) {
                     InspectorRow(L10n.t("inspector.title"), value: pane?.title ?? term?.label)
@@ -111,11 +128,24 @@ struct InspectorView: View {
                     InspectorRow(L10n.t("inspector.branch"), value: model.selectedWorkspace?.branch, copyable: true)
                     InspectorRow(L10n.t("inspector.tab"), value: tab.label)
                 }
+                #if os(iOS)
+                // Touch only: the Mac shows account usage in the sidebar footer's meters.
+                InfoAccountUsage(cards: AccountUsageRules.infoCards(usage))
+                #endif
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
             .font(.yahui(.macBody))
             .modifier(InfoRows(height: InspectorRows.height(model.preferences.rowDensity)))
+            #if os(iOS)
+            .task(id: redraw) {
+                if redraw.pageDue != nil { usageTick &+= 1 }
+                // A moment late, so the next reading of the clock is past the tick.
+                guard let tick = redraw.tick else { return }
+                try? await Task.sleep(for: .seconds(max(0, tick.timeIntervalSinceNow) + 0.05))
+                if !Task.isCancelled { usageTick &+= 1 }
+            }
+            #endif
         } else if let row = model.selectedRow, let m = row.machineId, model.catalog.catalog(m) == nil,
                   model.connection.machines.first(where: { $0.id == m })?.reachable != true {
             // Inspector empty states (overview): nothing cached for an offline machine.
@@ -150,6 +180,74 @@ struct InspectorView: View {
         }
     }
 }
+
+#if os(iOS)
+/// When Info's Account Usage is drawn again: at the next countdown tick, and once more when the focused chat pane's
+/// page was not there yet (`pageDue`: that pane).
+private struct InfoUsageRedraw: Equatable {
+    var tick: Date?
+    var pageDue: String?
+}
+
+/// Touch: Info's Account Usage (`AccountUsageRules.infoCards`), one card per reading, the first headed Account Usage;
+/// nothing when there is nothing to show. The Mac's Info has none (its sidebar footer's meters show account usage).
+private struct InfoAccountUsage: View {
+    let cards: [InfoUsageCard]
+
+    var body: some View {
+        ForEach(cards) { card in
+            if card.id == cards.first?.id {
+                Section(L10n.t("accountUsage.title")) { rows(card) }
+            } else {
+                Section { rows(card) }
+            }
+        }
+    }
+
+    private func rows(_ card: InfoUsageCard) -> some View {
+        ForEach(card.rows) { InfoUsageRowView(row: $0) }
+    }
+}
+
+/// A row of Info's Account Usage at the tab's one height, as `InspectorRow`: the title on the left (a card's first row
+/// with the agent's mark), the value on the right in one line. Only a reading's state may take a second line.
+private struct InfoUsageRowView: View {
+    let row: InfoUsageRow
+    @Environment(\.theme) private var theme
+    /// The Row density's height (`InfoRows`).
+    @Environment(\.defaultMinListRowHeight) private var rowHeight
+
+    var body: some View {
+        LabeledContent {
+            if let value = row.value {
+                Text(value).monospacedDigit().foregroundStyle(theme.color(ink)).truncationMode(.middle)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if let kind = row.kind { AgentMark(kind: kind, size: 16, tint: .nativeText) }
+                Text(row.title)
+                    .fontWeight(row.style == .heading ? .semibold : nil)
+                    .foregroundStyle(theme.color(row.style == .note ? .nativeSecondary : .nativeText))
+                    .truncationMode(row.style == .note ? .tail : .middle)
+            }
+        }
+        .lineLimit(row.style == .note ? 2 : 1)
+        .frame(minHeight: rowHeight)
+        .listRowInsets(.vertical, 0)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("inspector.usage.\(row.id)")
+    }
+
+    /// A window's value from 80 %: the meters' colours.
+    private var ink: ColorToken {
+        switch row.level {
+        case .normal: .nativeSecondary
+        case .attention: .attention
+        case .danger: .danger
+        }
+    }
+}
+#endif
 
 /// Info · Files · Changes: one Liquid Glass capsule like the tab bar's, the selected tab drawn
 /// like the selected tab there. It takes the row's width. On touch each tab takes taps over the

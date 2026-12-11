@@ -2455,6 +2455,7 @@
         options: (x.act.options || []).map(o => ({ value: o.value, label: o.label || o.value, description: o.description || null })),
       })),
       context: c.mode !== 'readonly' && cr ? nativeContext(cr) : null,
+      rateLimits: nativeRateLimits(),
       links: c.mode === 'readonly' ? [] : sessionLinks().map(({ l, t }) => ({ url: t.url, label: l.label || (l.kind === 'pull_request' ? 'Pull request' : l.kind || l.url), kind: l.kind || null })),
       tasks: nativeTasks(native.work),
     };
@@ -2477,6 +2478,15 @@
         duration: done && t.duration_ms != null ? P.fmtDur(t.duration_ms) : null,
         child: t.child_conversation || null, parent: depth ? t.parent_task_id : null };
     }) };
+  }
+  /** The session's own rate limits (`info.rate_limits`, 03.03 §7.2) for the box, each window as the protocol has it
+   *  ([] without any). Account level: the page draws none; the box's context popover shows them under Account
+   *  Usage as this session's, by the app's rule (protocol/account-usage.md › What the client shows). */
+  function nativeRateLimits() {
+    const rl = store.header.info && store.header.info.rate_limits;
+    if (!Array.isArray(rl)) return [];
+    return rl.map(w => ({ window: w.window, used_percent: w.used_percent == null ? null : w.used_percent,
+      resets_at: w.resets_at || null, observed_at: w.observed_at || null }));
   }
   function closeNativeCtx() {
     if (!ctxNative.open) return;

@@ -139,6 +139,8 @@ public struct UsageRow: Equatable, Sendable {
     public var percentText: String?
     /// "resets in 3h 12m, 15:16", or "reset at 15:16" once it passed.
     public var detail: String?
+    /// "resets in 3h 12m", without the clock time (the iPad Info tab's one-line rows); nil once the reset passed.
+    public var resetsIn: String? = nil
 }
 
 /// What one provider's meter draws at a moment.
@@ -302,9 +304,10 @@ public enum UsageMeters {
                                 detail: L10n.t("usage.resetAt", clock(r)))
             }
             let used = max(w.usedPercent ?? 0, 0)
+            let left = w.resetsAt.map { L10n.t("usage.resetsIn", countdown($0.timeIntervalSince(now))) }
             return UsageRow(window: w.window, name: name(w.window), percent: min(used, 100), level: level(used),
                             percentText: w.usedPercent.map(percentText),
-                            detail: w.resetsAt.map { "\(L10n.t("usage.resetsIn", countdown($0.timeIntervalSince(now)))), \(clock($0))" })
+                            detail: w.resetsAt.flatMap { r in left.map { "\($0), \(clock(r))" } }, resetsIn: left)
         }
     }
 
