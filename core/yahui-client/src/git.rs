@@ -661,45 +661,57 @@ impl Changes {
             .shared
             .client
             .watch_git(&self.shared.machine, &self.shared.scope);
-        let mut rx = w.subscribe();
-        let weak = Arc::downgrade(&self.shared);
-        let task = tokio::spawn(async move {
-            let mut first = true;
-            loop {
-                let ev = match rx.recv().await {
-                    Ok(e) => e,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => return,
-                };
-                let Some(sh) = weak.upgrade() else { return };
-                match ev {
-                    GitWatchEvent::Changed { stamp, .. } => {
-                        let known = sh
-                            .state
-                            .lock()
-                            .unwrap()
-                            .status
-                            .as_ref()
-                            .map(|s| s.stamp.clone());
-                        // The first state after a (re)watch reloads only
-                        // when it differs from what is shown.
-                        if (!first || known.is_some()) && known.as_deref() != Some(&stamp) {
-                            status_fetch(&sh);
-                        }
-                        first = false;
-                    }
-                    GitWatchEvent::Closed { .. } => {
-                        sh.state.lock().unwrap().watch = None;
-                        // Why it ended (no longer a repository, the folder gone) shows as
-                        // the status's failure; `load()` watches again.
-                        status_fetch(&sh);
-                        return;
-                    }
-                }
-            }
-        });
+        let task = spawn_changes_watch(&self.shared, w.subscribe());
         st.watch = Some((w, task));
     }
+}
+
+/// Follows the repository's watch: reloads the status when the state
+/// differs from what is shown (or nothing is shown).
+fn spawn_changes_watch(
+    sh: &Arc<ChangesShared>,
+    mut rx: broadcast::Receiver<GitWatchEvent>,
+) -> tokio::task::JoinHandle<()> {
+    let weak = Arc::downgrade(sh);
+    tokio::spawn(async move {
+        let mut first = true;
+        loop {
+            let ev = match rx.recv().await {
+                Ok(e) => e,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            };
+            let Some(sh) = weak.upgrade() else { return };
+            match ev {
+                GitWatchEvent::Changed { stamp, .. } => {
+                    let (known, loading) = {
+                        let st = sh.state.lock().unwrap();
+                        (st.status.as_ref().map(|s| s.stamp.clone()), st.loading)
+                    };
+                    // Every state reloads when it differs from what is
+                    // shown, except the watch's first while nothing is
+                    // shown and the first load is on its way (that load
+                    // answers it). Nothing shown and no load on its way
+                    // (the first load failed, say while the machine was
+                    // unreachable, and the watch began once it was back):
+                    // the first state loads it.
+                    let shown = known.as_deref() == Some(stamp.as_str());
+                    let on_its_way = first && known.is_none() && loading;
+                    if !shown && !on_its_way {
+                        status_fetch(&sh);
+                    }
+                    first = false;
+                }
+                GitWatchEvent::Closed { .. } => {
+                    sh.state.lock().unwrap().watch = None;
+                    // Why it ended (no longer a repository, the folder gone) shows as
+                    // the status's failure; `load()` watches again.
+                    status_fetch(&sh);
+                    return;
+                }
+            }
+        }
+    })
 }
 
 /// Starts a status load (or marks one more when one is on its way).
@@ -914,4 +926,84 @@ fn file_fetch(sh: &Arc<ChangesShared>, key: FileKey, file: ChangedFile, force: b
 fn touch(st: &mut ChangesState, key: &FileKey) {
     st.order.retain(|k| k != key);
     st.order.push_back(key.clone());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::ClientOptions;
+    use yahui_protocol::WorkspaceId;
+
+    fn scope() -> FileScope {
+        FileScope::Workspace {
+            workspace_id: WorkspaceId::from("w_1"),
+        }
+    }
+
+    fn state(stamp: &str) -> GitWatchEvent {
+        GitWatchEvent::Changed {
+            root: FileRoot {
+                scope: scope(),
+                dir: Some("/Users/example/project".into()),
+            },
+            stamp: stamp.into(),
+            head: None,
+        }
+    }
+
+    async fn next_event(rx: &mut broadcast::Receiver<ChangesEvent>) -> Option<ChangesEvent> {
+        tokio::time::timeout(Duration::from_millis(300), rx.recv())
+            .await
+            .ok()
+            .and_then(Result::ok)
+    }
+
+    /// The status's first load failed (the machine was unreachable), so
+    /// nothing is shown. When the machine is back, the watch's first state
+    /// loads the status again (here it fails again: the test client has no
+    /// hubs, which shows the load was made). Before, the list stayed on the
+    /// failure until the repository changed.
+    #[tokio::test]
+    async fn a_status_whose_first_load_failed_loads_on_the_watchs_first_state() {
+        let c = Client::start(Vec::new(), ClientOptions::default());
+        let changes = c.changes(&MachineId::from("m_1"), &scope());
+        let mut events = changes.subscribe();
+        changes.shared.state.lock().unwrap().loading = true;
+        status_loaded(
+            &changes.shared,
+            0,
+            Err(FilesError::NoRoute(MachineId::from("m_1"))),
+        );
+        assert!(matches!(
+            next_event(&mut events).await,
+            Some(ChangesEvent::Failed { .. })
+        ));
+        let (tx, rx) = broadcast::channel(8);
+        let _task = spawn_changes_watch(&changes.shared, rx);
+        tx.send(state("s1")).unwrap();
+        match next_event(&mut events).await {
+            Some(ChangesEvent::Failed { code, .. }) => assert_eq!(code, "no_route"),
+            other => panic!("the status was not loaded again: {other:?}"),
+        }
+        c.shutdown();
+    }
+
+    /// The watch's first state while the first load is on its way starts no
+    /// second load (that load answers it); a later state marks one more.
+    #[tokio::test]
+    async fn the_watchs_first_state_waits_for_the_first_load() {
+        let c = Client::start(Vec::new(), ClientOptions::default());
+        let changes = c.changes(&MachineId::from("m_1"), &scope());
+        let mut events = changes.subscribe();
+        changes.shared.state.lock().unwrap().loading = true;
+        let (tx, rx) = broadcast::channel(8);
+        let _task = spawn_changes_watch(&changes.shared, rx);
+        tx.send(state("s1")).unwrap();
+        assert_eq!(next_event(&mut events).await, None);
+        assert!(!changes.shared.state.lock().unwrap().again);
+        tx.send(state("s2")).unwrap();
+        assert_eq!(next_event(&mut events).await, None);
+        assert!(changes.shared.state.lock().unwrap().again);
+        c.shutdown();
+    }
 }
