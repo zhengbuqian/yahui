@@ -90,7 +90,12 @@ pub struct AgentConfig {
     /// How long a launching agent's input box must stay up before the
     /// launch is `ready` ([`crate::launch::track::READY_HOLD`]).
     pub launch_ready_hold: Duration,
+    /// The panel bindings kept over a restart (`<state-dir>/`
+    /// [`PANELS_FILE`]); `None` keeps them in memory only (tests).
+    pub panels_file: Option<PathBuf>,
 }
+
+pub use verify::PANELS_FILE;
 
 impl Default for AgentConfig {
     fn default() -> Self {
@@ -105,6 +110,7 @@ impl Default for AgentConfig {
             env: Env::current(),
             attachments: crate::attachment::AttachmentConfig::default(),
             launch_ready_hold: crate::launch::track::READY_HOLD,
+            panels_file: None,
         }
     }
 }
@@ -589,6 +595,9 @@ struct Inner {
     /// (`agent.verify_session`): it stands while its process holds the
     /// same sessions (`agent_verify.rs`).
     checked: HashMap<TerminalId, verify::Checked>,
+    /// The panel bindings kept over a restart, by terminal (the file's
+    /// content, `agent_verify.rs`).
+    panels: HashMap<TerminalId, verify::Panel>,
 }
 
 /// A terminal's write gate (only Yahui's own sends; typing in a terminal
@@ -763,6 +772,7 @@ impl AgentService {
                 None
             }
         };
+        let panels = verify::load_panels(cfg.panels_file.as_deref());
         let svc = Arc::new(AgentService {
             attachments,
             sent: Mutex::new(HashMap::new()),
@@ -785,6 +795,7 @@ impl AgentService {
                 reader_starts: HashMap::new(),
                 launches: HashMap::new(),
                 checked: HashMap::new(),
+                panels,
             }),
             choices: Mutex::new(HashMap::new()),
             catalogs: Mutex::new(HashMap::new()),
@@ -1266,7 +1277,7 @@ impl AgentService {
                     t.clone(),
                     Bind {
                         agent: def,
-                        process: Some(process),
+                        process: Some(process.clone()),
                         conversation: None,
                         token: None,
                         reason: "awaiting_first_prompt",
@@ -1279,6 +1290,9 @@ impl AgentService {
                         shell_seen,
                     },
                 );
+                drop(inner);
+                // A panel binding of this process kept over a restart.
+                self.restore_panel(t, def, &process);
                 true
             }
             Resolution::Unavailable(r) => self.set_unavailable(t, Some(def), r),
@@ -4780,7 +4794,11 @@ mod delivery_tests {
         }
         fb.control("fake.set_terminal", &p).unwrap().unwrap();
         engine.refresh_all().await;
-        let cfg = if kind == "claude" { AgentConfig::default() } else { AgentConfig { env: Some(Env::from_home(dir.path())), ..AgentConfig::default() } };
+        let cfg = if kind == "claude" {
+            AgentConfig::default()
+        } else {
+            AgentConfig { env: Some(Env::from_home(dir.path())), panels_file: Some(dir.path().join(PANELS_FILE)), ..AgentConfig::default() }
+        };
         let svc = AgentService::new(engine.clone(), cfg);
         let id = engine
             .live_terminals()
@@ -5763,8 +5781,11 @@ mod delivery_tests {
         }
     }
 
+    /// The check binds a terminal whose process holds no record to the
+    /// session its panel named (`session_panel`); checked again, to the
+    /// one it names then.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn daemon_panel_binds_without_owned_rollout_and_rechecks_before_input() {
+    async fn daemon_panel_binds_without_owned_rollout() {
         let (r, _child) = panel_rig().await;
         r.panel_sequence(ORIGINAL);
         let p = r.panel_params("check_1");
@@ -5773,23 +5794,67 @@ mod delivery_tests {
         assert_eq!(result.outcome, VerifyOutcome::Verified);
         assert_eq!(result.session_id.as_deref(), Some(ORIGINAL));
         r.svc.finish(&r.id, &p.command_id, Delivered::Settled);
-        let conv = result.conversation_id.unwrap();
-        let token = result.binding_token.unwrap();
         assert_eq!(r.svc.inner.lock().unwrap().bindings[&r.id].reason, "session_panel");
-        let mut send = r.admitted("the user's intended message");
-        send.conversation = conv;
-        send.token = token;
-        r.panel_sequence(ORIGINAL);
-        r.svc.check_panel_before_input(&send).await.unwrap();
-        assert!(!r.typed().iter().any(|(_, text, _)| text == "the user's intended message"), "verification must never type the pending user prompt");
-        r.panel_sequence(NEWER);
-        let error = r.svc.check_panel_before_input(&send).await.unwrap_err();
-        assert_eq!(details_word(&error).as_deref(), Some("session_moved"));
-        assert_eq!(r.svc.inner.lock().unwrap().convs[&send.conversation].session_id, ORIGINAL);
-        let mut check = send;
+        let mut check = r.admitted("");
+        check.conversation = result.conversation_id.unwrap();
+        check.token = result.binding_token.unwrap();
         check.verify = true;
         r.panel_sequence(NEWER);
         assert_eq!(r.svc.verify_session(&check).await.unwrap().session_id.as_deref(), Some(NEWER));
+        let inner = r.svc.inner.lock().unwrap();
+        let b = &inner.bindings[&r.id];
+        assert_eq!((b.reason, inner.convs[b.conversation.as_ref().unwrap()].session_id.as_str()), ("session_panel", NEWER));
+    }
+
+    /// A panel binding outlives a restart of the source: the restarted
+    /// service binds the terminal again, to the same conversation with the
+    /// same token, when its probe finds the process that was checked and
+    /// the session's record exists. Another process in the terminal, or a
+    /// kept binding whose session has no record, drops it (from the file
+    /// too). Before: the restarted source had the terminal back at
+    /// `awaiting_first_prompt`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn daemon_panel_binding_outlives_a_restart_of_the_source() {
+        let (r, mut child) = panel_rig().await;
+        r.panel_sequence(ORIGINAL);
+        let p = r.panel_params("check_kept");
+        let a = r.svc.admit(&p.command_id, &p, &AgentIntent::VerifySession(Default::default()), None).await.unwrap();
+        let result = r.svc.verify_session(&a).await.unwrap();
+        r.svc.finish(&r.id, &p.command_id, Delivered::Settled);
+        let restart = || AgentService::new(r.engine.clone(), r.svc.cfg.clone());
+        let probed = |svc: Arc<AgentService>| {
+            let (engine, id) = (r.engine.clone(), r.id.clone());
+            async move {
+                for _ in 0..30 {
+                    svc.probe(&engine.terminal(id.as_str()).unwrap()).await;
+                    if svc.inner.lock().unwrap().bindings.get(&id).is_some_and(|b| b.process.is_some()) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let inner = svc.inner.lock().unwrap();
+                let b = &inner.bindings[&id];
+                (b.reason, b.conversation.clone(), b.token.clone(), inner.panels.len())
+            }
+        };
+        assert_eq!(probed(restart()).await, ("session_panel", result.conversation_id.clone(), result.binding_token.clone(), 1));
+
+        // Kept for a session without a record: dropped.
+        let file = r.svc.cfg.panels_file.clone().unwrap();
+        let kept = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, kept.replace(ORIGINAL, "00000000-0000-4000-8000-000000000009")).unwrap();
+        assert_eq!(probed(restart()).await, ("awaiting_first_prompt", None, None, 0));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]");
+
+        // Another process in the terminal (the checked one ended): dropped.
+        use std::os::unix::process::CommandExt;
+        std::fs::write(&file, kept).unwrap();
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        let other = PanelProcess(std::process::Command::new("sh").args(["-c", "sleep 120 & wait"]).process_group(0).spawn().unwrap());
+        r.fb.control("fake.set_terminal", &json!({"session":"main","terminal_id":"term-1","pid":other.0.id()})).unwrap().unwrap();
+        r.engine.refresh_all().await;
+        assert_eq!(probed(restart()).await, ("awaiting_first_prompt", None, None, 0));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

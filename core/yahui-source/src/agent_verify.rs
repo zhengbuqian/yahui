@@ -24,6 +24,19 @@
 //! [`TAB_WAIT`] after a tab key), one before the close key and one after.
 //! Then one proof (the terminal's process facts) and one look for the
 //! named session's record.
+//!
+//! # Panel bindings
+//!
+//! A terminal whose process holds no record (Codex on its shared
+//! background server: the server holds every rollout and lock) is bound
+//! by the check alone (proof `session_panel`), to the session the panel
+//! named, while the same process runs. Inputs then go as on any binding:
+//! nothing opens the panel again before them, so a switch inside the
+//! terminal (`/new`, `/resume`) is not seen until the user checks again.
+//! Such a binding is kept in the state directory ([`PANELS_FILE`]) and
+//! bound again after a restart of the source when the probe finds the
+//! same process and the session's record still exists
+//! ([`AgentService::restore_panel`]); otherwise it is dropped.
 
 use super::screen::{Quiet, KEY_SETTLE};
 use super::*;
@@ -36,6 +49,29 @@ use yahui_agents::screen::{InputBox, Screen};
 const PANEL_WAIT: Duration = Duration::from_secs(3);
 /// How long the panel may take to redraw after a tab key.
 const TAB_WAIT: Duration = Duration::from_secs(1);
+
+/// The panel bindings' file in the source's state directory.
+pub const PANELS_FILE: &str = "panel-bindings.json";
+
+/// A panel binding as kept over a restart: the terminal, its agent's
+/// process and the session the panel named.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Panel {
+    pub terminal_id: TerminalId,
+    pub agent: String,
+    pub pid: u32,
+    pub start: String,
+    pub session_id: String,
+}
+
+/// The kept panel bindings whose process still runs (`None`: none kept).
+pub(super) fn load_panels(file: Option<&std::path::Path>) -> HashMap<TerminalId, Panel> {
+    let list: Vec<Panel> = file.and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    list.into_iter()
+        .filter(|p| yahui_agents::binding::inspect(p.pid).is_some_and(|x| x.start == p.start))
+        .map(|p| (p.terminal_id.clone(), p))
+        .collect()
+}
 
 /// A session the user checked on the agent's own panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,36 +204,9 @@ impl AgentService {
         })
     }
 
-    /// Panel-only bindings must be checked at durable dispatch, before every input.
-    pub async fn check_panel_before_input(&self, adm: &Admitted) -> Result<(), ApiError> {
-        let needs = self.inner.lock().unwrap().bindings.get(&adm.terminal).is_some_and(|b| b.reason == "session_panel");
-        if !needs || adm.verify { return Ok(()); }
-        let (check, reader) = adm.def.session_check.zip(adm.reader)
-            .ok_or_else(|| unavailable(UnavailableReason::NotSupported, "no session panel"))?;
-        self.check_panel_process(adm).await?;
-        let (state, _) = self.read_screen(&adm.terminal, &adm.session, &adm.native, reader).await?;
-        refuse_unless_empty(&state)?;
-        let result = {
-            let _quiet = Quiet::mark(self, &adm.terminal);
-            self.walk_panel(adm, check, reader).await?
-        };
-        self.check_panel_process(adm).await?;
-        let want = self.inner.lock().unwrap().convs.get(&adm.conversation).map(|c| c.session_id.clone());
-        match result {
-            Ok(id) if want.as_ref() == Some(&id) => Ok(()),
-            result => {
-                let mut inner = self.inner.lock().unwrap();
-                inner.checked.remove(&adm.terminal);
-                if let Some(b) = inner.bindings.get_mut(&adm.terminal) {
-                    b.moved = Some(match result { Ok(id) => Moved::To(id), Err(_) => Moved::Unclear(want.unwrap_or_default()) });
-                }
-                drop(inner);
-                self.engine.republish();
-                Err(unavailable(UnavailableReason::SessionMoved, "the session could not be confirmed; check the session before sending"))
-            }
-        }
-    }
-
+    /// The foreground process and runtime are still the admitted ones (a
+    /// check of an unbound terminal or of a panel binding: before the
+    /// command and after the panel).
     async fn check_panel_process(&self, adm: &Admitted) -> Result<(), ApiError> {
         let (rt, native) = self.engine.locate(IdKind::Terminal, adm.terminal.as_str())
             .ok_or_else(|| unavailable(UnavailableReason::BindingChanged, "the terminal is gone"))?;
@@ -334,7 +343,7 @@ impl AgentService {
     pub(super) fn bind_checked(&self, t: &TerminalId, def: &'static AgentDef, process: &ProcessKey, id: &str, path: Option<PathBuf>, held: BTreeSet<String>, panel_only: bool) -> Option<(ConversationId, BindingToken)> {
         let conv = self.conversation_id(def, id, None);
         let token = BindingToken::from(self.engine.deriver().derive(IdKind::Binding, &[t.as_str(), &process.pid.to_string(), &process.start, def.kind, id]));
-        {
+        let kept = {
             let mut inner = self.inner.lock().unwrap();
             let b = inner.bindings.get(t)?;
             if b.process.as_ref() != Some(process) {
@@ -372,9 +381,44 @@ impl AgentService {
             b.revision += 1;
             b.observed_at = crate::time::now_rfc3339();
             inner.checked.insert(t.clone(), Checked { process: process.clone(), session: id.to_owned(), held });
+            // Kept over a restart only when the check alone binds it.
+            match panel_only.then(|| Panel { terminal_id: t.clone(), agent: def.kind.into(), pid: process.pid, start: process.start.clone(), session_id: id.to_owned() }) {
+                Some(p) => inner.panels.insert(t.clone(), p.clone()).as_ref() != Some(&p),
+                None => inner.panels.remove(t).is_some(),
+            }
+        };
+        if kept {
+            self.save_panels();
         }
         self.engine.republish();
         Some((conv, token))
+    }
+
+    /// After a restart of the source: the terminal's kept panel binding
+    /// again, when the probe found the same process of the same agent and
+    /// the session's record exists; otherwise it is dropped.
+    pub(super) fn restore_panel(&self, t: &TerminalId, def: &'static AgentDef, process: &ProcessKey) {
+        let Some(p) = self.inner.lock().unwrap().panels.get(t).cloned() else { return };
+        let same = p.agent == def.kind && p.pid == process.pid && p.start == process.start;
+        let path = self.cfg.env.as_ref().filter(|_| same).and_then(|env| (def.locate)(&p.session_id, env));
+        if path.is_some() && self.bind_checked(t, def, process, &p.session_id, path, BTreeSet::new(), true).is_some() {
+            info!(terminal = %t, agent = def.kind, "the session checked on the agent's panel is bound again");
+            return;
+        }
+        info!(terminal = %t, agent = def.kind, same, "a kept panel binding is dropped: another process, or no record of its session");
+        self.inner.lock().unwrap().panels.remove(t);
+        self.save_panels();
+    }
+
+    /// Writes the kept panel bindings (atomically; a failed write is
+    /// logged, they stay in memory).
+    fn save_panels(&self) {
+        let Some(file) = self.cfg.panels_file.as_ref() else { return };
+        let mut list: Vec<Panel> = self.inner.lock().unwrap().panels.values().cloned().collect();
+        list.sort_by(|a, b| a.terminal_id.as_str().cmp(b.terminal_id.as_str()));
+        if let Err(e) = crate::store::write_atomic(file, &serde_json::to_vec(&list).unwrap_or_default()) {
+            warn!(error = %e, "the panel bindings were not written");
+        }
     }
 }
 

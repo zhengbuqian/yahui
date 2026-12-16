@@ -62,8 +62,8 @@ flowchart LR
     C <-->|"agent 会话"| H
     C <-->|"终端"| H
     H <-->|"同一套消息"| S
-    S <-->|"官方客户端的方式"| B1
-    S <-->|"官方客户端的方式"| B2
+    S <-->|"后端自己的协议"| B1
+    S <-->|"后端自己的协议"| B2
     S <-->|"适配层"| A
 ```
 
@@ -100,6 +100,7 @@ flowchart LR
   - 各 agent 的信号：Claude 用它为每个进程写的记录文件（旧实现已有）；Codex 用进程持有的会话文件和锁，可选让用户把会话 ID 放进终端标题作为精确信号；其余 agent 的信号还要逐个补调研。
   - 切换时：换成新会话历史并标分隔；旧会话的草稿留在本地、不投递到新会话；旧会话挂着的请求标为失效。
   - 是否由界面发起切换（列出历史会话、续接、新建）未定；会话列表可从磁盘建出。
+- **共享后台服务上的 agent：用户在 agent 的会话面板上确认会话，之后输入前不再复查。** 进程不持有会话记录时（Codex 连到本机的后台服务，记录和锁都在服务进程里），没有证据说明终端显示的是哪个会话；服务加载的线程列表、最新的记录、工作目录都不算证据。未绑定的终端提供确认（补救项 `verify_session`，界面按补救项开放，不按 agent 名分支；还没有记录的新会话同时给 `first_prompt`）。用户发起后，source 只在空输入框里输入 agent 的状态命令，读面板上的完整会话 ID，前后各确认一次前台进程和 runtime epoch，记录存在才绑定（`session_panel`）。绑定之后和其他绑定一样发消息、停止、回答请求、坚持发送，输入前不再打开面板：多数时候没有人在 TUI 里换会话，而每次输入前复查要求空输入框，停止、回答和坚持发送都做不成，每条消息还多约 1 秒。接受的代价：TUI 里 `/new`、`/resume` 之后，从聊天发的消息进了新会话，聊天仍显示确认的会话，直到用户再确认一次。这种绑定记在 source 的状态目录里，source 重启后同一进程仍是那个终端的 agent、会话记录还在时恢复，否则丢弃。详见 [会话确认](../protocol/agent-session-verification.md)。
 - **在终端里运行的 agent 与协议驱动的 agent 功能一致。** 不论 pane 里的 agent 是原本就有的还是由 Yahui 创建的，聊天界面都可读可写。TUI 里的审批、提问、计划审批没有外部应答通道时，Yahui 代用户向终端按键应答：按键前先读终端屏幕，确认当前对话框与界面显示的请求一致，不一致就不按、提示去终端处理。每个 agent 需要各自的对话框识别逻辑。
 - **Yahui 凭自己的判断不发的消息，用户可以坚持发送（Send anyway）。** 打字前的屏幕检查（输入框里有草稿、开着菜单、认不出的画面、Herdr 报告 blocked、状态未知、记录说需要登录）是 Yahui 对屏幕和状态的解读，可能错，也可能落后于 agent 的新版本；被它拦下的消息，界面提供 Send anyway，确认后带 `force` 重发一条新命令：跳过这些检查，直接粘贴文字并按提交键，草稿不清除、文字接在草稿后面。这是用户明确选择绕过一道安全检查，确认框要说清楚。绑定检查永远不绕过：文字只会送到聊天显示的那个会话，否则不输入。对话框的应答、停止、steer、取回排队消息不能强制。界面按字段（`overridable`）判断，不按原因词。详见 [Agent 消息表示 §9](03-agents/03.03-message-representation.md)。
 - **Yahui 在新的 shell 里启动 agent，方式和用户自己输入一样。** 新建 workspace、tab、pane 时（或对一个空闲的 shell 选 Start Agent…）选一个 agent，Yahui 在那个 shell 里输入该 agent 自己的命令。
@@ -135,7 +136,7 @@ flowchart LR
 
 - **真相源有三个**：结构以 Herdr 为准，对话内容以 agent 的会话记录为准，用户写的数据（Workspace Group、账户用量设置、静音）以保存它的 source 为准（见下面三节）。Yahui 的一切缓存都可以删除重建，不做归档。
 - **不侵入现有运行。** 不替换 agent 的进程和启动方式，不修改或重启 Herdr。不往 agent 里安装 hook、插件或包装脚本，不改 agent 的设置：权限请求和提问靠读 agent 的会话记录和屏幕发现，靠按键回答，agent 改了界面就改读取器，不换成 hook。由 Yahui 启动的 agent 用的也是 agent 自己的命令，和用户在 shell 里输入的一样。
-- **Source 在每种后端面前都扮演一个官方客户端。** 它沿用官方的协议、约定和冲突规则，不发明第二套机制，也不修改后端：在 Herdr 面前是一个官方 client，在 herdr-core 面前是另一个 herdr-app 实例。Yahui 的各个客户端在后端眼里只是这一个实例。
+- **Source 在每种后端面前都是一个普通客户端。** 它使用后端自己的协议、约定和冲突规则，不发明第二套机制，也不修改后端：在 Herdr 面前是一个官方 client，在 herdr-core 面前与 herdr-app 并列，读写同一份文档、遵守同样的标签约定。Yahui 的各个客户端在后端眼里只是这一个实例。
 - **结果未知就查询，绝不自动重发。** 命令的幂等记录在执行它的 source 上，经任何 hub 都能查。
 - **写门只管经 Yahui 提交的命令**，不声称独占 pane；TUI 输入等同于用户直接键入。
 
@@ -275,12 +276,3 @@ flowchart TB
 ## 文档
 
 - **只写设计目标和最终状态。** 实现的差距写在文末的 Current Status，未定的问题写在“待设计”。规则见 [文档索引](README.md)。
-
-## Session panels for shared agent servers
-
-A shared server holding a transcript does not establish which terminal uses
-it. A source may instead bind from the agent's own session panel, with the
-foreground process checked before and after. Such bindings recheck the panel
-before every input operation; they never infer identity from a shared daemon's
-thread list. The client offers verification through a protocol remedy, without
-agent-specific branches. See `protocol/agent-session-verification.md`.

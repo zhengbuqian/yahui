@@ -2548,8 +2548,7 @@ impl Source {
                 // the delivery, to cut the source there.
                 tokio::time::sleep(Duration::from_millis(ms)).await;
             }
-            let panel_check = this.agent.check_panel_before_input(&adm).await;
-            let res = if let Err(e) = panel_check { Err(e) } else if adm.answer.is_some() {
+            let res = if adm.answer.is_some() {
                 this.agent.answer(&adm).await.map(|a| serde_json::to_value(a).unwrap_or_else(|_| json!({})))
             } else if adm.edit.is_some() {
                 // The take-back key, then the box emptied (the result: what came back).
@@ -3041,6 +3040,123 @@ mod tests {
             "input": {"text": "hello", "force": true}});
         let e = c.call_as(Some("read"), "command.submit", p).await;
         assert_eq!(e["error"]["data"]["code"], "forbidden", "{e}");
+    }
+
+    /// A terminal bound by the session check alone (`session_panel`: Codex
+    /// on its shared background server, whose process holds no record)
+    /// takes every input a bound terminal takes, through `command.submit`:
+    /// an interrupt while the agent works (its stop key), the answer to
+    /// the dialog it shows, a message sent anyway past a draft. Nothing
+    /// opens the panel before them. Before: each opened it first and was
+    /// refused (`screen_unknown`, `request_pending`, `draft_present` not to
+    /// be overridden), nothing pressed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_checked_on_its_panel_takes_every_input() {
+        use crate::ids::IdKind;
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fb = Arc::new(crate::fake::FakeBackend::open(None).unwrap());
+        let engine = Engine::new(
+            Arc::new(crate::ids::IdDeriver::new(&[3; 32], MachineId::from("m_t"))),
+            fb.clone(),
+            "c_test".into(),
+            crate::engine::EngineConfig { min_refresh_interval: Duration::ZERO, watch_queue_bytes: 1 << 20, home: Some(dir.path().to_string_lossy().into_owned()) },
+        );
+        // The pane: a shell with the agent's process below it.
+        struct Pane(std::process::Child);
+        impl Drop for Pane {
+            fn drop(&mut self) {
+                // The test's own process group.
+                unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
+                let _ = self.0.wait();
+            }
+        }
+        let pane = Pane(std::process::Command::new("sh").args(["-c", "sleep 120 & wait"]).process_group(0).spawn().unwrap());
+        for _ in 0..100 {
+            if !yahui_agents::binding::descendants(pane.0.id()).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let set = |status: &str| {
+            fb.control("fake.set_terminal", &json!({"session": "main", "terminal_id": "term-1", "pid": pane.0.id(), "agent": "codex", "status": status, "cwd": dir.path()})).unwrap().unwrap();
+        };
+        set("idle");
+        engine.refresh_all().await;
+        const SESSION: &str = "00000000-0000-4000-8000-000000000001";
+        let sessions = dir.path().join(".codex/sessions/2026/01/01");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join(format!("rollout-2026-01-01T00-00-00-{SESSION}.jsonl")), format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{SESSION}\",\"source\":\"cli\"}}}}\n")).unwrap();
+        let fixture = |name: &str| std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yahui-agents/tests/fixtures/screens/codex").join(name)).unwrap();
+        let screen = |mut p: Value| {
+            p["session"] = json!("main");
+            p["terminal_id"] = json!("term-1");
+            fb.control("fake.set_screen", &p).unwrap().unwrap();
+        };
+        let keys = || -> Vec<String> {
+            let log = fb.control("fake.input_log", &json!({})).unwrap().unwrap();
+            log.as_array().unwrap().iter().filter(|e| e["terminal"] == "term-1").map(|e| format!("{}:{}{}", e["kind"].as_str().unwrap_or(""), e["key"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or(""))).collect()
+        };
+        let jdir = dir.path().join("journal");
+        crate::store::ensure_private_dir(&jdir).unwrap();
+        let agent = crate::agent::AgentConfig { env: Some(yahui_agents::binding::Env::from_home(dir.path())), ..Default::default() };
+        let cfg = SourceConfig { agent, submit_wait: Duration::from_secs(20), ..SourceConfig::default() };
+        let source = Source::new(engine.clone(), Arc::new(Journal::open(&jdir).unwrap()), None, cfg);
+        let mut c = Client::open(&source).await;
+        let term = engine.live_terminals().into_iter().find(|t| engine.locate(IdKind::Terminal, t.id.as_str()).is_some_and(|(_, n)| n == "term-1")).unwrap().id;
+        let (rt, _) = engine.locate(IdKind::Terminal, term.as_str()).unwrap();
+        let mut n = 0;
+        let mut submit = |kind: &str, pre: Value, input: Value| {
+            n += 1;
+            let mut pre = pre;
+            pre["runtime_epoch"] = json!(rt.epoch);
+            json!({"machine_id": "m_t", "command_id": format!("cmd_{n:032x}"), "kind": kind,
+                "target": {"runtime_id": rt.runtime_id, "terminal_id": term}, "preconditions": pre, "input": input})
+        };
+
+        // The check: `/status`, its Session tab, Esc.
+        screen(json!({"text": fixture("idle-empty.ansi")}));
+        screen(json!({"after": fixture("v175-status-overview.ansi"), "on_key": [
+            {"key": "right", "text": fixture("v175-status-session.ansi")},
+            {"key": "esc", "text": fixture("idle-empty.ansi")}
+        ]}));
+        let checked = c.call("command.submit", submit("agent.verify_session", json!({}), json!({}))).await;
+        assert_eq!(checked["result"]["state"], "submitted", "{checked}");
+        let verified = &checked["result"]["result"];
+        assert_eq!(verified["session_id"], SESSION, "{checked}");
+        let bound = json!({"conversation_id": verified["conversation_id"], "binding_token": verified["binding_token"]});
+        let before = keys().len();
+
+        // Interrupt while it works: Esc.
+        set("working");
+        engine.reread("main").await;
+        screen(json!({"text": fixture("v174-working.ansi")}));
+        let r = c.call("command.submit", submit("agent.interrupt", bound.clone(), json!({}))).await;
+        assert_eq!(r["result"]["state"], "submitted", "{r}");
+        assert_eq!(keys()[before..].to_vec(), ["key:esc"]);
+
+        // The answer to its dialog, from the chat.
+        set("blocked");
+        engine.reread("main").await;
+        let idle = fixture("idle-empty.ansi");
+        screen(json!({"text": fixture("permission-shell.ansi"), "on_key": [{"key": "y", "text": idle}, {"key": "1", "text": idle}, {"key": "enter", "text": idle}]}));
+        let shown = c.call("agent.screen", json!({"machine_id": "m_t", "terminal_id": term})).await;
+        let request = shown["result"]["request_id"].clone();
+        assert!(request.is_string(), "{shown}");
+        let r = c.call("command.submit", submit("request.answer", bound.clone(), json!({"request_id": request, "option_id": "o1"}))).await;
+        assert_eq!(r["result"]["state"], "submitted", "{r}");
+        assert!(keys().len() > before + 1, "{:?}", keys());
+
+        // A message sent anyway past a draft: the text and the submit key.
+        set("idle");
+        engine.reread("main").await;
+        screen(json!({"text": fixture("draft.ansi")}));
+        let r = c.call("command.submit", submit("prompt.submit", bound.clone(), json!({"text": "synthetic probe"}))).await;
+        assert_eq!(r["result"]["state"], "failed", "{r}");
+        let r = c.call("command.submit", submit("prompt.submit", bound, json!({"text": "synthetic probe", "force": true}))).await;
+        assert_eq!(r["result"]["state"], "submitted", "{r}");
+        assert!(keys().iter().any(|k| k.ends_with("synthetic probe")), "{:?}", keys());
+        assert_eq!(keys().last().map(String::as_str), Some("key:enter"));
     }
 
     /// The hello reply is the protocol's source hello. It names the gateway

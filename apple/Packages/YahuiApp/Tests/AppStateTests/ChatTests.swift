@@ -161,10 +161,20 @@ struct ChatTests {
         #expect(ChatUnavailableText.text(reason: "identity_unproven", remedies: [], agent: nil)!.contains("cannot prove"))
     }
 
-    @Test func sessionPanelRemedyDoesNotTellUsersToSendAnotherPrompt() {
-        let text = ChatUnavailableText.text(reason: "awaiting_first_prompt", remedies: [ChatRemedy(kind: "verify_session")], agent: "Example Agent")!
+    /// The check offered beside the first prompt and the integration: one
+    /// hint fits a session that exists (the chat button checks it) and a
+    /// new one (its first message in the terminal first); the integration
+    /// stays; the plain first-prompt fix ("the chat appears then") does not
+    /// show, as the chat may need the check after it. Before: the hint
+    /// alone, nothing for a new session, the integration dropped.
+    @Test func sessionCheckHintFitsANewAndAnExistingSession() {
+        let remedies = [ChatRemedy(kind: "first_prompt"), ChatRemedy(kind: "verify_session"),
+                        ChatRemedy(kind: "install_integration", command: "herdr integration install example")]
+        let text = ChatUnavailableText.text(reason: "awaiting_first_prompt", remedies: remedies, agent: "Example Agent")!
         #expect(text.contains("chat button"))
-        #expect(!text.contains("first prompt"))
+        #expect(text.contains("new session") && text.contains("first message in the terminal"))
+        #expect(text.contains("herdr integration install example"))
+        #expect(!text.contains(L10n.t("chat.unbound.fix.firstPrompt")))
     }
 
     @Test func agentNamesAsTheAgentsSpellThem() {

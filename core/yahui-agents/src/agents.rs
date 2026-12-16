@@ -686,8 +686,11 @@ fn resolve_codex(facts: &ProcessFacts, env: &Env) -> Resolution {
     }
     match reported(facts, &["codex"], codex::KIND, env, locate_codex) {
         Some((session, process)) => Resolution::Bound { process, session, proof: "reported", others: Vec::new() },
-        None => match binding::candidates(facts).into_iter().find(|(_, d)| *d > 0) {
-            // The agent runs but holds no thread yet.
+        // The agent runs but holds no thread (yet, or ever: on its shared
+        // background server the server holds them). Its process: the
+        // nearest below the pane's shell, or the pane's own process when
+        // that is Codex (exec'd into the pane, or the pane's command).
+        None => match binding::candidates(facts).into_iter().find(|(p, d)| *d > 0 || facts.argv0(p.pid).is_some_and(|a| a == "codex")) {
             Some((p, _)) if facts.agent.is_some() => Resolution::NotStarted { process: p.key() },
             _ => Resolution::Unavailable("identity_unproven"),
         },
@@ -1035,11 +1038,17 @@ pub fn identify(facts: &ProcessFacts, env: &Env, deep: bool) -> Option<(&'static
 /// What the user can do about an unproved session: `(kind, command)` in the
 /// order to try. `install_integration` carries Herdr's command for the
 /// agent (Yahui never runs it and never edits the agent's configuration).
+/// An agent with a session panel also offers the check (`verify_session`):
+/// a new session needs its first prompt, one that exists but whose process
+/// holds no record of it (Codex on its shared background server) is bound
+/// by the check.
 pub fn remedies(def: &AgentDef, reason: &str) -> Vec<(&'static str, Option<&'static str>)> {
     let integration = def.integration.map(|c| ("install_integration", Some(c)));
     match reason {
-        "awaiting_first_prompt" if def.session_check.is_some() => vec![("verify_session", None)],
-        "awaiting_first_prompt" => std::iter::once(("first_prompt", None)).chain(integration).collect(),
+        "awaiting_first_prompt" => std::iter::once(("first_prompt", None))
+            .chain(def.session_check.map(|_| ("verify_session", None)))
+            .chain(integration)
+            .collect(),
         "identity_ambiguous" | "identity_unproven" => integration.into_iter().collect(),
         _ => Vec::new(),
     }
@@ -1061,6 +1070,44 @@ fn locate_omp(id: &str, env: &Env) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Codex that is the pane's own process (exec'd into the pane, or the
+    /// pane's command) and holds no thread, as on its shared background
+    /// server: not started, with that process, so the session check is
+    /// offered. A shell at the pane's root with nothing below it is no
+    /// agent process. Before: `identity_unproven` for both (only a process
+    /// below the root counted).
+    #[test]
+    fn codex_as_the_panes_own_process_has_not_started() {
+        let t = tempfile::tempdir().unwrap();
+        let env = Env::from_home(t.path());
+        let me = std::process::id();
+        let facts = |argv0: &str| ProcessFacts {
+            agent: Some("codex".into()),
+            root_pid: Some(me),
+            candidates: vec![me],
+            procs: vec![binding::FgProc { pid: me, argv0: Some(argv0.into()), ..Default::default() }],
+            ..Default::default()
+        };
+        let codex = find("codex").unwrap();
+        let key = binding::inspect(me).unwrap().key();
+        assert!(matches!((codex.resolve)(&facts("codex"), &env), Resolution::NotStarted { process } if process == key));
+        assert!(matches!((codex.resolve)(&facts("bash"), &env), Resolution::Unavailable("identity_unproven")));
+    }
+
+    /// Before its session is proved, an agent with a session panel offers
+    /// the check beside the first prompt and Herdr's integration (a new
+    /// session needs its first prompt; one its process holds no record of
+    /// is bound by the check); others the first two as before. Before: the
+    /// check alone.
+    #[test]
+    fn the_session_check_is_offered_beside_the_first_prompt() {
+        let kinds = |k: &str| remedies(find(k).unwrap(), "awaiting_first_prompt").into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert!(find("codex").unwrap().session_check.is_some());
+        assert_eq!(kinds("codex"), ["first_prompt", "verify_session", "install_integration"]);
+        assert_eq!(kinds("pi"), ["first_prompt", "install_integration"]);
+        assert_eq!(remedies(find("codex").unwrap(), "identity_unproven"), [("install_integration", Some("herdr integration install codex"))]);
+    }
 
     #[test]
     fn unix_seconds_format() {

@@ -43,10 +43,15 @@ public enum ChatUnavailableText {
         return L10n.t("chat.check." + reason)
     }
 
-    /// nil: no agent in the terminal (the toggle stays hidden).
+    /// nil: no agent in the terminal (the toggle stays hidden). With the
+    /// check offered (`verify_session`) the toggle runs it: its hint covers
+    /// the first prompt too (a new session needs it before the check).
     public static func text(reason: String, remedies: [ChatRemedy], agent: String?) -> String? {
-        if remedies.contains(where: { $0.kind == "verify_session" }) { return L10n.t("chat.check.hint") }
         let name = agent ?? L10n.t("chat.unbound.theAgent")
+        if remedies.contains(where: { $0.kind == "verify_session" }) {
+            let rest = remedies.filter { $0.kind != "verify_session" && $0.kind != "first_prompt" }.map { fix($0, name) }
+            return ([L10n.t("chat.check.hint")] + rest).joined(separator: " ")
+        }
         let why: String
         switch reason {
         case "no_agent", "resolving": return nil
@@ -55,15 +60,16 @@ public enum ChatUnavailableText {
         case "identity_ambiguous": why = L10n.t("chat.unbound.ambiguous", name)
         default: why = L10n.t("chat.unbound.unproven", name)
         }
-        let fixes = remedies.map { r -> String in
-            switch r.kind {
-            case "first_prompt": return L10n.t("chat.unbound.fix.firstPrompt")
-            case "install_integration": return L10n.t("chat.unbound.fix.integration", r.command ?? "", name)
-            case "restart_agent": return L10n.t("chat.unbound.fix.restart", name)
-            default: return r.command ?? r.kind
-            }
+        return ([why] + remedies.map { fix($0, name) }).joined(separator: " ")
+    }
+
+    private static func fix(_ r: ChatRemedy, _ name: String) -> String {
+        switch r.kind {
+        case "first_prompt": return L10n.t("chat.unbound.fix.firstPrompt")
+        case "install_integration": return L10n.t("chat.unbound.fix.integration", r.command ?? "", name)
+        case "restart_agent": return L10n.t("chat.unbound.fix.restart", name)
+        default: return r.command ?? r.kind
         }
-        return ([why] + fixes).joined(separator: " ")
     }
 }
 

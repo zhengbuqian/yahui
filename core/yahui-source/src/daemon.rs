@@ -162,6 +162,10 @@ pub async fn run(cfg: DaemonConfig) -> Result<(), DaemonError> {
     if source_cfg.agent.attachments.dir.is_none() {
         source_cfg.agent.attachments.dir = Some(crate::attachment::dir_for_state(&cfg.state_dir));
     }
+    // So do the chat bindings made by a session check on the agent's panel.
+    if source_cfg.agent.panels_file.is_none() {
+        source_cfg.agent.panels_file = Some(store.panels_file());
+    }
     // Workspace Groups live in the state store, never in the cache.
     if source_cfg.groups_file.is_none() {
         source_cfg.groups_file = Some(store.groups_file());

@@ -29,4 +29,4 @@ Examples contain synthetic data only (`network-debug-example.json`). Transport p
 
 The Go wire types these documents were first written against were deleted with the Go implementation; the Rust types are in `core/yahui-protocol`. The Go-era examples and the generated pane-agent schema were removed with the old Swift client that read them.
 
-Unbound terminals may offer explicit [session-panel verification](agent-session-verification.md), including agents using a shared server.
+Unbound terminals may offer explicit [session-panel verification](agent-session-verification.md), including agents using a shared server; the binding it makes then takes every input like any other and is kept over a restart of the source.

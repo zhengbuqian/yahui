@@ -14,7 +14,11 @@ struct DaemonChatTests {
     @Test func chatToggleUsesRemedyAndSubmitsToTheSelectedTerminal() async {
         let c = managedClient {
             $0.terminals[0].agentKind = "example-agent"
-            $0.terminals[0].chatBinding = .unavailable(reason: "awaiting_first_prompt", remedies: [ChatRemedy(kind: "verify_session")])
+            // As the source offers it: beside the first prompt and the integration.
+            $0.terminals[0].chatBinding = .unavailable(reason: "awaiting_first_prompt", remedies: [
+                ChatRemedy(kind: "first_prompt"), ChatRemedy(kind: "verify_session"),
+                ChatRemedy(kind: "install_integration", command: "herdr integration install example-agent"),
+            ])
         }
         c.submitResult = { _ in SubmitOutcome(commandId: "verify-1", status: .accepted, resultJSON: #"{"outcome":"verified"}"#) }
         let m = await zoomModel(c)
