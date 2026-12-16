@@ -79,7 +79,8 @@
  *     time; after `unknown` nothing more goes and that one is never sent again.
  *   launchResolve {commandId}  Unblock on a message whose `launch.send` outcome is unknown: the host lets the
  *     gate go (command.resolve of that command); nothing is resent.
- *   openTerminal  Open terminal on the needs-terminal and sign-in cards.
+ *   openTerminal  Open terminal on the needs-terminal and sign-in cards, and an option of the ask chosen in the
+ *     terminal (`in_terminal`): nothing is answered.
  *   Hand-over: the session bound (the launch removed in the same catalog change), the host shows the
  *     conversation as any other (reset({draftKey: the conversation's, draft}), its pushes), then
  *     setLaunch(null). That reset, to another draftKey while the page shows a launch, takes the composer's text
@@ -1373,7 +1374,7 @@
     const o = r && (r.options || []).find(x => x.id === optionId);
     if (!r || !o) return;
     const c = Q.card(r, cardEnv(r));
-    const co = [...c.options, ...c.opens].find(x => x.id === optionId);
+    const co = c.options.find(x => x.id === optionId);
     if (!co) return;
     if (co.terminal) { post({ type: 'openTerminal' }); return; }
     if (co.disabled) return;
@@ -1781,12 +1782,8 @@
       // Dashed, without answer buttons: view only, or a dialog Yahui answers only in the terminal. Its choices stay readable.
       const opts = c.read ? '' : (c.options.length ? `<div class="why">${c.options.map(o => e(o.label) + (o.scope ? ` (${e(o.scope)})` : '')).join(' · ')}</div>` : '');
       const code = c.code ? `<small class="code" title="Reason code: ${e(c.code)}">${e(c.code)}</small>` : '';
-      // Its `open` options: the list as text, nothing that looks like a control.
-      const ro = c.opens.length ? `<ul class="yx-ro-opts rq-opens">${c.opens.map(o => `<li>${e(o.label)}${o.description ? `<small>${e(o.description)}</small>` : ''}</li>`).join('')}</ul>` : '';
-      return `<div class="yx-card ro req${ln ? ' lc-ask' : ''}" data-req="${e(r.id)}" role="group" aria-label="${e(label)}">${kicker}${body}${ro}${opts}<div class="ronote"><span class="ki g-term"></span><span class="tx">${e(c.why)}${code}</span><span class="sp"></span>${c.terminal ? termBtn : ''}</div></div>`;
+      return `<div class="yx-card ro req${ln ? ' lc-ask' : ''}" data-req="${e(r.id)}" role="group" aria-label="${e(label)}">${kicker}${body}${opts}<div class="ronote"><span class="ki g-term"></span><span class="tx">${e(c.why)}${code}</span><span class="sp"></span>${c.terminal ? termBtn : ''}</div></div>`;
     }
-    // Its `open` options (another view of the same dialog): rows of a list after the message, before the buttons.
-    const opens = c.opens.length ? `<div class="rq-opens">${c.opens.map(o => openRow(r, o)).join('')}</div>` : '';
     let actions = '';
     if (c.questions) {
       // Every question together: the source's other options in the foot (a decline: answered alone, with
@@ -1811,13 +1808,7 @@
     }
     const why = !c.status && c.why ? `<div class="ronote quiet"><span>${e(c.why)}</span><span class="sp"></span>${c.terminal ? termBtn : ''}</div>` : '';
     const cls = (r.kind === 'plan_approval' || r.kind === 'mode_exit' ? 'yx-card req planreq' : r.kind === 'question' ? 'yx-card req yq-card' : 'yx-card req') + (ln ? ' lc-ask' : '');
-    return `<div class="${cls}" data-req="${e(r.id)}"${c.questions ? ' data-by="questions"' : ''} role="group" aria-label="${e(label)}">${kicker}${body}${opens}${actions}${status}${why}</div>`;
-  }
-  /** An `open` option as a row of the card's list: its label, its description, a chevron; answered as any option. */
-  function openRow(r, o) {
-    const e = R.esc;
-    return `<button type="button" class="yx-choice rq-open${o.busy ? ' busy' : ''}" data-act="answer" data-target="${e(r.id)}" data-opt="${e(o.id)}" data-fk="o:${e(o.id)}"${o.disabled ? ' disabled' : ''} title="${e(o.why || '')}">` +
-      `<span class="lb">${o.busy ? '<span class="yx-spin" style="width:10px;height:10px"></span>' : ''}${e(o.label)}</span>${o.description ? `<small>${e(o.description)}</small>` : ''}<span class="ki g-right" aria-hidden="true"></span></button>`;
+    return `<div class="${cls}" data-req="${e(r.id)}"${c.questions ? ' data-by="questions"' : ''} role="group" aria-label="${e(label)}">${kicker}${body}${actions}${status}${why}</div>`;
   }
   /** The time left until `deadline` (it counts down in place, chat.js tickElapsed); `then`: the option chosen at it. */
   function deadlineHtml(deadline, then) {
@@ -4587,12 +4578,11 @@
     if (dir && !ev.metaKey && !ev.altKey && items.length) {
       ev.preventDefault();
       const next = items[i < 0 ? 0 : (i + dir + items.length) % items.length];
-      // A row of the list of `open` options is a button: focused, never chosen (Enter or Space answers it).
-      if (next.classList.contains('yx-choice') && !next.classList.contains('rq-open')) act('pick', next.dataset.target, next);
+      if (next.classList.contains('yx-choice')) act('pick', next.dataset.target, next);
       else next.focus();
       return true;
     }
-    if (ev.key === 'Enter' && document.activeElement && document.activeElement.classList.contains('yx-choice') && !document.activeElement.classList.contains('rq-open')) {
+    if (ev.key === 'Enter' && document.activeElement && document.activeElement.classList.contains('yx-choice')) {
       ev.preventDefault();
       act('submit', card.dataset.req, document.activeElement);
       return true;

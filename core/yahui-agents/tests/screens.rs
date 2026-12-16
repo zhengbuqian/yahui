@@ -346,10 +346,10 @@ fn codex_numbered_rows_without_trust_are_no_trust_prompt() {
 // pane read in test sessions (titles, labels, legends, columns, marks,
 // styles and wrapping as seen; paths, hook names and commands are ours).
 
-/// The options a request offers, as `(id, label, kind, act)`: not hidden,
-/// not leaving the session.
+/// The options a request offers, as `(id, label, kind, act)`: not leaving
+/// the session.
 fn offered(d: &Dialog) -> Vec<(String, &str, Option<OptionKind>, OptionAct)> {
-    d.options.iter().enumerate().filter(|(_, o)| !o.hidden && !o.ends_agent).map(|(i, o)| (o.id(i), o.label.as_str(), o.kind.clone(), o.act)).collect()
+    d.options.iter().enumerate().filter(|(_, o)| !o.ends_agent).map(|(i, o)| (o.id(i), o.label.as_str(), o.kind.clone(), o.act)).collect()
 }
 
 fn opt(id: &str, label: &'static str, kind: OptionKind, act: OptionAct) -> (String, &'static str, Option<OptionKind>, OptionAct) {
@@ -377,8 +377,10 @@ fn codex_hooks_prompt_is_a_trust_dialog_with_its_kinds() {
     assert_eq!(labels(&d), labels3);
     assert_eq!(
         offered(&d),
-        [opt("o1", labels3[0], OptionKind::Open, OptionAct::Row), opt("o2", labels3[1], OptionKind::AllowAlways, OptionAct::Row), opt("o3", labels3[2], OptionKind::Skip, OptionAct::Row)]
+        [opt("o1", labels3[0], OptionKind::Other, OptionAct::Row), opt("o2", labels3[1], OptionKind::AllowAlways, OptionAct::Row), opt("o3", labels3[2], OptionKind::Skip, OptionAct::Row)]
     );
+    // "Review hooks" opens the hooks list: chosen in the terminal.
+    assert_eq!(d.options.iter().map(|o| o.in_terminal).collect::<Vec<_>>(), [true, false, false]);
     // Esc is the third option: not offered twice.
     assert_eq!((d.selected, d.esc, d.answerable()), (Some(0), EscMeaning::Unknown, true));
     // The cursor on "Trust all and continue": the same request.
@@ -414,132 +416,18 @@ fn codex_an_unknown_dialog_with_a_key_legend_is_no_draft() {
     assert_eq!(codex::read(&view), ScreenState::Unknown { why: "unknown_view" });
 }
 
+/// Codex's hooks list (`/hooks`, or "Review hooks" chosen in the
+/// terminal) and one event's hooks (0.177.4, wide and narrow, styled and
+/// as text): views in the terminal by their key legend (`unknown_view`),
+/// never the input box or a draft (the `›` of the row under the cursor).
+/// Before: trust dialogs Yahui answered by keys.
 #[test]
-fn codex_hooks_list_offers_rows_to_review_trust_all_and_close() {
-    let question = "Lifecycle hooks from config and enabled plugins.\n\n3 hooks need review before they can run.";
-    let want = [
-        opt("o6", "SessionStart", OptionKind::Open, OptionAct::Row),
-        opt("o8", "UserPromptSubmit", OptionKind::Open, OptionAct::Row),
-        opt("more", "Show more", OptionKind::Open, OptionAct::Scroll { down: true }),
-        opt("t", "Trust all", OptionKind::AllowAlways, OptionAct::Key("t")),
-        opt("esc", "Close", OptionKind::Skip, OptionAct::Key("esc")),
-    ];
-    let wide = dialog(codex::read(&ansi("codex", "v177-hooks-list")));
-    assert_eq!((wide.kind, wide.title.as_str(), wide.question.as_deref()), (DialogKind::Trust, "Hooks", Some(question)));
-    assert_eq!(offered(&wide), want);
-    // Every event row keeps its place; the rows with nothing to review are
-    // shown, not offered.
-    assert_eq!(&labels(&wide)[..8], ["PreToolUse", "PermissionRequest", "PostToolUse", "PreCompact", "PostCompact", "SessionStart", "SessionEnd", "UserPromptSubmit"]);
-    assert_eq!(wide.options.iter().filter(|o| o.hidden).count(), 6);
-    assert_eq!(wide.options[5].description.as_deref(), Some("When a new session starts"));
-    assert_eq!((wide.selected, wide.answerable()), (Some(5), true));
-    // At 40 columns: "Event  Active/Installed", "!" after a row to review.
-    let narrow = dialog(codex::read(&text("codex", "v177-hooks-list-w40")));
-    assert_eq!(offered(&narrow), want);
-    assert_eq!((narrow.selected, narrow.question.as_deref(), narrow.options[5].description.as_deref()), (Some(5), Some(question), None));
-    assert_eq!(narrow.fingerprint(), wide.fingerprint(), "the same request at any width");
-    // A text-only read.
-    assert_eq!(offered(&dialog(codex::read(&Screen::from_text(&ansi("codex", "v177-hooks-list").plain())))), want);
-}
-
-/// More hooks to review than the rows in view show: the list offers to
-/// scroll toward the side whose mark (`↑`, `↓`) shows (which side holds
-/// them is not shown: both, where both marks show).
-#[test]
-fn codex_hooks_list_with_hidden_rows_offers_show_more() {
-    let d = dialog(codex::read(&ansi("codex", "v177-hooks-list")));
-    assert!(offered(&d).iter().any(|o| o.0 == "more") && !offered(&d).iter().any(|o| o.0 == "earlier"));
-    let raw = fixture("codex", "v177-hooks-list-scrolled");
-    let scrolled = dialog(codex::read(&Screen::from_text(&raw)));
-    assert_eq!(
-        offered(&scrolled),
-        [
-            opt("o2", "SessionStart", OptionKind::Open, OptionAct::Row),
-            opt("o4", "UserPromptSubmit", OptionKind::Open, OptionAct::Row),
-            opt("o7", "Stop", OptionKind::Open, OptionAct::Row),
-            opt("more", "Show more", OptionKind::Open, OptionAct::Scroll { down: true }),
-            opt("earlier", "Show earlier", OptionKind::Open, OptionAct::Scroll { down: false }),
-            opt("t", "Trust all", OptionKind::AllowAlways, OptionAct::Key("t")),
-            opt("esc", "Close", OptionKind::Skip, OptionAct::Key("esc")),
-        ]
-    );
-    assert_eq!(scrolled.selected, Some(7));
-    // Every hook to review in view: nothing to scroll to.
-    let all = dialog(codex::read(&Screen::from_text(&raw.replace("⚠ 4 hooks", "⚠ 3 hooks"))));
-    assert!(offered(&all).iter().all(|o| !matches!(o.3, OptionAct::Scroll { .. })));
-}
-
-#[test]
-fn codex_hooks_list_without_review_offers_details_and_close() {
-    let d = dialog(codex::read(&ansi("codex", "v177-hooks-list-trusted")));
-    assert_eq!((d.kind, d.title.as_str(), d.question.as_deref()), (DialogKind::Trust, "Hooks", Some("Lifecycle hooks from config and enabled plugins.")));
-    assert_eq!(
-        offered(&d),
-        [
-            opt("o6", "SessionStart", OptionKind::Open, OptionAct::Row),
-            opt("o8", "UserPromptSubmit", OptionKind::Open, OptionAct::Row),
-            opt("esc", "Close", OptionKind::Skip, OptionAct::Key("esc")),
-        ]
-    );
-    assert_eq!(d.selected, Some(5));
-}
-
-#[test]
-fn codex_hook_view_says_the_hook_and_offers_trust_and_back() {
-    let d = dialog(codex::read(&ansi("codex", "v177-hook-view")));
-    assert_eq!((d.kind, d.title.as_str(), d.question.as_deref()), (DialogKind::Trust, "PreToolUse hooks", Some("2 hooks need review before they can run.")));
-    assert_eq!(
-        d.subject,
-        [
-            "$ ./scripts/check-shell.sh",
-            "Path: /Users/example/work/app/.codex/hooks.json",
-            "Event PreToolUse",
-            "Matcher Bash",
-            "Source Project config",
-            "Mode Sync",
-            "Timeout 5s",
-            "Trust New hook - review required",
-        ]
-    );
-    // The hook shown is not offered; the other one is selected by the
-    // arrows alone (its details replace these).
-    assert_eq!(labels(&d), ["1 Unnamed hook", "2 Shell guard", "Trust", "Back"]);
-    assert_eq!(
-        offered(&d),
-        [
-            opt("o2", "2 Shell guard", OptionKind::Open, OptionAct::Select),
-            opt("t", "Trust", OptionKind::AllowAlways, OptionAct::Key("t")),
-            opt("esc", "Back", OptionKind::Cancel, OptionAct::Key("esc")),
-        ]
-    );
-    assert_eq!((d.options[1].description.as_deref(), d.selected, d.answerable()), (Some("new"), Some(0), true));
-    // The user's file at 40 columns: the status line and the file wrap.
-    let user = dialog(codex::read(&text("codex", "v177-hook-view-user")));
-    assert_eq!((user.title.as_str(), user.question.as_deref()), ("SessionStart hooks", Some("2 hooks need review before they can run.")));
-    assert_eq!(
-        user.subject,
-        ["$ notes-hook start", "Path: /Users/example/.codex/hooks.json", "Event SessionStart", "Source User config", "Mode Sync", "Timeout 10s", "Trust New hook - review required"]
-    );
-    assert_eq!(user.selected, Some(1));
-    assert_eq!(
-        offered(&user),
-        [
-            opt("o1", "1 Unnamed hook", OptionKind::Open, OptionAct::Select),
-            opt("t", "Trust", OptionKind::AllowAlways, OptionAct::Key("t")),
-            opt("esc", "Back", OptionKind::Cancel, OptionAct::Key("esc")),
-        ]
-    );
-}
-
-/// After its hook is trusted the view is a toggle list ("space/enter
-/// toggle"): toggles are never offered, Back is.
-#[test]
-fn codex_hook_view_after_trust_offers_back_only() {
-    let d = dialog(codex::read(&ansi("codex", "v177-hook-view-trusted")));
-    assert_eq!((d.kind, d.title.as_str(), d.question.as_deref()), (DialogKind::Trust, "PreToolUse hooks", Some("Turn hooks on or off. Your changes are saved automatically.")));
-    assert_eq!(d.subject.last().map(String::as_str), Some("Trust Trusted"));
-    assert_eq!(offered(&d), [opt("esc", "Back", OptionKind::Cancel, OptionAct::Key("esc"))]);
-    assert_eq!((d.selected, d.answerable()), (Some(0), true));
+fn codex_hooks_views_are_views_in_the_terminal() {
+    let list = ansi("codex", "v177-hooks-list");
+    let view = ansi("codex", "v177-hook-view");
+    for s in [list.clone(), Screen::from_text(&list.plain()), text("codex", "v177-hooks-list-w40"), view.clone(), Screen::from_text(&view.plain()), text("codex", "v177-hook-view-user")] {
+        assert_eq!(codex::read(&s), ScreenState::Unknown { why: "unknown_view" }, "{}", s.plain());
+    }
 }
 
 // Only one dialog is live on Codex's screen, and it is the lowest thing
@@ -637,8 +525,8 @@ fn codex_a_dialog_copied_above_the_input_box_is_transcript() {
 
 /// The hooks list's `↓` row keeps the input box finder from taking its
 /// cursor row: the live screen starts at the top. A folder trust copied
-/// into the transcript above the list is not read: the list is. Before:
-/// the folder trust.
+/// into the transcript above the list is not read: the list is, a view in
+/// the terminal. Before: the folder trust.
 #[test]
 fn codex_a_folder_trust_copied_above_the_hooks_list_is_transcript() {
     let raw = fixture("codex", "v177-hooks-list-w40");
@@ -646,8 +534,7 @@ fn codex_a_folder_trust_copied_above_the_hooks_list_is_transcript() {
     let copy: Vec<&str> = ["• notes.txt says:", ""].into_iter().chain(trust_copy()).collect();
     assert!(rows[4..4 + copy.len()].iter().all(|r| r.is_empty()));
     rows.splice(4..4 + copy.len(), copy);
-    let d = dialog(codex::read(&Screen::from_text(&rows.join("\n"))));
-    assert_eq!((d.kind, d.title.as_str(), d.fingerprint()), (DialogKind::Trust, "Hooks", dialog(codex::read(&text("codex", "v177-hooks-list-w40"))).fingerprint()));
+    assert_eq!(codex::read(&Screen::from_text(&rows.join("\n"))), ScreenState::Unknown { why: "unknown_view" });
 }
 
 /// An approval's rows left in the transcript (its selected option at
@@ -711,10 +598,10 @@ fn folder_trust_dialogs_are_trust_with_kinds() {
 }
 
 /// What a request read from a dialog says it is about: a folder trust's
-/// folder (a session's request had none), a hook's command and file, and
-/// for a trust dialog the other lines it shows after its question.
+/// folder (a session's request had none), and for a trust dialog the other
+/// lines it shows after its question.
 #[test]
-fn trust_parts_carry_the_folder_and_the_hooks_file() {
+fn trust_parts_carry_the_folder() {
     let folder = |p: &str| RequestSubject { paths: vec![p.to_owned()], ..Default::default() };
     let (subject, message) = dialog(codex::read(&ansi("codex", "v177-folder-trust"))).request_parts();
     assert_eq!(subject, folder("/Users/example/src/app"));
@@ -725,14 +612,6 @@ fn trust_parts_carry_the_folder_and_the_hooks_file() {
     let (subject, _) = dialog(agy::read(&ansi("agy", "folder-trust"))).request_parts();
     assert_eq!(subject, folder("/Users/me/work/agy"));
 
-    let (subject, message) = dialog(codex::read(&ansi("codex", "v177-hook-view"))).request_parts();
-    assert_eq!(subject, RequestSubject { command: Some("./scripts/check-shell.sh".into()), paths: vec!["/Users/example/work/app/.codex/hooks.json".into()], ..Default::default() });
-    assert_eq!(
-        message,
-        ["2 hooks need review before they can run.", "Event PreToolUse\nMatcher Bash\nSource Project config\nMode Sync\nTimeout 5s\nTrust New hook - review required"]
-    );
-    let (subject, message) = dialog(codex::read(&ansi("codex", "v177-hooks-list"))).request_parts();
-    assert_eq!((subject, message), (RequestSubject::default(), vec!["Lifecycle hooks from config and enabled plugins.\n\n3 hooks need review before they can run.".to_owned()]));
     // Not a trust dialog: the command and the reason, nothing else.
     let (subject, message) = dialog(codex::read(&text("codex", "permission-shell"))).request_parts();
     assert_eq!(subject.command.as_deref(), Some("ls -la"));
@@ -2479,11 +2358,11 @@ fn codex_dialogs_and_pickers_with_rows_below() {
     assert_eq!(codex::read(&text("codex", "permission-shell-notices-below")), base);
     let names = ["permission-shell", "permission-edit", "plan-approval", "question", "question-62", "form-q3-1", "form-q3-1-notes", "form-q3-2-none-noted", "live172-editor", "live172-editor-1of2", "model-picker", "effort-picker"];
     same_with_rows_below("codex", &names, &panel(9), codex::read, read_known);
-    // A trust prompt or a hooks view is drawn alone under the transcript,
+    // A trust prompt or the hook prompt is drawn alone under the transcript,
     // its legend the screen's last row (every capture): with rows under
     // the legend it is not read as one, and nothing is answered by keys.
     // Before: read the same.
-    let alone = ["folder-trust", "v177-folder-trust", "v177-hooks-prompt", "v177-hooks-prompt-w40", "v177-hooks-list", "v177-hooks-list-w40", "v177-hook-view", "v177-hook-view-user", "v177-hook-view-trusted"];
+    let alone = ["folder-trust", "v177-folder-trust", "v177-hooks-prompt", "v177-hooks-prompt-w40"];
     for name in alone {
         for (raw, ansi) in captures("codex", name) {
             assert_eq!(codex::read(&screen_of(&raw, ansi)).dialog().map(|d| d.kind), Some(DialogKind::Trust), "{name} (ansi: {ansi})");

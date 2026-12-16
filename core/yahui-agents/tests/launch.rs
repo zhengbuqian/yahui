@@ -14,8 +14,8 @@
 use std::path::Path;
 use yahui_agents::agents;
 use yahui_agents::launch::*;
-use yahui_agents::screen::{codex, InputBox, Move, OptionAct, Screen, ScreenState, ScrollWalk, Walk};
-use yahui_protocol::agent::{LaunchReason, NotSentReason, OptionKind, RequestId, RequestKind};
+use yahui_agents::screen::{InputBox, OptionAct, Screen};
+use yahui_protocol::agent::{LaunchReason, OptionKind, RequestId, RequestKind};
 
 fn raw(agent: &str, name: &str, ext: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/screens").join(agent).join(format!("{name}.{ext}"));
@@ -187,16 +187,33 @@ fn codex_trust_without_a_way_back_is_no_ask() {
     }
 }
 
+/// Codex's update menu at launch (its shape as observed with 0.170): an
+/// `update` ask with Codex's own options. "Update now" installs: chosen in
+/// the terminal (no keys, `in_terminal`); Skip and Skip until next version
+/// by the arrows and Enter. Before: passed with Esc by Yahui.
 #[test]
-fn codex_update_menu_is_passed_with_esc() {
-    assert_eq!(seen("codex", &text("codex", "launch-update")), LaunchScreen::Pass { keys: &["esc"], why: "update_prompt" });
+fn codex_update_menu_is_an_update_ask() {
+    let a = ask(seen("codex", &text("codex", "launch-update")));
+    assert_eq!((&a.kind, a.title.as_str()), (&RequestKind::Update, "Update available! 0.170.0 -> 0.171.0"));
+    assert_eq!(a.message.as_deref(), Some("Release notes: on the project's releases page"));
+    assert_eq!(
+        offered(&a),
+        [("o1", "Update now (runs the install command again)", OptionKind::Other), ("o2", "Skip", OptionKind::Skip), ("o3", "Skip until next version", OptionKind::Skip)]
+    );
+    assert_eq!((a.keys("o1"), a.keys("o2").unwrap(), a.keys("o3").unwrap()), (None, vec!["down", "enter"], vec!["down", "down", "enter"]));
+    let r = serde_json::to_value(a.request(RequestId::from("rq_2"))).unwrap();
+    assert_eq!(r["kind"], "update");
+    assert_eq!(r["options"][0], serde_json::json!({"id": "o1", "label": "Update now (runs the install command again)", "kind": "other", "in_terminal": true}));
+    assert_eq!(r["options"][1], serde_json::json!({"id": "o2", "label": "Skip", "kind": "skip"}));
     // The trust prompt's last row also starts with "enter continue".
-    assert!(matches!(seen("codex", &ansi("codex", "v177-folder-trust")), LaunchScreen::Ask(_)));
+    assert!(matches!(seen("codex", &ansi("codex", "v177-folder-trust")), LaunchScreen::Ask(a) if a.kind == RequestKind::Trust));
 }
 
 /// Codex 0.177.4's hook prompt at launch (hooks new or changed since they
-/// were trusted): a trust ask. Before: `ready` with a draft (the selected
-/// option's `›` row at column 0 read as the input box).
+/// were trusted): a trust ask. "Review hooks" opens the hooks list, which
+/// Yahui does not drive: chosen in the terminal (no keys, `in_terminal`).
+/// Before: `ready` with a draft (the selected option's `›` row at column 0
+/// read as the input box); then "Review hooks" of kind `open`, by Enter.
 #[test]
 fn codex_hooks_prompt_is_a_trust_ask() {
     let a = ask(seen("codex", &ansi("codex", "v177-hooks-prompt")));
@@ -205,15 +222,14 @@ fn codex_hooks_prompt_is_a_trust_ask() {
     assert_eq!(a.subject, Default::default());
     assert_eq!(
         offered(&a),
-        [("o1", "Review hooks", OptionKind::Open), ("o2", "Trust all and continue", OptionKind::AllowAlways), ("o3", "Continue without trusting (hooks won't run)", OptionKind::Skip)]
+        [("o1", "Review hooks", OptionKind::Other), ("o2", "Trust all and continue", OptionKind::AllowAlways), ("o3", "Continue without trusting (hooks won't run)", OptionKind::Skip)]
     );
     // The keys, from the cursor on 1 and on 2.
-    assert_eq!(a.keys("o1").unwrap(), ["enter"]);
+    assert_eq!(a.keys("o1"), None);
     assert_eq!(a.keys("o2").unwrap(), ["down", "enter"]);
     assert_eq!(a.keys("o3").unwrap(), ["down", "down", "enter"]);
     let moved = ask(seen("codex", &text("codex", "v177-hooks-prompt-2-selected")));
     assert_eq!(moved.dialog.fingerprint(), a.dialog.fingerprint());
-    assert_eq!(moved.keys("o1").unwrap(), ["up", "enter"]);
     assert_eq!(moved.keys("o2").unwrap(), ["enter"]);
     assert_eq!(moved.keys("o3").unwrap(), ["down", "enter"]);
     let r = serde_json::to_value(a.request(RequestId::from("rq_3"))).unwrap();
@@ -222,61 +238,22 @@ fn codex_hooks_prompt_is_a_trust_ask() {
     assert_eq!(
         r["options"],
         serde_json::json!([
-            {"id": "o1", "label": "Review hooks", "kind": "open"},
+            {"id": "o1", "label": "Review hooks", "kind": "other", "in_terminal": true},
             {"id": "o2", "label": "Trust all and continue", "kind": "allow_always"},
             {"id": "o3", "label": "Continue without trusting (hooks won't run)", "kind": "skip"}
         ])
     );
 }
 
-/// "Review hooks" opens Codex's hooks list before the session is bound;
-/// the list and one event's hooks are asks too, answered by their keys.
-/// Before: unknown (`no_input_box`; an event's hooks
-/// `dialog_without_options`).
+/// "Review hooks" chosen in the terminal opens Codex's hooks list, and a
+/// row of it one event's hooks (0.177.4, wide and narrow): views in the
+/// terminal by their key legend, never the input box. Before: asks Yahui
+/// answered by keys.
 #[test]
-fn codex_hooks_panel_before_binding_is_an_ask() {
-    let list = ask(seen("codex", &ansi("codex", "v177-hooks-list")));
-    assert_eq!((&list.kind, list.title.as_str()), (&RequestKind::Trust, "Hooks"));
-    assert_eq!(list.message.as_deref(), Some("Lifecycle hooks from config and enabled plugins.\n\n3 hooks need review before they can run."));
-    assert_eq!(
-        offered(&list),
-        [
-            ("o6", "SessionStart", OptionKind::Open),
-            ("o8", "UserPromptSubmit", OptionKind::Open),
-            ("more", "Show more", OptionKind::Open),
-            ("t", "Trust all", OptionKind::AllowAlways),
-            ("esc", "Close", OptionKind::Skip),
-        ]
-    );
-    // The cursor on SessionStart.
-    assert_eq!(list.keys("o6").unwrap(), ["enter"]);
-    assert_eq!(list.keys("o8").unwrap(), ["down", "down", "enter"]);
-    assert_eq!(list.keys("t").unwrap(), ["t"]);
-    assert_eq!(list.keys("esc").unwrap(), ["esc"]);
-    // Show more is a walk ([`ScrollWalk`]), not a fixed list of keys.
-    assert_eq!((list.keys("more"), list.form("more")), (None, Some(OptionAct::Scroll { down: true })));
-    let r = serde_json::to_value(list.request(RequestId::from("rq_4"))).unwrap();
-    assert_eq!(r["options"][0], serde_json::json!({"id": "o6", "label": "SessionStart", "kind": "open", "description": "When a new session starts"}));
-
-    let view = ask(seen("codex", &ansi("codex", "v177-hook-view")));
-    assert_eq!((&view.kind, view.title.as_str()), (&RequestKind::Trust, "PreToolUse hooks"));
-    assert_eq!(view.subject.command.as_deref(), Some("./scripts/check-shell.sh"));
-    assert_eq!(view.subject.paths, ["/Users/example/work/app/.codex/hooks.json"]);
-    assert_eq!(
-        view.message.as_deref(),
-        Some("2 hooks need review before they can run.\n\nEvent PreToolUse\nMatcher Bash\nSource Project config\nMode Sync\nTimeout 5s\nTrust New hook - review required")
-    );
-    assert_eq!(offered(&view), [("o2", "2 Shell guard", OptionKind::Open), ("t", "Trust", OptionKind::AllowAlways), ("esc", "Back", OptionKind::Cancel)]);
-    // The other hook is selected by the arrow alone (its details show).
-    assert_eq!((view.keys("o2").unwrap(), view.form("o2")), (vec!["down"], Some(OptionAct::Select)));
-    assert_eq!(view.keys("t").unwrap(), ["t"]);
-    assert_eq!(view.keys("esc").unwrap(), ["esc"]);
-    let r = serde_json::to_value(view.request(RequestId::from("rq_5"))).unwrap();
-    assert_eq!(r["options"][0]["description"], "new");
-
-    let trusted = ask(seen("codex", &ansi("codex", "v177-hook-view-trusted")));
-    assert_eq!(offered(&trusted), [("esc", "Back", OptionKind::Cancel)]);
-    assert_eq!(trusted.keys("esc").unwrap(), ["esc"]);
+fn codex_hooks_views_at_launch_are_views_in_the_terminal() {
+    for s in [ansi("codex", "v177-hooks-list"), text("codex", "v177-hooks-list-w40"), ansi("codex", "v177-hook-view"), text("codex", "v177-hook-view-user")] {
+        assert!(matches!(seen("codex", &s), LaunchScreen::Unknown { why: "unknown_view", .. }), "{}", s.plain());
+    }
 }
 
 /// Codex's startup composer (0.172.0, about 0.4 s after the command, for up
@@ -469,8 +446,8 @@ fn every_agents_first_ready_screen_reports_its_input_box() {
 /// Every ask offers an option that grants nothing; at most one option ends
 /// the agent, and that one is the decline (a hook prompt has none: it
 /// skips). Each option's keys match its form: a row ends with Enter (then
-/// an added exit's key), a selection is arrows only, a key is itself, a
-/// scroll is a walk.
+/// an added exit's key), a key is itself; one chosen in the terminal has
+/// none, and another option grants nothing.
 #[test]
 fn every_ask_grants_nothing_on_one_option_and_ends_the_agent_on_at_most_one() {
     let asks = [
@@ -479,13 +456,7 @@ fn every_ask_grants_nothing_on_one_option_and_ends_the_agent_on_at_most_one() {
         ("codex", ansi("codex", "v177-folder-trust")),
         ("codex", ansi("codex", "v177-hooks-prompt")),
         ("codex", text("codex", "v177-hooks-prompt-w28")),
-        ("codex", ansi("codex", "v177-hooks-list")),
-        ("codex", text("codex", "v177-hooks-list-scrolled")),
-        ("codex", text("codex", "v177-hooks-list-w40")),
-        ("codex", ansi("codex", "v177-hooks-list-trusted")),
-        ("codex", ansi("codex", "v177-hook-view")),
-        ("codex", text("codex", "v177-hook-view-user")),
-        ("codex", ansi("codex", "v177-hook-view-trusted")),
+        ("codex", text("codex", "launch-update")),
         ("agy", ansi("agy", "folder-trust")),
         ("pi", text("pi", "launch-trust")),
     ];
@@ -493,129 +464,27 @@ fn every_ask_grants_nothing_on_one_option_and_ends_the_agent_on_at_most_one() {
     for (kind, s) in asks {
         let a = ask(seen(kind, &s));
         let title = a.title.as_str();
-        assert!(a.options.iter().any(|o| grants_nothing(&o.kind)), "{kind} {title}");
+        let here = |o: &&LaunchOption| !a.dialog.options[o.act.choose].in_terminal;
+        assert!(a.options.iter().filter(here).any(|o| grants_nothing(&o.kind)), "{kind} {title}");
         let ends = |o: &LaunchOption| a.dialog.options[o.act.choose].ends_agent || o.act.then.is_some();
         assert!(a.options.iter().filter(|o| ends(o)).count() <= 1, "{kind} {title}");
         for o in &a.options {
             assert_eq!(ends(o), o.kind == OptionKind::Decline, "{kind} {title} {}: only the decline leaves", o.id);
             let keys = a.keys(&o.id);
+            if !here(&o) {
+                assert_eq!(keys, None, "{kind} {title} {}", o.id);
+                continue;
+            }
             match a.form(&o.id).unwrap() {
                 OptionAct::Row => {
                     let k = keys.unwrap();
                     let confirm = k.len() - usize::from(o.act.then.is_some());
                     assert_eq!(k[..confirm].last(), Some(&"enter"), "{kind} {title} {}", o.id);
                 }
-                OptionAct::Select => assert!(keys.is_some_and(|k| !k.is_empty() && k.iter().all(|k| ["up", "down"].contains(k))), "{kind} {title} {}", o.id),
                 OptionAct::Key(k) => assert_eq!(keys, Some(vec![k]), "{kind} {title}"),
-                OptionAct::Scroll { .. } => assert_eq!(keys, None, "{kind} {title}"),
             }
         }
     }
-}
-
-/// Codex's hooks list as it draws itself (0.177.4): eight event rows from
-/// `top`, `↑`/`↓` marking rows out of view, the cursor on `cursor`;
-/// `events`: each event's hooks to review.
-fn hooks_list(events: &[(&str, usize)], top: usize, cursor: usize) -> Screen {
-    let review: usize = events.iter().map(|e| e.1).sum();
-    let mut lines = vec![String::new(); 25];
-    lines[1] = "  >_ OpenAI Codex (v0.177.4)".into();
-    lines[2] = "     /Users/example/work/app".into();
-    lines.push("  Hooks".into());
-    lines.push("  Lifecycle hooks from config and enabled plugins.".into());
-    lines.push(String::new());
-    lines.push(format!("  ⚠ {review} hooks need review before they can run."));
-    lines.push(String::new());
-    lines.push("  Event                 Installed   Active      Review      Description".into());
-    lines.push(if top > 0 { "↑" } else { "" }.into());
-    for (i, (name, n)) in events.iter().enumerate().skip(top).take(8) {
-        let mark = if i == cursor { "› " } else { "  " };
-        lines.push(format!("{mark}{name:<22}{n:<12}{:<12}{n:<12}When it happens", 0));
-    }
-    lines.push(if top + 8 < events.len() { "↓" } else { "" }.into());
-    lines.push(String::new());
-    lines.push("  t trust all · enter review · esc close".into());
-    Screen::from_text(&lines.join("\n"))
-}
-
-/// Runs a scroll walk against [`hooks_list`]: each ↓/↑ moves the cursor,
-/// and the list scrolls one row as the cursor passes its edge. The arrows
-/// pressed, the last move, and the rows in view at the end.
-fn scroll(events: &[(&str, usize)], mut top: usize, mut cursor: usize, down: bool) -> (usize, Move, usize) {
-    let first = match codex::read(&hooks_list(events, top, cursor)) {
-        ScreenState::Dialog { dialog } => dialog,
-        other => panic!("not a dialog: {other:?}"),
-    };
-    let id = if down { "more" } else { "earlier" };
-    assert!(first.options.iter().enumerate().any(|(i, o)| o.id(i) == id && !o.hidden), "{id} not offered");
-    let mut walk = ScrollWalk::new(&first, down);
-    let mut pressed = 0;
-    loop {
-        match walk.next(&codex::read(&hooks_list(events, top, cursor))) {
-            Move::Keys(k) => {
-                assert_eq!(k, [if down { "down" } else { "up" }]);
-                pressed += 1;
-                if down {
-                    cursor = (cursor + 1).min(events.len() - 1);
-                    top = top.max((cursor + 1).saturating_sub(8));
-                } else {
-                    cursor = cursor.saturating_sub(1);
-                    top = top.min(cursor);
-                }
-            }
-            m => return (pressed, m, top),
-        }
-    }
-}
-
-#[test]
-fn scroll_walk_stops_at_the_next_row_to_review_or_the_end() {
-    let names = [
-        "PreToolUse",
-        "PermissionRequest",
-        "PostToolUse",
-        "PreCompact",
-        "PostCompact",
-        "SessionStart",
-        "SessionEnd",
-        "UserPromptSubmit",
-        "SubagentStart",
-        "SubagentStop",
-        "Stop",
-        "Interrupt",
-    ];
-    let with = |review: &[usize]| names.iter().enumerate().map(|(i, n)| (*n, usize::from(review.contains(&i)))).collect::<Vec<_>>();
-    // Stop (row 11) below the fold: ↓ until it is in view.
-    let below = with(&[5, 7, 10]);
-    assert_eq!(scroll(&below, 0, 5, true), (5, Move::Done, 3));
-    // The hook not in view is above: ↓ to the list's end (↓ gone), or ↑
-    // until PreToolUse is in view.
-    let above = with(&[0, 5]);
-    assert_eq!(scroll(&above, 2, 5, true), (6, Move::Done, 4));
-    assert_eq!(scroll(&above, 2, 5, false), (5, Move::Done, 0));
-
-    let start = match codex::read(&hooks_list(&below, 0, 5)) {
-        ScreenState::Dialog { dialog } => dialog,
-        other => panic!("not a dialog: {other:?}"),
-    };
-    // The screen as it was before the press: again, then the walk's reason.
-    let mut w = ScrollWalk::new(&start, true);
-    assert_eq!(w.next(&codex::read(&hooks_list(&below, 0, 5))), Move::Keys(vec!["down"]));
-    assert_eq!(w.next(&codex::read(&hooks_list(&below, 0, 5))), Move::Again);
-    assert_eq!(w.stalled().0, NotSentReason::SelectionNotConfirmed);
-    // Another view, or none: stop.
-    assert!(matches!(w.next(&codex::read(&ansi("codex", "v177-hook-view"))), Move::Stop(NotSentReason::RequestChanged, _)));
-    assert!(matches!(w.next(&codex::read(&ansi("codex", "idle-empty"))), Move::Stop(NotSentReason::RequestGone, _)));
-    // A list that moves without ever showing more: at most MAX presses.
-    let mut w = ScrollWalk::new(&start, true);
-    let mut pressed = 0;
-    let last = loop {
-        match w.next(&codex::read(&hooks_list(&below, 0, 5 + pressed % 2))) {
-            Move::Keys(_) => pressed += 1,
-            m => break m,
-        }
-    };
-    assert_eq!((pressed, last), (ScrollWalk::MAX, Move::Done));
 }
 
 // ---------------------------------------------------------------------------

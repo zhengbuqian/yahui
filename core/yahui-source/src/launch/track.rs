@@ -16,8 +16,6 @@
 //!   over it, keeps the launch `starting` (a dialog read as a draft never
 //!   makes it `ready`): it ends in `launch_timeout` unless the empty box
 //!   shows.
-//! - A screen passed by keys (Codex's update menu) is pressed once per
-//!   sighting: not again until the screen changed.
 //! - An unrecognised screen unchanged for [`UNKNOWN_LIMIT`] while
 //!   `starting` or `asking`: `screen_unknown` (not final). It never changes
 //!   `ready` (the agent draws its turn) or a `needs_terminal`.
@@ -53,8 +51,6 @@ pub enum Step {
     Keep,
     /// Publish this state (already the tracker's).
     Set(LaunchState),
-    /// Press these keys (a screen passed by keys); the state stays.
-    Press(&'static [&'static str]),
     /// The launch ends: the user declined and the shell is back.
     Remove,
 }
@@ -69,8 +65,6 @@ pub struct Track {
     asking_since: Option<Instant>,
     /// The unrecognised screen seen (hash), since when, and its line.
     unknown: Option<(u64, Instant, Option<String>)>,
-    /// The last screen passed by keys (hash).
-    passed: Option<u64>,
     /// The user chose the ask's decline option.
     pub declined: bool,
     /// How long the input box must stay up before `ready`.
@@ -82,7 +76,7 @@ pub struct Track {
 impl Track {
     /// A launch typed at `now`, `ready` after `hold` of input box.
     pub fn new(now: Instant, hold: Duration) -> Track {
-        Track { state: LaunchState::Starting, started: now, asked: Duration::ZERO, asking_since: None, unknown: None, passed: None, declined: false, hold, ready_since: None }
+        Track { state: LaunchState::Starting, started: now, asked: Duration::ZERO, asking_since: None, unknown: None, declined: false, hold, ready_since: None }
     }
 
     /// Time spent `starting` (or `asking`) since the line was typed, the
@@ -119,9 +113,6 @@ impl Track {
         if !matches!(seen, LaunchScreen::Unknown { .. }) {
             self.unknown = None;
         }
-        if !matches!(seen, LaunchScreen::Pass { .. }) {
-            self.passed = None;
-        }
         // The hold counts only reads of the empty box.
         let empty_box = matches!(seen, LaunchScreen::Ready { input: Some(InputBox::Empty | InputBox::Unreadable) });
         if !empty_box {
@@ -149,14 +140,6 @@ impl Track {
                 Some(LaunchState::Ready)
             }
             LaunchScreen::Ask(a) => Some(LaunchState::Asking { ask: a.request(ask_id(launch, &a.dialog)) }),
-            LaunchScreen::Pass { keys, .. } => {
-                if self.passed == Some(hash) {
-                    None
-                } else {
-                    self.passed = Some(hash);
-                    return Step::Press(keys);
-                }
-            }
             LaunchScreen::Starting => matches!(self.state, LaunchState::Asking { .. }).then_some(LaunchState::Starting),
             LaunchScreen::Unknown { detail, .. } => {
                 if self.unknown.as_ref().is_none_or(|(h, _, _)| *h != hash) {
@@ -358,20 +341,6 @@ mod tests {
             Step::Set(LaunchState::NeedsTerminal { reason: LaunchReason::ScreenUnknown, detail: Some("Loading.".into()), overridable: true, diagnosis: None })
         );
         assert_eq!(t.see(ready(),3, "l", t0 + s(10)), Step::Set(LaunchState::Ready));
-    }
-
-    #[test]
-    fn a_passed_screen_is_pressed_once_per_sighting() {
-        let t0 = Instant::now();
-        let mut t = track(t0);
-        let pass = || LaunchScreen::Pass { keys: &["esc"], why: "update_menu" };
-        assert_eq!(t.see(pass(), 7, "l", t0), Step::Press(&["esc"]));
-        assert_eq!(t.see(pass(), 7, "l", t0 + s(1)), Step::Keep);
-        assert_eq!(t.see(pass(), 7, "l", t0 + s(3)), Step::Keep);
-        assert_eq!(t.state, LaunchState::Starting);
-        // Another screen, then the menu again: pressed again.
-        assert_eq!(t.see(LaunchScreen::Starting, 8, "l", t0 + s(4)), Step::Keep);
-        assert_eq!(t.see(pass(), 7, "l", t0 + s(5)), Step::Press(&["esc"]));
     }
 
     #[test]

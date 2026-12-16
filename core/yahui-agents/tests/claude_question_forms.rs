@@ -469,7 +469,6 @@ fn drive(walk: &mut dyn Walk, f: &mut Form) -> Result<(), (NotSentReason, &'stat
             }
             Move::Again => return Err(walk.stalled()),
             Move::Stop(r, m) => return Err((r, m)),
-            Move::Done => return Ok(()),
         }
     }
     panic!("the walk does not end");

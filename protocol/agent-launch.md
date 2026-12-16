@@ -15,7 +15,7 @@ Wire fields and examples for starting an agent in a terminal's shell. Design and
 | launch | `id` | assigned by the source at acceptance |
 | launch | `agent` | the launcher's `agent` |
 | launch | `state` | `starting` · `asking` · `ready` · `needs_terminal` |
-| launch, `asking` | `ask` | a request (03.03 §6), kind `trust` or `yolo_confirm`; at least one option grants nothing (kind `decline`, `reject_once`, `reject_always`, `skip` or `cancel`), at most one has kind `decline` (ends the agent, back to the shell) |
+| launch, `asking` | `ask` | a request (03.03 §6), kind `trust`, `yolo_confirm` or `update`; at least one option grants nothing (kind `decline`, `reject_once`, `reject_always`, `skip` or `cancel`), at most one has kind `decline` (ends the agent, back to the shell); an option with `in_terminal: true` is chosen only in the terminal (`launch.answer` naming it is refused `answer_in_terminal`, nothing pressed) |
 | launch, `needs_terminal` | `reason` | `signed_out` · `first_run_setup` · `screen_unknown` · `launch_timeout` · `command_not_found` (final) · `agent_exited` (final) |
 | launch, `needs_terminal` | `detail` | optional: the screen's most prominent line, at most 200 characters |
 | launch, `needs_terminal` | `overridable` | `true`: a waiting message may be sent anyway (`launch.send` with `force`); only with `screen_unknown` or `launch_timeout`; left out when false |
@@ -42,6 +42,8 @@ Refusals (`state: failed`, nothing typed, the word in `error.details.reason`):
 | `launch_ended` | `target_stale` | `launch.answer`, `launch.send` |
 
 `launch.answer` also refuses with the words of `request.answer`, `launch.send` with those of `prompt.submit` (03.03 §7.3, §9), with `error.details.overridable` and `error.details.diagnosis` as there.
+
+An agent whose process never holds its record (Codex on its background server) is not bound by a probe. Its first message binds it: when the agent's records show exactly one session begun after the launch line was typed, in the agent's directory, with the text sent with `launch.send` as its first user message, and still only that one two seconds after the message, the terminal is bound to it while that turn runs, with nothing typed (an inference, not a proof). With more than one such session, or none once that turn is over and the terminal is still `awaiting_first_prompt`, the source runs the session check once by itself ([agent-session-verification.md](agent-session-verification.md)). The launch ends when either binds.
 
 ## Examples
 
@@ -92,15 +94,26 @@ Codex's folder trust ends Codex with the quit key its key legend names (`⌃c qu
                      {"id": "ctrl+c", "label": "Quit", "kind": "decline"}]}}
 ```
 
-Codex's hook review, when hooks are new or changed. No option ends Codex: continuing without trusting is the refusal, and Review hooks opens Codex's hooks panel, which the bound conversation then shows as its request (03.03 §6):
+Codex's hook review, when hooks are new or changed. No option ends Codex: continuing without trusting is the refusal, and Review hooks is chosen in the terminal, where the hooks are reviewed one by one (03.03 §6):
 
 ```json
 {"id": "ln-7", "agent": "codex", "state": "asking",
  "ask": {"id": "rq_5b0e2c", "kind": "trust", "title": "Hooks need review",
          "message": {"text": "3 hooks are new or changed.\nHooks can run outside the sandbox after you trust them."},
-         "options": [{"id": "o1", "label": "Review hooks", "kind": "open"},
+         "options": [{"id": "o1", "label": "Review hooks", "kind": "other", "in_terminal": true},
                      {"id": "o2", "label": "Trust all and continue", "kind": "allow_always"},
                      {"id": "o3", "label": "Continue without trusting (hooks won't run)", "kind": "skip"}]}}
+```
+
+Codex's offer to update itself before it starts. Both Skips are answered from Yahui; Update now changes the installed Codex, so it is chosen in the terminal:
+
+```json
+{"id": "ln-8", "agent": "codex", "state": "asking",
+ "ask": {"id": "rq_7d3e90", "kind": "update", "title": "Update available! 0.170.0 -> 0.171.0",
+         "message": {"text": "Release notes: on the project's releases page"},
+         "options": [{"id": "o1", "label": "Update now (runs the install command again)", "kind": "other", "in_terminal": true},
+                     {"id": "o2", "label": "Skip", "kind": "skip"},
+                     {"id": "o3", "label": "Skip until next version", "kind": "skip"}]}}
 ```
 
 The answer, and a message for an agent that is up but has no session yet:

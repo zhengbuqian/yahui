@@ -45,6 +45,26 @@
 //! write their session at start are bound as soon as their screen is up;
 //! the launch ends in that catalog change.
 //!
+//! An agent whose process never holds its record (Codex on its background
+//! server) is not bound by any probe. For it the launch owns the first
+//! message. Once the launch typed it (`launch.send`), each read of the
+//! terminal ([`LAUNCH_EVERY`] while it waits) looks it up in the agent's
+//! records ([`AgentService::find_first_prompt`], the adapter's
+//! `started_with`: records begun since the launch line was typed, in the
+//! agent process's directory, with that message first): exactly one, and
+//! the same process still in front, binds the terminal to it while the turn
+//! runs (from [`PROMPT_SETTLE`] after the message; proof `launch_prompt`,
+//! an inference). More than one, or
+//! none once the turn is over (or [`PROMPT_LOOKUP`] after the message), and
+//! the launch falls back to its session check: once that message has had
+//! its turn (the terminal's status working since, then idle or done; or
+//! done) and a read shows the agent's empty input box while the terminal
+//! is still not bound, the source runs the check once by itself
+//! ([`AgentService::launch_check`], the walk of `agent.verify_session`). It
+//! binds the session the agent's panel names; a refused or failed check
+//! leaves the remedy to the user and is not run again for that launch.
+//! An agent without such a lookup goes to the check directly.
+//!
 //! # The probe
 //!
 //! The installed agents (`Runtime.launchers`): [`crate::launch::probe`] at
@@ -56,8 +76,10 @@ use super::*;
 use crate::launch::adapter::{self, After, Def, LaunchScreen, Shell};
 use crate::launch::probe;
 use crate::launch::track::{self, Step, Track};
+use std::time::SystemTime;
+use yahui_agents::binding::SessionRef;
 use yahui_agents::screen::{self as scr, InputBox, Screen};
-use yahui_protocol::catalog::Lifecycle;
+use yahui_protocol::catalog::{KnownState, Lifecycle};
 use yahui_protocol::command::{AgentLaunch, LaunchAnswer, LaunchSend, ManagementCommand, ManagementResult};
 
 /// How often a `starting` launch's terminal is read.
@@ -71,6 +93,16 @@ const BEFORE_READ: Duration = Duration::from_secs(1);
 const IDLE_RETRY: Duration = Duration::from_millis(200);
 /// How often the screen is read while an answer waits for it.
 const ANSWER_POLL: Duration = Duration::from_millis(250);
+/// How long after the launch's first message its record is looked for
+/// while the turn runs (the record shows within about a second of the
+/// message: the agent writes it when the turn starts).
+const PROMPT_LOOKUP: Duration = Duration::from_secs(30);
+/// How long after the launch's first message one session found is bound:
+/// another client's identical first message, sent up to about this long
+/// after this one, has its record by then too and makes a second session
+/// (observed: a record within 0.4 s of its message). Before it, one found
+/// may be another's whose record came first.
+const PROMPT_SETTLE: Duration = Duration::from_secs(2);
 
 /// A launch the source runs (at most one per terminal).
 pub(super) struct Launch {
@@ -99,6 +131,40 @@ pub(super) struct Launch {
     next_probe: Instant,
     /// What of the agent's own the reads last showed ([`shown_of`]).
     shown: Option<&'static str>,
+    /// When the line was about to be typed: records begun since may be
+    /// the launched agent's.
+    launched_at: SystemTime,
+    /// The first message the launch typed (`launch.send`).
+    prompt: Option<FirstPrompt>,
+    /// The terminal's status was `working` after that message.
+    worked: bool,
+    /// A lookup of the first message in the agent's records runs.
+    looking: bool,
+    /// The lookup found nothing to bind: the session check is next.
+    fallback: bool,
+    /// The session check of the launch ran (once).
+    checked: bool,
+}
+
+/// The first message a launch typed, as its record is looked up by
+/// ([`AgentService::find_first_prompt`]).
+struct FirstPrompt {
+    /// The text as typed.
+    text: String,
+    sent: Instant,
+    /// The agent's process then (the terminal's binding, not bound yet).
+    process: Option<ProcessKey>,
+}
+
+/// One lookup of a launch's first message.
+struct Lookup {
+    def: &'static AgentDef,
+    since: SystemTime,
+    text: String,
+    sent: Instant,
+    process: ProcessKey,
+    /// The turn was over when it started: nothing found means fallback.
+    turn_over: bool,
 }
 
 /// What an answer or a message needs of its launch (the launch held busy).
@@ -158,13 +224,12 @@ fn screen_of(t: &crate::backend::ScreenText) -> Screen {
     }
 }
 
-/// What of the agent's own a read shows: its input box, an ask, a screen
-/// passed by keys. `None`: the shell, a start screen, an unknown screen.
+/// What of the agent's own a read shows: its input box, an ask. `None`:
+/// the shell, a start screen, an unknown screen.
 fn shown_of(s: &LaunchScreen) -> Option<&'static str> {
     match s {
         LaunchScreen::Ready { .. } => Some("input"),
         LaunchScreen::Ask(_) => Some("ask"),
-        LaunchScreen::Pass { .. } => Some("pass"),
         _ => None,
     }
 }
@@ -273,6 +338,12 @@ impl AgentService {
                             probing: false,
                             next_probe: now,
                             shown: None,
+                            launched_at: SystemTime::now(),
+                            prompt: None,
+                            worked: false,
+                            looking: false,
+                            fallback: false,
+                            checked: false,
                         },
                     );
                     break;
@@ -372,7 +443,8 @@ impl AgentService {
                     probes.push((t.clone(), l.id.clone()));
                 }
                 if l.typed && !l.busy && !gated && !l.track.state.is_final() && l.next_read <= now {
-                    due.push((t, l.id.clone(), l.session.clone(), l.native.clone(), x.busy));
+                    let status = x.status.as_ref().map(|s| s.known_state());
+                    due.push((t, l.id.clone(), l.session.clone(), l.native.clone(), x.busy, status));
                 }
             }
             (gone, due, probes)
@@ -384,9 +456,9 @@ impl AgentService {
             self.probe_launch(&t, &id);
         }
         let mut reads = tokio::task::JoinSet::new();
-        for (t, id, session, native, busy) in due {
+        for (t, id, session, native, busy, status) in due {
             let this = self.clone();
-            reads.spawn(async move { this.look(&t, &id, &session, &native, busy).await });
+            reads.spawn(async move { this.look(&t, &id, &session, &native, busy, status).await });
         }
         while reads.join_next().await.is_some() {}
     }
@@ -426,8 +498,9 @@ impl AgentService {
         });
     }
 
-    /// One read of a launching terminal and what follows from it.
-    async fn look(self: &Arc<Self>, t: &TerminalId, id: &LaunchId, session: &str, native: &str, busy: Option<bool>) {
+    /// One read of a launching terminal and what follows from it. `status`:
+    /// the terminal's status as the catalog has it.
+    async fn look(self: &Arc<Self>, t: &TerminalId, id: &LaunchId, session: &str, native: &str, busy: Option<bool>, status: Option<KnownState>) {
         let backend: Arc<dyn Backend> = self.engine.backend().clone();
         let read = tokio::time::timeout(READ_TIMEOUT, backend.terminal_screen(session, native));
         let front = async {
@@ -443,11 +516,16 @@ impl AgentService {
         };
         let (read, in_front) = tokio::join!(read, front);
         let now = Instant::now();
-        let (step, probe_now) = {
+        let (step, probe_now, check, lookup) = {
             let mut inner = self.inner.lock().unwrap();
+            let unbound = inner.bindings.get(t).filter(|b| b.token.is_none()).and_then(|b| b.process.clone());
             let Some(l) = inner.launches.get_mut(t).filter(|l| l.id == *id && !l.busy && !l.track.state.is_final()) else {
                 return;
             };
+            if l.prompt.is_some() && status == Some(KnownState::Working) {
+                l.worked = true;
+            }
+            let mut empty_box = false;
             if in_front == Some(true) {
                 l.away = true;
             }
@@ -457,6 +535,7 @@ impl AgentService {
                     let screen = screen_of(text);
                     let shell = Shell { command: &l.command, before: l.before.as_deref(), returned: l.away && in_front == Some(false) };
                     let seen = l.def.read(&screen, &shell);
+                    empty_box = matches!(seen, LaunchScreen::Ready { input: Some(InputBox::Empty) });
                     // Something new of the agent's own: its session may be
                     // there to bind.
                     if let Some(s) = shown_of(&seen).filter(|s| l.shown != Some(*s)) {
@@ -477,14 +556,46 @@ impl AgentService {
             if probe_now {
                 l.next_probe = now;
             }
-            l.next_read = now + if l.track.state == LaunchState::Starting { LAUNCH_EVERY } else { LAUNCH_SLOW };
+            let started_with = l.def.agent.started_with.is_some();
+            // The launch's first message waits for its record.
+            let waiting = started_with && l.prompt.is_some() && !l.fallback && !l.checked && unbound.is_some();
+            l.next_read = now + if l.track.state == LaunchState::Starting || waiting { LAUNCH_EVERY } else { LAUNCH_SLOW };
+            let turn_over = status == Some(KnownState::Done) || (l.worked && status == Some(KnownState::Idle));
+            // Looked up in the agent's records, one lookup at a time.
+            let lookup = match (&l.prompt, &unbound) {
+                (Some(p), Some(process)) if waiting && !l.looking => {
+                    l.looking = true;
+                    Some(Lookup { def: l.def.agent, since: l.launched_at, text: p.text.clone(), sent: p.sent, process: p.process.clone().unwrap_or_else(|| process.clone()), turn_over })
+                }
+                _ => None,
+            };
+            // The launch's first message has had its turn, nothing bound the
+            // terminal and the lookup gave nothing to bind: the session
+            // check, once.
+            let check = l.track.state == LaunchState::Ready
+                && l.prompt.is_some()
+                && !l.checked
+                && turn_over
+                && empty_box
+                && unbound.is_some()
+                && !l.looking
+                && (!started_with || l.fallback);
+            if check {
+                l.checked = true;
+            }
             if step == Step::Remove {
                 inner.launches.remove(t);
             }
-            (step, probe_now)
+            (step, probe_now, check, lookup)
         };
         if probe_now {
             self.probe_launch(t, id);
+        }
+        if let Some(lookup) = lookup {
+            tokio::spawn(self.clone().find_first_prompt(t.clone(), id.clone(), lookup));
+        }
+        if check {
+            tokio::spawn(self.clone().launch_check(t.clone(), id.clone()));
         }
         match step {
             Step::Keep => {}
@@ -499,14 +610,6 @@ impl AgentService {
             Step::Remove => {
                 info!(terminal = %t, launch = %id, "the agent ended after the user declined; the launch is over");
                 self.engine.republish();
-            }
-            Step::Press(keys) => {
-                debug!(terminal = %t, launch = %id, keys = ?keys, "passing a startup screen");
-                for k in keys {
-                    if backend.launch_input(session, native, AgentInput::Key { key: k }).await.is_err() {
-                        break;
-                    }
-                }
             }
         }
     }
@@ -667,7 +770,7 @@ impl AgentService {
         };
         let text = yahui_agents::input::prepare_prompt(input_def, &c.text).map_err(|r| refusal(invalid_input(), &r.word(), "the text cannot be typed as a message"))?;
         let h = self.hold_launch(command, terminal, &c.launch_id, true, c.force)?;
-        let r = async {
+        let r: Result<(), ApiError> = async {
             let checked: Result<(), ApiError> = match self.read_held_screen(&h).await {
                 Ok((LaunchScreen::Ready { input: Some(InputBox::Empty | InputBox::Unreadable) }, _)) => Ok(()),
                 Ok((LaunchScreen::Ready { input: Some(InputBox::Draft) }, _)) => Err(message_refusal(refusal(
@@ -697,14 +800,91 @@ impl AgentService {
                 Err(e) => return Err(e),
             }
             let backend: Arc<dyn Backend> = self.engine.backend().clone();
-            backend.launch_input(&h.session, &h.native, AgentInput::Prompt { text, submit_key: input_def.submit_key }).await
+            backend.launch_input(&h.session, &h.native, AgentInput::Prompt { text: text.clone(), submit_key: input_def.submit_key }).await
         }
         .await;
-        self.release_launch(terminal, &c.launch_id, |_| {});
-        if r.is_ok() {
+        let typed = r.is_ok();
+        let process = self.inner.lock().unwrap().bindings.get(terminal).filter(|b| b.token.is_none()).and_then(|b| b.process.clone());
+        self.release_launch(terminal, &c.launch_id, |l| {
+            if typed && l.prompt.is_none() {
+                l.prompt = Some(FirstPrompt { text, sent: Instant::now(), process });
+            }
+        });
+        if typed {
             info!(terminal = %terminal, launch = %c.launch_id, "message typed into a starting agent");
         }
         r
+    }
+
+    /// One lookup of a launch's first message in the agent's records
+    /// ([`AgentDef::started_with`], see the module docs), in the agent
+    /// process's working directory. Exactly one session, and a fresh proof
+    /// that the same process is in front holding none: the terminal bound
+    /// to it ([`verify::LAUNCH_PROMPT`]); the launch ends in that catalog
+    /// change; one found before [`PROMPT_SETTLE`] is looked up again. More
+    /// than one, a binding that did not take, no directory, or none once the
+    /// turn was over or [`PROMPT_LOOKUP`] after the message: the launch
+    /// falls back to its session check.
+    async fn find_first_prompt(self: Arc<Self>, t: TerminalId, id: LaunchId, q: Lookup) {
+        let (Some(started), Some(env)) = (q.def.started_with, self.cfg.env.clone()) else { return };
+        let (pid, since, text) = (q.process.pid, q.since, q.text.clone());
+        let found = tokio::task::spawn_blocking(move || yahui_agents::binding::cwd_of(pid).map(|dir| started(&env, since, &dir, &text))).await.ok().flatten();
+        let settled = q.sent.elapsed() >= PROMPT_SETTLE;
+        let bound = match found.as_deref() {
+            Some([one]) if settled => self.bind_first_prompt(&t, &q, one).await,
+            _ => false,
+        };
+        let fallback = match found.as_deref() {
+            Some([]) => q.turn_over || q.sent.elapsed() > PROMPT_LOOKUP,
+            Some([_]) => settled && !bound,
+            Some(many) => {
+                info!(terminal = %t, launch = %id, sessions = many.len(), "more than one session began with the launch's first message; the session check decides");
+                true
+            }
+            None => true,
+        };
+        if let Some(l) = self.inner.lock().unwrap().launches.get_mut(&t).filter(|l| l.id == id) {
+            l.looking = false;
+            l.fallback |= fallback;
+        }
+        if bound {
+            info!(terminal = %t, launch = %id, after_message_ms = q.sent.elapsed().as_millis() as u64, "bound to the session the launch's first message began");
+        } else if fallback {
+            info!(terminal = %t, launch = %id, found = found.as_ref().map(Vec::len), "the launch's first message bound nothing; its session check is next");
+        }
+    }
+
+    /// The terminal bound to the session `s` its launch's first message
+    /// began, when a fresh proof shows the launch's process in front,
+    /// holding no session.
+    async fn bind_first_prompt(&self, t: &TerminalId, q: &Lookup, s: &SessionRef) -> bool {
+        let (Some((rt, native)), Some(term)) = (self.engine.locate(IdKind::Terminal, t.as_str()), self.engine.terminal(t.as_str())) else { return false };
+        if !matches!(self.prove(&rt, &native, q.def, &term).await, Some(Resolution::NotStarted { process }) if process == q.process) {
+            return false;
+        }
+        self.bind_checked(t, q.def, &q.process, &s.session_id, s.path.clone(), Default::default(), Some(verify::LAUNCH_PROMPT)).is_some()
+    }
+
+    /// The session check a launch runs once by itself (see the module
+    /// docs): admitted and walked as `agent.verify_session` of an unbound
+    /// terminal, under a command id of the launch's own. Its result is
+    /// logged; whatever it is, the gate is released (a panel left open is
+    /// read as a menu by the next input's screen check).
+    async fn launch_check(self: Arc<Self>, t: TerminalId, id: LaunchId) {
+        let command = CommandId::from(format!("{}_check", id.as_str()));
+        let adm = match self.admit_check(&command, &t).await {
+            Ok(a) => a,
+            Err(e) => {
+                info!(terminal = %t, launch = %id, error = %e.message, "the launch's session check was not run");
+                return;
+            }
+        };
+        let r = self.verify_session(&adm).await;
+        self.finish(&t, &command, Delivered::Settled);
+        match r {
+            Ok(v) => info!(terminal = %t, launch = %id, outcome = ?v.outcome, reason = ?v.reason, "the launch's session check"),
+            Err(e) => info!(terminal = %t, launch = %id, error = %e.message, "the launch's session check stopped"),
+        }
     }
 
     /// `Terminal.launch` as the catalog carries it (under the engine lock,
@@ -774,7 +954,13 @@ mod tests {
         );
         engine.refresh_all().await;
         tokio::spawn(engine.clone().run());
-        let cfg = AgentConfig { env: Some(Env::from_home(dir.path())), launch_ready_hold: hold, bind_interval: bind, ..AgentConfig::default() };
+        let cfg = AgentConfig {
+            env: Some(Env::from_home(dir.path())),
+            launch_ready_hold: hold,
+            bind_interval: bind,
+            unheld_file: Some(dir.path().join(UNHELD_FILE)),
+            ..AgentConfig::default()
+        };
         let svc = AgentService::new(engine.clone(), cfg);
         engine.set_launchers(["claude", "codex"].iter().map(|k| adapter::definition(k).unwrap().launcher()).collect());
         World { _dir: dir, fb, engine, svc }
@@ -1145,7 +1331,7 @@ mod tests {
         let w = world().await;
         w.screen(PROMPT, None);
         w.launch(1, "codex", false).await.expect("typed");
-        let cmd = "codex -c check_for_update_on_startup=false";
+        let cmd = "codex";
         w.screen(&format!("{PROMPT} {cmd}\nzsh: command not found: codex\n{PROMPT}"), None);
         w.ctl("fake.set_terminal", json!({"busy": false}));
         let l = w.watch("not found", |l| l.is_some_and(|l| l.state.is_final())).await.unwrap();
@@ -1162,8 +1348,8 @@ mod tests {
         assert_eq!(l2.state, LaunchState::Starting);
     }
 
-    // Codex's trust prompts and hooks views at launch (`launch.answer`):
-    // each option with exactly the keys its form states.
+    // Codex's launch asks (`launch.answer`): each option with exactly the
+    // keys its form states.
 
     use crate::agent::screen::codex_hooks as hooks;
 
@@ -1211,141 +1397,44 @@ mod tests {
         p.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
     }
 
-    /// The id of the ask Codex's screen `text` is for `launch`.
-    fn codex_ask(launch: &LaunchId, text: &str) -> RequestId {
-        let ScreenState::Dialog { dialog } = scr::codex::read(&Screen::from_text(text)) else { panic!("not a dialog") };
-        track::ask_id(launch.as_str(), &dialog)
+    /// The options of an ask chosen in the terminal only (`in_terminal`).
+    fn in_terminal(r: &Request) -> Vec<&str> {
+        r.options.iter().filter(|o| o.in_terminal == Some(true)).map(|o| o.id.as_str()).collect()
     }
 
-    /// Codex 0.177's hook prompt at launch: a trust ask whose rows are each
-    /// answered by the arrows to it and Enter (the cursor on the first).
-    /// A pin: rows were answered so before.
+    /// Codex's launch asks whose rows are answered by the arrows to them
+    /// and Enter (the cursor on the first), and whose first option is
+    /// chosen in the terminal: refused `answer_in_terminal`, nothing
+    /// pressed. The hook prompt (0.177): "Review hooks" opens Codex's hooks
+    /// list, which Yahui does not drive. Codex's update menu: "Update now"
+    /// installs. Before: "Review hooks" answered by Enter; the update menu
+    /// passed with Esc, never asked.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn hooks_prompt_is_asked_and_each_option_presses_its_keys() {
+    async fn codex_asks_answer_their_rows_and_leave_the_first_to_the_terminal() {
         let w = world().await;
         w.codex().await;
-        for (n, (option, keys)) in [("o1", vec!["enter"]), ("o2", vec!["down", "enter"]), ("o3", vec!["down", "down", "enter"])].into_iter().enumerate() {
-            let (launch, ask) = w.asks(json!({"text": hooks::prompt(0), "after": ""}), "Hooks need review").await;
-            assert_eq!(offered(&ask), pairs(&[("o1", "open"), ("o2", "allow_always"), ("o3", "skip")]));
-            let before = w.keys().len();
-            let a = w.answer(n as u32, &launch, &ask.id, option).await.unwrap();
-            assert_eq!((a.outcome, a.confirmed), (AnswerOutcome::Sent, Some(true)), "{option}");
-            assert_eq!(w.keys()[before..], keys, "{option}");
-        }
-    }
-
-    /// "Review hooks" before the session is bound: Enter, then the hooks
-    /// list is the launch's ask. Once the binder binds Codex's session the
-    /// launch is over, and the conversation's request is the same list:
-    /// the same options under the same ids and kinds (the rows to review,
-    /// Show more, the legend's keys; the other rows not offered). Before:
-    /// the conversation offered every row, the scroll and the keys as rows
-    /// `o1` to `o11`.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn review_hooks_hands_over_to_the_conversation_request() {
-        let w = world().await;
-        w.codex().await;
-        let (launch, ask) = w.asks(json!({"text": hooks::prompt(0), "after": hooks::list(0, 5)}), "Hooks need review").await;
-        let a = w.answer(1, &launch, &ask.id, "o1").await.unwrap();
-        assert_eq!((a.confirmed, w.keys()), (Some(true), vec!["enter".to_owned()]));
-        let l = w.watch("the list", |l| l.is_some_and(|l| matches!(&l.state, LaunchState::Asking { ask } if ask.title.as_deref() == Some("Hooks")))).await.unwrap();
-        let LaunchState::Asking { ask: list } = l.state else { unreachable!() };
-        let want = pairs(&[("o6", "open"), ("o8", "open"), ("more", "open"), ("t", "allow_always"), ("esc", "skip")]);
-        assert_eq!(offered(&list), want);
-
-        // The binder binds Codex's session; it waits in the list.
-        w.ctl("fake.set_terminal", json!({"agent": "codex", "status": "blocked"}));
-        w.engine.refresh_all().await;
-        let t = w.public().await;
-        {
-            let mut inner = w.svc.inner.lock().unwrap();
-            let def = agents::find("codex").unwrap();
-            inner.bindings.insert(
-                t.clone(),
-                Bind {
-                    agent: def,
-                    process: None,
-                    conversation: Some(ConversationId::from("c_1")),
-                    token: Some(BindingToken::from("b_1")),
-                    reason: "test",
-                    revision: 1,
-                    observed_at: String::new(),
-                    moved: None,
-                    detected: false,
-                    status: None,
-                    times: Default::default(),
-                    shell_seen: None,
-                },
-            );
-            inner.convs.insert(
-                ConversationId::from("c_1"),
-                Conv { agent: def, session_id: "s1".into(), path: None, parent: None, terminal: Some(t.clone()), binding: Some(BindingToken::from("b_1")), reader: None, turn_runs: false, signed_out: false },
-            );
-        }
-        w.engine.republish();
-        assert!(w.term().await.launch.is_none(), "the launch ends at binding");
-        let p: AgentWatchParams = serde_json::from_value(json!({"machine_id": "m_t", "conversation_id": "c_1"})).unwrap();
-        let (res, _q) = w.svc.watch(p, Arc::new(Notify::new()), false).await.unwrap();
-        let live = res.snapshot.live.expect("live");
-        let [req] = live.requests.as_slice() else { panic!("{:?}", live.requests) };
-        assert_eq!((req.kind.clone(), req.title.as_deref(), req.unavailable), (RequestKind::Trust, Some("Hooks"), None));
-        assert_eq!(offered(req), want);
-        assert_eq!(req.options, list.options, "the options as at launch");
-        assert_eq!(req.message.as_ref().and_then(|b| b.text.clone()), list.message.as_ref().and_then(|b| b.text.clone()));
-    }
-
-    /// At launch, the hooks views' options by their forms: a key option
-    /// presses its key wherever the cursor is (`t` Trust all, `esc` Back),
-    /// a row of one event's hooks is selected by the arrow alone (its
-    /// details show; no Enter), a row of the list by the arrows and Enter.
-    /// Before: the arrows to the key option's place in the list, then
-    /// `selection_not_confirmed`; the selection's arrow, then
-    /// `request_changed`.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn at_launch_a_key_option_presses_its_key_and_a_select_row_moves_only() {
-        let w = world().await;
-        w.codex().await;
-        // (screen, what its keys show, its title, option, the keys pressed)
+        let update = hooks::fixture("launch-update.txt");
         let cases = [
-            (hooks::list(0, 5), json!([{"key": "t", "text": hooks::list_trusted()}]), "Hooks", "t", vec!["t"]),
-            (hooks::view(0), json!([{"key": "esc", "text": hooks::list(0, 5)}]), "SessionStart hooks", "esc", vec!["esc"]),
-            (hooks::view(0), json!([{"key": "down", "text": hooks::view(1)}]), "SessionStart hooks", "o2", vec!["down"]),
-            (
-                hooks::list(0, 5),
-                json!([{"key": "down", "text": hooks::list(0, 6)}, {"key": "down", "text": hooks::list(0, 7)}, {"key": "enter", "text": hooks::view(0)}]),
-                "Hooks",
-                "o8",
-                vec!["down", "down", "enter"],
-            ),
+            (hooks::prompt(0), "Hooks need review", RequestKind::Trust, pairs(&[("o1", "other"), ("o2", "allow_always"), ("o3", "skip")])),
+            (update, "Update available! 0.170.0 -> 0.171.0", RequestKind::Update, pairs(&[("o1", "other"), ("o2", "skip"), ("o3", "skip")])),
         ];
-        for (n, (screen, on_key, title, option, keys)) in cases.into_iter().enumerate() {
-            let (launch, ask) = w.asks(json!({"text": screen, "on_key": on_key}), title).await;
-            let before = w.keys().len();
-            let a = w.answer(n as u32, &launch, &ask.id, option).await.unwrap();
-            assert_eq!((a.outcome, a.confirmed), (AnswerOutcome::Sent, Some(true)), "{option}");
-            assert_eq!(w.keys()[before..], keys, "{option}");
+        let mut n = 0;
+        for (screen, title, kind, want) in cases {
+            for (option, keys) in [("o2", vec!["down", "enter"]), ("o3", vec!["down", "down", "enter"]), ("o1", vec![])] {
+                n += 1;
+                let (launch, ask) = w.asks(json!({"text": screen, "after": ""}), title).await;
+                assert_eq!((&ask.kind, offered(&ask), in_terminal(&ask)), (&kind, want.clone(), vec!["o1"]), "{title}");
+                let before = w.keys().len();
+                let a = w.answer(n, &launch, &ask.id, option).await;
+                if option == "o1" {
+                    assert_eq!(a.unwrap_err().details.unwrap()["reason"], "answer_in_terminal", "{title}");
+                } else {
+                    let a = a.unwrap();
+                    assert_eq!((a.outcome, a.confirmed), (AnswerOutcome::Sent, Some(true)), "{title} {option}");
+                }
+                assert_eq!(w.keys()[before..], keys, "{title} {option}");
+            }
         }
-    }
-
-    /// Show more at launch walks the list down until a row to review that
-    /// was not in view shows (five rows down); a list that does not move:
-    /// one arrow, then `selection_not_confirmed`. Before: the arrows to the
-    /// option's place, then `request_changed` (the list had scrolled).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn at_launch_show_more_walks_to_the_next_row_to_review() {
-        let w = world().await;
-        w.codex().await;
-        let downs: Vec<serde_json::Value> = [(0, 6), (0, 7), (1, 8), (2, 9), (3, 10)].iter().map(|&(top, at)| json!({"key": "down", "text": hooks::list(top, at)})).collect();
-        let (launch, ask) = w.asks(json!({"text": hooks::list(0, 5), "on_key": downs}), "Hooks").await;
-        let a = w.answer(1, &launch, &ask.id, "more").await.unwrap();
-        assert_eq!((a.outcome, a.confirmed), (AnswerOutcome::Sent, Some(true)));
-        assert_eq!(w.keys(), ["down"; 5]);
-        assert_eq!(w.fake_screen(), hooks::list(3, 10), "Stop in view");
-
-        let (launch, ask) = w.asks(json!({"text": hooks::list(0, 5), "on_key": []}), "Hooks").await;
-        let e = w.answer(2, &launch, &ask.id, "more").await.unwrap_err();
-        assert_eq!(e.details.unwrap()["reason"], "selection_not_confirmed");
-        assert_eq!(w.keys(), ["down"; 6]);
     }
 
     /// Codex 0.177's folder trust names its own way out: `⌃c quit`, the
@@ -1366,28 +1455,6 @@ mod tests {
         assert_eq!(w.keys(), ["ctrl+c"]);
         w.ctl("fake.set_terminal", json!({"busy": false}));
         w.watch("removed", |l| l.is_none()).await;
-    }
-
-    /// An answer for a view the screen no longer shows presses nothing:
-    /// `request_changed`, naming the ask shown now. A view that changes
-    /// under a selection's arrow: nothing more is pressed. (Pins: so
-    /// before.)
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn at_launch_an_answer_for_a_view_no_longer_shown_is_request_changed() {
-        let w = world().await;
-        w.codex().await;
-        let (launch, list) = w.asks(json!({"text": hooks::list(0, 5)}), "Hooks").await;
-        w.screen(&hooks::view(0), None);
-        let e = w.answer(1, &launch, &list.id, "t").await.unwrap_err();
-        let d = e.details.unwrap();
-        assert_eq!((d["reason"].as_str(), d["current_request_id"].as_str()), (Some("request_changed"), Some(codex_ask(&launch, &hooks::view(0)).as_str())));
-        assert!(w.keys().is_empty(), "{:?}", w.keys());
-
-        let (launch, view) = w.asks(json!({"text": hooks::view(0), "on_key": [{"key": "down", "text": hooks::list(0, 5)}]}), "SessionStart hooks").await;
-        let e = w.answer(2, &launch, &view.id, "o2").await.unwrap_err();
-        let d = e.details.unwrap();
-        assert_eq!((d["reason"].as_str(), d["current_request_id"].as_str()), (Some("request_changed"), Some(codex_ask(&launch, &hooks::list(0, 5)).as_str())));
-        assert_eq!(w.keys(), ["down"]);
     }
 
     // The schedule, with the service running as the source runs it. The
@@ -1457,5 +1524,229 @@ mod tests {
         agent.kill().unwrap();
         agent.wait().unwrap();
         assert!(took < hold, "bound {took:?} after the agent's screen showed");
+    }
+
+    /// Stands in for Codex on its background server: a process that holds
+    /// no record (its own process group, killed whole).
+    struct ServerTui(std::process::Child);
+    impl Drop for ServerTui {
+        fn drop(&mut self) {
+            unsafe {
+                libc::kill(-(self.0.id() as i32), libc::SIGKILL);
+            }
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Codex on its background server holds no record of its own, so no
+    /// probe binds the terminal Yahui started it in. Once the launch's
+    /// first message (`launch.send`) has had its turn (the status working,
+    /// then done), the source runs the session check once by itself: the
+    /// panel names the session, the terminal is bound to it, the launch is
+    /// over. Only once: the check that found nothing is not run again.
+    /// Before: the terminal stayed `awaiting_first_prompt`, the launch
+    /// `ready`, until the user checked by hand.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_first_message_of_a_launch_ends_in_a_session_check() {
+        use std::os::unix::process::CommandExt;
+        const SESSION: &str = "00000000-0000-4000-8000-000000000001";
+        let codex = |name: &str| std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yahui-agents/tests/fixtures/screens/codex").join(name)).unwrap();
+        let panel = |w: &World| {
+            w.ctl("fake.set_screen", json!({"text": codex("idle-empty.ansi"), "after": codex("v175-status-overview.ansi"), "on_key": [
+                {"key": "right", "text": codex("v175-status-session.ansi")},
+                {"key": "esc", "text": codex("idle-empty.ansi")},
+            ]}));
+        };
+        let checks = |w: &World| w.keys().iter().filter(|k| *k == "prompt:/status").count();
+        for record in [true, false] {
+            let w = world().await;
+            w.codex().await;
+            w.screen(&codex("idle-empty.ansi"), None);
+            let l = w.watch("ready", |l| l.is_some_and(|l| l.state == LaunchState::Ready)).await.unwrap();
+            let tui = ServerTui(std::process::Command::new("sh").args(["-c", "sleep 120 & wait"]).process_group(0).spawn().unwrap());
+            let home = w._dir.path().to_string_lossy().into_owned();
+            w.ctl("fake.set_terminal", json!({"agent": "codex", "pid": tui.0.id(), "cwd": home, "status": "idle"}));
+            let awaiting = |t: &Terminal| matches!(&t.chat_binding, ChatBinding::Unavailable { reason, .. } if reason == "awaiting_first_prompt");
+            for _ in 0..300 {
+                w.tick().await;
+                if awaiting(&w.term().await) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(awaiting(&w.term().await), "{:?}", w.term().await.chat_binding);
+            let t = w.public().await;
+            let send = ManagementCommand::LaunchSend(LaunchSend { terminal_id: TerminalId::from("term-1"), launch_id: l.id.clone(), text: "hello".into(), force: false });
+            w.svc.launch_command(&CommandId::from("s-1"), &w.rt(), &t, &send, Instant::now() + Duration::from_secs(5)).await.expect("typed");
+            w.svc.finish(&t, &CommandId::from("s-1"), Delivered::Settled);
+            // Its turn: the record written, the agent working, then done.
+            if record {
+                let sessions = w._dir.path().join(".codex/sessions/2026/01/01");
+                std::fs::create_dir_all(&sessions).unwrap();
+                let meta = format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{SESSION}\",\"source\":\"cli\"}}}}\n");
+                std::fs::write(sessions.join(format!("rollout-2026-01-01T00-00-00-{SESSION}.jsonl")), meta).unwrap();
+            }
+            w.ctl("fake.set_terminal", json!({"status": "working"}));
+            for _ in 0..3 {
+                w.tick().await;
+            }
+            assert_eq!(checks(&w), 0, "no check while the agent works");
+            panel(&w);
+            w.ctl("fake.set_terminal", json!({"status": "done"}));
+            if record {
+                let bound_now = w.watch("bound by the check", |l| l.is_none()).await;
+                assert!(bound_now.is_none());
+                let t = w.term().await;
+                assert!(bound(&t), "{:?}", t.chat_binding);
+                assert_eq!(w.svc.inner.lock().unwrap().bindings[&t.id].reason, "session_panel");
+            } else {
+                for _ in 0..40 {
+                    w.tick().await;
+                    if checks(&w) > 0 && w.svc.inner.lock().unwrap().gates.is_empty() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                // No record: nothing bound, the remedy stays; not again.
+                panel(&w);
+                for _ in 0..5 {
+                    w.tick().await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let t = w.term().await;
+                assert!(matches!(&t.chat_binding, ChatBinding::Unavailable { reason, .. } if reason == "awaiting_first_prompt"), "{:?}", t.chat_binding);
+                assert_eq!(t.launch.map(|l| l.state), Some(LaunchState::Ready));
+            }
+            assert_eq!(checks(&w), 1, "the check ran once (record: {record})");
+            drop(tui);
+        }
+    }
+
+    const FIRST: &str = "00000000-0000-4000-8000-000000000001";
+    const SECOND: &str = "00000000-0000-4000-8000-000000000002";
+
+    /// A launched Codex on its background server, ready and waiting for
+    /// its first message (a process holding no record, started in the
+    /// directory returned), and that message sent with `launch.send`.
+    async fn server_codex_prompted(w: &World, text: &str) -> (ServerTui, String) {
+        use std::os::unix::process::CommandExt;
+        w.codex().await;
+        w.screen(&codex_screen("idle-empty.ansi"), None);
+        let l = w.watch("ready", |l| l.is_some_and(|l| l.state == LaunchState::Ready)).await.unwrap();
+        let work = w._dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let work = std::fs::canonicalize(&work).unwrap().to_string_lossy().into_owned();
+        let tui = ServerTui(std::process::Command::new("sh").args(["-c", "sleep 120 & wait"]).current_dir(&work).process_group(0).spawn().unwrap());
+        w.ctl("fake.set_terminal", json!({"agent": "codex", "pid": tui.0.id(), "cwd": work, "status": "idle"}));
+        for _ in 0..300 {
+            w.tick().await;
+            if matches!(&w.term().await.chat_binding, ChatBinding::Unavailable { reason, .. } if reason == "awaiting_first_prompt") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let t = w.public().await;
+        let send = ManagementCommand::LaunchSend(LaunchSend { terminal_id: TerminalId::from("term-1"), launch_id: l.id.clone(), text: text.into(), force: false });
+        w.svc.launch_command(&CommandId::from("s-1"), &w.rt(), &t, &send, Instant::now() + Duration::from_secs(5)).await.expect("typed");
+        w.svc.finish(&t, &CommandId::from("s-1"), Delivered::Settled);
+        (tui, work)
+    }
+
+    fn codex_screen(name: &str) -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yahui-agents/tests/fixtures/screens/codex").join(name)).unwrap()
+    }
+
+    /// The rollout Codex's background server writes when the first turn
+    /// starts (0.177.3's shape: the thread's meta, then the user message).
+    fn server_rollout(w: &World, id: &str, cwd: &str, text: &str) {
+        let sessions = w._dir.path().join(".codex/sessions/2026/01/02");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let meta = json!({"type": "session_meta", "payload": {"id": id, "timestamp": yahui_agents::agents::rfc3339_from_unix_ms(now), "cwd": cwd, "source": "vscode", "originator": "codex-tui"}});
+        let user = json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "id": "um-1", "content": [{"type": "text", "text": text}]}}});
+        std::fs::write(sessions.join(format!("rollout-2026-01-02T00-00-00-{id}.jsonl")), format!("{meta}\n{user}\n")).unwrap();
+    }
+
+    /// Codex on its background server: the launch's first message is found
+    /// in the record the server writes when the turn starts (begun after
+    /// the launch, in the agent's directory, that message first), and the
+    /// terminal is bound to it while the turn still runs, with nothing
+    /// typed (`launch_prompt`); the launch is over. The binding is kept
+    /// over a restart of the source like a panel binding. Before: the
+    /// terminal stayed `awaiting_first_prompt` until the turn was over and
+    /// the session check had typed `/status`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_first_message_of_a_launch_binds_its_session_while_the_turn_runs() {
+        let w = world().await;
+        let (tui, work) = server_codex_prompted(&w, "reply with ok").await;
+        server_rollout(&w, FIRST, &work, "reply with ok");
+        w.ctl("fake.set_terminal", json!({"status": "working"}));
+        let mut t = w.term().await;
+        for _ in 0..300 {
+            w.tick().await;
+            t = w.term().await;
+            if bound(&t) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(bound(&t), "{:?}", t.chat_binding);
+        assert!(t.launch.is_none(), "the launch is over");
+        assert_eq!(t.status.map(|s| s.known_state()), Some(KnownState::Working), "bound while the turn runs");
+        assert!(w.keys().iter().all(|k| k != "prompt:/status"), "nothing typed: {:?}", w.keys());
+        let (reason, conv) = {
+            let inner = w.svc.inner.lock().unwrap();
+            let b = &inner.bindings[&t.id];
+            (b.reason, inner.convs[b.conversation.as_ref().unwrap()].session_id.clone())
+        };
+        assert_eq!((reason, conv.as_str()), (verify::LAUNCH_PROMPT, FIRST));
+
+        // A restart of the source: bound again with the same proof.
+        let again = AgentService::new(w.engine.clone(), w.svc.cfg.clone());
+        for _ in 0..30 {
+            again.probe(&w.engine.terminal(t.id.as_str()).unwrap()).await;
+            if again.inner.lock().unwrap().bindings.get(&t.id).is_some_and(|b| b.token.is_some()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(again.inner.lock().unwrap().bindings.get(&t.id).map(|b| b.reason), Some(verify::LAUNCH_PROMPT));
+        drop(tui);
+    }
+
+    /// Two sessions began with the same first message in the same
+    /// directory (another client of the same server, its message sent just
+    /// before this one: its record comes first): the one found before
+    /// [`PROMPT_SETTLE`] is not bound, then two are found and neither is;
+    /// the session check at the turn's end binds the one the panel names.
+    /// Before: the first record found alone was bound, the other client's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_sessions_begun_with_the_first_message_leave_it_to_the_check() {
+        let w = world().await;
+        let (tui, work) = server_codex_prompted(&w, "reply with ok").await;
+        server_rollout(&w, SECOND, &work, "reply with ok");
+        w.ctl("fake.set_terminal", json!({"status": "working"}));
+        for _ in 0..3 {
+            w.tick().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(matches!(&w.term().await.chat_binding, ChatBinding::Unavailable { reason, .. } if reason == "awaiting_first_prompt"));
+        server_rollout(&w, FIRST, &work, "reply with ok");
+        for _ in 0..150 {
+            w.tick().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(matches!(&w.term().await.chat_binding, ChatBinding::Unavailable { reason, .. } if reason == "awaiting_first_prompt"));
+        w.ctl("fake.set_screen", json!({"text": codex_screen("idle-empty.ansi"), "after": codex_screen("v175-status-overview.ansi"), "on_key": [
+            {"key": "right", "text": codex_screen("v175-status-session.ansi")},
+            {"key": "esc", "text": codex_screen("idle-empty.ansi")},
+        ]}));
+        w.ctl("fake.set_terminal", json!({"status": "done"}));
+        assert!(w.watch("bound by the check", |l| l.is_none()).await.is_none());
+        let t = w.term().await;
+        assert!(bound(&t), "{:?}", t.chat_binding);
+        assert_eq!(w.svc.inner.lock().unwrap().bindings[&t.id].reason, verify::SESSION_PANEL);
+        assert_eq!(w.keys().iter().filter(|k| *k == "prompt:/status").count(), 1);
+        drop(tui);
     }
 }

@@ -13,9 +13,10 @@
 //!   signal, from the backend) the shell in the foreground again after the
 //!   agent was there: `needs_terminal`, final;
 //! - then the agent's launch reader ([`LaunchDef::screen`]): its input box
-//!   (`ready`), a startup confirmation Yahui answers by keys ([`LaunchAsk`],
-//!   `asking`), a screen passed with keys (Codex's update menu), its sign-in
-//!   or first-run setup (`needs_terminal`, not final), or nothing it knows;
+//!   (`ready`), a startup confirmation or offer Yahui answers by keys
+//!   ([`LaunchAsk`], `asking`: a folder or hooks to trust, YOLO mode, an
+//!   update), its sign-in or first-run setup (`needs_terminal`, not final),
+//!   or nothing it knows;
 //! - a blank screen, or the command line still the last thing on it:
 //!   `starting`.
 //!
@@ -38,10 +39,12 @@ pub struct LaunchDef {
     /// Empty: the agent has no mode that skips its approvals for one launch.
     pub yolo_args: &'static [&'static str],
     /// Arguments every launch adds, only to keep away a prompt that would
-    /// hold the start (Codex's update check) or take the input box after a
-    /// turn (Claude Code's and agy's feedback surveys): the agent's own
-    /// switch for that one thing, for this launch only. Never a change to
-    /// the agent's configuration files; Yahui sets no environment variable.
+    /// take the input box after a turn (Claude Code's and agy's feedback
+    /// surveys): the agent's own switch for that one thing, for this launch
+    /// only. Never a change to the agent's configuration files, and nothing
+    /// that overrides the user's choices for the agent (Codex: any `-c`
+    /// makes it leave its background server); Yahui sets no environment
+    /// variable.
     pub fixed_args: &'static [&'static str],
     /// Reads the agent's own screens while it starts.
     pub screen: fn(&Screen) -> LaunchScreen,
@@ -136,12 +139,8 @@ pub enum LaunchScreen {
     /// (`Draft`: `draft_present`); `None`: a menu or picker the user opened
     /// in the terminal covers it (`menu_open`).
     Ready { input: Option<InputBox> },
-    /// A startup confirmation Yahui answers by keys: `asking`.
+    /// A startup confirmation or offer Yahui answers by keys: `asking`.
     Ask(LaunchAsk),
-    /// A screen the source passes by pressing `keys` once per sighting (not
-    /// again until the screen changed); the launch stays `starting`.
-    /// Codex's update menu: Esc.
-    Pass { keys: &'static [&'static str], why: &'static str },
     /// `needs_terminal`: the agent's sign-in or first-run setup (not final:
     /// it may still become ready), or the shell said it has no such
     /// command, or its prompt is back (final, [`LaunchReason::is_final`]).
@@ -158,7 +157,7 @@ pub const DETAIL_MAX: usize = 200;
 /// A startup confirmation as Yahui offers it (`Terminal.launch.ask`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchAsk {
-    /// `trust` or `yolo_confirm`.
+    /// `trust`, `yolo_confirm` or `update`.
     pub kind: RequestKind,
     /// The dialog as read. Its [`Dialog::fingerprint`] names the ask (the
     /// request id is derived from the launch id and it, so it stays the same
@@ -184,7 +183,7 @@ pub struct LaunchAsk {
 pub struct LaunchOption {
     /// The dialog's own options as every request read from a screen names
     /// them ([`screen::ShownOption::id`]: `o1`, `o2`, … by their place on
-    /// the screen; a key's name; `more`, `earlier`); `exit` for the exit
+    /// the screen; a key's name); `exit` for the exit
     /// Yahui adds.
     pub id: String,
     pub label: String,
@@ -200,8 +199,7 @@ pub struct Act {
     /// out, by that option's [`OptionAct`] ([`LaunchAsk::form`]): a row as
     /// `request.answer` answers one ([`screen::answer_steps`]: arrows from
     /// `dialog.selected`, read again and check the cursor landed, Enter,
-    /// wait for the dialog to go), a selection by the arrows alone, a key,
-    /// or a scroll ([`screen::ScrollWalk`]).
+    /// wait for the dialog to go), or a key.
     pub choose: usize,
     /// An exit Yahui adds only: after that, once the screen shows
     /// [`Then::after`], [`Then::key`] ends the agent and the shell comes
@@ -238,11 +236,13 @@ impl LaunchAsk {
 
     /// Every key option `id` presses, from where the cursor is now, in order
     /// (the source presses them with reads between, [`Act`]): a row's arrows
-    /// and Enter, a selection's arrows, a key. `None`: not offered, the
-    /// cursor is not readable, or a walk carries it out (a scroll,
-    /// [`screen::ScrollWalk`]).
+    /// and Enter, a key. `None`: not offered, chosen in the terminal only,
+    /// or the cursor is not readable.
     pub fn keys(&self, id: &str) -> Option<Vec<&'static str>> {
         let o = self.option(id)?;
+        if self.dialog.options.get(o.act.choose).is_some_and(|s| s.in_terminal) && o.id != EXIT_OPTION {
+            return None;
+        }
         let from = self.dialog.selected?;
         let mut keys = match self.form(id)? {
             OptionAct::Row => {
@@ -250,9 +250,7 @@ impl LaunchAsk {
                 k.push("enter");
                 k
             }
-            OptionAct::Select => screen::arrows_for(&self.dialog, from, o.act.choose),
             OptionAct::Key(k) => vec![k],
-            OptionAct::Scroll { .. } => return None,
         };
         if let Some(t) = o.act.then {
             keys.push(t.key);
@@ -272,14 +270,18 @@ impl LaunchAsk {
             options: self
                 .options
                 .iter()
-                .map(|o| RequestOption {
-                    id: OptionId::from(o.id.clone()),
-                    label: o.label.clone(),
-                    kind: o.kind.clone(),
-                    description: self.dialog.options.get(o.act.choose).filter(|_| o.id != EXIT_OPTION).and_then(|s| s.description.clone()),
-                    takes_text: None,
-                    scope: None,
-                    rule: None,
+                .map(|o| {
+                    let shown = self.dialog.options.get(o.act.choose).filter(|_| o.id != EXIT_OPTION);
+                    RequestOption {
+                        id: OptionId::from(o.id.clone()),
+                        label: o.label.clone(),
+                        kind: o.kind.clone(),
+                        description: shown.and_then(|s| s.description.clone()),
+                        takes_text: None,
+                        scope: None,
+                        rule: None,
+                        in_terminal: shown.is_some_and(|s| s.in_terminal).then_some(true),
+                    }
                 })
                 .collect(),
             questions: Vec::new(),
@@ -307,8 +309,8 @@ fn grants_nothing(k: &OptionKind) -> bool {
 }
 
 /// A startup dialog as an ask. Each shown option is offered with the kind
-/// its reader gave it ([`screen::ShownOption::kind`], `other` without one),
-/// except a row shown but not offered (`hidden`) and an option that leaves
+/// its reader gave it ([`screen::ShownOption::kind`], `other` without one;
+/// one chosen in the terminal only as such), except an option that leaves
 /// the agent (`ends_agent`) other than its exit to the shell (kind
 /// `decline`). `added` is the exit Yahui adds where the agent has none of
 /// its own. `message`: the dialog's text as its launch reader words it,
@@ -323,7 +325,7 @@ pub(crate) fn ask(kind: RequestKind, dialog: Dialog, message: Option<String>, ad
     let mut options: Vec<LaunchOption> = Vec::new();
     for (i, o) in dialog.options.iter().enumerate() {
         let kind = o.kind.clone().unwrap_or(OptionKind::Other);
-        if o.hidden || (o.ends_agent && kind != OptionKind::Decline) {
+        if o.ends_agent && kind != OptionKind::Decline {
             continue;
         }
         options.push(LaunchOption { id: o.id(i), label: o.label.clone(), kind, act: Act { choose: i, then: None } });
@@ -331,7 +333,8 @@ pub(crate) fn ask(kind: RequestKind, dialog: Dialog, message: Option<String>, ad
     if let Some(act) = added {
         options.push(LaunchOption { id: EXIT_OPTION.to_owned(), label: EXIT_LABEL.to_owned(), kind: OptionKind::Decline, act });
     }
-    if !options.iter().any(|o| grants_nothing(&o.kind)) || options.iter().filter(|o| o.kind == OptionKind::Decline).count() > 1 {
+    let answerable = |o: &&LaunchOption| !dialog.options.get(o.act.choose).is_some_and(|s| s.in_terminal);
+    if !options.iter().filter(answerable).any(|o| grants_nothing(&o.kind)) || options.iter().filter(|o| o.kind == OptionKind::Decline).count() > 1 {
         return LaunchScreen::Unknown { why: "no_way_out", detail: clip(&title) };
     }
     let (subject, parts) = dialog.request_parts();
@@ -341,7 +344,7 @@ pub(crate) fn ask(kind: RequestKind, dialog: Dialog, message: Option<String>, ad
 
 /// The launch reading of what an agent's ordinary screen reader saw: its
 /// input box or a menu over it is `ready`; a trust dialog its reader knows
-/// (Codex's hooks panel shown before the session is bound) is an ask; a
+/// (Codex's hook prompt) is an ask; a
 /// dialog the launch reader did not take, or nothing known, is unknown. So
 /// is a view without a session the launch reader did not read: before its
 /// session exists an agent's box is the launch reader's to report
@@ -607,8 +610,10 @@ pub static CLAUDE: LaunchDef = LaunchDef {
 pub static CODEX: LaunchDef = LaunchDef {
     executable: "codex",
     yolo_args: &["--dangerously-bypass-approvals-and-sandbox"],
-    // Its update menu holds the start (observed with 0.170).
-    fixed_args: &["-c", "check_for_update_on_startup=false"],
+    // Nothing: any `-c`, `--enable` or `--disable` makes Codex 0.177 run
+    // without its background server, whatever the user configured. Its
+    // update menu is the launch's ask.
+    fixed_args: &[],
     screen: crate::screen::codex::launch,
 };
 
@@ -654,8 +659,8 @@ mod tests {
         let claude_settings = r#"'{"env":{"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY":"1"}}'"#;
         assert_eq!(CLAUDE.command_line(false), format!("claude --settings {claude_settings}"));
         assert_eq!(CLAUDE.command_line(true), format!("claude --settings {claude_settings} --dangerously-skip-permissions"));
-        assert_eq!(CODEX.command_line(false), "codex -c check_for_update_on_startup=false");
-        assert_eq!(CODEX.args(true), ["-c", "check_for_update_on_startup=false", "--dangerously-bypass-approvals-and-sandbox"]);
+        assert_eq!(CODEX.command_line(false), "codex");
+        assert_eq!(CODEX.args(true), ["--dangerously-bypass-approvals-and-sandbox"]);
         assert_eq!(PI.command_line(true), "pi", "no YOLO mode: nothing added");
         assert_eq!(OMP.command_line(true), "omp --auto-approve");
         assert_eq!(OPENCODE.command_line(true), "opencode --auto");

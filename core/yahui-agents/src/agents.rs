@@ -8,6 +8,7 @@ use crate::input::{self, InputDef};
 use crate::{agy, claude, codex, opencode, pi};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// Where an agent keeps its conversations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +77,13 @@ pub struct AgentDef {
     /// How the agent names the session typed input reaches
     /// (`agent.verify_session`); `None`: Yahui cannot ask it.
     pub session_check: Option<&'static SessionCheck>,
+    /// The sessions whose records say they began at or after `since`, in
+    /// directory `dir`, with `text` as their first user message, for an
+    /// agent whose process holds no record (Codex on its shared background
+    /// server). The source binds the terminal of a launch that typed `text`
+    /// to the one session found (`launch_prompt`): an inference, not a
+    /// proof. `None`: no such lookup.
+    pub started_with: Option<fn(&Env, SystemTime, &Path, &str) -> Vec<SessionRef>>,
 }
 
 /// The agent's own command that names its session on the screen, and how
@@ -134,6 +142,7 @@ pub static AGENTS: &[AgentDef] = &[
         child_records: true,
         launch: Some(&crate::launch::CLAUDE),
         session_check: None,
+        started_with: None,
     },
     AgentDef {
         kind: codex::KIND,
@@ -154,6 +163,7 @@ pub static AGENTS: &[AgentDef] = &[
         child_records: false,
         launch: Some(&crate::launch::CODEX),
         session_check: Some(&CODEX_SESSION_CHECK),
+        started_with: Some(started_codex),
     },
     AgentDef {
         kind: pi::KIND,
@@ -174,6 +184,7 @@ pub static AGENTS: &[AgentDef] = &[
         child_records: false,
         launch: Some(&crate::launch::PI),
         session_check: None,
+        started_with: None,
     },
     AgentDef {
         kind: pi::OMP_KIND,
@@ -195,6 +206,7 @@ pub static AGENTS: &[AgentDef] = &[
         child_records: false,
         launch: Some(&crate::launch::OMP),
         session_check: None,
+        started_with: None,
     },
     AgentDef {
         kind: opencode::KIND,
@@ -218,6 +230,7 @@ pub static AGENTS: &[AgentDef] = &[
         child_records: false,
         launch: Some(&crate::launch::OPENCODE),
         session_check: None,
+        started_with: None,
     },
     AgentDef {
         kind: agy::KIND,
@@ -241,6 +254,7 @@ pub static AGENTS: &[AgentDef] = &[
         child_records: false,
         launch: Some(&crate::launch::AGY),
         session_check: None,
+        started_with: None,
     },
 ];
 
@@ -596,7 +610,11 @@ fn codex_thread(path: &Path) -> Option<(String, CodexThread)> {
     let f = std::fs::File::open(path).ok()?;
     let mut line = Vec::new();
     std::io::Read::take(std::io::BufReader::new(f), 1024 * 1024).read_until(b'\n', &mut line).ok()?;
-    let v: Value = serde_json::from_slice(&line).ok()?;
+    thread_of(&serde_json::from_slice(&line).ok()?)
+}
+
+/// The thread a rollout's first record (`session_meta`) describes.
+fn thread_of(v: &Value) -> Option<(String, CodexThread)> {
     if v.get("type").and_then(Value::as_str) != Some("session_meta") {
         return None;
     }
@@ -700,6 +718,98 @@ fn resolve_codex(facts: &ProcessFacts, env: &Env) -> Resolution {
 fn locate_codex(id: &str, env: &Env) -> Option<PathBuf> {
     let suffix = format!("-{id}.jsonl");
     binding::find_file(&env.codex().join("sessions"), 3, &|n| n.starts_with("rollout-") && n.ends_with(&suffix))
+}
+
+/// How much of a rollout is read for its first user message (the
+/// instructions and context Codex writes before it are tens of KB).
+const FIRST_PROMPT_READ: u64 = 4 * 1024 * 1024;
+
+/// Codex's [`AgentDef::started_with`]: the main threads among the rollouts
+/// of the newest two date folders (`sessions/YYYY/MM/DD`, a day turning
+/// over between the launch and the first turn) written since `since`, whose
+/// `session_meta` says the thread was created at or after `since` (its
+/// `timestamp`: on the background server, when the terminal app started the
+/// thread; the file itself is written when the first turn starts) in `dir`
+/// (`cwd`), and whose first user message is `text`, white space around it
+/// aside. The user message as written: `event_msg` `item_completed` with a
+/// `UserMessage` item, its text parts (0.177, paginated rollouts), or
+/// `event_msg` `user_message` (older rollouts). The model's own copy of the
+/// input (`response_item`, with the environment context and the image
+/// wrappers) is not read.
+fn started_codex(env: &Env, since: SystemTime, dir: &Path, text: &str) -> Vec<SessionRef> {
+    let Ok(since_ms) = since.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as i64) else { return Vec::new() };
+    let mut found = Vec::new();
+    for day in newest_dirs(&env.codex().join("sessions"), 3, 2) {
+        let Ok(rd) = std::fs::read_dir(&day) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if !(name.starts_with("rollout-") && name.ends_with(".jsonl")) {
+                continue;
+            }
+            if e.metadata().and_then(|m| m.modified()).is_ok_and(|m| m < since) {
+                continue;
+            }
+            let path = e.path();
+            if let Some(id) = first_prompt_thread(&path, since_ms, dir, text.trim()) {
+                found.push(SessionRef { agent: codex::KIND, session_id: id, path: Some(path) });
+            }
+        }
+    }
+    found.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    found
+}
+
+/// The newest `n` folders `depth` levels below `root` (by name, newest
+/// first at every level).
+fn newest_dirs(root: &Path, depth: usize, n: usize) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, n: usize, out: &mut Vec<PathBuf>) {
+        if depth == 0 {
+            out.push(dir.to_owned());
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut dirs: Vec<PathBuf> = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
+        dirs.sort();
+        for d in dirs.iter().rev() {
+            if out.len() == n {
+                return;
+            }
+            walk(d, depth - 1, n, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, depth, n, &mut out);
+    out
+}
+
+/// The thread id of the rollout at `path` when it is a main thread created
+/// at or after `since_ms` in `dir` whose first user message is `text`.
+fn first_prompt_thread(path: &Path, since_ms: i64, dir: &Path, text: &str) -> Option<String> {
+    use std::io::BufRead;
+    let f = std::fs::File::open(path).ok()?;
+    let mut lines = std::io::Read::take(std::io::BufReader::new(f), FIRST_PROMPT_READ).split(b'\n');
+    let meta: Value = serde_json::from_slice(&lines.next()?.ok()?).ok()?;
+    let (id, CodexThread::TopLevel) = thread_of(&meta)? else { return None };
+    let p = &meta["payload"];
+    if p["timestamp"].as_str().and_then(unix_ms_from_rfc3339).is_none_or(|t| t < since_ms) || p["cwd"].as_str().map(Path::new) != Some(dir) {
+        return None;
+    }
+    for line in lines {
+        let Ok(v) = serde_json::from_slice::<Value>(&line.ok()?) else { continue };
+        if v["type"] != "event_msg" {
+            continue;
+        }
+        let first = match v["payload"]["type"].as_str() {
+            Some("user_message") => v["payload"]["message"].as_str().map(str::to_owned),
+            Some("item_completed") if v["payload"]["item"]["type"] == "UserMessage" => {
+                Some(v["payload"]["item"]["content"].as_array()?.iter().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect())
+            }
+            _ => continue,
+        };
+        return (first?.trim() == text).then_some(id);
+    }
+    None
 }
 
 // ---------------------------------------------------------------------

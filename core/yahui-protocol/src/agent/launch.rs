@@ -298,16 +298,17 @@ mod tests {
         assert!(serde_json::from_value::<TerminalLaunch>(json!({"id": "x", "agent": "pi", "state": "needs_terminal"})).is_err());
     }
 
-    /// An ask always offers a way to grant nothing; at most one option ends
-    /// the agent (`decline`). Codex's hook prompt has none: continuing
-    /// without trusting is its refusal.
+    /// An ask always offers a way to grant nothing that Yahui answers (an
+    /// option chosen in the terminal does not count); at most one option
+    /// ends the agent (`decline`). Codex's hook prompt and update menu have
+    /// none: skipping is their refusal.
     #[test]
     fn every_ask_grants_nothing_on_one_option_and_ends_the_agent_on_at_most_one() {
         let grants_nothing =
             [OptionKind::Decline, OptionKind::RejectOnce, OptionKind::RejectAlways, OptionKind::Skip, OptionKind::Cancel];
-        for key in ["terminal_asking", "terminal_asking_added_exit", "terminal_asking_yolo", "terminal_asking_hooks"] {
+        for key in ["terminal_asking", "terminal_asking_added_exit", "terminal_asking_yolo", "terminal_asking_hooks", "terminal_asking_update"] {
             let LaunchState::Asking { ask } = launch_of(key).state else { panic!("{key} not asking") };
-            assert!(ask.options.iter().any(|o| grants_nothing.contains(&o.kind)), "{key}: nothing to refuse with");
+            assert!(ask.options.iter().any(|o| o.in_terminal.is_none() && grants_nothing.contains(&o.kind)), "{key}: nothing to refuse with");
             let declines = ask.options.iter().filter(|o| o.kind == OptionKind::Decline).count();
             assert!(declines <= 1, "{key}: {declines} declines");
             assert!(ask.unavailable.is_none(), "{key}: an ask is answerable by keys");
@@ -316,17 +317,27 @@ mod tests {
         assert_eq!(ask.kind, RequestKind::YoloConfirm);
     }
 
-    /// One kind for every trust prompt; an option that only opens another
-    /// view of the dialog is `open`.
+    /// One kind for every trust prompt; Codex's update menu is an `update`
+    /// ask. An option Yahui does not press (it opens another view of the
+    /// agent, or installs) is offered `in_terminal`. Before: "Review hooks"
+    /// of kind `open`; no `update` kind.
     #[test]
-    fn the_hook_prompt_is_a_trust_ask_whose_review_option_opens() {
-        let h = launch_of("terminal_asking_hooks");
-        let LaunchState::Asking { ask } = &h.state else { panic!("not asking: {h:?}") };
-        assert_eq!((&ask.kind, ask.title.as_deref()), (&RequestKind::Trust, Some("Hooks need review")));
-        let kinds: Vec<(&str, &OptionKind)> = ask.options.iter().map(|o| (o.id.as_str(), &o.kind)).collect();
-        assert_eq!(kinds, [("o1", &OptionKind::Open), ("o2", &OptionKind::AllowAlways), ("o3", &OptionKind::Skip)]);
-        assert_eq!((RequestKind::from("trust"), RequestKind::Trust.as_str()), (RequestKind::Trust, "trust"));
-        assert_eq!((OptionKind::from("open"), OptionKind::Open.as_str()), (OptionKind::Open, "open"));
+    fn the_hook_prompt_and_the_update_menu_leave_one_option_to_the_terminal() {
+        for (key, kind, title, want) in [
+            ("terminal_asking_hooks", RequestKind::Trust, "Hooks need review", [OptionKind::Other, OptionKind::AllowAlways, OptionKind::Skip]),
+            ("terminal_asking_update", RequestKind::Update, "Update available! 0.170.0 -> 0.171.0", [OptionKind::Other, OptionKind::Skip, OptionKind::Skip]),
+        ] {
+            let h = launch_of(key);
+            let LaunchState::Asking { ask } = &h.state else { panic!("not asking: {h:?}") };
+            assert_eq!((&ask.kind, ask.title.as_deref()), (&kind, Some(title)));
+            let kinds: Vec<&OptionKind> = ask.options.iter().map(|o| &o.kind).collect();
+            assert_eq!(kinds, want.iter().collect::<Vec<_>>(), "{key}");
+            let terminal: Vec<Option<bool>> = ask.options.iter().map(|o| o.in_terminal).collect();
+            assert_eq!(terminal, [Some(true), None, None], "{key}");
+        }
+        assert_eq!((RequestKind::from("update"), RequestKind::Update.as_str()), (RequestKind::Update, "update"));
+        // A kind this build does not know is kept as words, never `open`'s old meaning.
+        assert_eq!(OptionKind::from("open").as_str(), "open");
     }
 
     #[test]

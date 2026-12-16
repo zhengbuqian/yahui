@@ -166,12 +166,13 @@ fn option_index(id: &str) -> Option<usize> {
 const ESC_OPTION: &str = "esc";
 
 /// The options a session's request offers, with their places in
-/// [`Dialog::options`]: not a row shown but not offered (`hidden`), not one
-/// that leaves the session (`ends_agent`: nothing in Yahui ends the agent
-/// process). Each is offered under [`scr::ShownOption::id`] and answered
-/// by its form ([`AgentService::carry_out`]).
+/// [`Dialog::options`]: not one that leaves the session (`ends_agent`:
+/// nothing in Yahui ends the agent process). Each is offered under
+/// [`scr::ShownOption::id`] and answered by its form
+/// ([`AgentService::carry_out`]); one chosen in the terminal only
+/// (`in_terminal`) is offered as such and never pressed.
 pub(super) fn offered(d: &Dialog) -> impl Iterator<Item = (usize, &scr::ShownOption)> {
-    d.options.iter().enumerate().filter(|(_, o)| !o.hidden && !o.ends_agent)
+    d.options.iter().enumerate().filter(|(_, o)| !o.ends_agent)
 }
 
 /// The request a dialog is, with what the record says it is about.
@@ -194,6 +195,7 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
             takes_text: o.takes_text.then_some(true),
             scope: None,
             rule: None,
+            in_terminal: o.in_terminal.then_some(true),
         })
         .collect();
     // Esc where its meaning is a safe cancel, unless the dialog offers its
@@ -207,6 +209,7 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
             takes_text: None,
             scope: None,
             rule: None,
+            in_terminal: None,
         });
     }
     // What it is about (the command, the paths) and the card's text: why
@@ -233,6 +236,7 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
             takes_text: None,
             scope: None,
             rule: None,
+            in_terminal: None,
         }];
         if let Some(i) = d.pages.as_ref().and_then(|p| p.declines).filter(|i| *i < d.options.len()) {
             options.push(RequestOption {
@@ -243,6 +247,7 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
                 takes_text: None,
                 scope: None,
                 rule: None,
+                in_terminal: None,
             });
         }
     }
@@ -256,6 +261,7 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
             takes_text: None,
             scope: None,
             rule: None,
+            in_terminal: None,
         });
     }
     // Several collapsed questions (answered in the terminal): each one from
@@ -582,6 +588,7 @@ pub(super) fn record_question(token: &str, record: &yahui_agents::Projection) ->
                 takes_text: None,
                 scope: None,
                 rule: None,
+                in_terminal: None,
             })
             .collect(),
         _ => Vec::new(),
@@ -1234,20 +1241,18 @@ impl AgentService {
     /// option offered) with exactly the keys its form states
     /// ([`scr::OptionAct`]), for a session's request and a launch's ask
     /// alike: a row by the arrows and the dialog's confirming key
-    /// ([`Self::press_row`]), a selection by the arrows alone
-    /// ([`Self::select_row`]), a key ([`Self::press_key`]), a scroll by a
-    /// [`scr::ScrollWalk`] ([`Self::answer_walk`]). Whatever the screen
-    /// does not confirm presses nothing more; a key that answers goes only
-    /// after a read right before it ([`Self::recheck`]).
+    /// ([`Self::press_row`]), a key ([`Self::press_key`]). An option chosen
+    /// in the terminal only (`in_terminal`) is refused
+    /// `answer_in_terminal`, nothing pressed. Whatever the screen does not
+    /// confirm presses nothing more; a key that answers goes only after a
+    /// read right before it ([`Self::recheck`]).
     pub(super) async fn carry_out(&self, t: &impl Answering, d: Dialog, i: usize) -> Result<AnswerResult, ApiError> {
+        if d.options[i].in_terminal {
+            return Err(not_sent(NotSentReason::AnswerInTerminal, None, "this option is chosen in the terminal"));
+        }
         match d.options[i].act {
             scr::OptionAct::Row => self.press_row(t, d, i).await,
-            scr::OptionAct::Select => self.select_row(t, &d, i).await,
             scr::OptionAct::Key(k) => self.press_key(t, &d, k).await,
-            scr::OptionAct::Scroll { down } => {
-                let walk = scr::ScrollWalk::new(&d, down);
-                self.answer_walk(t, Box::new(walk), d).await
-            }
         }
     }
 
@@ -1309,50 +1314,6 @@ impl AgentService {
         unreachable!("answer steps end with Submit")
     }
 
-    /// A selection (one event's other hook): the arrows to its row and no
-    /// confirming key. Sent once a read shows the same view with the cursor
-    /// on that row (by its label) and the view changed (that row's
-    /// details): confirmed; the cursor there and the view not changed yet:
-    /// not confirmed. Another view: `request_changed`; none:
-    /// `request_gone`; the cursor never there: `selection_not_confirmed`.
-    async fn select_row(&self, t: &impl Answering, d: &Dialog, to: usize) -> Result<AnswerResult, ApiError> {
-        let Some(from) = d.selected else {
-            return Err(not_sent(NotSentReason::SelectionNotConfirmed, None, "the selection is not readable"));
-        };
-        for k in scr::arrows_for(d, from, to) {
-            t.input(self, AgentInput::Key { key: k })
-                .await
-                .map_err(|_| not_sent(NotSentReason::SelectionNotConfirmed, None, "an arrow key was not delivered"))?;
-        }
-        let fp = d.fingerprint();
-        let label = scr::squash(&d.options[to].label);
-        let same_view = |n: &Dialog| {
-            n.kind == d.kind && scr::squash(&n.title) == scr::squash(&d.title) && n.question.as_deref().map(scr::squash) == d.question.as_deref().map(scr::squash)
-        };
-        let mut landed = false;
-        for _ in 0..4 {
-            tokio::time::sleep(KEY_SETTLE).await;
-            match t.read(self).await {
-                Ok(ScreenState::Dialog { dialog: n }) if same_view(&n) => {
-                    if n.selected == Some(to) && n.options.get(to).is_some_and(|o| scr::squash(&o.label) == label) {
-                        if n.fingerprint() != fp {
-                            return Ok(sent(true));
-                        }
-                        landed = true;
-                    }
-                }
-                Ok(ScreenState::Dialog { dialog: n }) => return Err(not_sent(NotSentReason::RequestChanged, Some(t.request_id(&n)), "another dialog is shown now")),
-                Ok(_) => return Err(not_sent(NotSentReason::RequestGone, None, "the dialog went away")),
-                Err(_) => {}
-            }
-        }
-        if landed {
-            Ok(sent(false))
-        } else {
-            Err(not_sent(NotSentReason::SelectionNotConfirmed, None, "the selection did not land on the option"))
-        }
-    }
-
     /// Reads the dialog again after keys ([`KEY_SETTLE`]): the same one
     /// (`fp`), none, or a read that failed; another dialog is
     /// `request_changed`.
@@ -1371,8 +1332,8 @@ impl AgentService {
     /// shows the same request ([`Dialog::fingerprint`]: kind, title,
     /// question, subject, option labels) with the cursor where `d` has it:
     /// on the row a row's arrows moved it to, or where the request showed
-    /// it for a key option (a key can act on the row under the cursor:
-    /// Codex's `t` in one event's hooks). Another dialog is
+    /// it for a key option (a key can act on the row under the cursor).
+    /// Another dialog is
     /// `request_changed`, none `request_gone`, the cursor elsewhere
     /// `selection_not_confirmed`, no read `dialog_unreadable`: nothing is
     /// pressed.
@@ -1569,9 +1530,8 @@ impl AgentService {
     /// a read right before it shows what the walk sent on). A lost key or
     /// paste before it is the walk's `stalled` reason (nothing sent);
     /// anything the walk does not expect presses nothing more
-    /// (`answer_in_terminal`: the dialog may hold choices, never sent). A
-    /// walk that ends where the screen shows what it was to reach is sent
-    /// ([`scr::Move::Done`]: a scrolled list). In a session no read is
+    /// (`answer_in_terminal`: the dialog may hold choices, never sent). In
+    /// a session no read is
     /// recorded until the walk is over (each page would show as another
     /// request); the last read is recorded then.
     async fn answer_walk(&self, t: &impl Answering, mut walk: Box<dyn scr::Walk>, d: Dialog) -> Result<AnswerResult, ApiError> {
@@ -1616,7 +1576,6 @@ impl AgentService {
                     debug!(terminal = %t.terminal(), key = k, "answer walk: sends");
                     break self.press_key(t, state.dialog().expect("the walk submits on a dialog"), k).await;
                 }
-                scr::Move::Done => break Ok(sent(true)),
             }
             tokio::time::sleep(KEY_SETTLE).await;
             // A failed read is read again until the step's wait is over.
@@ -2702,36 +2661,21 @@ mod tests {
         assert_eq!(req.subject.map(|s| s.paths), Some(vec!["/Users/user/work/demo".to_owned()]));
     }
 
-    /// Each view of Codex's hooks panel is a request that offers what its
-    /// reader offers, under its ids and kinds: rows shown but not offered
-    /// (events with nothing to review, the hook whose details show) are
-    /// left out with their places kept, the legend's keys are offered under
-    /// their names, the scroll as `more`; one event's request names the
-    /// hook's command and file. Before: every row offered as `o<n>`, the
-    /// keys and the scroll as further numbered rows, kinds from the words.
+    /// Codex's hook prompt as a request: "Review hooks" is offered as
+    /// chosen in the terminal (`in_terminal`), the other two are answered
+    /// here. Before: "Review hooks" of kind `open`, answered by Enter.
     #[test]
-    fn a_hooks_view_offers_only_what_its_reader_offers() {
-        let req = request_of(RequestId::from("rq_1"), "now", &codex_dialog(&codex_hooks::list(0, 5)), None);
-        assert_eq!((req.kind.clone(), req.title.as_deref()), (RequestKind::Trust, Some("Hooks")));
-        assert_eq!(offered_ids(&req), [("o6", "open"), ("o8", "open"), ("more", "open"), ("t", "allow_always"), ("esc", "skip")]);
-        assert_eq!(req.message.and_then(|b| b.text).as_deref(), Some("Lifecycle hooks from config and enabled plugins.\n\n3 hooks need review before they can run."));
-
-        let req = request_of(RequestId::from("rq_2"), "now", &codex_dialog(&codex_hooks::view(0)), None);
-        assert_eq!(req.title.as_deref(), Some("SessionStart hooks"));
-        assert_eq!(offered_ids(&req), [("o2", "open"), ("t", "allow_always"), ("esc", "cancel")]);
-        let subject = req.subject.unwrap();
-        assert_eq!((subject.command.as_deref(), subject.paths), (Some("/Users/example/bin/notify session-start"), vec!["/Users/example/.codex/hooks.json".to_owned()]));
-
-        // The trusted hook under the cursor: Enter would toggle it. Back only.
-        let req = request_of(RequestId::from("rq_3"), "now", &codex_dialog(&codex_hooks::view_trusted()), None);
-        assert_eq!(offered_ids(&req), [("esc", "cancel")]);
+    fn the_hook_prompt_offers_review_in_the_terminal() {
+        let req = request_of(RequestId::from("rq_1"), "now", &codex_dialog(&codex_hooks::prompt(0)), None);
+        assert_eq!((req.kind.clone(), req.title.as_deref()), (RequestKind::Trust, Some("Hooks need review")));
+        let got: Vec<(&str, &str, Option<bool>)> = req.options.iter().map(|o| (o.id.as_str(), o.kind.as_str(), o.in_terminal)).collect();
+        assert_eq!(got, [("o1", "other", Some(true)), ("o2", "allow_always", None), ("o3", "skip", None)]);
     }
 }
 
-/// Codex 0.177's hook screens as the source's tests draw them, in the
-/// shapes of the readers' `v177-hooks-*` and `v177-hook-view*` fixtures,
-/// as text (the fake backend moves a text screen's cursor): the hook
-/// prompt, the hooks list and one event's hooks.
+/// Codex 0.177's hook prompt as the source's tests draw it, in the shape
+/// of the readers' `v177-hooks-prompt*` fixtures, as text (the fake
+/// backend moves a text screen's cursor), and the readers' fixtures.
 #[cfg(test)]
 pub(super) mod codex_hooks {
     /// A screen fixture of Codex's reader, as written.
@@ -2749,101 +2693,5 @@ pub(super) mod codex_hooks {
         rows.push(String::new());
         rows.push("  enter confirm · esc skip".into());
         rows.join("\n")
-    }
-
-    /// The list's events and the hooks each has to review: three, the last
-    /// (Stop) below the list's fold.
-    pub(in crate::agent) const EVENTS: [(&str, usize); 12] = [
-        ("PreToolUse", 0),
-        ("PermissionRequest", 0),
-        ("PostToolUse", 0),
-        ("PreCompact", 0),
-        ("PostCompact", 0),
-        ("SessionStart", 1),
-        ("SessionEnd", 0),
-        ("UserPromptSubmit", 1),
-        ("SubagentStart", 0),
-        ("SubagentStop", 0),
-        ("Stop", 1),
-        ("Interrupt", 0),
-    ];
-
-    /// The panel at the bottom of the session's screen.
-    fn panel(rows: Vec<String>) -> String {
-        let mut s = vec![String::new(); 25];
-        s[1] = "  >_ OpenAI Codex (v0.177.4)".into();
-        s[2] = "     /Users/example/work/app".into();
-        s.extend(rows);
-        s.join("\n")
-    }
-
-    /// The hooks list: eight event rows from `top` (`↑` and `↓` where rows
-    /// are out of view), the cursor on event `cursor`.
-    pub(in crate::agent) fn list(top: usize, cursor: usize) -> String {
-        let review: usize = EVENTS.iter().map(|e| e.1).sum();
-        let mut rows: Vec<String> = vec![
-            "  Hooks".into(),
-            "  Lifecycle hooks from config and enabled plugins.".into(),
-            String::new(),
-            format!("  ⚠ {review} hooks need review before they can run."),
-            String::new(),
-            "  Event                 Installed   Active      Review      Description".into(),
-            if top > 0 { "↑" } else { "" }.into(),
-        ];
-        for (i, (name, n)) in EVENTS.iter().enumerate().skip(top).take(8) {
-            rows.push(format!("{}{name:<22}{n:<12}{:<12}{n:<12}When it happens", if i == cursor { "› " } else { "  " }, 0));
-        }
-        rows.push(if top + 8 < EVENTS.len() { "↓" } else { "" }.into());
-        rows.push(String::new());
-        rows.push("  t trust all · enter review · esc close".into());
-        panel(rows)
-    }
-
-    /// The hooks list once every hook is trusted.
-    pub(in crate::agent) fn list_trusted() -> String {
-        let mut rows: Vec<String> = vec!["  Hooks".into(), "  Lifecycle hooks from config and enabled plugins.".into(), String::new(), "  Event                 Installed   Active      Description".into(), String::new()];
-        for (i, (name, n)) in EVENTS.iter().enumerate().take(8) {
-            rows.push(format!("{}{name:<22}{n:<12}{n:<12}When it happens", if i == 5 { "› " } else { "  " }));
-        }
-        rows.extend(["↓", "", "  enter details · esc close"].map(String::from));
-        panel(rows)
-    }
-
-    /// SessionStart's two hooks to review, the cursor and the details on
-    /// hook `cursor` (0 or 1).
-    pub(in crate::agent) fn view(cursor: usize) -> String {
-        let hooks = [("Unnamed hook", "/Users/example/bin/notify session-start"), ("Nightly notes", "/Users/example/bin/notes --start")];
-        let mut rows: Vec<String> = vec!["  SessionStart hooks".into(), "  2 hooks need review before they can run.".into(), String::new()];
-        for (i, (name, _)) in hooks.iter().enumerate() {
-            rows.push(format!("{}[!]  {}  {name} · new", if i == cursor { "› " } else { "  " }, i + 1));
-        }
-        rows.push(String::new());
-        rows.push("  Event     SessionStart".into());
-        rows.push("  Source    User config - /Users/example/.codex/hooks.json".into());
-        rows.push(format!("  Command   {}", hooks[cursor].1));
-        rows.extend(["  Mode      Sync", "  Timeout   10s", "  Trust     New hook - review required", "", "", "  t trust · esc back"].map(String::from));
-        panel(rows)
-    }
-
-    /// One event's hooks after its only hook was trusted: the hook under
-    /// the cursor, its toggle the legend's.
-    pub(in crate::agent) fn view_trusted() -> String {
-        let rows = [
-            "  SessionStart hooks",
-            "  Turn hooks on or off. Your changes are saved automatically.",
-            "",
-            "› [x]  1  Unnamed hook",
-            "",
-            "  Event     SessionStart",
-            "  Source    User config - /Users/example/.codex/hooks.json",
-            "  Command   /Users/example/bin/notify session-start",
-            "  Mode      Sync",
-            "  Timeout   10s",
-            "  Trust     Trusted",
-            "",
-            "",
-            "  space/enter toggle · esc back",
-        ];
-        panel(rows.map(String::from).to_vec())
     }
 }

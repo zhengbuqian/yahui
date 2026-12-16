@@ -293,9 +293,9 @@ impl StateStore {
     pub fn mutes_file(&self) -> PathBuf {
         self.dir.join(crate::mutes::FILE_NAME)
     }
-    /// The panel bindings kept over a restart ([`crate::agent::PANELS_FILE`]).
-    pub fn panels_file(&self) -> PathBuf {
-        self.dir.join(crate::agent::PANELS_FILE)
+    /// The unheld bindings kept over a restart ([`crate::agent::UNHELD_FILE`]).
+    pub fn unheld_file(&self) -> PathBuf {
+        self.dir.join(crate::agent::UNHELD_FILE)
     }
     /// The account usage settings file ([`crate::account_usage`]).
     pub fn account_usage_file(&self) -> PathBuf {

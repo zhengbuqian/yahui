@@ -1,5 +1,5 @@
 //! Codex's screen (written against Codex 0.170–0.175, the folder trust and
-//! the hooks views against 0.177.4; captures in
+//! the hook prompt against 0.177.4; captures in
 //! `tests/fixtures/screens/codex/`, the 0.174 ones named `v174-…`, the
 //! 0.175 ones `v175-…`, the 0.177 ones `v177-…`).
 //!
@@ -11,11 +11,12 @@
 //! Codex 0.177 ends its newer dialogs and views with a key legend
 //! ("enter confirm · esc skip", [`legend`]): a screen with one is never
 //! read as the input box; one no reader here knows is a dialog answered in
-//! the terminal (numbered options above the legend) or an unknown view.
+//! the terminal (numbered options above the legend) or an unknown view
+//! (the hooks list `/hooks` opens, one event's hooks).
 //!
 //! Only one dialog is live, the lowest thing drawn: [`read`] reads the
 //! one whose key hint row or legend is the lowest on the live screen, and
-//! a trust prompt or a hooks view only when its legend is the screen's
+//! a trust prompt or the hook prompt only when its legend is the screen's
 //! last row. What looks like a dialog higher up is the transcript's.
 //!
 //! Codex draws everything inline at the bottom. The input box is found by
@@ -195,7 +196,7 @@ fn last_end(s: &Screen) -> Option<usize> {
 }
 
 /// Codex's screen reader: only the dialog that ends at the bottom
-/// ([`last_end`]) is read. A trust prompt or a hooks view is drawn alone
+/// ([`last_end`]) is read. A trust prompt or the hook prompt is drawn alone
 /// under the transcript: read only when its legend is the screen's last
 /// non-blank row (every capture, 28 to 120 columns). A dialog with a key
 /// hint row can have notices and panels under it ([`hint_at`]).
@@ -212,7 +213,7 @@ pub fn read(s: &Screen) -> ScreenState {
             return ScreenState::Menu { menu: MenuKind::Picker, dismiss: None };
         }
         if s.last_nonblank() == Some(h) {
-            if let Some(d) = trust(s, h).or_else(|| legend(s.text(h)).and_then(|keys| hooks(s, h, &keys))) {
+            if let Some(d) = trust(s, h).or_else(|| legend(s.text(h)).and_then(|_| hooks_prompt(s, h))) {
                 return ScreenState::Dialog { dialog: d };
             }
         }
@@ -220,7 +221,13 @@ pub fn read(s: &Screen) -> ScreenState {
             if hint.starts_with("enter submit") {
                 return question_editor(s, top);
             }
-            return dialog(s, top, &hint);
+            // A 0.177 legend worded like an older hint ("t trust · esc
+            // back", one event's hooks) over no options: a view, as any
+            // legend no reader knows.
+            return match dialog(s, top, &hint) {
+                ScreenState::Unknown { why: "dialog_without_options" } if legend(s.text(h)).is_some() => unknown_legend(s, h),
+                d => d,
+            };
         }
     }
     if let Some(d) = queued_questions(s) {
@@ -832,7 +839,7 @@ fn trust(s: &Screen, h: usize) -> Option<Dialog> {
         options.push(key_option("ctrl+c", words, OptionKind::Decline, true));
     }
     let subject = (!folder.is_empty()).then(|| format!("Folder: {folder}")).into_iter().collect();
-    Some(trust_dialog(title.clone(), Some(question), subject, options, selected))
+    Some(keyed_dialog(DialogKind::Trust, title.clone(), Some(question), subject, options, selected))
 }
 
 /// The trust prompt's and the update menu's key hint: "enter continue · …".
@@ -840,11 +847,12 @@ fn continues(t: &str) -> bool {
     t.trim().to_ascii_lowercase().starts_with("enter continue")
 }
 
-/// A trust dialog of Codex's: every option with its kind; Esc is offered
-/// only as an option of its own (a key its legend names).
-fn trust_dialog(title: String, question: Option<String>, subject: Vec<String>, options: Vec<ShownOption>, selected: Option<usize>) -> Dialog {
+/// A dialog of Codex's whose reader gives every option its kind (a trust
+/// prompt, the update menu); Esc is offered only as an option of its own
+/// (a key its legend names).
+fn keyed_dialog(kind: DialogKind, title: String, question: Option<String>, subject: Vec<String>, options: Vec<ShownOption>, selected: Option<usize>) -> Dialog {
     Dialog {
-        kind: DialogKind::Trust,
+        kind,
         title,
         question,
         subject,
@@ -865,7 +873,7 @@ fn trust_dialog(title: String, question: Option<String>, subject: Vec<String>, o
 }
 
 // ---------------------------------------------------------------------------
-// Key legends and hooks (0.177)
+// Key legends and the hook prompt (0.177)
 
 /// A key legend row (Codex 0.177.4): two or more parts `<key> <words>`
 /// joined by " · ", one of whose keys (split at `/`) is `enter` or `esc`
@@ -884,30 +892,22 @@ fn key_name(shown: &str) -> Option<&'static str> {
     Some(match shown {
         "enter" => "enter",
         "esc" => "esc",
-        "t" => "t",
         "⌃c" => "ctrl+c",
         _ => return None,
     })
 }
 
 /// An option carried out by one key its legend names; the legend's words
-/// are its label ("trust all" → "Trust all").
+/// are its label ("quit" → "Quit").
 fn key_option(key: &'static str, words: &str, kind: OptionKind, ends_agent: bool) -> ShownOption {
     let mut c = words.chars();
     let label = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
     ShownOption { label, kind: Some(kind), act: OptionAct::Key(key), ends_agent, ..Default::default() }
 }
 
-/// The legend's part for key `shown` whose words start with `words`, as an
-/// option of `kind`.
-fn legend_option(parts: &[(&str, &str)], shown: &str, words: &str, kind: OptionKind) -> Option<ShownOption> {
-    let (k, w) = parts.iter().find(|(k, w)| *k == shown && w.starts_with(words))?;
-    Some(key_option(key_name(k)?, w, kind, false))
-}
-
-/// The rows of the block of non-blank rows that ends right above row `end`
-/// (blank rows between skipped), at most `max` rows: `top..bottom`.
-fn block_range(s: &Screen, end: usize, max: usize) -> Option<(usize, usize)> {
+/// The block of non-blank rows that ends right above row `end` (blank rows
+/// between skipped), at most `max` rows: its first row, its rows trimmed.
+fn block_above(s: &Screen, end: usize, max: usize) -> Option<(usize, Vec<String>)> {
     let mut i = end;
     while i > 0 && s.rows[i - 1].is_blank() {
         i -= 1;
@@ -916,19 +916,7 @@ fn block_range(s: &Screen, end: usize, max: usize) -> Option<(usize, usize)> {
     while i > 0 && !s.rows[i - 1].is_blank() && bottom - i < max {
         i -= 1;
     }
-    (i < bottom).then_some((i, bottom))
-}
-
-/// [`block_range`]'s rows, trimmed.
-fn block_above(s: &Screen, end: usize, max: usize) -> Option<(usize, Vec<String>)> {
-    let (top, bottom) = block_range(s, end, max)?;
-    Some((top, (top..bottom).map(|r| s.text(r).trim().to_owned()).collect()))
-}
-
-/// Codex's hook prompt, its hooks list or one event's hooks, above the key
-/// legend at row `h` (its parts `keys`).
-fn hooks(s: &Screen, h: usize, keys: &[(&str, &str)]) -> Option<Dialog> {
-    hooks_prompt(s, h).or_else(|| hooks_list(s, h, keys)).or_else(|| hook_view(s, h, keys))
+    (i < bottom).then(|| (i, (i..bottom).map(|r| s.text(r).trim().to_owned()).collect()))
 }
 
 /// The prompt Codex 0.177.4 shows at its start when hooks are new or
@@ -950,9 +938,11 @@ fn hooks(s: &Screen, h: usize, keys: &[(&str, &str)]) -> Option<Dialog> {
 /// The title bold, the count yellow ("1 hook is new or changed."), the note
 /// faint; the cursor row in reverse video. A narrow pane wraps each line (a
 /// row that ends a sentence ends one) and each label (continued under it).
-/// "Review hooks" opens the hooks list; Esc continues without trusting, as
-/// the third option does: not offered twice. Codex starts its session only
-/// once the prompt is answered.
+/// "Review hooks" opens the hooks list, which Yahui does not read as a
+/// request (a view in the terminal, [`unknown_legend`]): chosen in the
+/// terminal. Esc continues without trusting, as the third option does: not
+/// offered twice. Codex starts its session only once the prompt is
+/// answered.
 fn hooks_prompt(s: &Screen, h: usize) -> Option<Dialog> {
     let (first, opts) = options_above(s, h)?;
     let (_, block) = block_above(s, first, 12)?;
@@ -975,296 +965,66 @@ fn hooks_prompt(s: &Screen, h: usize) -> Option<Dialog> {
     let options = opts
         .iter()
         .map(|(_, n, label)| {
-            let kind = if label.starts_with("Review") {
-                OptionKind::Open
+            let (kind, in_terminal) = if label.starts_with("Review") {
+                (OptionKind::Other, true)
             } else if label.starts_with("Trust") {
-                OptionKind::AllowAlways
+                (OptionKind::AllowAlways, false)
             } else if label.starts_with("Continue without") {
-                OptionKind::Skip
+                (OptionKind::Skip, false)
             } else {
                 return None;
             };
-            Some(ShownOption { label: label.clone(), digit: Some(*n), kind: Some(kind), ..Default::default() })
+            Some(ShownOption { label: label.clone(), digit: Some(*n), kind: Some(kind), in_terminal, ..Default::default() })
         })
         .collect::<Option<Vec<_>>>()?;
     let selected = opts.iter().position(|o| o.0);
-    Some(trust_dialog(title.clone(), Some(lines.join("\n")), Vec::new(), options, selected))
+    Some(keyed_dialog(DialogKind::Trust, title.clone(), Some(lines.join("\n")), Vec::new(), options, selected))
 }
 
-/// The columns of the hooks list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Layout {
-    /// "Event  Installed  Active  [Review]  Description".
-    Wide { review: bool },
-    /// "Event  Active/Installed" (60 columns and narrower), "!" after a row
-    /// with hooks to review.
-    Narrow,
-}
-
-/// One event row of the hooks list.
-struct EventRow {
-    cursor: bool,
-    name: String,
-    /// It has hooks to review.
-    review: bool,
-    /// How many: the Review column, or in the narrow layout its installed
-    /// hooks that are not active (inferred).
-    to_review: usize,
-    installed: usize,
-    description: Option<String>,
-}
-
-/// An event row: "› SessionStart  2  0  2  When a new session starts", or
-/// narrow "  SessionStart  0/2 !".
-fn event_row(t: &str, layout: Layout) -> Option<EventRow> {
-    let (cursor, rest) = match t.strip_prefix('›') {
-        Some(r) => (true, r),
-        None => (false, t.strip_prefix("  ")?),
-    };
-    let words: Vec<&str> = rest.split_whitespace().collect();
-    let name = (*words.first()?).to_owned();
-    let num = |i: usize| words.get(i).and_then(|w| w.parse::<usize>().ok());
-    match layout {
-        Layout::Wide { review } => {
-            let installed = num(1)?;
-            num(2)?;
-            let (to_review, desc) = if review { (num(3)?, 4) } else { (0, 3) };
-            let description = (words.len() > desc).then(|| words[desc..].join(" "));
-            Some(EventRow { cursor, name, review: to_review > 0, to_review, installed, description })
-        }
-        Layout::Narrow => {
-            let (a, i) = words.get(1)?.split_once('/')?;
-            let (active, installed) = (a.parse::<usize>().ok()?, i.parse::<usize>().ok()?);
-            let review = match words.get(2..)? {
-                [] => false,
-                ["!"] => true,
-                _ => return None,
-            };
-            let to_review = if review { installed.saturating_sub(active) } else { 0 };
-            Some(EventRow { cursor, name, review, to_review, installed, description: None })
-        }
-    }
-}
-
-/// Codex's hooks list (`/hooks`, and the panel "Review hooks" opens;
-/// observed 0.177.4 at 40 to 120 columns), drawn at the bottom of the
-/// session's screen:
-///
-/// ```text
-///   Hooks
-///   Lifecycle hooks from config and enabled plugins.
-///
-///   ⚠ 3 hooks need review before they can run.
-///
-///   Event                 Installed   Active      Review      Description
-///
-///   PreToolUse            0           0           0           Before a tool executes
-///   …
-/// › SessionStart          1           0           1           When a new session starts
-///   SessionEnd            0           0           0           Right before a session ends
-///   UserPromptSubmit      1           0           1           When the user submits a prompt
-/// ↓
-///
-///   t trust all · enter review · esc close
-/// ```
-///
-/// Eight event rows show at a time, whatever the pane's height; `↑` (in the
-/// blank row under the header) and `↓` mark rows out of view, and the list
-/// scrolls one row at a time as the cursor passes its edge. At 60 columns
-/// and narrower the header is "Event  Active/Installed" and a row reads
-/// "SessionStart  0/1 !" ("!": hooks to review). Once nothing needs review
-/// the warning, the Review column and "t trust all" go, and the legend is
-/// "enter details · esc close".
-///
-/// Offered: with the warning, the rows with hooks to review (Enter opens
-/// the event's hooks), "Show more" / "Show earlier" when the warning counts
-/// more than the rows in view do and a mark shows on that side, `t` Trust
-/// all, `esc` Close; without it, the rows with hooks and Close.
-fn hooks_list(s: &Screen, h: usize, keys: &[(&str, &str)]) -> Option<Dialog> {
-    let header = (h.saturating_sub(16)..h).rev().find(|&i| s.text(i).trim_start().starts_with("Event "))?;
-    let layout = match s.text(header).split_whitespace().collect::<Vec<_>>().as_slice() {
-        ["Event", "Installed", "Active", "Review", "Description"] => Layout::Wide { review: true },
-        ["Event", "Installed", "Active", "Description"] => Layout::Wide { review: false },
-        ["Event", "Active/Installed"] => Layout::Narrow,
-        _ => return None,
-    };
-    let (mut up, mut down) = (false, false);
-    let mut rows: Vec<EventRow> = Vec::new();
-    for i in header + 1..h {
-        match s.text(i).trim() {
-            "" => {}
-            "↑" if rows.is_empty() => up = true,
-            "↓" if !rows.is_empty() => down = true,
-            _ if down => return None,
-            _ => rows.push(event_row(s.text(i), layout)?),
-        }
-    }
-    if rows.is_empty() {
+/// Codex's update menu at its start (0.170; its shape written down in
+/// `tests/fixtures/screens/codex/launch-update.txt`): "✨ Update available!
+/// <this version> -> <the new one>", the release notes' line, the options
+/// "Update now (runs …)" / "Skip" / "Skip until next version", and the key
+/// hint "enter continue · esc skip" at row `h`. "Update now" installs the
+/// new version (Codex ends to run the install command): chosen in the
+/// terminal. Esc skips, as "Skip" does: not offered twice. Read at launch
+/// only ([`launch`]); in a session it is a dialog no reader knows.
+fn update_menu(s: &Screen, h: usize) -> Option<Dialog> {
+    let hint = s.text(h).trim().to_ascii_lowercase();
+    if !(continues(&hint) && hint.contains("esc skip")) {
         return None;
     }
-    // Above the header: the warning, and above it the title and its
-    // subtitle.
-    let (top, mut block) = block_above(s, header, 6)?;
-    let mut warning = None;
-    if block.first().is_some_and(|r| r.starts_with('⚠')) {
-        warning = Some(block.join(" ").trim_start_matches('⚠').trim().to_owned());
-        block = block_above(s, top, 6)?.1;
+    let (first, opts) = options_above(s, h)?;
+    let (_, block) = block_above(s, first, 12)?;
+    let (title, text) = block.split_first()?;
+    let title = title.trim_start_matches('✨').trim();
+    if !title.to_ascii_lowercase().starts_with("update available") {
+        return None;
     }
-    let t = block.iter().rposition(|r| r == "Hooks")?;
-    let subtitle = block[t + 1..].join(" ");
-    let count = match &warning {
-        Some(w) => Some(w.split_whitespace().next()?.parse::<usize>().ok()?),
-        None => None,
-    };
-    let mut options: Vec<ShownOption> = rows
+    let options = opts
         .iter()
-        .map(|r| ShownOption {
-            label: r.name.clone(),
-            description: r.description.clone(),
-            kind: Some(OptionKind::Open),
-            hidden: if count.is_some() { !r.review } else { r.installed == 0 },
-            ..Default::default()
-        })
-        .collect();
-    let hidden_more = count.is_some_and(|c| c > rows.iter().map(|r| r.to_review).sum::<usize>());
-    for (down, shown, label) in [(true, down, "Show more"), (false, up, "Show earlier")] {
-        if hidden_more && shown {
-            options.push(ShownOption { label: label.into(), kind: Some(OptionKind::Open), act: OptionAct::Scroll { down }, ..Default::default() });
-        }
-    }
-    options.extend(legend_option(keys, "t", "trust", OptionKind::AllowAlways));
-    options.extend(legend_option(keys, "esc", "", OptionKind::Skip));
-    let question = match &warning {
-        Some(w) if !subtitle.is_empty() => format!("{subtitle}\n\n{w}"),
-        Some(w) => w.clone(),
-        None => subtitle,
-    };
-    let selected = rows.iter().position(|r| r.cursor);
-    Some(trust_dialog("Hooks".into(), (!question.is_empty()).then_some(question), Vec::new(), options, selected))
-}
-
-/// A hook's row in one event's hooks: "› [!]  1  Unnamed hook · new" (`!`:
-/// to review, `x`: on): (the cursor on it, its number and name, what " · "
-/// adds: "new", "changed").
-fn hook_row(t: &str) -> Option<(bool, String, Option<String>)> {
-    let (cursor, rest) = match t.strip_prefix('›') {
-        Some(r) => (true, r.trim_start()),
-        None => (false, t.strip_prefix("  ")?),
-    };
-    let mut c = rest.strip_prefix('[')?.chars();
-    c.next()?;
-    let rest = c.as_str().strip_prefix(']')?.trim_start();
-    let (n, name) = rest.split_once(char::is_whitespace)?;
-    n.parse::<u32>().ok()?;
-    let name = name.trim();
-    let (name, state) = match name.rsplit_once(" · ") {
-        Some((a, b)) if !b.contains(' ') => (a, Some(b.to_owned())),
-        _ => (name, None),
-    };
-    Some((cursor, format!("{n} {}", squash(name)), state))
-}
-
-/// One event's hooks (Enter on a row of the hooks list; observed 0.177.4 at
-/// 40 to 120 columns, one and two hooks):
-///
-/// ```text
-///   SessionStart hooks
-///   2 hooks need review before they can run.
-///
-/// › [!]  1  Unnamed hook · new
-///   [!]  2  Nightly notes · new
-///
-///   Event     SessionStart
-///   Matcher   startup
-///   Source    User config - /Users/example/.codex/hooks.json
-///   Command   /Users/example/bin/notes --start
-///   Mode      Sync
-///   Timeout   10s
-///   Trust     New hook - review required
-///
-///
-///   t trust · esc back
-/// ```
-///
-/// The details are the selected hook's: ↑/↓ select another (no confirming
-/// key). `t` trusts the selected hook: its row turns "[x]  1  Unnamed
-/// hook", its Trust "Trusted", and while a trusted hook is selected the
-/// legend is "space/enter toggle · esc back" (toggles: never offered). The
-/// status line counts the hooks left ("1 hook needs review before it can
-/// run."), after the last one "Turn hooks on or off. Your changes are saved
-/// automatically." A narrow pane wraps a detail's value under itself; it is
-/// joined back with a space, without one after a `/` or `-` (where Codex
-/// breaks paths).
-fn hook_view(s: &Screen, h: usize, keys: &[(&str, &str)]) -> Option<Dialog> {
-    let (dtop, dbottom) = block_range(s, h, 24)?;
-    let mut details: Vec<(String, String)> = Vec::new();
-    for r in dtop..dbottom {
-        let t = s.text(r);
-        let lead = t.len() - t.trim_start().len();
-        if lead == 2 {
-            let (k, v) = t.trim().split_once("  ")?;
-            if k.contains(' ') {
+        .map(|(_, n, label)| {
+            let lower = label.to_ascii_lowercase();
+            let (kind, in_terminal) = if lower.starts_with("update") {
+                (OptionKind::Other, true)
+            } else if lower.starts_with("skip") {
+                (OptionKind::Skip, false)
+            } else {
                 return None;
-            }
-            details.push((k.to_owned(), v.trim().to_owned()));
-        } else if lead > 2 {
-            let (_, v) = details.last_mut()?;
-            if !(v.ends_with('/') || v.ends_with('-')) {
-                v.push(' ');
-            }
-            v.push_str(t.trim());
-        } else {
-            return None;
-        }
-    }
-    let (htop, hbottom) = block_range(s, dtop, 40)?;
-    let hooks = (htop..hbottom).map(|r| hook_row(s.text(r))).collect::<Option<Vec<_>>>()?;
-    let (_, head) = block_above(s, htop, 8)?;
-    let t = head.iter().rposition(|r| r.ends_with(" hooks"))?;
-    let title = head[t].clone();
-    let event = title.strip_suffix(" hooks")?;
-    if !details.iter().any(|(k, v)| k == "Event" && v == event) {
-        return None;
-    }
-    let status = head[t + 1..].join(" ");
-    let mut subject = Vec::new();
-    if let Some((_, c)) = details.iter().find(|(k, _)| k == "Command") {
-        subject.push(format!("$ {c}"));
-    }
-    for (k, v) in &details {
-        if let ("Source", Some((_, file))) = (k.as_str(), v.split_once(" - ")) {
-            subject.push(format!("Path: {}", file.trim()));
-        }
-    }
-    for (k, v) in &details {
-        match k.as_str() {
-            "Command" => {}
-            "Source" => subject.push(format!("Source {}", v.split_once(" - ").map_or(v.as_str(), |(a, _)| a.trim()))),
-            _ => subject.push(format!("{k} {v}")),
-        }
-    }
-    let mut options: Vec<ShownOption> = hooks
-        .iter()
-        .map(|(cursor, label, state)| ShownOption {
-            label: label.clone(),
-            description: state.clone(),
-            kind: Some(OptionKind::Open),
-            act: OptionAct::Select,
-            hidden: *cursor,
-            ..Default::default()
+            };
+            Some(ShownOption { label: label.clone(), digit: Some(*n), kind: Some(kind), in_terminal, ..Default::default() })
         })
-        .collect();
-    options.extend(legend_option(keys, "t", "trust", OptionKind::AllowAlways));
-    options.extend(legend_option(keys, "esc", "", OptionKind::Cancel));
-    let selected = hooks.iter().position(|o| o.0);
-    Some(trust_dialog(title, (!status.is_empty()).then_some(status), subject, options, selected))
+        .collect::<Option<Vec<_>>>()?;
+    let selected = opts.iter().position(|o| o.0);
+    Some(keyed_dialog(DialogKind::Other, title.to_owned(), (!text.is_empty()).then(|| text.join("\n")), Vec::new(), options, selected))
 }
 
 /// A dialog or view drawn with a key legend (0.177, the legend at row `h`)
 /// that no reader here knows: with numbered options above the legend, a
 /// dialog answered in the terminal, titled by the first row of the block
-/// above them; else a view not known. Never the input box (the `›` of its
-/// selected option is no draft).
+/// above them; else a view not known (the hooks list, one event's hooks: in
+/// the terminal). Never the input box (the `›` of its selected option or
+/// row is no draft).
 fn unknown_legend(s: &Screen, h: usize) -> ScreenState {
     let Some((first, opts)) = options_above(s, h) else { return ScreenState::Unknown { why: "unknown_view" } };
     let title = block_above(s, first, 16).and_then(|(_, b)| b.into_iter().next()).unwrap_or_default();
@@ -1298,23 +1058,19 @@ fn unknown_legend(s: &Screen, h: usize) -> ScreenState {
 ///
 /// | Screen | Read as |
 /// | --- | --- |
-/// | the update menu: "Update available", "Update now" / "Skip" / "Skip until next version", "enter continue · esc skip" | passed with Esc (it holds the start; `-c check_for_update_on_startup=false` keeps it away) |
+/// | the update menu: "Update available", "Update now" / "Skip" / "Skip until next version", "enter continue · esc skip" | `update`: "Skip" and "Skip until next version" offered; "Update now" chosen in the terminal |
 /// | the folder trust prompt | `trust`: "Trust and continue" offered, "Back to Agent Command Center" not; 0.177's "⌃c quit" (`ctrl+c` "Quit") is the decline; a prompt without it has no way out (`no_way_out`: answered in the terminal) |
-/// | the hook prompt, the hooks list, one event's hooks (0.177) | `trust`, as the screen reader reads them |
+/// | the hook prompt (0.177) | `trust`: "Trust all and continue", "Continue without trusting"; "Review hooks" chosen in the terminal |
+/// | the hooks list, one event's hooks (0.177; "Review hooks" chosen in the terminal) | unknown (`unknown_view`) |
 /// | a dialog or view with 0.177's key legend no reader knows | unknown (its title quoted) |
 /// | the sign-in choice: options "Sign in with …" | `signed_out` |
 /// | the composer drawn while its app server starts (only "? for shortcuts" under the box, no status row) | starting |
 /// | the input box | ready |
 pub fn launch(s: &Screen) -> crate::launch::LaunchScreen {
     use crate::launch::{self as l, LaunchScreen};
-    use yahui_protocol::agent::LaunchReason;
-    // The update menu: its hint row, "Update available" above it.
-    let update = |i: usize| {
-        let t = s.text(i).trim().to_ascii_lowercase();
-        t.starts_with("enter continue") && t.contains("esc skip") && (i.saturating_sub(14)..i).any(|k| s.text(k).to_ascii_lowercase().contains("update available"))
-    };
-    if s.lowest_from(live_from(s), update).is_some() {
-        return LaunchScreen::Pass { keys: &["esc"], why: "update_prompt" };
+    use yahui_protocol::agent::{LaunchReason, RequestKind};
+    if let Some(d) = last_end(s).and_then(|h| update_menu(s, h)) {
+        return l::ask(RequestKind::Update, d, None, None);
     }
     if let Some(detail) = sign_in(s) {
         return LaunchScreen::NeedsTerminal { reason: LaunchReason::SignedOut, detail };

@@ -96,19 +96,20 @@
   const KICKER = {
     permission: 'Needs permission', question: '{agent} is asking', plan_approval: 'Plan approval', mode_exit: 'Mode change',
     form: 'Needs input', url: 'Open a link', auto_review: 'Auto-review', peer_message: 'Message waiting', sign_in: 'Sign in', other: '{agent} is asking',
-    // Trust prompts (a folder, hooks) at a launch (03.03 §2.2, after the agent's name on its card) or in a conversation.
-    trust: 'Trust', yolo_confirm: 'YOLO mode',
+    // A launch's asks (03.03 §2.2, after the agent's name on its card): trust prompts (a folder, hooks; also in a
+    // conversation), YOLO mode, and the agent's offer to update itself before it starts.
+    trust: 'Trust', yolo_confirm: 'YOLO mode', update: 'Update',
   };
 
   /** How an option reads: primary (the first allow/submit), danger (deny, reject), quiet (cancel, skip), plain.
    *  On a question (request kind `question`), declining is no danger: it ends the agent's questions without
-   *  answers and lets the user talk ("Chat about this"), so it reads quiet, as Cancel and Skip do. An `open`
-   *  option (another view of the dialog) grants nothing and refuses nothing: plain, never primary. */
+   *  answers and lets the user talk ("Chat about this"), so it reads quiet, as Cancel and Skip do. An option
+   *  chosen only in the terminal (`in_terminal`) answers nothing from here: never primary. */
   function tone(o, i, options, requestKind) {
     if (/^decline/.test(o.kind || '') && requestKind === 'question') return 'quiet';
     if (/^reject|^decline/.test(o.kind || '')) return 'danger';
     if (o.kind === 'cancel' || o.kind === 'skip') return 'quiet';
-    const first = options.findIndex(x => !/^reject|^decline|^cancel$|^skip$|^open$/.test(x.kind || ''));
+    const first = options.findIndex(x => x.in_terminal !== true && !/^reject|^decline|^cancel$|^skip$/.test(x.kind || ''));
     return i === first ? 'primary' : '';
   }
 
@@ -184,9 +185,10 @@
    * capabilities, answer (this page's answer state, see `reduce`), now (ms),
    * selected (question: the chosen option id), texts (question: option id →
    * the text typed for it), chosen (questions answered together: question id
-   * → {ids, text, other}, see `together`). Its `options` are the buttons, its
-   * `opens` the options of kind `open` (drawn as a list in the body), both in
-   * the source's order and with the same fields.
+   * → {ids, text, other}, see `together`). Its `options` are the buttons, in
+   * the source's order; one chosen only in the terminal (`in_terminal`), as one
+   * whose text is typed there, is `terminal`: pressed, it opens the terminal
+   * and answers nothing.
    */
   function card(r, env) {
     const a = answerability(r, env);
@@ -211,22 +213,20 @@
     // Where the source types an answer's text (`types_text`), a choice that takes text is typed on the
     // card (`entry`); elsewhere, and on a card answered only in the terminal, it is typed in the terminal.
     const typesHere = !!question && r.types_text === true && !a.flat;
-    const drawn = (r.options || []).filter(o => !(noText && o.takes_text)).map((o, i, all) => {
-      const entry = !!o.takes_text && typesHere && inQuestion.has(o.id);
-      const terminal = !!o.takes_text && !entry;
+    const options = (r.options || []).filter(o => !(noText && o.takes_text)).map((o, i, all) => {
+      // Chosen only in the terminal (`in_terminal`: it opens another view of the agent, or changes the installed agent).
+      const there = o.in_terminal === true;
+      const entry = !there && !!o.takes_text && typesHere && inQuestion.has(o.id);
+      const terminal = there || (!!o.takes_text && !entry);
       let disabled = !a.ok || busy || held;
-      let why = !a.ok ? a.why : busy ? 'Answering…' : held ? 'A new request: read it first' : terminal ? 'Needs text: opens the terminal' : (o.description || '');
+      let why = !a.ok ? a.why : busy ? 'Answering…' : held ? 'A new request: read it first'
+        : there ? 'Choose this in the terminal: opens the terminal' : terminal ? 'Needs text: opens the terminal' : (o.description || '');
       if (terminal && a.ok && !a.flat) { disabled = busy || held; }
       // `scope` and `rule`: what an "always" option saves and where, in the source's words.
       // `deflt`: the option the source chooses by itself at the deadline (`default_option`).
       return { id: o.id, label: o.label, description: o.description || null, scope: o.scope || null, rule: o.rule || null, kind: o.kind, tone: tone(o, i, all, r.kind), terminal, entry, disabled, why,
                choice: inQuestion.has(o.id), busy: !!(mine && mine.optionId === o.id && busy), deflt: !!r.deadline && r.default_option === o.id };
     });
-    // `open` options (another view of the same dialog: a hook list's rows, "Review hooks") are a list in the
-    // card's body (`opens`), apart from the buttons (`options`).
-    const isOpen = o => o.kind === 'open' && !o.choice;
-    const options = drawn.filter(o => !isOpen(o));
-    const opens = drawn.filter(isOpen);
     // A question card not answered here (view only, or in the terminal): every question it asks, in its order,
     // to read: its header, its text, its options with their descriptions; an option the request takes as text
     // is typed in the terminal, and none is listed where the question takes no text.
@@ -253,7 +253,7 @@
       flat: !!a.flat, why: a.ok ? null : a.why, terminal: !a.ok && a.terminal !== false,
       // The reason's code when it has no words of its own (shown small, so it can be reported).
       code: a.ok ? null : a.code || null,
-      options, opens, question, questions: all ? all.questions : null, read,
+      options, question, questions: all ? all.questions : null, read,
       // Question: radio rows for its choices, the rest (Cancel) in the foot, Submit once a choice is made
       // (a choice typed on the card: once its text is not blank; `text` is then the answer's, as typed).
       submit: all ? all.submit : question ? { disabled: !a.ok || busy || held || !chosen || needsText, why: !chosen ? 'Choose an answer' : needsText ? 'Type your answer' : '',

@@ -4,9 +4,9 @@
 // <agent>…"; a message sent waits ("Sends when ready") and goes by itself, one at a time: with launchSend
 // while the launch is ready, with send (prompt.submit) once the conversation the agent started is shown.
 // asking: the ask as a request card in the middle (kicker words per kind, paths and message, the agent's
-// options in its order, decline in the danger tone, `open` options as rows of a list), answered with
-// launchAnswer. needs_terminal: one sentence per reason, the screen's line, Open terminal (signed_out: the
-// sign-in card); the waiting messages go back into the composer. Ended without a conversation, or replaced by
+// options in its order, decline in the danger tone), answered with launchAnswer; an option chosen only in the
+// terminal (`in_terminal`) opens the terminal and answers nothing. needs_terminal: one sentence per reason, the
+// screen's line, Open terminal (signed_out: the sign-in card); the waiting messages go back into the composer. Ended without a conversation, or replaced by
 // another launch: the waiting messages are a draft again, never sent by a later launch. A send whose outcome is
 // unknown is never sent again. The conversation the agent started, before its first message: its pending
 // requests in the middle, as the ask was; the waiting messages go once its capabilities list prompt.submit.
@@ -43,30 +43,37 @@ const CODEX_QUIT = {
   options: [{id: 'o1', label: 'Trust and continue', kind: 'allow_always'}, {id: 'ctrl+c', label: 'Quit', kind: 'decline'}],
 };
 // Codex's hook review (core/yahui-protocol/tests/fixtures/agent/launch.json `terminal_asking_hooks`): no decline;
-// "Review hooks" opens the hooks panel (`open`).
+// "Review hooks" is chosen in the terminal (`in_terminal`).
 const HOOKS = {
   id: 'rq_5b0e2c', kind: 'trust', title: 'Hooks need review',
   message: {text: '3 hooks are new or changed.\nHooks can run outside the sandbox after you trust them.'},
-  options: [{id: 'o1', label: 'Review hooks', kind: 'open'}, {id: 'o2', label: 'Trust all and continue', kind: 'allow_always'},
+  options: [{id: 'o1', label: 'Review hooks', kind: 'other', in_terminal: true}, {id: 'o2', label: 'Trust all and continue', kind: 'allow_always'},
     {id: 'o3', label: "Continue without trusting (hooks won't run)", kind: 'skip'}],
 };
-// Its hooks panel, a request of the conversation the agent started: the list of events, then one event's hooks.
-const HOOKS_LIST = {
-  id: 'rq_91d0aa', kind: 'trust', title: 'Hooks', created_at: '2026-12-01T09:00:00Z', blocking: true,
-  message: {text: 'Lifecycle hooks from config and enabled plugins.\n\n3 hooks need review before they can run.'},
-  options: [{id: 'o6', label: 'SessionStart', kind: 'open', description: 'When a new session starts'},
-    {id: 'o8', label: 'UserPromptSubmit', kind: 'open', description: 'When the user submits a prompt'},
-    {id: 'more', label: 'Show more', kind: 'open'}, {id: 't', label: 'Trust all', kind: 'allow_always'}, {id: 'esc', label: 'Close', kind: 'skip'}],
+// Codex's offer to update itself before it starts (kind `update`): "Update now" changes the installed agent, so it is
+// chosen in the terminal; the two Skips are answered from here.
+const UPDATE = {
+  id: 'rq_u9a', kind: 'update', title: 'Update available! 0.170.0 -> 0.171.0',
+  message: {text: "Release notes: on the project's releases page"},
+  options: [{id: 'o1', label: 'Update now (runs the install command again)', kind: 'other', in_terminal: true},
+    {id: 'o2', label: 'Skip', kind: 'skip'}, {id: 'o3', label: 'Skip until next version', kind: 'skip'}],
 };
-const HOOK_VIEW = {
-  id: 'rq_44c1e0', kind: 'trust', title: 'SessionStart hooks', created_at: '2026-12-01T09:00:02Z', blocking: true,
-  message: {text: '1 hook needs review before it can run.\n\nEvent SessionStart\nSource User config\nMode Sync\nTimeout 10s\nTrust New hook - review required'},
-  subject: {command: '/Users/example/bin/notify session-start', paths: ['/Users/example/.codex/hooks.json']},
-  options: [{id: 't', label: 'Trust', kind: 'allow_always'}, {id: 'esc', label: 'Back', kind: 'cancel'}],
+// Requests of the conversation the agent started, before its first message: a command's permission, then the next.
+const FIRST_ASK = {
+  id: 'rq_91d0aa', kind: 'permission', title: 'Would you like to run the following command?', created_at: '2026-12-01T09:00:00Z', blocking: true,
+  message: {text: 'Reason: list the project before the first change.'}, subject: {command: 'ls -la'},
+  options: [{id: 'o1', label: 'Yes, proceed', kind: 'allow_once'}, {id: 'o2', label: "Yes, and don't ask again for `ls`", kind: 'allow_always'},
+    {id: 'esc', label: 'No, and tell the agent what to do differently', kind: 'reject_once'}],
 };
-// An event holding several hooks, the first selected: the others as rows.
-const HOOK_VIEW_MANY = Object.assign({}, HOOK_VIEW, {
-  id: 'rq_44c1e1', options: [...[2, 3, 4, 5, 6].map(n => ({id: `o${n}`, label: `Unnamed hook ${n} · new`, kind: 'open'})), ...HOOK_VIEW.options],
+const NEXT_ASK = {
+  id: 'rq_44c1e0', kind: 'permission', title: 'Would you like to run the following command?', created_at: '2026-12-01T09:00:02Z', blocking: true,
+  message: {text: 'Reason: notify when the session starts.\n\nIt reads its settings from the file below.'},
+  subject: {command: '/Users/example/bin/notify session-start', paths: ['/Users/example/src/app/notify.json']},
+  options: [{id: 'o1', label: 'Yes, proceed', kind: 'allow_once'}, {id: 'esc', label: 'No, and tell the agent what to do differently', kind: 'reject_once'}],
+};
+// The update's ask with release notes taller than a phone's pane.
+const UPDATE_TALL = Object.assign({}, UPDATE, {
+  id: 'rq_u9t', message: {text: Array.from({length: 40}, (_, i) => `Change ${i + 1}: one line of the release notes`).join('\n')},
 });
 // The capabilities of a conversation while a dialog is open, and once it is closed.
 const PENDING = {available: ['request.answer'], unavailable: {'prompt.submit': 'request_pending'}};
@@ -416,7 +423,6 @@ for (const engine of ['chromium', 'webkit']) {
       assert.match(await t.text(card), /Trust this folder\?/);
       const btns = await t.page.$$eval(`${card} .yx-actions button`, bs => bs.map(b => [b.innerText.trim(), b.classList.contains('primary'), b.classList.contains('danger')]));
       assert.deepEqual(btns, [['Trust and continue', true, false], ['Quit', false, true]]);
-      assert.equal(await t.page.locator(`${card} .rq-open`).count(), 0);
       await t.type(TEXT);
       await t.page.click(`${card} button[data-opt="ctrl+c"]`);
       assert.deepEqual(t.posts('launchAnswer').map(m => [m.launch_id, m.request_id, m.option_id]), [['ln-8', 'rq_c41d08', 'ctrl+c']]);
@@ -428,48 +434,85 @@ for (const engine of ['chromium', 'webkit']) {
     } finally { await t.browser.close(); }
   });
 
-  test(`${engine}: hooks need review: the Review row, Trust all and continue primary, Continue without trusting quiet; each answered with launchAnswer`, opts, async () => {
+  // Before: `in_terminal` was not read: "Review hooks" (kind `other`) was the primary button and its press posted
+  // launchAnswer.
+  test(`${engine}: hooks need review: Review hooks opens the terminal and answers nothing; Trust all and continue primary, Continue without trusting quiet, each answered with launchAnswer`, opts, async () => {
     const t = await setUp(engine, {meta: CODEX, launch: {id: 'ln-7', agent: 'codex', state: 'asking', ask: HOOKS}});
     try {
       const card = '#launch .yx-card.req.lc-ask';
-      const ask = n => t.setLaunch({id: 'ln-7', agent: 'codex', state: 'asking', ask: Object.assign({}, HOOKS, {id: `rq_5b0e2c${n}`})});
       assert.equal(await t.text(`${card} .yx-kicker`), 'Codex · Trust');
       assert.equal(await t.text(`${card} .yx-title`), 'Hooks need review');
       // The count and the risk note, each on its own line.
       assert.equal(await t.page.$eval(`${card} .rq-msg`, e => e.innerText.trim()), '3 hooks are new or changed.\nHooks can run outside the sandbox after you trust them.');
-      // "Review hooks": a row of the card's list (its label, a chevron) after the message and before the buttons,
-      // in neither the primary nor the danger tone.
-      const rows = await t.page.$$eval(`${card} .rq-opens button.yx-choice.rq-open`, bs => bs.map(b => [b.querySelector('.lb').innerText.trim(), !!b.querySelector('.ki.g-right'), b.classList.contains('primary') || b.classList.contains('danger')]));
-      assert.deepEqual(rows, [['Review hooks', true, false]]);
-      const order = await t.page.$eval(card, c => { const r = s => c.querySelector(s).getBoundingClientRect(); return [r('.rq-msg').bottom <= r('.rq-open').top + 0.5, r('.rq-open').bottom <= r('.yx-actions').top + 0.5]; });
-      assert.deepEqual(order, [true, true]);
-      const btns = await t.page.$$eval(`${card} .yx-actions button`, bs => bs.map(b => [b.innerText.trim(), b.classList.contains('primary'), b.classList.contains('quiet')]));
-      assert.deepEqual(btns, [['Trust all and continue', true, false], ["Continue without trusting (hooks won't run)", false, true]]);
-      // The row clicked: launch.answer; it turns, nothing can be pressed until the answer's end.
-      await t.page.click(`${card} .rq-open[data-opt="o1"]`);
+      // The agent's three options as buttons, in its order: "Review hooks" with the terminal glyph, in neither the
+      // primary nor the danger tone.
+      const btns = await t.page.$$eval(`${card} .yx-actions button`, bs => bs.map(b => [b.dataset.opt, b.innerText.trim(), b.classList.contains('term'), !!b.querySelector('.ki.g-term'),
+        b.classList.contains('primary'), b.classList.contains('quiet'), b.classList.contains('danger')]));
+      assert.deepEqual(btns, [
+        ['o1', 'Review hooks', true, true, false, false, false],
+        ['o2', 'Trust all and continue', false, false, true, false, false],
+        ['o3', "Continue without trusting (hooks won't run)", false, false, false, true, false]]);
+      assert.equal(await t.page.getAttribute(`${card} button[data-opt="o1"]`, 'title'), 'Choose this in the terminal: opens the terminal');
+      // Review hooks: the terminal opens; nothing is answered, the card stays answerable.
+      await t.page.click(`${card} button[data-opt="o1"]`);
       await t.frame();
-      assert.match(await t.text(card), /Answering · Review hooks…/);
-      assert.equal(await t.page.locator(`${card} .rq-open.busy[disabled] .yx-spin`).count(), 1);
-      assert.equal(await t.page.locator(`${card} button:not([disabled])`).count(), 0, 'one answer at a time');
-      // The keyboard (a new prompt each time): Enter on the row answers it; an arrow goes to the next control
-      // without answering, and Enter there answers that one.
-      await ask(1);
-      await t.page.focus(`${card} .rq-open`);
+      assert.equal(t.posts('openTerminal').length, 1);
+      assert.equal(t.posts('launchAnswer').length + t.posts('answer').length, 0);
+      assert.doesNotMatch(await t.text(card), /Answering/);
+      assert.equal(await t.page.locator(`${card} .yx-actions button:not([disabled])`).count(), 3);
+      // The keyboard: Enter on it opens the terminal again; an arrow goes to the next button without answering,
+      // and Enter there answers that one.
+      await t.page.focus(`${card} button[data-opt="o1"]`);
       await t.page.keyboard.press('Enter');
       await t.frame();
-      await ask(2);
-      await t.page.focus(`${card} .rq-open`);
+      assert.equal(t.posts('openTerminal').length, 2);
       await t.page.keyboard.press('ArrowDown');
       assert.equal(await t.page.evaluate(() => document.activeElement.dataset.opt), 'o2');
-      assert.equal(t.posts('launchAnswer').length, 2, 'an arrow answers nothing');
+      assert.equal(t.posts('launchAnswer').length, 0, 'an arrow answers nothing');
       await t.page.keyboard.press('Enter');
       await t.frame();
-      await ask(3);
+      assert.match(await t.text(card), /Answering · Trust all and continue…/);
+      // A new prompt: Continue without trusting.
+      await t.setLaunch({id: 'ln-7', agent: 'codex', state: 'asking', ask: Object.assign({}, HOOKS, {id: 'rq_5b0e2c1'})});
       await t.page.click(`${card} button[data-opt="o3"]`);
       await t.frame();
-      assert.deepEqual(t.posts('launchAnswer').map(m => [m.launch_id, m.request_id, m.option_id]),
-        [['ln-7', 'rq_5b0e2c', 'o1'], ['ln-7', 'rq_5b0e2c1', 'o1'], ['ln-7', 'rq_5b0e2c2', 'o2'], ['ln-7', 'rq_5b0e2c3', 'o3']]);
+      assert.deepEqual(t.posts('launchAnswer').map(m => [m.launch_id, m.request_id, m.option_id]), [['ln-7', 'rq_5b0e2c', 'o2'], ['ln-7', 'rq_5b0e2c1', 'o3']]);
       assert.equal(t.posts('answer').length, 0);
+      assert.equal(t.posts('openTerminal').length, 2);
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  // Before: kind `update` had no kicker words (the card said "Codex · update") and `in_terminal` was not read:
+  // "Update now" was the primary button and its press posted launchAnswer.
+  test(`${engine}: an update offered before the agent starts: Update now opens the terminal; Skip and Skip until next version answered with launchAnswer`, opts, async () => {
+    const t = await setUp(engine, {meta: CODEX, launch: {id: 'ln-9', agent: 'codex', state: 'asking', ask: UPDATE}});
+    try {
+      const card = '#launch .yx-card.req.lc-ask';
+      assert.equal(await t.text(`${card} .yx-kicker`), 'Codex · Update');
+      assert.equal(await t.text(`${card} .yx-title`), 'Update available! 0.170.0 -> 0.171.0');
+      assert.equal(await t.page.$eval(`${card} .rq-msg`, e => e.innerText.trim()), "Release notes: on the project's releases page");
+      const btns = await t.page.$$eval(`${card} .yx-actions button`, bs => bs.map(b => [b.dataset.opt, b.innerText.trim(), b.classList.contains('term'), !!b.querySelector('.ki.g-term'),
+        b.classList.contains('primary'), b.classList.contains('quiet')]));
+      assert.deepEqual(btns, [
+        ['o1', 'Update now (runs the install command again)', true, true, false, false],
+        ['o2', 'Skip', false, false, false, true],
+        ['o3', 'Skip until next version', false, false, false, true]]);
+      // Update now: the terminal opens; nothing is answered.
+      await t.page.click(`${card} button[data-opt="o1"]`);
+      await t.frame();
+      assert.equal(t.posts('openTerminal').length, 1);
+      assert.equal(t.posts('launchAnswer').length + t.posts('answer').length, 0);
+      // Skip until next version, then (a new ask) Skip: launch.answer with their ids.
+      await t.page.click(`${card} button[data-opt="o3"]`);
+      await t.frame();
+      assert.match(await t.text(card), /Answering · Skip until next version…/);
+      await t.setLaunch({id: 'ln-9', agent: 'codex', state: 'asking', ask: Object.assign({}, UPDATE, {id: 'rq_u9b'})});
+      await t.page.click(`${card} button[data-opt="o2"]`);
+      await t.frame();
+      assert.deepEqual(t.posts('launchAnswer').map(m => [m.launch_id, m.request_id, m.option_id]), [['ln-9', 'rq_u9a', 'o3'], ['ln-9', 'rq_u9b', 'o2']]);
+      assert.equal(t.posts('answer').length, 0);
+      assert.equal(t.posts('openTerminal').length, 1);
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });
@@ -477,50 +520,47 @@ for (const engine of ['chromium', 'webkit']) {
   test(`${engine}: before the first message a pending request is in the middle; the first item puts it in the dock`, opts, async () => {
     const t = await setUp(engine, {meta: CODEX, launch: null});
     try {
-      // The conversation the agent started, nothing recorded yet, its hooks panel pending.
+      // The conversation the agent started, nothing recorded yet, a request pending.
       await t.handOver();
-      await t.state([HOOKS_LIST], PENDING);
+      await t.state([FIRST_ASK], PENDING);
       await t.composer(ASKING);
       const card = '#launch .yx-card.req.lc-ask[data-req="rq_91d0aa"]';
       assert.equal(await t.page.locator('#launch').isVisible(), true);
       assert.equal(await t.page.locator(card).count(), 1);
       assert.equal(await t.page.locator('#dock-activity .yx-card.req').count(), 0, 'none in the dock');
       assert.equal(await t.page.locator('#rows .empty').count(), 0, 'no empty row');
-      assert.equal(await t.text(`${card} .yx-kicker`), 'Codex · Trust');
+      assert.equal(await t.text(`${card} .yx-kicker`), 'Codex · Needs permission');
       assert.equal(await t.page.locator(`${card} .yx-kicker .lc-mk .mk`).count(), 1, "the agent's mark");
-      assert.equal(await t.text(`${card} .yx-title`), 'Hooks');
-      assert.equal(await t.page.$eval(`${card} .rq-msg`, e => e.innerText.trim()), 'Lifecycle hooks from config and enabled plugins.\n\n3 hooks need review before they can run.');
-      const rows = await t.page.$$eval(`${card} .rq-open`, bs => bs.map(b => [b.dataset.opt, b.querySelector('.lb').innerText.trim(), b.querySelector('small') ? b.querySelector('small').innerText.trim() : null, !!b.querySelector('.ki.g-right')]));
-      assert.deepEqual(rows, [['o6', 'SessionStart', 'When a new session starts', true], ['o8', 'UserPromptSubmit', 'When the user submits a prompt', true], ['more', 'Show more', null, true]]);
-      const btns = await t.page.$$eval(`${card} .yx-actions button`, bs => bs.map(b => [b.innerText.trim(), b.classList.contains('primary'), b.classList.contains('quiet')]));
-      assert.deepEqual(btns, [['Trust all', true, false], ['Close', false, true]]);
-      // Keys: an arrow goes from row to row (nothing chosen), Enter answers the row with request.answer.
-      await t.page.focus(`${card} [data-opt="o6"]`);
+      assert.equal(await t.text(`${card} .yx-title`), 'Would you like to run the following command?');
+      assert.equal(await t.text(`${card} .yx-cmd`), 'ls -la');
+      assert.equal(await t.page.$eval(`${card} .rq-msg`, e => e.innerText.trim()), 'Reason: list the project before the first change.');
+      const btns = await t.page.$$eval(`${card} .yx-actions button`, bs => bs.map(b => [b.innerText.trim(), b.classList.contains('primary'), b.classList.contains('danger')]));
+      assert.deepEqual(btns, [['Yes, proceed', true, false], ["Yes, and don't ask again for `ls`", false, false], ['No, and tell the agent what to do differently', false, true]]);
+      // Keys: an arrow goes from button to button (nothing answered), Enter answers with request.answer.
+      await t.page.focus(`${card} [data-opt="o1"]`);
       await t.page.keyboard.press('ArrowDown');
-      assert.equal(await t.page.evaluate(() => document.activeElement.dataset.opt), 'o8');
+      assert.equal(await t.page.evaluate(() => document.activeElement.dataset.opt), 'o2');
       assert.equal(t.posts('answer').length, 0);
       await t.page.keyboard.press('Enter');
       await t.frame();
-      assert.deepEqual(t.posts('answer').map(m => [m.requestId, m.optionId]), [['rq_91d0aa', 'o8']]);
+      assert.deepEqual(t.posts('answer').map(m => [m.requestId, m.optionId]), [['rq_91d0aa', 'o2']]);
       assert.equal(t.posts('launchAnswer').length, 0);
-      assert.match(await t.text(card), /Answering · UserPromptSubmit…/);
-      // The panel's next view, one event's hooks, in the same place: the command, the file, the hook's lines.
-      await t.state([HOOK_VIEW], PENDING);
+      assert.match(await t.text(card), /Answering · Yes, and don't ask again for `ls`…/);
+      // The next request in the same place: its command, its file, its message's lines.
+      await t.state([NEXT_ASK], PENDING);
       const view = '#launch .yx-card.req.lc-ask[data-req="rq_44c1e0"]';
-      assert.equal(await t.text(`${view} .yx-title`), 'SessionStart hooks');
-      assert.deepEqual(await t.page.$$eval(`${view} .yx-cmd`, es => es.map(e => e.innerText.trim())), ['/Users/example/bin/notify session-start', '~/.codex/hooks.json']);
-      assert.match(await t.text(view), /1 hook needs review before it can run\. Event SessionStart Source User config Mode Sync Timeout 10s Trust New hook - review required/);
-      assert.deepEqual(await t.page.$$eval(`${view} .yx-actions button`, bs => bs.map(b => [b.innerText.trim(), b.classList.contains('primary'), b.classList.contains('quiet')])),
-        [['Trust', true, false], ['Back', false, true]]);
-      assert.equal(await t.page.locator(`${view} .rq-open`).count(), 0);
+      assert.deepEqual(await t.page.$$eval(`${view} .yx-cmd`, es => es.map(e => e.innerText.trim())), ['/Users/example/bin/notify session-start', '~/src/app/notify.json']);
+      assert.equal(await t.page.$eval(`${view} .rq-msg`, e => e.innerText.trim()), 'Reason: notify when the session starts.\n\nIt reads its settings from the file below.');
+      assert.deepEqual(await t.page.$$eval(`${view} .yx-actions button`, bs => bs.map(b => [b.innerText.trim(), b.classList.contains('primary'), b.classList.contains('danger')])),
+        [['Yes, proceed', true, false], ['No, and tell the agent what to do differently', false, true]]);
       // No request left, nothing recorded: the empty conversation.
       await t.state([], OPEN);
       assert.equal(await t.page.locator('#launch').isVisible(), false);
       assert.match(await t.text('#rows .empty'), /No messages yet\./);
       // A request again: in the middle; with the first item, the usual layout (the card in the dock).
-      await t.state([HOOK_VIEW], PENDING);
+      await t.state([NEXT_ASK], PENDING);
       assert.equal(await t.page.locator(view).count(), 1);
-      await t.state([HOOK_VIEW], PENDING, longConversation(1));
+      await t.state([NEXT_ASK], PENDING, longConversation(1));
       assert.equal(await t.page.locator('#launch').isVisible(), false);
       assert.equal(await t.page.locator('#dock-activity .yx-card.req[data-req="rq_44c1e0"]').count(), 1);
       assert.ok(await t.page.locator('#rows .row').count() > 0);
@@ -537,20 +577,20 @@ for (const engine of ['chromium', 'webkit']) {
       await t.composer(SEND);
       await t.type(TEXT);
       assert.deepEqual(await t.rows(), ['waiting']);
-      await t.page.click('#launch .yx-card.req.lc-ask [data-opt="o1"]');
-      // Review hooks: the agent starts its thread, the host shows that conversation (the hand-over) and its outbox
+      await t.page.click('#launch .yx-card.req.lc-ask [data-opt="o2"]');
+      // Trusted: the agent starts its thread, the host shows that conversation (the hand-over) and its outbox
       // before its state has come: nothing goes on a composer that is not this conversation's.
       await t.handOver();
       await t.call('setOutbox', []);
       assert.equal(t.posts('send').length, 0, 'not before the conversation says it takes a message');
-      // Its state: the hooks panel pending, prompt.submit unavailable for request_pending: it waits.
-      await t.state([HOOKS_LIST], PENDING);
+      // Its state: a request pending, prompt.submit unavailable for request_pending: it waits.
+      await t.state([FIRST_ASK], PENDING);
       await t.composer(ASKING);
       assert.equal(t.posts('send').length, 0, 'not while a request is pending');
       assert.deepEqual(await t.rows(), ['waiting']);
       assert.match(await t.text('#tray'), new RegExp(`Sends when ready ${TEXT}`));
-      assert.equal(await t.page.locator('#launch .yx-card.req[data-req="rq_91d0aa"]').count(), 1, 'the panel in the middle');
-      // Closed from the card: the request goes and prompt.submit is available: the message goes, once.
+      assert.equal(await t.page.locator('#launch .yx-card.req[data-req="rq_91d0aa"]').count(), 1, 'the request in the middle');
+      // Answered from the card: the request goes and prompt.submit is available: the message goes, once.
       await t.page.click('#launch .yx-card.req [data-opt="esc"]');
       assert.deepEqual(t.posts('answer').map(m => [m.requestId, m.optionId]), [['rq_91d0aa', 'esc']]);
       await t.state([], OPEN);
@@ -699,11 +739,10 @@ for (const engine of ['chromium', 'webkit']) {
       assert.match(await t.text(card), /View only on this device/);
       assert.equal(await t.page.locator('#composer-input').count(), 0);
       assert.equal(await t.text('#composer-reason'), 'View only on this device');
-      // The hook review: its "Review hooks" row as text, no control, no chevron.
+      // The hook review: every option as text, "Review hooks" too, no control.
       await t.setLaunch(L('asking', {ask: HOOKS}));
-      assert.deepEqual(await t.page.$$eval(`${card} .rq-opens li`, ls => ls.map(l => l.innerText.trim())), ['Review hooks']);
-      assert.equal(await t.page.locator(`${card} button, ${card} .ki.g-right`).count(), 0);
-      assert.match(await t.text(card), /Trust all and continue · Continue without trusting \(hooks won't run\)/);
+      assert.equal(await t.page.locator(`${card} button`).count(), 0);
+      assert.match(await t.text(card), /Review hooks · Trust all and continue · Continue without trusting \(hooks won't run\)/);
       await t.setLaunch(L('needs_terminal', {reason: 'command_not_found', detail: 'zsh: command not found: claude'}));
       assert.equal(await t.page.locator('#launch .yx-card.lc-term').count(), 1);
       assert.equal(await t.page.locator('#launch button').count(), 0);
@@ -752,12 +791,10 @@ for (const engine of ['chromium', 'webkit']) {
         await check('#launch .yx-card button, #tray .yx-qi.held button', 4);
         await t.setLaunch(L('needs_terminal', {reason: 'command_not_found', detail: 'zsh: command not found: claude --dangerously-skip-permissions --and-a-long-tail'}));
         await check('#launch .yx-card button', 1);
-        // A hook view with the event's other hooks as rows: rows and buttons 44 pt, nothing off screen sideways, no
-        // hover; taller than the pane, the card scrolls inside it to its last button.
-        await t.setLaunch({id: 'ln-1', agent: 'codex', state: 'asking', ask: HOOK_VIEW_MANY});
-        await check('#launch .yx-card button', 7);
-        await t.page.hover('#launch .rq-open');
-        assert.equal(await t.page.$eval('#launch .rq-open', b => getComputedStyle(b).backgroundColor), 'rgba(0, 0, 0, 0)', 'no hover on touch');
+        // The update's ask with release notes taller than the pane: its buttons (the one that opens the terminal too)
+        // 44 pt, nothing off screen sideways; the card scrolls inside the pane to its last button.
+        await t.setLaunch({id: 'ln-1', agent: 'codex', state: 'asking', ask: UPDATE_TALL});
+        await check('#launch .yx-card button', 3);
         const s = await t.page.evaluate(() => {
           const l = document.getElementById('launch');
           const tall = l.scrollHeight > l.clientHeight + 1;

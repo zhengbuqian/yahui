@@ -87,9 +87,29 @@
         "id": "rq_5b0e2c", "kind": "trust", "title": "Hooks need review",
         "message": {"text": "3 hooks are new or changed.\nHooks can run outside the sandbox after you trust them."},
         "options": [
-          {"id": "o1", "label": "Review hooks", "kind": "open"},
+          {"id": "o1", "label": "Review hooks", "kind": "other", "in_terminal": true},
           {"id": "o2", "label": "Trust all and continue", "kind": "allow_always"},
           {"id": "o3", "label": "Continue without trusting (hooks won't run)", "kind": "skip"}
+        ]
+      }
+    }
+  },
+
+  "terminal_asking_update": {
+    "id": "term-10", "runtime_id": "rt-1", "lifecycle": "live", "parent_terminal_id": null,
+    "cwd": "/Users/example/src/app", "title": "codex", "status": null,
+    "agent": {"kind": "codex", "name": "Codex", "identified_by": "backend"}, "active_conversation_id": null,
+    "chat_binding": {"state": "unavailable", "revision": "1", "reason": "resolving"},
+    "write_gate": "free", "transcript_state": "unsupported", "capabilities": ["terminal.view"], "busy": true, "revision": "3",
+    "launch": {
+      "id": "ln-8", "agent": "codex", "state": "asking",
+      "ask": {
+        "id": "rq_7d41a9", "kind": "update", "title": "Update available! 0.170.0 -> 0.171.0",
+        "message": {"text": "Release notes: on the project's releases page"},
+        "options": [
+          {"id": "o1", "label": "Update now (runs the install command again)", "kind": "other", "in_terminal": true},
+          {"id": "o2", "label": "Skip", "kind": "skip"},
+          {"id": "o3", "label": "Skip until next version", "kind": "skip"}
         ]
       }
     }

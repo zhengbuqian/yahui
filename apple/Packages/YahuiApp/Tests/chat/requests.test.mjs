@@ -476,48 +476,65 @@ test("a launch's asks: kicker words, the agent's options in its order, decline i
   assert.ok(ro.flat && ro.options.every(o => o.disabled));
 });
 
-// Trust prompts (03.03 §2.2, §6): one kind for a folder and for hooks; `open` options show another view of the
-// same dialog (the hook review's "Review hooks", the hooks panel's rows).
+// Trust prompts (03.03 §2.2, §6): one kind for a folder and for hooks. An option chosen only in the terminal
+// (`in_terminal`: it opens another view of the agent, or changes the installed agent) is a terminal button: pressed,
+// it opens the terminal and answers nothing (chat.js answer); never primary.
 const hooksPrompt = {
   id: 'rq_5b0e2c', kind: 'trust', title: 'Hooks need review',
   message: {text: '3 hooks are new or changed.\nHooks can run outside the sandbox after you trust them.'},
-  options: [{id: 'o1', label: 'Review hooks', kind: 'open'}, {id: 'o2', label: 'Trust all and continue', kind: 'allow_always'},
+  options: [{id: 'o1', label: 'Review hooks', kind: 'other', in_terminal: true}, {id: 'o2', label: 'Trust all and continue', kind: 'allow_always'},
     {id: 'o3', label: "Continue without trusting (hooks won't run)", kind: 'skip'}],
 };
-const hooksList = {
-  id: 'rq_91d0aa', kind: 'trust', title: 'Hooks', blocking: true,
-  message: {text: 'Lifecycle hooks from config and enabled plugins.\n\n3 hooks need review before they can run.'},
-  options: [{id: 'o6', label: 'SessionStart', kind: 'open', description: 'When a new session starts'},
-    {id: 'o8', label: 'UserPromptSubmit', kind: 'open', description: 'When the user submits a prompt'},
-    {id: 'more', label: 'Show more', kind: 'open'}, {id: 't', label: 'Trust all', kind: 'allow_always'}, {id: 'esc', label: 'Close', kind: 'skip'}],
+// The agent's offer to update itself before it starts: a launch's ask of kind `update`.
+const update = {
+  id: 'rq_u1', kind: 'update', title: 'Update available! 0.170.0 -> 0.171.0',
+  message: {text: "Release notes: on the project's releases page"},
+  options: [{id: 'o1', label: 'Update now (runs the install command again)', kind: 'other', in_terminal: true},
+    {id: 'o2', label: 'Skip', kind: 'skip'}, {id: 'o3', label: 'Skip until next version', kind: 'skip'}],
 };
 
 test('trust kicker', () => {
   assert.equal(Q.card(folderTrust, launchEnv()).kicker, 'Trust');
   assert.equal(Q.card(hooksPrompt, launchEnv({agentName: 'Codex'})).kicker, 'Trust');
-  assert.equal(Q.card(hooksList, env({agentName: 'Codex'})).kicker, 'Trust');
 });
 
-test('open never primary: a list apart from the buttons, plain; the first option that grants is primary', () => {
+// Before: kind `update` had no words: the kicker was the kind itself, "update".
+test('update kicker', () => {
+  assert.equal(Q.card(update, launchEnv({agentName: 'Codex'})).kicker, 'Update');
+});
+
+// Before: `in_terminal` was not read: "Review hooks" and "Update now" (kind `other`) were the primary option, not
+// `terminal`, answered from here.
+test('in_terminal: a terminal button with its own words, never primary; the first option that grants is primary', () => {
   let c = Q.card(hooksPrompt, launchEnv({agentName: 'Codex'}));
-  assert.deepEqual(c.opens.map(o => [o.id, o.label, o.kind, o.tone, o.disabled]), [['o1', 'Review hooks', 'open', '', false]]);
-  assert.deepEqual(c.options.map(o => [o.id, o.tone]), [['o2', 'primary'], ['o3', 'quiet']]);
-  c = Q.card(hooksList, env({agentName: 'Codex'}));
-  assert.deepEqual(c.opens.map(o => [o.id, o.label, o.description, o.tone]), [
-    ['o6', 'SessionStart', 'When a new session starts', ''], ['o8', 'UserPromptSubmit', 'When the user submits a prompt', ''], ['more', 'Show more', null, '']]);
-  assert.deepEqual(c.options.map(o => [o.id, o.tone]), [['t', 'primary'], ['esc', 'quiet']]);
-  // Only views to open: none is primary.
-  const views = Object.assign({}, hooksList, {options: hooksList.options.filter(o => o.kind === 'open')});
-  assert.ok(Q.card(views, env()).opens.every(o => o.tone === ''));
-  assert.deepEqual(Q.card(views, env()).options, []);
-  // An answer in flight: busy and disabled as the other options.
-  const s = Q.reduce({}, {type: 'send', requestId: hooksList.id, optionId: 'o6', label: 'SessionStart', now: 0});
-  c = Q.card(hooksList, env({answer: s, now: 10}));
-  assert.ok(c.opens[0].busy && [...c.opens, ...c.options].every(o => o.disabled));
-  assert.equal(c.status.text, 'Answering · SessionStart…');
-  // Not answered here: flat, the rows kept to read.
-  c = Q.card(hooksList, env({readOnly: true}));
-  assert.ok(c.flat && c.opens.length === 3 && c.opens.every(o => o.disabled));
+  assert.deepEqual(c.options.map(o => [o.id, o.tone, o.terminal, o.entry, o.disabled]),
+    [['o1', '', true, false, false], ['o2', 'primary', false, false, false], ['o3', 'quiet', false, false, false]]);
+  assert.equal(c.options[0].why, 'Choose this in the terminal: opens the terminal');
+  // No option that grants: none is primary.
+  c = Q.card(update, launchEnv({agentName: 'Codex'}));
+  assert.deepEqual(c.options.map(o => [o.id, o.tone, o.terminal]), [['o1', '', true], ['o2', 'quiet', false], ['o3', 'quiet', false]]);
+  // An option whose text is typed in the terminal keeps its own words.
+  assert.equal(Q.card(ask, env()).options.find(o => o.id === 'o4').why, 'Needs text: opens the terminal');
+  // A choice that takes text but is chosen in the terminal: no entry on the card, even where the source types text.
+  const there = Object.assign({}, ask, {types_text: true, options: ask.options.map(o => o.id === 'o4' ? Object.assign({}, o, {in_terminal: true}) : o)});
+  assert.deepEqual(['entry', 'terminal'].map(k => Q.card(there, env()).options.find(o => o.id === 'o4')[k]), [false, true]);
+  // An answer in flight: it waits as the others do.
+  const s = Q.reduce({}, {type: 'send', requestId: hooksPrompt.id, optionId: 'o2', label: 'Trust all and continue', now: 0});
+  c = Q.card(hooksPrompt, launchEnv({answer: s, now: 10}));
+  assert.ok(c.options.every(o => o.disabled) && c.options[0].why === 'Answering…');
+  // View only: flat, every option kept to read, none pressable.
+  c = Q.card(hooksPrompt, launchEnv({readOnly: true}));
+  assert.ok(c.flat && c.options.length === 3 && c.options.every(o => o.disabled));
+});
+
+// Before: an option of kind `open` was taken out of the buttons into a list of its own (`opens`), never primary.
+test('kind open is no longer special: a plain option among the buttons, as any kind this page does not know', () => {
+  for (const kind of ['open', 'brand_new_kind']) {
+    const r = {id: 'rq_o', kind: 'trust', title: 'Hooks', options: [{id: 'o1', label: 'SessionStart', kind}, {id: 'o2', label: 'Close', kind: 'skip'}]};
+    const c = Q.card(r, env());
+    assert.deepEqual(c.options.map(o => [o.id, o.kind, o.tone, o.terminal, o.disabled]), [['o1', kind, 'primary', false, false], ['o2', 'skip', 'quiet', false, false]], kind);
+    assert.equal(c.opens, undefined);
+  }
 });
 
 test('send anyway: the refusal names the agent version when given, the question says what is typed, a launch says whether it may be forced', () => {

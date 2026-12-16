@@ -38,6 +38,11 @@ open_enum! {
         /// Accept the mode `agent.launch`'s `yolo` started the agent in,
         /// where the agent asks first (a launch's ask).
         YoloConfirm => "yolo_confirm",
+        /// The agent offers to update itself before it starts (a launch's
+        /// ask), with its own options: skipping grants nothing; the option
+        /// that installs is chosen in the terminal
+        /// (`RequestOption.in_terminal`).
+        Update => "update",
         /// A dialog the source shows but does not know (answered in the
         /// terminal).
         Other => "other",
@@ -57,10 +62,6 @@ open_enum! {
         Decline => "decline",
         Cancel => "cancel",
         Other => "other",
-        /// Choosing it shows another view of the same dialog (Codex's
-        /// "Review hooks", a row of its hooks list, another hook of an
-        /// event). It grants and refuses nothing.
-        Open => "open",
     }
 }
 
@@ -102,6 +103,13 @@ pub struct RequestOption {
     /// The rule text the option saves, when the source shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
+    /// `true`: the option is chosen only in the terminal; Yahui never
+    /// presses it (it opens another view of the agent, or changes the
+    /// installed agent). An answer naming it is refused
+    /// `answer_in_terminal`, nothing pressed. Absent: answered as any
+    /// option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_terminal: Option<bool>,
 }
 
 open_enum! {

@@ -3,9 +3,10 @@
 //! reader gives (`input_empty`, `draft`, `menu`, `dialog`, …), what it
 //! names beyond that, the menu or dialog kind, the startup reader's word,
 //! for a startup ask the options it offers in order (each one's id, kind
-//! and the keys that carry it out from where the cursor is; `null` for a
-//! scroll), and the screen's shape (`screen::shape`: its bottom rows as
-//! structure). No screen text is printed.
+//! and the keys that carry it out from where the cursor is, `null` for one
+//! chosen in the terminal, which is marked `in_terminal`), and the
+//! screen's shape (`screen::shape`: its bottom rows as structure). No
+//! screen text is printed.
 //!
 //!   cargo run -q -p yahui-agents --example read_screen -- KIND [--text] [FILE...]
 //!
@@ -60,10 +61,17 @@ fn read(def: &yahui_agents::agents::AgentDef, raw: &str, ansi: bool, file: &str)
 }
 
 /// A startup ask's options in its order: id, kind and the keys
-/// [`yahui_agents::launch::LaunchAsk::keys`] gives. `None`: not an ask.
+/// [`yahui_agents::launch::LaunchAsk::keys`] gives, and `in_terminal: true`
+/// for one chosen in the terminal only. `None`: not an ask.
 fn ask_options(l: &LaunchScreen) -> Option<serde_json::Value> {
     let LaunchScreen::Ask(a) = l else { return None };
-    let options = a.options.iter().map(|o| serde_json::json!({"id": o.id, "kind": o.kind.as_str(), "keys": a.keys(&o.id)}));
+    let options = a.options.iter().map(|o| {
+        let mut v = serde_json::json!({"id": o.id, "kind": o.kind.as_str(), "keys": a.keys(&o.id)});
+        if a.dialog.options.get(o.act.choose).is_some_and(|s| s.in_terminal) {
+            v["in_terminal"] = true.into();
+        }
+        v
+    });
     Some(serde_json::Value::Array(options.collect()))
 }
 
@@ -84,7 +92,6 @@ fn launch_word(l: &LaunchScreen) -> &'static str {
         LaunchScreen::Ready { input: Some(InputBox::Unreadable) } => "ready_unreadable",
         LaunchScreen::Ready { input: None } => "menu_open",
         LaunchScreen::Ask(_) => "asking",
-        LaunchScreen::Pass { .. } => "pass",
         LaunchScreen::NeedsTerminal { .. } => "needs_terminal",
         LaunchScreen::Unknown { .. } => "unknown",
     }
@@ -92,7 +99,7 @@ fn launch_word(l: &LaunchScreen) -> &'static str {
 
 fn launch_why(l: &LaunchScreen) -> Option<&'static str> {
     match l {
-        LaunchScreen::Pass { why, .. } | LaunchScreen::Unknown { why, .. } => Some(why),
+        LaunchScreen::Unknown { why, .. } => Some(why),
         _ => None,
     }
 }

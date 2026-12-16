@@ -90,12 +90,12 @@ pub struct AgentConfig {
     /// How long a launching agent's input box must stay up before the
     /// launch is `ready` ([`crate::launch::track::READY_HOLD`]).
     pub launch_ready_hold: Duration,
-    /// The panel bindings kept over a restart (`<state-dir>/`
-    /// [`PANELS_FILE`]); `None` keeps them in memory only (tests).
-    pub panels_file: Option<PathBuf>,
+    /// The unheld bindings kept over a restart (`<state-dir>/`
+    /// [`UNHELD_FILE`]); `None` keeps them in memory only (tests).
+    pub unheld_file: Option<PathBuf>,
 }
 
-pub use verify::PANELS_FILE;
+pub use verify::UNHELD_FILE;
 
 impl Default for AgentConfig {
     fn default() -> Self {
@@ -110,7 +110,7 @@ impl Default for AgentConfig {
             env: Env::current(),
             attachments: crate::attachment::AttachmentConfig::default(),
             launch_ready_hold: crate::launch::track::READY_HOLD,
-            panels_file: None,
+            unheld_file: None,
         }
     }
 }
@@ -595,9 +595,9 @@ struct Inner {
     /// (`agent.verify_session`): it stands while its process holds the
     /// same sessions (`agent_verify.rs`).
     checked: HashMap<TerminalId, verify::Checked>,
-    /// The panel bindings kept over a restart, by terminal (the file's
-    /// content, `agent_verify.rs`).
-    panels: HashMap<TerminalId, verify::Panel>,
+    /// The bindings to sessions their process does not hold, kept over a
+    /// restart, by terminal (the file's content, `agent_verify.rs`).
+    unheld: HashMap<TerminalId, verify::Unheld>,
 }
 
 /// A terminal's write gate (only Yahui's own sends; typing in a terminal
@@ -772,7 +772,7 @@ impl AgentService {
                 None
             }
         };
-        let panels = verify::load_panels(cfg.panels_file.as_deref());
+        let unheld = verify::load_unheld(cfg.unheld_file.as_deref());
         let svc = Arc::new(AgentService {
             attachments,
             sent: Mutex::new(HashMap::new()),
@@ -795,7 +795,7 @@ impl AgentService {
                 reader_starts: HashMap::new(),
                 launches: HashMap::new(),
                 checked: HashMap::new(),
-                panels,
+                unheld,
             }),
             choices: Mutex::new(HashMap::new()),
             catalogs: Mutex::new(HashMap::new()),
@@ -1291,8 +1291,8 @@ impl AgentService {
                     },
                 );
                 drop(inner);
-                // A panel binding of this process kept over a restart.
-                self.restore_panel(t, def, &process);
+                // An unheld binding of this process kept over a restart.
+                self.restore_unheld(t, def, &process);
                 true
             }
             Resolution::Unavailable(r) => self.set_unavailable(t, Some(def), r),
@@ -2763,9 +2763,9 @@ impl AgentService {
 
         // The binding proved again: same process, same session.
         let proof = self.prove(&rt, &native, def, &t).await;
-        let panel_bound = self.inner.lock().unwrap().bindings.get(&terminal).is_some_and(|b| b.reason == "session_panel");
+        let unheld = self.inner.lock().unwrap().bindings.get(&terminal).is_some_and(|b| verify::unheld(b.reason));
         let same = matches!(&proof, Some(Resolution::Bound { process: pr, .. }) if *pr == process)
-            || (panel_bound && matches!(&proof, Some(Resolution::NotStarted { process: pr }) if *pr == process));
+            || (unheld && matches!(&proof, Some(Resolution::NotStarted { process: pr }) if *pr == process));
         let checked = self.inner.lock().unwrap().checked.get(&terminal).cloned();
         let moved = proof.as_ref().map_or(Moved::No, |p| verify::moved_unless_checked(p, &session_id, checked.as_ref()));
         // A session check is what tells the sessions apart: it needs the
@@ -4797,7 +4797,7 @@ mod delivery_tests {
         let cfg = if kind == "claude" {
             AgentConfig::default()
         } else {
-            AgentConfig { env: Some(Env::from_home(dir.path())), panels_file: Some(dir.path().join(PANELS_FILE)), ..AgentConfig::default() }
+            AgentConfig { env: Some(Env::from_home(dir.path())), unheld_file: Some(dir.path().join(UNHELD_FILE)), ..AgentConfig::default() }
         };
         let svc = AgentService::new(engine.clone(), cfg);
         let id = engine
@@ -5834,13 +5834,13 @@ mod delivery_tests {
                 }
                 let inner = svc.inner.lock().unwrap();
                 let b = &inner.bindings[&id];
-                (b.reason, b.conversation.clone(), b.token.clone(), inner.panels.len())
+                (b.reason, b.conversation.clone(), b.token.clone(), inner.unheld.len())
             }
         };
         assert_eq!(probed(restart()).await, ("session_panel", result.conversation_id.clone(), result.binding_token.clone(), 1));
 
         // Kept for a session without a record: dropped.
-        let file = r.svc.cfg.panels_file.clone().unwrap();
+        let file = r.svc.cfg.unheld_file.clone().unwrap();
         let kept = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, kept.replace(ORIGINAL, "00000000-0000-4000-8000-000000000009")).unwrap();
         assert_eq!(probed(restart()).await, ("awaiting_first_prompt", None, None, 0));
@@ -6051,7 +6051,7 @@ mod delivery_tests {
         let codex = agents::find("codex").unwrap();
         let process = ProcessKey { pid: 4242, start: "Mon Dec 7 09:35:50 2026".into() };
         let held: std::collections::BTreeSet<String> = ["s1".to_owned(), ORIGINAL.to_owned()].into();
-        let (conv, token) = r.svc.bind_checked(&r.id, codex, &process, ORIGINAL, None, held.clone(), false).unwrap();
+        let (conv, token) = r.svc.bind_checked(&r.id, codex, &process, ORIGINAL, None, held.clone(), None).unwrap();
         assert_ne!(conv.as_str(), "c_1");
         assert_ne!(token.as_str(), "b_1");
         {
@@ -6065,7 +6065,7 @@ mod delivery_tests {
         assert_eq!(r.check_capability(conv.as_str()), (false, None));
         // Another process: nothing bound.
         let other = ProcessKey { pid: 1, start: "x".into() };
-        assert!(r.svc.bind_checked(&r.id, codex, &other, "s1", None, held, false).is_none());
+        assert!(r.svc.bind_checked(&r.id, codex, &other, "s1", None, held, None).is_none());
         // The resume picker read in the terminal: the check is over.
         r.set_screen(json!({"text": codex_fixture("v175-status-overview.ansi")}));
         Rig::screen_rpc(r.svc.clone(), r.id.clone()).await;
@@ -6142,47 +6142,28 @@ mod delivery_tests {
         }
     }
 
-    /// Each option of Codex's hooks views is answered with exactly the keys
-    /// its form states: a row of the list by the arrows and Enter (the
-    /// event's hooks open), a key option by its key wherever the cursor is
-    /// (`t`, `esc`), a row of one event's hooks by the arrow alone (its
-    /// details show). A row shown but not offered (an event with nothing to
-    /// review; the hook whose details show, where Enter toggles a trusted
-    /// one) and an option that leaves the session (the folder trust's Back
-    /// and `⌃c quit`) are refused with nothing pressed. Before: `t` and
-    /// `esc` refused `option_gone`; a hidden row answered by arrows and
-    /// Enter (the trusted hook toggled); the selection refused
-    /// `request_changed` after its arrow.
+    /// Codex's hook prompt in a session: its two options answered here
+    /// by the arrows and Enter; "Review hooks", chosen in the terminal, and
+    /// an option that leaves the session (the folder trust's Back and
+    /// `⌃c quit`) are refused with nothing pressed. Before: "Review hooks"
+    /// answered by Enter.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_row_opens_the_view_a_key_option_presses_its_key_and_a_select_row_moves_only() {
+    async fn the_hook_prompt_is_answered_here_but_review_is_the_terminals() {
         let outcome = |r: Result<AnswerResult, ApiError>| r.map(|a| (a.outcome, a.confirmed)).map_err(|e| reason(&e));
         let ok = || Ok((AnswerOutcome::Sent, Some(true)));
-        let gone = || Err(Some("option_gone".to_owned()));
+        let refused = |r: &str| Err(Some(r.to_owned()));
         let trust = hooks::fixture("v177-folder-trust.ansi");
-        // (screen, what its keys show, option, the outcome, the keys pressed)
+        // (screen, option, the outcome, the keys pressed)
         let cases = [
-            (
-                hooks::list(0, 5),
-                json!([{"key": "down", "text": hooks::list(0, 6)}, {"key": "down", "text": hooks::list(0, 7)}, {"key": "enter", "text": hooks::view(0)}]),
-                "o8",
-                ok(),
-                vec!["down", "down", "enter"],
-            ),
-            (hooks::list(0, 5), json!([{"key": "t", "text": hooks::list_trusted()}]), "t", ok(), vec!["t"]),
-            (hooks::list(0, 5), json!([{"key": "esc", "text": hooks::fixture("idle-empty.ansi")}]), "esc", ok(), vec!["esc"]),
-            (hooks::list(0, 5), json!([]), "o1", gone(), vec![]),
-            (hooks::view(0), json!([{"key": "down", "text": hooks::view(1)}]), "o2", ok(), vec!["down"]),
-            (hooks::view(0), json!([{"key": "t", "text": hooks::view_trusted()}]), "t", ok(), vec!["t"]),
-            (hooks::view(0), json!([]), "o1", gone(), vec![]),
-            (hooks::view_trusted(), json!([]), "o1", gone(), vec![]),
-            (hooks::view_trusted(), json!([{"key": "esc", "text": hooks::list_trusted()}]), "esc", ok(), vec!["esc"]),
-            (trust.clone(), json!([]), "o2", gone(), vec![]),
-            (trust.clone(), json!([]), "ctrl+c", gone(), vec![]),
+            (hooks::prompt(0), "o2", ok(), vec!["down", "enter"]),
+            (hooks::prompt(0), "o3", ok(), vec!["down", "down", "enter"]),
+            (hooks::prompt(0), "o1", refused("answer_in_terminal"), vec![]),
+            (trust.clone(), "o2", refused("option_gone"), vec![]),
+            (trust.clone(), "ctrl+c", refused("option_gone"), vec![]),
         ];
         let mut wrong = Vec::new();
-        for (i, (screen, on_key, option, want, keys)) in cases.into_iter().enumerate() {
+        for (i, (screen, option, want, keys)) in cases.into_iter().enumerate() {
             let r = codex_waits_in(&screen).await;
-            r.set_screen(json!({"on_key": on_key}));
             let request = r.shown_request().await;
             let got = (outcome(r.answer_with(request, option).await), r.pressed());
             if got != (want.clone(), keys.iter().map(|k| k.to_string()).collect()) {
@@ -6192,70 +6173,23 @@ mod delivery_tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// Show more walks the list down one row at a time, reading after each,
-    /// until a row to review that was not in view shows (Stop, five rows
-    /// down); no confirming key. A list that does not move: one arrow, then
-    /// `selection_not_confirmed`. Before: refused `option_gone`.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn show_more_walks_to_the_next_row_to_review() {
-        let r = codex_waits_in(&hooks::list(0, 5)).await;
-        let downs: Vec<Value> = [(0, 6), (0, 7), (1, 8), (2, 9), (3, 10)].iter().map(|&(top, at)| json!({"key": "down", "text": hooks::list(top, at)})).collect();
-        r.set_screen(json!({"on_key": downs}));
-        let request = r.shown_request().await;
-        let a = r.answer_with(request, "more").await.unwrap();
-        assert_eq!((a.outcome, a.confirmed), (AnswerOutcome::Sent, Some(true)));
-        assert_eq!(r.pressed(), ["down"; 5]);
-        assert_eq!(r.shown_request().await, codex_request(&hooks::list(3, 10)), "the list with Stop in view");
-
-        let r = codex_waits_in(&hooks::list(0, 5)).await;
-        r.set_screen(json!({"on_key": []}));
-        let request = r.shown_request().await;
-        let e = r.answer_with(request, "more").await.unwrap_err();
-        assert_eq!(reason(&e).as_deref(), Some("selection_not_confirmed"));
-        assert_eq!(r.pressed(), ["down"]);
-    }
-
-    /// An answer for a view the screen no longer shows (the user opened an
-    /// event's hooks in the terminal) presses nothing: `request_changed`,
-    /// naming the request shown now. A view that changes under a
-    /// selection's arrow: nothing more is pressed. (Pins: so before.)
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_answer_for_a_view_no_longer_shown_is_request_changed() {
-        let r = codex_waits_in(&hooks::list(0, 5)).await;
-        let list = r.shown_request().await;
-        r.set_screen(json!({"text": hooks::view(0)}));
-        let e = r.answer_with(list, "t").await.unwrap_err();
-        assert_eq!(reason(&e).as_deref(), Some("request_changed"));
-        assert_eq!(e.details.unwrap()["current_request_id"], codex_request(&hooks::view(0)).as_str());
-        assert!(r.pressed().is_empty(), "{:?}", r.pressed());
-
-        let r = codex_waits_in(&hooks::view(0)).await;
-        r.set_screen(json!({"on_key": [{"key": "down", "text": hooks::list(0, 5)}]}));
-        let request = r.shown_request().await;
-        let e = r.answer_with(request, "o2").await.unwrap_err();
-        assert_eq!(reason(&e).as_deref(), Some("request_changed"));
-        assert_eq!(e.details.unwrap()["current_request_id"], codex_request(&hooks::list(0, 5)).as_str());
-        assert_eq!(r.pressed(), ["down"]);
-    }
-
     /// The key that answers is pressed only on the request as offered: the
     /// screen is read again right before it, and it goes only when that
     /// read shows the same request with the cursor where the keys assume
     /// it. Here the screen changes after the read that checked the request
-    /// (reads are slow: the change lands while one returns): one event's
-    /// `t` (trust the hook shown) with the list back, where `t` trusts all;
-    /// a row of the hook prompt with another view shown; the same prompt
-    /// with its cursor on another option. Nothing is pressed. Before: `t`
-    /// and Enter went to the screen as it was by then.
+    /// (reads are slow: the change lands while one returns): the hook
+    /// prompt with another dialog shown (the folder trust); the same prompt
+    /// with its cursor on another option. Nothing is pressed. Before: Enter
+    /// went to the screen as it was by then.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_key_that_answers_is_pressed_only_on_the_request_as_offered() {
+        let trust = hooks::fixture("v177-folder-trust.ansi");
         let changed = |to: &str| (Some("request_changed".to_owned()), Some(codex_request(to).as_str().to_owned()));
         // (offered, option, the screen by the key, ms after the answer
         // began, the refusal and the request it names)
         let cases = [
-            (hooks::view(0), "t", hooks::list(0, 5), 200, changed(&hooks::list(0, 5))),
-            (hooks::prompt(0), "o1", hooks::list(0, 5), 800, changed(&hooks::list(0, 5))),
-            (hooks::prompt(0), "o1", hooks::prompt(2), 800, (Some("selection_not_confirmed".to_owned()), None)),
+            (hooks::prompt(1), "o2", trust.clone(), 800, changed(&trust)),
+            (hooks::prompt(1), "o2", hooks::prompt(2), 800, (Some("selection_not_confirmed".to_owned()), None)),
         ];
         let mut wrong = Vec::new();
         for (i, (offered, option, then, after, want)) in cases.into_iter().enumerate() {
