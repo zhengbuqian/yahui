@@ -294,7 +294,8 @@ struct PlateHeader: View {
         let chat = model.paneMode(machineId, paneId) == .chat
         return PaneControl(symbol: chat ? "terminal" : "bubble.left.and.text.bubble.right", command: .toggleChatTerminal,
                            store: model.shortcuts, availability: model.canToggleChat(machineId, paneId),
-                           title: L10n.t(chat ? "menu.showTerminal" : "menu.showChat"), metrics: metrics, id: "mode:\(paneId)") {
+                           title: L10n.t(chat ? "menu.showTerminal" : "menu.showChat"),
+                           hint: model.chatToggleCheckHint(machineId, paneId), metrics: metrics, id: "mode:\(paneId)") {
             model.togglePaneMode(machineId, paneId)
         }
     }
@@ -417,6 +418,8 @@ private struct PaneControl: View {
     let store: ShortcutStore
     let availability: Availability
     var title: String?
+    /// What a click does when it is not what the title says (shown at once on hover, like the reason).
+    var hint: String?
     var metrics: PlateMetrics = .pointer
     let id: String
     let action: () -> Void
@@ -440,9 +443,9 @@ private struct PaneControl: View {
             .buttonStyle(.plain)
             .disabled(!enabled)
             .onHover { hovered = $0 }
-            // Why it is disabled shows at once (`hoverTip`); the name and shortcut are the system tooltip.
-            .hoverTip(availability.reason)
-            .help(availability.reason == nil ? [label, store.chord(command)?.display].compactMap { $0 }.joined(separator: " ") : "")
+            // Why it is disabled, or the hint, shows at once (`hoverTip`); else the name and shortcut are the system tooltip.
+            .hoverTip(availability.reason ?? hint)
+            .help(availability.reason == nil && hint == nil ? [label, store.chord(command)?.display].compactMap { $0 }.joined(separator: " ") : "")
             .accessibilityLabel(label)
             .debugFrame(id)
         }

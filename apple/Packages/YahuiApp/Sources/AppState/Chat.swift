@@ -43,15 +43,23 @@ public enum ChatUnavailableText {
         return L10n.t("chat.check." + reason)
     }
 
-    /// nil: no agent in the terminal (the toggle stays hidden). With the
-    /// check offered (`verify_session`) the toggle runs it: its hint covers
-    /// the first prompt too (a new session needs it before the check).
+    /// What a click on the chat toggle does where it runs the session check
+    /// (`verify_session` among the remedies; nil without it). The hint covers
+    /// the first prompt too (a new session needs it before the check); the
+    /// other remedies follow.
+    public static func checkHint(remedies: [ChatRemedy], agent: String?) -> String? {
+        guard remedies.contains(where: { $0.kind == "verify_session" }) else { return nil }
+        let name = agent ?? L10n.t("chat.unbound.theAgent")
+        let rest = remedies.filter { $0.kind != "verify_session" && $0.kind != "first_prompt" }.map { fix($0, name) }
+        return ([L10n.t("chat.check.hint")] + rest).joined(separator: " ")
+    }
+
+    /// nil: no agent in the terminal (the toggle stays hidden). The session
+    /// check is not among the fixes: this is the text of a toggle that
+    /// cannot run it.
     public static func text(reason: String, remedies: [ChatRemedy], agent: String?) -> String? {
         let name = agent ?? L10n.t("chat.unbound.theAgent")
-        if remedies.contains(where: { $0.kind == "verify_session" }) {
-            let rest = remedies.filter { $0.kind != "verify_session" && $0.kind != "first_prompt" }.map { fix($0, name) }
-            return ([L10n.t("chat.check.hint")] + rest).joined(separator: " ")
-        }
+        let remedies = remedies.filter { $0.kind != "verify_session" }
         let why: String
         switch reason {
         case "no_agent", "resolving": return nil

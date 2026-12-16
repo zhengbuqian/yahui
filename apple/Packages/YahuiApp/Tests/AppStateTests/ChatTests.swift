@@ -170,11 +170,15 @@ struct ChatTests {
     @Test func sessionCheckHintFitsANewAndAnExistingSession() {
         let remedies = [ChatRemedy(kind: "first_prompt"), ChatRemedy(kind: "verify_session"),
                         ChatRemedy(kind: "install_integration", command: "herdr integration install example")]
-        let text = ChatUnavailableText.text(reason: "awaiting_first_prompt", remedies: remedies, agent: "Example Agent")!
+        let text = ChatUnavailableText.checkHint(remedies: remedies, agent: "Example Agent")!
         #expect(text.contains("chat button"))
         #expect(text.contains("new session") && text.contains("first message in the terminal"))
         #expect(text.contains("herdr integration install example"))
         #expect(!text.contains(L10n.t("chat.unbound.fix.firstPrompt")))
+        #expect(ChatUnavailableText.checkHint(remedies: [ChatRemedy(kind: "first_prompt")], agent: nil) == nil)
+        // The text of a toggle that cannot run the check does not name it.
+        let off = ChatUnavailableText.text(reason: "awaiting_first_prompt", remedies: remedies, agent: "Example Agent")!
+        #expect(!off.contains("chat button") && !off.contains("verify_session") && off.contains("herdr integration install example"))
     }
 
     @Test func agentNamesAsTheAgentsSpellThem() {

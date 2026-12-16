@@ -23,19 +23,28 @@ extension AppModel {
         if checkingChatSessions.contains(machineId + ":" + paneId) { return .disabled(L10n.t("chat.check.busy")) }
         // A pending pane has no terminal to show yet.
         if pendingPane(machineId, paneId) != nil { return .hidden }
-        if paneLaunch(machineId, paneId) != nil { return .enabled }
+        if paneLaunch(machineId, paneId) != nil || chatToggleCheckHint(machineId, paneId) != nil { return .enabled }
         switch chatBinding(machineId, paneId) {
         case .bound?: return .enabled
         case let .unavailable(reason, remedies)?:
-            if remedies.contains(where: { $0.kind == "verify_session" }), connection.machine(machineId)?.readOnly != true {
-                return .enabled
-            }
             guard let c = catalog.catalog(machineId), let tid = c.pane(paneId)?.terminalId, let t = c.terminal(tid), t.agentKind != nil,
                   let text = ChatUnavailableText.text(reason: reason, remedies: remedies, agent: t.agentName ?? t.agentKind.map(ChatSession.displayName))
             else { return .hidden }
             return .disabled(text)
         case nil: return .hidden
         }
+    }
+
+    /// Non-nil where the toggle runs the session check instead of switching:
+    /// what the click does, in words (the toggle's help). An unbound terminal
+    /// that offers the check (`verify_session`), on a machine this app may
+    /// type on. Not while an agent is being started in the pane: the toggle
+    /// switches between the launch and its terminal then.
+    public func chatToggleCheckHint(_ machineId: String, _ paneId: String) -> String? {
+        guard paneLaunch(machineId, paneId) == nil, connection.machine(machineId)?.readOnly != true,
+              case let .unavailable(_, remedies)? = chatBinding(machineId, paneId),
+              let c = catalog.catalog(machineId), let tid = c.pane(paneId)?.terminalId, let t = c.terminal(tid) else { return nil }
+        return ChatUnavailableText.checkHint(remedies: remedies, agent: t.agentName ?? t.agentKind.map(ChatSession.displayName))
     }
 
     /// The command a remedy names for an agent pane without chat (the pane
@@ -74,7 +83,7 @@ extension AppModel {
 
     public func togglePaneMode(_ machineId: String, _ paneId: String) {
         guard canToggleChat(machineId, paneId).isEnabled else { return }
-        if case let .unavailable(_, remedies)? = chatBinding(machineId, paneId), remedies.contains(where: { $0.kind == "verify_session" }) {
+        if chatToggleCheckHint(machineId, paneId) != nil {
             Task { await identifyChatSession(machineId, paneId) }
             return
         }

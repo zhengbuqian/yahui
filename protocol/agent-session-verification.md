@@ -4,7 +4,11 @@
 and `preconditions.runtime_epoch` are required; conversation and binding
 preconditions must both be absent. The source advertises this operation using
 `chat_binding.unavailable.remedies[{kind:"verify_session"}]` (control). Clients
-may enable the chat toggle by this remedy, independent of the agent name.
+may enable the chat toggle by this remedy, independent of the agent name;
+the toggle then says that a click identifies the session. A terminal with a
+launch (`Terminal.launch`, present until the session is bound) keeps its
+toggle for the launch: it switches between the launch and the terminal, and
+the client does not offer the check there.
 While the session is `awaiting_first_prompt`, the same remedy list also carries
 `first_prompt` (a new session has no record until its first message, sent in
 the terminal) and `install_integration` when the agent has one.
