@@ -1,0 +1,24 @@
+{"id":1,"result":{"userAgent":"codex-tui/0.177.3 (Mac OS 26.0.0; arm64) xterm-256color (yahui; 0.0.9)","codexHome":"/Users/example/.codex","platformFamily":"unix","platformOs":"macos"}}
+{"method":"thread/started","params":{"thread":{"id":"019b2a3c-4d5e-7a00-8000-000000000001","sessionId":"019b2a3c-4d5e-7a00-8000-000000000001","cwd":"/Users/example/project","ephemeral":false,"forkedFromId":null,"parentThreadId":null,"name":null,"status":{"type":"idle"},"preview":"","source":"vscode","threadSource":"user","createdAt":1797000000,"updatedAt":1797000000,"cliVersion":"0.177.3","modelProvider":"provider","projectId":null,"turns":[],"someNewField":{"a":1}}},"emittedAtMs":1797000000123}
+{"method":"thread/started","params":{"thread":{"id":"019b2a3c-5000-7a00-8000-000000000002","sessionId":"019b2a3c-5000-7a00-8000-000000000002","cwd":"/Users/example/project","ephemeral":true,"path":null,"status":{"type":"idle"},"preview":"","source":"vscode","createdAt":1797000001,"updatedAt":1797000001,"cliVersion":"0.177.3","modelProvider":"provider","projectId":null,"turns":[]}},"emittedAtMs":1797000001000}
+{"method":"thread/started","params":{"thread":{"id":"019b2a3c-6000-7a00-8000-000000000003","sessionId":"019b2a3c-6000-7a00-8000-000000000003","cwd":"/Users/example/project","ephemeral":false,"forkedFromId":"019b2a3c-4d5e-7a00-8000-000000000001","status":{"type":"idle"},"preview":"","source":"vscode","createdAt":1797000002,"updatedAt":1797000002,"cliVersion":"0.177.3","modelProvider":"provider","projectId":null,"turns":[]}},"emittedAtMs":1797000002000}
+{"method":"thread/started","params":{"thread":{"id":"019b2a3c-7000-7a00-8000-000000000004","sessionId":"019b2a3c-7000-7a00-8000-000000000004","cwd":"/Users/example/project","ephemeral":false,"parentThreadId":"019b2a3c-4d5e-7a00-8000-000000000001","status":{"type":"active","activeFlags":[]},"preview":"","source":"vscode","createdAt":1797000003,"updatedAt":1797000003,"cliVersion":"0.177.3","modelProvider":"provider","projectId":null,"turns":[]}},"emittedAtMs":1797000003000}
+{"method":"thread/status/changed","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","status":{"type":"active","activeFlags":[]}},"emittedAtMs":1797000010000}
+{"method":"thread/status/changed","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","status":{"type":"active","activeFlags":["waitingOnApproval"]}},"emittedAtMs":1797000011000}
+{"method":"thread/status/changed","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","status":{"type":"active","activeFlags":["waitingOnUserInput"]}},"emittedAtMs":1797000012000}
+{"method":"thread/status/changed","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","status":{"type":"idle"}},"emittedAtMs":1797000013000}
+{"method":"thread/status/changed","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","status":{"type":"notLoaded"}},"emittedAtMs":1797000014000}
+{"method":"thread/status/changed","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","status":{"type":"systemError"}},"emittedAtMs":1797000015000}
+{"method":"thread/name/updated","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","threadName":"Count the fruit"},"emittedAtMs":1797000016000}
+{"method":"thread/name/updated","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","threadName":null},"emittedAtMs":1797000017000}
+{"method":"thread/goal/cleared","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001"},"emittedAtMs":1797000018000}
+{"method":"thread/goal/updated","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","turnId":null,"goal":{"objective":"Name three fruits.","status":"active"}},"emittedAtMs":1797000019000}
+{"method":"thread/goal/updated","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","turnId":"019b2a3c-8000-7a00-8000-0000000000a1","goal":{"objective":"Name three fruits.","status":"active"}},"emittedAtMs":1797000020000}
+{"method":"thread/closed","params":{"threadId":"019b2a3c-5000-7a00-8000-000000000002"},"emittedAtMs":1797000021000}
+{"id":0,"method":"item/commandExecution/requestApproval","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","turnId":"019b2a3c-8000-7a00-8000-0000000000a1","itemId":"exec-1","command":"touch example.txt","cwd":"/Users/example/project"}}
+{"id":7,"error":{"code":-32601,"message":"unknown method"}}
+{"id":8,"error":{"code":-32600,"message":"no rollout found for thread id"}}
+{"method":"deprecationNotice","params":{"summary":"thread/turns/list is deprecated","details":"use another method"},"emittedAtMs":1797000022000}
+{"method":"deprecationNotice","params":{"summary":"an option nobody here uses is deprecated","details":null},"emittedAtMs":1797000023000}
+{"method":"thread/readState/changed","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","firstUnread":null},"emittedAtMs":1797000024000}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001"},"emittedAtMs":1797000025000}

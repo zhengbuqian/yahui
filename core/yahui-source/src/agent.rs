@@ -70,6 +70,10 @@ mod commands;
 mod launching;
 #[path = "agent_verify.rs"]
 mod verify;
+#[path = "agent_server.rs"]
+mod attach;
+#[path = "agent_server_bind.rs"]
+mod server_bind;
 use screen::{OwnWrite, ScreenObs};
 use yahui_agents::screen::ScreenState;
 
@@ -598,7 +602,21 @@ struct Inner {
     /// The bindings to sessions their process does not hold, kept over a
     /// restart, by terminal (the file's content, `agent_verify.rs`).
     unheld: HashMap<TerminalId, verify::Unheld>,
+    /// Where each terminal's agent process stands towards its agent's
+    /// background server (`agent_server.rs`), by terminal: the process, what
+    /// discovery found (`None`: its environment was not readable), when.
+    links: HashMap<TerminalId, (ProcessKey, Option<attach::Link>, Instant)>,
+    /// The thread name each conversation's agent background server last
+    /// gave (`info.title`, applied over its records at every read).
+    titles: HashMap<ConversationId, Option<String>>,
+    /// The last event of each home's server connection the binder looked
+    /// at for switches (connection, sequence number; `agent_server_bind.rs`).
+    server_seen: HashMap<PathBuf, (u64, u64)>,
 }
+
+/// How often a process that is no client of its home's server is looked
+/// at again (a server started since).
+const DISCOVER_EVERY: Duration = Duration::from_secs(10);
 
 /// A terminal's write gate (only Yahui's own sends; typing in a terminal
 /// view is not gated).
@@ -700,6 +718,8 @@ pub struct AgentService {
     sent: Mutex<HashMap<ConversationId, Vec<SentAttachments>>>,
     /// Probe the installed agents now (a launch found no such command).
     launch_probe: Notify,
+    /// The agents' background servers, one connection per home in use.
+    attach: Arc<attach::Attach>,
 }
 
 /// The attachments of one delivered prompt.
@@ -765,6 +785,23 @@ fn activity_of(status: Option<&TerminalStatus>, compacting: bool, seen_at: &str)
 
 impl AgentService {
     pub fn new(engine: Arc<Engine>, cfg: AgentConfig) -> Arc<AgentService> {
+        Self::new_with(engine, cfg, attach::Os::real())
+    }
+
+    /// As [`Self::new`], with the operating system the server attachment
+    /// reads (tests).
+    fn new_with(engine: Arc<Engine>, cfg: AgentConfig, os: attach::Os) -> Arc<AgentService> {
+        let weak = Arc::downgrade(&engine);
+        let user_home = cfg.env.as_ref().map(|e| e.home.clone()).unwrap_or_default();
+        let attach = attach::Attach::new(
+            os,
+            user_home,
+            Arc::new(move || {
+                if let Some(e) = weak.upgrade() {
+                    e.republish();
+                }
+            }),
+        );
         let attachments = match crate::attachment::AttachmentStore::open(cfg.attachments.clone()) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -796,11 +833,15 @@ impl AgentService {
                 launches: HashMap::new(),
                 checked: HashMap::new(),
                 unheld,
+                links: HashMap::new(),
+                titles: HashMap::new(),
+                server_seen: HashMap::new(),
             }),
             choices: Mutex::new(HashMap::new()),
             catalogs: Mutex::new(HashMap::new()),
             catalog_query: tokio::sync::Mutex::new(()),
             launch_probe: Notify::new(),
+            attach,
         });
         engine.set_decorator(Arc::new(Decorator(Arc::downgrade(&svc))));
         svc
@@ -910,9 +951,64 @@ impl AgentService {
             changed |= self.probe(unnamed[(u_start + k) % unnamed.len()]).await;
         }
         changed |= self.refresh_self_status(self.cfg.env.clone()).await;
+        changed |= self.link_servers().await;
+        changed |= self.server_tick().await;
         if changed {
             self.engine.republish();
         }
+    }
+
+    /// Each bound agent process of an agent with a background server
+    /// (`AgentDef.server`): discovered once per process (again every
+    /// [`DISCOVER_EVERY`] while it is no client), and its home's connection
+    /// kept while it is a client (`agent_server.rs`). Whether a terminal's
+    /// link changed.
+    async fn link_servers(self: &Arc<Self>) -> bool {
+        let todo: Vec<(TerminalId, &'static yahui_agents::server::ServerDef, ProcessKey)> = {
+            let mut inner = self.inner.lock().unwrap();
+            let Inner { bindings, links, .. } = &mut *inner;
+            links.retain(|t, (p, _, _)| bindings.get(t).is_some_and(|b| b.process.as_ref() == Some(p)));
+            bindings
+                .iter()
+                .filter_map(|(t, b)| Some((t.clone(), b.agent.server?, b.process.clone()?)))
+                .filter(|(t, _, _)| links.get(t).is_none_or(|(_, l, at)| !l.as_ref().is_some_and(|l| l.client) && at.elapsed() >= DISCOVER_EVERY))
+                .collect()
+        };
+        let mut changed = false;
+        if !todo.is_empty() {
+            let a = self.attach.clone();
+            let found = tokio::task::spawn_blocking(move || todo.into_iter().map(|(t, def, p)| (a.discover(def, p.pid), t, p)).collect::<Vec<_>>()).await.unwrap_or_default();
+            let mut inner = self.inner.lock().unwrap();
+            for (link, t, p) in found {
+                let before = inner.links.insert(t, (p, link.clone(), Instant::now()));
+                changed |= before.is_none_or(|(_, l, _)| l != link);
+            }
+        }
+        let needs: Vec<(&'static yahui_agents::server::ServerDef, PathBuf, u32)> = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .links
+                .iter()
+                .filter_map(|(t, (p, l, _))| {
+                    let l = l.as_ref().filter(|l| l.client)?;
+                    Some((inner.bindings.get(t)?.agent.server?, l.home.clone(), p.pid))
+                })
+                .collect()
+        };
+        for (def, home, pid) in needs {
+            self.attach.need(def, &home, pid);
+        }
+        changed
+    }
+
+    /// The thread state a connected server reports for the thread a
+    /// terminal is bound to (`None`: no server path for it).
+    fn server_thread(&self, inner: &Inner, t: &TerminalId) -> Option<attach::ThreadFacts> {
+        let b = inner.bindings.get(t)?;
+        let (p, link, _) = inner.links.get(t)?;
+        let link = link.as_ref().filter(|l| l.client && b.process.as_ref() == Some(p))?;
+        let session = b.conversation.as_ref().and_then(|c| inner.convs.get(c)).map(|c| c.session_id.clone())?;
+        self.attach.thread(&link.home, &session)
     }
 
     /// One binding probe of `t`: one `Backend::terminal_process` call
@@ -1110,6 +1206,7 @@ impl AgentService {
         }
         inner.screens.remove(t);
         inner.checked.remove(t);
+        inner.links.remove(t);
         inner.unmapped_status.retain(|(u, _)| u != t);
         for c in inner.convs.values_mut() {
             if c.terminal.as_ref() == Some(t) {
@@ -1338,6 +1435,15 @@ impl AgentService {
         if let Some((st, at)) = b.status.as_ref().filter(|_| t.status.as_ref().is_none_or(|s| s.state == "unknown")) {
             t.status = Some(TerminalStatus { state: (*st).to_owned(), reason: None, source: StatusSource::ProgramReported, observed_at: at.clone(), extra: Default::default() });
         }
+        // The bound thread's run state as the agent's background server
+        // reports it, over the backend's: the agent's own word (the
+        // backend's stands while there is no server path).
+        let server_status = self.server_thread(&inner, &t.id).and_then(|f| f.status).and_then(|(s, at)| Some((s.word()?, at)));
+        if let Some((word, at)) = server_status {
+            let at = crate::time::format_rfc3339(std::time::UNIX_EPOCH + Duration::from_millis(at.max(0) as u64));
+            t.status = Some(TerminalStatus { state: word.to_owned(), reason: None, source: StatusSource::ProgramReported, observed_at: at, extra: Default::default() });
+        }
+        let b = inner.bindings.get(&t.id).expect("read above");
         // The backend says idle or done while the agent's own status and
         // its record agree that the main session works: working.
         let turn_runs = b.conversation.as_ref().and_then(|c| inner.convs.get(c)).is_some_and(|c| c.turn_runs);
@@ -1362,6 +1468,10 @@ impl AgentService {
             _ => {
                 let remedies = agents::remedies(b.agent, b.reason)
                     .into_iter()
+                    // The check names the session the agent process's
+                    // typed input reaches: offered only where that process
+                    // is known (`admit_check`).
+                    .filter(|(kind, _)| *kind != "verify_session" || b.process.is_some())
                     .map(|(kind, command)| BindingRemedy { kind: kind.to_owned(), command: command.map(str::to_owned) })
                     .collect();
                 t.chat_binding = ChatBinding::Unavailable { revision: b.revision.into(), reason: b.reason.to_owned(), remedies };
@@ -1824,6 +1934,24 @@ impl AgentService {
                 }
                 r.follower = Some(f);
             }
+        }
+        // The thread's name as the agent's background server gives it, over
+        // the records' (applied before every read: a reset reads the
+        // records anew); while there is no server path, the name it last
+        // gave.
+        let title = {
+            let mut inner = self.inner.lock().unwrap();
+            let named = inner.convs.get(id).and_then(|c| c.terminal.clone()).and_then(|t| self.server_thread(&inner, &t)).map(|f| f.name);
+            match named {
+                Some(n) => {
+                    inner.titles.insert(id.clone(), n.clone());
+                    Some(n)
+                }
+                None => inner.titles.get(id).cloned(),
+            }
+        };
+        if let (Some(f), Some(title)) = (r.follower.as_mut(), title) {
+            f.set_info(|i| i.title = title);
         }
         let mut changes = None;
         if let Some(f) = r.follower.as_mut() {
@@ -2920,7 +3048,7 @@ impl AgentService {
     /// A refusal before the first write is returned as it is; any failure
     /// once something was written is `outcome_unknown` (the input box may
     /// hold the text or `[Image #n]` placeholders the user has to see).
-    pub async fn deliver_prompt(&self, adm: &Admitted) -> Result<(), ApiError> {
+    pub async fn deliver_prompt(self: &Arc<Self>, adm: &Admitted) -> Result<(), ApiError> {
         // A prompt held back on Yahui's own reading may be sent anyway (a
         // setting may not); with `force` only a reason that may not be
         // overridden still refuses (a dialog Yahui reads, no session).
@@ -2967,9 +3095,18 @@ impl AgentService {
         }
         // After a write: whatever failed, the box may hold what was written.
         let written = |e: ApiError| if total > 0 { after_pastes(e, total, total, false) } else { e };
+        // The keystroke match (`agent_server_bind.rs`) around the call that
+        // presses the submit key: the typed text names the thread.
+        let typed = match &adm.input {
+            AgentInput::Prompt { text, .. } => Some(text.as_str()),
+            _ => None,
+        };
         let submit = match &adm.input {
-            AgentInput::Prompt { .. } if !pastes || (!adm.force && named && !queued) => {
-                return backend.agent_input(&adm.session, &adm.native, adm.input.clone()).await.map_err(written);
+            AgentInput::Prompt { text, .. } if !pastes || (!adm.force && named && !queued) => {
+                let watch = self.key_watch(&adm.terminal, text);
+                let r = backend.agent_input(&adm.session, &adm.native, adm.input.clone()).await.map_err(written);
+                self.keyed(watch);
+                return r;
             }
             AgentInput::Prompt { text, submit_key } => {
                 backend.agent_input(&adm.session, &adm.native, AgentInput::Paste { text: text.clone() }).await.map_err(written)?;
@@ -2983,10 +3120,10 @@ impl AgentService {
         if !adm.force {
             self.check_before_submit(adm).await?;
         }
-        backend
-            .agent_input(&adm.session, &adm.native, AgentInput::Key { key: submit })
-            .await
-            .map_err(|e| match e.code {
+        let watch = typed.and_then(|t| self.key_watch(&adm.terminal, t));
+        let r = backend.agent_input(&adm.session, &adm.native, AgentInput::Key { key: submit }).await;
+        self.keyed(watch);
+        r.map_err(|e| match e.code {
                 _ if total > 0 => after_pastes(e, total, total, false),
                 ApiErrorCode::OutcomeUnknown => e,
                 // The text is in the box; the key was refused.

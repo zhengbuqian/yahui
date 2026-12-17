@@ -772,6 +772,11 @@ impl AgentService {
     /// begun or ended before it is recorded here) records no draft
     /// ([`without_own_text`]); the caller still acts on what it saw.
     pub(super) fn observe(&self, t: &TerminalId, token: Option<&BindingToken>, state: ScreenState, begun: WriteMark, status: Option<String>, record_rev: u64) {
+        // The terminal's agent process is a client of a connected server:
+        // the server follows a switch a picker makes, and every keyed send
+        // corrects one it does not (03.03 §2.1).
+        let link = self.inner.lock().unwrap().links.get(t).and_then(|(_, l, _)| l.clone()).filter(|l| l.client);
+        let served = link.is_some_and(|l| self.attach.with_facts(&l.home, |_| ()).is_some());
         let mut inner = self.inner.lock().unwrap();
         if inner.quiet.contains(t) {
             return;
@@ -781,8 +786,9 @@ impl AgentService {
         let state = if own { without_own_text(state) } else { state };
         // A menu or picker in the terminal (`/resume`'s picker switches
         // between sessions the process already holds): a session check no
-        // longer stands; sending waits for the next proof.
-        if !own && matches!(state, ScreenState::Menu { .. }) {
+        // longer stands; sending waits for the next proof. Not on a server
+        // path.
+        if !own && !served && matches!(state, ScreenState::Menu { .. }) {
             if let Some(c) = inner.checked.remove(t) {
                 info!(terminal = %t, "a menu in the terminal ends the session check");
                 if let Some(b) = inner.bindings.get_mut(t) {

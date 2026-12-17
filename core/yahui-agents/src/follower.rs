@@ -350,6 +350,12 @@ impl Follower {
         }
     }
 
+    /// Sets session facts the records do not hold (an agent server's
+    /// thread name); the next [`Self::poll`] reports them if they changed.
+    pub fn set_info(&mut self, f: impl FnOnce(&mut yahui_protocol::agent::SessionInfo)) {
+        self.proj.set_info(f);
+    }
+
     /// Reads what is new (everything, in bounded reads) and returns one
     /// update.
     pub fn poll(&mut self) -> std::io::Result<Update> {

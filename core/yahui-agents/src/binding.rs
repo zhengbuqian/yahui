@@ -12,6 +12,7 @@
 //! process inspection they share (Linux `/proc`; macOS libproc and
 //! `sysctl`, in this process: no child process per probe).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// What a backend knows about the processes of one terminal.
@@ -260,7 +261,35 @@ pub fn start_unix(p: &Proc) -> Option<i64> {
     lstart_unix(&p.start)
 }
 
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/// When a process started, Unix ms: the binder's start-time evidence
+/// needs more than whole seconds (macOS: the kernel's start time in
+/// microseconds; Linux: the start in clock ticks since boot, placed on the
+/// wall clock by the boot clock now).
+#[cfg(target_os = "macos")]
+pub fn start_ms_of(pid: u32) -> Option<i64> {
+    darwin::start_ms(pid)
+}
+
+#[cfg(target_os = "linux")]
+pub fn start_ms_of(pid: u32) -> Option<i64> {
+    let ticks: i64 = inspect(pid)?.start.parse().ok()?;
+    // SAFETY: sysconf has no preconditions.
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let ms = |clock| {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: ts is a valid timespec.
+        unsafe { libc::clock_gettime(clock, &mut ts) };
+        ts.tv_sec as i64 * 1000 + ts.tv_nsec as i64 / 1_000_000
+    };
+    (hz > 0).then(|| ms(libc::CLOCK_REALTIME) - ms(libc::CLOCK_BOOTTIME) + ticks * 1000 / hz as i64)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn start_ms_of(_pid: u32) -> Option<i64> {
+    None
+}
+
+const MONTHS: [&str; 12] =["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// `ps -o lstart` in UTC ("Fri Nov 27 09:15:03 2026") as Unix seconds.
 pub fn lstart_unix(s: &str) -> Option<i64> {
@@ -352,6 +381,49 @@ pub fn procargs_argv0(b: &[u8]) -> Option<String> {
     let rest = &rest[rest.iter().position(|c| *c != 0)?..];
     let end = rest.iter().position(|c| *c == 0).unwrap_or(rest.len());
     Some(String::from_utf8_lossy(&rest[..end]).into_owned())
+}
+
+/// The arguments and the environment (`NAME=value`) in a `KERN_PROCARGS2`
+/// buffer: argc, the executable's path, NUL padding, argc arguments, then
+/// the environment up to an empty string or the end.
+pub fn procargs(b: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
+    let argc = usize::try_from(i32::from_ne_bytes(b.get(..4)?.try_into().ok()?)).ok()?;
+    let rest = &b[4..];
+    let rest = &rest[rest.iter().position(|c| *c == 0)?..];
+    let rest = &rest[rest.iter().position(|c| *c != 0).unwrap_or(rest.len())..];
+    let mut strings = rest.split(|c| *c == 0).map(|s| String::from_utf8_lossy(s).into_owned());
+    let argv: Vec<String> = strings.by_ref().take(argc).collect();
+    if argv.len() != argc {
+        return None;
+    }
+    let env = strings.take_while(|s| !s.is_empty()).collect();
+    Some((argv, env))
+}
+
+/// A process's arguments and environment (same user only).
+#[cfg(target_os = "linux")]
+pub fn args_env_of(pid: u32) -> Option<(Vec<String>, Vec<String>)> {
+    let split = |b: Vec<u8>| b.split(|c| *c == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect::<Vec<_>>();
+    let argv = split(std::fs::read(format!("/proc/{pid}/cmdline")).ok()?);
+    let env = split(std::fs::read(format!("/proc/{pid}/environ")).ok()?);
+    Some((argv, env))
+}
+
+#[cfg(target_os = "macos")]
+pub fn args_env_of(pid: u32) -> Option<(Vec<String>, Vec<String>)> {
+    let mut buf = Vec::new();
+    darwin::procargs_raw(pid, &mut buf)?;
+    procargs(&buf)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn args_env_of(_pid: u32) -> Option<(Vec<String>, Vec<String>)> {
+    None
+}
+
+/// The value of `name` in an environment list (`NAME=value`).
+pub fn env_var<'a>(env: &'a [String], name: &str) -> Option<&'a str> {
+    env.iter().find_map(|e| e.strip_prefix(name)?.strip_prefix('='))
 }
 
 /// Every process whose argv[0] basename is one of `names` (one scan of the
@@ -525,6 +597,213 @@ pub fn open_files(_pid: u32) -> Vec<(PathBuf, bool)> {
     Vec::new()
 }
 
+/// A Unix socket of a process: its own handle and its peer's (0: none).
+/// macOS: the protocol control blocks (`soi_pcb`, `unsi_conn_pcb`); Linux:
+/// the socket inodes (sock_diag `UNIX_DIAG_PEER`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnixSock {
+    pub id: u64,
+    pub peer: u64,
+}
+
+/// Whether a process holding `client` is connected to one holding
+/// `server`: one of its sockets' peer is one of the server's sockets.
+pub fn connected_to(client: &[UnixSock], server: &[UnixSock]) -> bool {
+    let ids: std::collections::BTreeSet<u64> = server.iter().map(|s| s.id).filter(|i| *i != 0).collect();
+    client.iter().any(|s| s.peer != 0 && ids.contains(&s.peer))
+}
+
+/// Whether process `client` holds a Unix socket connected to a socket of
+/// process `server` (both the user's own: another user's are not read).
+pub fn client_of(client: u32, server: u32) -> bool {
+    client != server && connected_to(&unix_sockets(client), &unix_sockets(server))
+}
+
+#[cfg(target_os = "macos")]
+pub fn unix_sockets(pid: u32) -> Vec<UnixSock> {
+    darwin::unix_sockets(pid)
+}
+
+#[cfg(target_os = "linux")]
+pub fn unix_sockets(pid: u32) -> Vec<UnixSock> {
+    let Ok(rd) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { return vec![] };
+    let inodes: Vec<u64> = rd
+        .flatten()
+        .take(1024)
+        .filter_map(|e| std::fs::read_link(e.path()).ok()?.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok())
+        .collect();
+    if inodes.is_empty() {
+        return vec![];
+    }
+    let peers = linux::unix_peers().unwrap_or_default();
+    inodes.into_iter().map(|id| UnixSock { id, peer: peers.get(&id).copied().unwrap_or(0) }).collect()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn unix_sockets(_pid: u32) -> Vec<UnixSock> {
+    Vec::new()
+}
+
+/// `struct socket_fdinfo` of `sys/proc_info.h` (macOS), read at the offsets
+/// of the fields used: `proc_fileinfo` (24 bytes), then `socket_info`
+/// (`vinfo_stat` 136 bytes, `soi_so`, `soi_pcb` at 144, `soi_family` at
+/// 160, `soi_kind` at 232, the protocol union at 240, whose `un_sockinfo`
+/// starts `unsi_conn_so`, `unsi_conn_pcb`).
+pub mod socket_fdinfo {
+    pub const SIZE: usize = 792;
+    pub const SOI_PCB: usize = 24 + 144;
+    pub const SOI_FAMILY: usize = 24 + 160;
+    pub const SOI_KIND: usize = 24 + 232;
+    pub const UNSI_CONN_PCB: usize = 24 + 240 + 8;
+    /// `SOCKINFO_UN`.
+    pub const KIND_UN: i32 = 3;
+    /// `AF_UNIX`.
+    pub const FAMILY_UNIX: i32 = 1;
+
+    fn u64_at(b: &[u8], at: usize) -> Option<u64> {
+        Some(u64::from_ne_bytes(b.get(at..at + 8)?.try_into().ok()?))
+    }
+
+    fn i32_at(b: &[u8], at: usize) -> Option<i32> {
+        Some(i32::from_ne_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    }
+
+    /// A Unix socket's handles from the bytes the kernel wrote; `None`:
+    /// another kind of socket, or too few bytes.
+    pub fn unix(b: &[u8]) -> Option<super::UnixSock> {
+        if i32_at(b, SOI_FAMILY)? != FAMILY_UNIX || i32_at(b, SOI_KIND)? != KIND_UN {
+            return None;
+        }
+        Some(super::UnixSock { id: u64_at(b, SOI_PCB)?, peer: u64_at(b, UNSI_CONN_PCB)? })
+    }
+}
+
+/// One read of a sock_diag dump of Unix sockets with their peers (Linux
+/// `NETLINK_SOCK_DIAG`, `UDIAG_SHOW_PEER`): each message's socket inode and
+/// its `UNIX_DIAG_PEER` into `out`. `Some(true)`: the dump ended
+/// (`NLMSG_DONE`); `None`: an error message or a malformed read.
+pub fn sock_diag_peers(buf: &[u8], out: &mut HashMap<u64, u64>) -> Option<bool> {
+    const NLMSG_ERROR: u16 = 2;
+    const NLMSG_DONE: u16 = 3;
+    const UNIX_DIAG_PEER: u16 = 2;
+    let u16_at = |b: &[u8], at: usize| Some(u16::from_ne_bytes(b.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |b: &[u8], at: usize| Some(u32::from_ne_bytes(b.get(at..at + 4)?.try_into().ok()?));
+    let mut at = 0;
+    while at + 16 <= buf.len() {
+        let len = u32_at(buf, at)? as usize;
+        let ty = u16_at(buf, at + 4)?;
+        if len < 16 || at + len > buf.len() {
+            return None;
+        }
+        match ty {
+            NLMSG_DONE => return Some(true),
+            NLMSG_ERROR => return None,
+            _ => {}
+        }
+        // `struct unix_diag_msg` (16 bytes): family, type, state, pad,
+        // inode, cookie; then the attributes.
+        let msg = &buf[at + 16..at + len];
+        let ino = u32_at(msg, 4)? as u64;
+        let mut a = 16;
+        while a + 4 <= msg.len() {
+            let alen = u16_at(msg, a)? as usize;
+            if alen < 4 || a + alen > msg.len() {
+                break;
+            }
+            if u16_at(msg, a + 2)? == UNIX_DIAG_PEER {
+                out.insert(ino, u32_at(msg, a + 4)? as u64);
+            }
+            a += (alen + 3) & !3;
+        }
+        at += (len + 3) & !3;
+    }
+    Some(false)
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::collections::HashMap;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    const NETLINK_SOCK_DIAG: i32 = 4;
+    const SOCK_DIAG_BY_FAMILY: u16 = 20;
+    const UDIAG_SHOW_PEER: u32 = 4;
+
+    /// Every Unix socket of the machine with its peer: inode → peer inode.
+    pub fn unix_peers() -> Option<HashMap<u64, u64>> {
+        // SAFETY: a new descriptor, owned below.
+        let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, NETLINK_SOCK_DIAG) };
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: `fd` is open and owned by nothing else.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut req = Vec::with_capacity(40);
+        req.extend_from_slice(&40u32.to_ne_bytes());
+        req.extend_from_slice(&SOCK_DIAG_BY_FAMILY.to_ne_bytes());
+        req.extend_from_slice(&((libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16).to_ne_bytes());
+        req.extend_from_slice(&1u32.to_ne_bytes());
+        req.extend_from_slice(&0u32.to_ne_bytes());
+        // `struct unix_diag_req`: every state, the peer shown, no cookie.
+        req.extend_from_slice(&[libc::AF_UNIX as u8, 0, 0, 0]);
+        req.extend_from_slice(&u32::MAX.to_ne_bytes());
+        req.extend_from_slice(&0u32.to_ne_bytes());
+        req.extend_from_slice(&UDIAG_SHOW_PEER.to_ne_bytes());
+        req.extend_from_slice(&[0xff; 8]);
+        // SAFETY: zeroed is a valid sockaddr_nl (the kernel: pid 0).
+        let mut kernel: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        kernel.nl_family = libc::AF_NETLINK as u16;
+        // SAFETY: the buffer and address are valid for the lengths given.
+        let sent = unsafe {
+            libc::sendto(fd.as_raw_fd(), req.as_ptr().cast(), req.len(), 0, (&kernel as *const libc::sockaddr_nl).cast(), std::mem::size_of::<libc::sockaddr_nl>() as u32)
+        };
+        if sent != req.len() as isize {
+            return None;
+        }
+        let mut out = HashMap::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        // Bounded: a machine with this many reads of sockets is not read.
+        for _ in 0..4096 {
+            // SAFETY: the buffer is `len` writable bytes.
+            let n = unsafe { libc::recv(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
+            if n <= 0 {
+                return None;
+            }
+            if super::sock_diag_peers(&buf[..n as usize], &mut out)? {
+                return Some(out);
+            }
+        }
+        None
+    }
+}
+
+/// Whether `sock` may be connected to as the user's own agent server: a
+/// socket owned by `uid`, or a link whose target is a socket of `uid` inside
+/// `private`, a real directory of `uid` with mode 0700. The socket's
+/// directory must not itself be a link.
+pub fn own_socket(sock: &Path, private: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    let own = |m: &std::fs::Metadata| m.file_type().is_socket() && m.uid() == uid;
+    let Some(dir) = sock.parent() else { return false };
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let Ok(m) = std::fs::symlink_metadata(sock) else { return false };
+    if !m.file_type().is_symlink() {
+        return own(&m);
+    }
+    let Ok(target) = std::fs::read_link(sock) else { return false };
+    let target = dir.join(target);
+    let private_ok = std::fs::symlink_metadata(private).is_ok_and(|p| p.is_dir() && p.uid() == uid && p.permissions().mode() & 0o777 == 0o700);
+    // Compared resolved (`/tmp` is a link on macOS); the target itself is
+    // looked at without following it.
+    let inside = match (target.parent().map(std::fs::canonicalize), std::fs::canonicalize(private)) {
+        (Some(Ok(parent)), Ok(private)) => parent.starts_with(&private),
+        _ => false,
+    };
+    private_ok && inside && std::fs::symlink_metadata(&target).is_ok_and(|t| own(&t))
+}
+
 /// Reads a small JSON file (bounded), once more if it does not parse (an
 /// in-place rewrite may be under way).
 pub fn read_small_json(path: &Path, max: usize) -> Option<serde_json::Value> {
@@ -661,6 +940,11 @@ mod darwin {
         (i.pbi_pid == pid).then(|| super::Proc { pid, ppid: i.pbi_ppid, start: super::lstart(i.pbi_start_tvsec as i64) })
     }
 
+    pub fn start_ms(pid: u32) -> Option<i64> {
+        let i: libc::proc_bsdinfo = pidinfo(pid, libc::PROC_PIDTBSDINFO)?;
+        (i.pbi_pid == pid).then(|| i.pbi_start_tvsec as i64 * 1000 + i.pbi_start_tvusec as i64 / 1000)
+    }
+
     /// The parent of any user's process.
     pub fn parent(pid: u32) -> Option<u32> {
         let i: ShortInfo = pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO)?;
@@ -708,6 +992,12 @@ mod darwin {
 
     /// argv[0] (`KERN_PROCARGS2`), read into `buf` (reused across calls).
     pub fn argv0(pid: u32, buf: &mut Vec<u8>) -> Option<String> {
+        procargs_raw(pid, buf)?;
+        super::procargs_argv0(buf)
+    }
+
+    /// The `KERN_PROCARGS2` buffer of a process (same user only).
+    pub fn procargs_raw(pid: u32, buf: &mut Vec<u8>) -> Option<()> {
         buf.clear();
         buf.reserve(argmax());
         let mut len = buf.capacity();
@@ -719,12 +1009,12 @@ mod darwin {
         }
         // SAFETY: sysctl wrote `len` bytes.
         unsafe { buf.set_len(len.min(buf.capacity())) };
-        super::procargs_argv0(buf)
+        Some(())
     }
 
     /// The vnode descriptors of a process (`PROC_PIDLISTFDS`, then
     /// `PROC_PIDFDVNODEPATHINFO` each) with whether each is open for writing.
-    pub fn open_files(pid: u32) -> Vec<(PathBuf, bool)> {
+    fn fds(pid: u32) -> Vec<libc::proc_fdinfo> {
         let one = size_of::<libc::proc_fdinfo>();
         // SAFETY: a null buffer asks for the size.
         let need = unsafe { libc::proc_pidinfo(pid as c_int, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
@@ -736,7 +1026,37 @@ mod darwin {
         let n = unsafe { libc::proc_pidinfo(pid as c_int, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), (fds.capacity() * one) as c_int) };
         // SAFETY: the kernel wrote `n` bytes of whole entries.
         unsafe { fds.set_len((n.max(0) as usize / one).min(fds.capacity())) };
-        fds.iter()
+        fds
+    }
+
+    /// `PROC_PIDFDSOCKETINFO` of `sys/proc_info.h`.
+    const PROC_PIDFDSOCKETINFO: c_int = 3;
+
+    /// The Unix sockets of a process (`PROC_PIDLISTFDS`, then
+    /// `PROC_PIDFDSOCKETINFO` each, read by [`super::socket_fdinfo`]).
+    pub fn unix_sockets(pid: u32) -> Vec<super::UnixSock> {
+        use super::socket_fdinfo as sf;
+        fds(pid)
+            .iter()
+            .filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32)
+            .filter_map(|f| {
+                // Larger than the struct: the kernel writes its size.
+                let mut buf = [0u64; 128];
+                // SAFETY: the buffer is 1024 writable bytes.
+                let n = unsafe { libc::proc_pidfdinfo(pid as c_int, f.proc_fd, PROC_PIDFDSOCKETINFO, buf.as_mut_ptr().cast(), 1024) };
+                if n < sf::SIZE as c_int {
+                    return None;
+                }
+                // SAFETY: plain bytes of the buffer.
+                let b = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n as usize) };
+                sf::unix(b)
+            })
+            .collect()
+    }
+
+    pub fn open_files(pid: u32) -> Vec<(PathBuf, bool)> {
+        fds(pid)
+            .iter()
             .filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32)
             .filter_map(|f| {
                 let mut v = MaybeUninit::<VnodeFdInfoWithPath>::zeroed();
@@ -891,5 +1211,135 @@ mod tests {
         assert!(!p.start.is_empty());
         assert_eq!(depth_below(&p, p.ppid), Some(1));
         assert_eq!(depth_below(&p, me), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod server_peer_tests {
+    use super::*;
+
+    fn s(id: u64, peer: u64) -> UnixSock {
+        UnixSock { id, peer }
+    }
+
+    /// A client's socket whose peer is one of the server's sockets.
+    #[test]
+    fn a_client_is_a_process_whose_socket_peer_is_the_servers() {
+        let server = [s(0x10, 0), s(0x20, 0x91)];
+        assert!(connected_to(&[s(0x91, 0x20)], &server));
+        // A socket connected elsewhere, an unconnected one, no sockets.
+        assert!(!connected_to(&[s(0x91, 0x30), s(0x92, 0)], &server));
+        assert!(!connected_to(&[], &server));
+        // A zero handle never matches.
+        assert!(!connected_to(&[s(0x93, 0)], &[s(0, 0)]));
+    }
+
+    /// The bytes of `socket_fdinfo` at the offsets of `sys/proc_info.h`.
+    #[test]
+    fn a_unix_socket_is_read_from_socket_fdinfo_bytes() {
+        use socket_fdinfo as sf;
+        let mut b = vec![0u8; sf::SIZE];
+        b[sf::SOI_FAMILY..sf::SOI_FAMILY + 4].copy_from_slice(&sf::FAMILY_UNIX.to_ne_bytes());
+        b[sf::SOI_KIND..sf::SOI_KIND + 4].copy_from_slice(&sf::KIND_UN.to_ne_bytes());
+        b[sf::SOI_PCB..sf::SOI_PCB + 8].copy_from_slice(&0xabcdu64.to_ne_bytes());
+        b[sf::UNSI_CONN_PCB..sf::UNSI_CONN_PCB + 8].copy_from_slice(&0x1234u64.to_ne_bytes());
+        assert_eq!(sf::unix(&b), Some(s(0xabcd, 0x1234)));
+        // An internet socket (family 2), or too few bytes: none.
+        let mut inet = b.clone();
+        inet[sf::SOI_FAMILY..sf::SOI_FAMILY + 4].copy_from_slice(&2i32.to_ne_bytes());
+        assert_eq!(sf::unix(&inet), None);
+        assert_eq!(sf::unix(&b[..200]), None);
+    }
+
+    fn nlmsg(ty: u16, body: &[u8]) -> Vec<u8> {
+        let mut m = Vec::new();
+        m.extend_from_slice(&(16 + body.len() as u32).to_ne_bytes());
+        m.extend_from_slice(&ty.to_ne_bytes());
+        m.extend_from_slice(&[0; 10]);
+        m.extend_from_slice(body);
+        m
+    }
+
+    fn diag(ino: u32, peer: Option<u32>) -> Vec<u8> {
+        let mut b = vec![1, 1, 1, 0];
+        b.extend_from_slice(&ino.to_ne_bytes());
+        b.extend_from_slice(&[0; 8]);
+        // An attribute of another type first (`UNIX_DIAG_NAME`, 3 bytes,
+        // padded), then the peer.
+        b.extend_from_slice(&7u16.to_ne_bytes());
+        b.extend_from_slice(&0u16.to_ne_bytes());
+        b.extend_from_slice(b"ab\0\0");
+        if let Some(p) = peer {
+            b.extend_from_slice(&8u16.to_ne_bytes());
+            b.extend_from_slice(&2u16.to_ne_bytes());
+            b.extend_from_slice(&p.to_ne_bytes());
+        }
+        nlmsg(20, &b)
+    }
+
+    /// A sock_diag dump: inode → peer for sockets that have one; the end;
+    /// an error.
+    #[test]
+    fn unix_peers_are_read_from_a_sock_diag_dump() {
+        let mut out = HashMap::new();
+        let mut read = diag(101, Some(202));
+        read.extend(diag(303, None));
+        assert_eq!(sock_diag_peers(&read, &mut out), Some(false));
+        assert_eq!(sock_diag_peers(&nlmsg(3, &[0; 4]), &mut out), Some(true));
+        assert_eq!(out, HashMap::from([(101, 202)]));
+        assert_eq!(sock_diag_peers(&nlmsg(2, &[0; 4]), &mut out), None);
+        // A length past the read.
+        let mut bad = diag(1, Some(2));
+        bad[0] = 200;
+        assert_eq!(sock_diag_peers(&bad, &mut HashMap::new()), None);
+    }
+
+    /// The socket checks that need no socket: none there, not a socket, a
+    /// link outside the private directory, a linked control directory, a
+    /// private directory others may enter. Files under a fixed test
+    /// directory, overwritten on each run.
+    #[test]
+    fn only_the_users_own_socket_is_connected_to() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = Path::new("/private/tmp/yahui-test/server-socket-check");
+        let uid = unsafe { libc::getuid() };
+        let (control, private, outside) = (root.join("home/control"), root.join("private"), root.join("outside"));
+        for d in [&control, &private, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // None there.
+        assert!(!own_socket(&control.join("absent.sock"), &private, uid));
+        // A regular file of the user.
+        std::fs::write(control.join("file.sock"), b"").unwrap();
+        assert!(!own_socket(&control.join("file.sock"), &private, uid));
+        // A link to a file outside the private directory.
+        std::fs::write(outside.join("s"), b"").unwrap();
+        let _ = symlink(outside.join("s"), control.join("out.sock"));
+        assert!(!own_socket(&control.join("out.sock"), &private, uid));
+        // A link into the private directory to something not a socket.
+        std::fs::write(private.join("s"), b"").unwrap();
+        let _ = symlink(private.join("s"), control.join("in.sock"));
+        assert!(!own_socket(&control.join("in.sock"), &private, uid));
+        // The control directory is itself a link.
+        let _ = symlink(&control, root.join("home/linked"));
+        assert!(!own_socket(&root.join("home/linked/file.sock"), &private, uid));
+        // Another user's private directory (the uid differs).
+        assert!(!own_socket(&control.join("in.sock"), &private, uid + 1));
+    }
+
+    /// The kernel's own answer for a connected pair in this process: each
+    /// end's peer is the other end. Opens sockets: run on a test machine
+    /// (`--ignored`).
+    #[test]
+    #[ignore = "opens sockets"]
+    fn a_connected_pair_shows_each_end_as_the_others_peer() {
+        let me = std::process::id();
+        let before = unix_sockets(me);
+        let (_a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let new: Vec<UnixSock> = unix_sockets(me).into_iter().filter(|x| !before.contains(x)).collect();
+        assert_eq!(new.len(), 2, "{new:?}");
+        assert_eq!((new[0].peer, new[1].peer), (new[1].id, new[0].id));
+        assert!(connected_to(&new[..1], &new[1..]));
     }
 }

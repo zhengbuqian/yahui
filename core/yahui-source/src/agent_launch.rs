@@ -140,7 +140,9 @@ pub(super) struct Launch {
     worked: bool,
     /// A lookup of the first message in the agent's records runs.
     looking: bool,
-    /// The lookup found nothing to bind: the session check is next.
+    /// No lookup of the first message in the records (it found nothing to
+    /// bind, or the message was checked by the keystroke match of the
+    /// agent's server): the session check is next.
     fallback: bool,
     /// The session check of the launch ran (once).
     checked: bool,
@@ -770,6 +772,7 @@ impl AgentService {
         };
         let text = yahui_agents::input::prepare_prompt(input_def, &c.text).map_err(|r| refusal(invalid_input(), &r.word(), "the text cannot be typed as a message"))?;
         let h = self.hold_launch(command, terminal, &c.launch_id, true, c.force)?;
+        let mut keyed = false;
         let r: Result<(), ApiError> = async {
             let checked: Result<(), ApiError> = match self.read_held_screen(&h).await {
                 Ok((LaunchScreen::Ready { input: Some(InputBox::Empty | InputBox::Unreadable) }, _)) => Ok(()),
@@ -800,7 +803,13 @@ impl AgentService {
                 Err(e) => return Err(e),
             }
             let backend: Arc<dyn Backend> = self.engine.backend().clone();
-            backend.launch_input(&h.session, &h.native, AgentInput::Prompt { text: text.clone(), submit_key: input_def.submit_key }).await
+            // With a server path the message names its thread
+            // (`keystroke`, `agent_server_bind.rs`).
+            let watch = self.key_watch(terminal, &text);
+            keyed = watch.is_some();
+            let r = backend.launch_input(&h.session, &h.native, AgentInput::Prompt { text: text.clone(), submit_key: input_def.submit_key }).await;
+            self.keyed(watch);
+            r
         }
         .await;
         let typed = r.is_ok();
@@ -808,6 +817,9 @@ impl AgentService {
         self.release_launch(terminal, &c.launch_id, |l| {
             if typed && l.prompt.is_none() {
                 l.prompt = Some(FirstPrompt { text, sent: Instant::now(), process });
+                // Bound by the keystroke match, not by a lookup in the
+                // records; the session check stays the last way.
+                l.fallback |= keyed;
             }
         });
         if typed {
@@ -943,6 +955,12 @@ mod tests {
     /// The world with `hold` as the launches' ready hold and `bind` as the
     /// binder's period.
     async fn world_cfg(hold: Duration, bind: Duration) -> World {
+        world_os(hold, bind, None).await
+    }
+
+    /// [`world_cfg`] whose service reads `os` (else the real one) for the
+    /// agents' background servers.
+    async fn world_os(hold: Duration, bind: Duration, os: Option<crate::agent::attach::Os>) -> World {
         let dir = tempfile::tempdir().unwrap();
         let fb = Arc::new(FakeBackend::open(None).unwrap());
         let backend: Arc<dyn Backend> = fb.clone();
@@ -961,7 +979,10 @@ mod tests {
             unheld_file: Some(dir.path().join(UNHELD_FILE)),
             ..AgentConfig::default()
         };
-        let svc = AgentService::new(engine.clone(), cfg);
+        let svc = match os {
+            Some(os) => AgentService::new_with(engine.clone(), cfg, os),
+            None => AgentService::new(engine.clone(), cfg),
+        };
         engine.set_launchers(["claude", "codex"].iter().map(|k| adapter::definition(k).unwrap().launcher()).collect());
         World { _dir: dir, fb, engine, svc }
     }
@@ -1629,6 +1650,22 @@ mod tests {
     /// its first message (a process holding no record, started in the
     /// directory returned), and that message sent with `launch.send`.
     async fn server_codex_prompted(w: &World, text: &str) -> (ServerTui, String) {
+        let (tui, work, launch) = server_codex_ready(w).await;
+        send_first(w, &launch, text).await;
+        (tui, work)
+    }
+
+    /// The launch's first message `text` (`launch.send`), typed.
+    async fn send_first(w: &World, launch: &LaunchId, text: &str) {
+        let t = w.public().await;
+        let send = ManagementCommand::LaunchSend(LaunchSend { terminal_id: TerminalId::from("term-1"), launch_id: launch.clone(), text: text.into(), force: false });
+        w.svc.launch_command(&CommandId::from("s-1"), &w.rt(), &t, &send, Instant::now() + Duration::from_secs(5)).await.expect("typed");
+        w.svc.finish(&t, &CommandId::from("s-1"), Delivered::Settled);
+    }
+
+    /// [`server_codex_prompted`] up to its first message: the launch ready,
+    /// its process in front holding no record, its directory, the launch.
+    async fn server_codex_ready(w: &World) -> (ServerTui, String, LaunchId) {
         use std::os::unix::process::CommandExt;
         w.codex().await;
         w.screen(&codex_screen("idle-empty.ansi"), None);
@@ -1645,11 +1682,7 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let t = w.public().await;
-        let send = ManagementCommand::LaunchSend(LaunchSend { terminal_id: TerminalId::from("term-1"), launch_id: l.id.clone(), text: text.into(), force: false });
-        w.svc.launch_command(&CommandId::from("s-1"), &w.rt(), &t, &send, Instant::now() + Duration::from_secs(5)).await.expect("typed");
-        w.svc.finish(&t, &CommandId::from("s-1"), Delivered::Settled);
-        (tui, work)
+        (tui, work, l.id)
     }
 
     fn codex_screen(name: &str) -> String {
@@ -1748,5 +1781,78 @@ mod tests {
         assert_eq!(w.svc.inner.lock().unwrap().bindings[&t.id].reason, verify::SESSION_PANEL);
         assert_eq!(w.keys().iter().filter(|k| *k == "prompt:/status").count(), 1);
         drop(tui);
+    }
+
+    /// Codex on its background server, with Yahui attached to that server
+    /// (a fake one; the process's environment and its client link are a
+    /// fake operating system's): the launch's first message binds by its
+    /// keystroke (the thread that turned active right after the Enter,
+    /// holding the message), not by the lookup in the records, although
+    /// the record the lookup would find is there. Without the activation
+    /// nothing binds during the turn: the lookup is not used for a message
+    /// the keystroke match checked. (Without a server path the lookup binds:
+    /// `the_first_message_of_a_launch_binds_its_session_while_the_turn_runs`.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_first_message_of_a_launch_on_a_server_binds_by_its_keystroke() {
+        use crate::fake::app_server::{status_json, AppServer, Script};
+        let _ = std::fs::remove_file("/private/tmp/yahui-test/server-bind/launch-key/home/app-server-control/app-server-control.sock");
+        let _ = std::fs::remove_file("/private/tmp/yahui-test/server-bind/launch-none/home/app-server-control/app-server-control.sock");
+        for (home, activation) in [("/private/tmp/yahui-test/server-bind/launch-key/home", true), ("/private/tmp/yahui-test/server-bind/launch-none/home", false)] {
+            let home = std::path::Path::new(home);
+            let script = Script {
+                user_agent: "codex-tui/0.177.3 (Mac OS 15.0; arm64) unknown (codex-tui; 0.177.3)".into(),
+                home: home.into(),
+                turns: [(FIRST.to_owned(), vec![Some("reply with ok".to_owned())])].into(),
+                ..Script::default()
+            };
+            let srv = AppServer::start(home, &(yahui_agents::codex_server::SERVER.socket)(home), script);
+            let env = vec![format!("CODEX_HOME={}", home.display())];
+            let started = crate::agent::attach::now_ms() - 10_000;
+            let os = crate::agent::attach::Os {
+                args_env: Arc::new(move |_| Some((vec!["codex".into()], env.clone()))),
+                client_of: Arc::new(|_, _| true),
+                // SAFETY: getuid cannot fail.
+                uid: unsafe { libc::getuid() },
+                start_ms: Arc::new(move |_| Some(started)),
+                cwd: Arc::new(|_| Some("/Users/example/project".into())),
+            };
+            let w = world_os(Duration::from_millis(200), AgentConfig::default().bind_interval, Some(os)).await;
+            let (tui, work, launch) = server_codex_ready(&w).await;
+            for _ in 0..100 {
+                w.svc.bind_tick().await;
+                if w.svc.attach.with_facts(home, |_| ()).is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(w.svc.attach.with_facts(home, |_| ()).is_some(), "attached");
+            server_rollout(&w, FIRST, &work, "reply with ok");
+            send_first(&w, &launch, "reply with ok").await;
+            if activation {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                srv.notify("thread/status/changed", json!({"threadId": FIRST, "status": status_json("active")}));
+            }
+            w.ctl("fake.set_terminal", json!({"status": "working"}));
+            let mut t = w.term().await;
+            for _ in 0..150 {
+                w.tick().await;
+                t = w.term().await;
+                if !matches!(&t.chat_binding, ChatBinding::Unavailable { .. }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let reason = w.svc.inner.lock().unwrap().bindings[&t.id].reason;
+            if activation {
+                assert!(bound(&t), "{:?}", t.chat_binding);
+                assert!(matches!(&t.chat_binding, ChatBinding::Bound { session_id: Some(id), .. } if id == FIRST));
+                assert_eq!(reason, yahui_agents::server::KEYSTROKE);
+                assert_eq!(srv.turns_asked(), [FIRST]);
+            } else {
+                assert!(matches!(&t.chat_binding, ChatBinding::Unavailable { reason, .. } if reason == "awaiting_first_prompt"), "{:?}", t.chat_binding);
+            }
+            assert!(w.keys().iter().all(|k| k != "prompt:/status"), "nothing typed: {:?}", w.keys());
+            drop(tui);
+        }
     }
 }

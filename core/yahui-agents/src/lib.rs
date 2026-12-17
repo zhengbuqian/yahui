@@ -10,6 +10,9 @@
 //! - [`claude`], [`codex`], [`pi`]: the native session-file formats;
 //!   [`opencode`]: opencode's session database; [`agy`]: Antigravity CLI's
 //!   plain transcript.
+//! - [`server`]: an agent's background server read as a second client
+//!   (binding evidence, activity, thread names); [`codex_server`]: its wire
+//!   for Codex.
 //! - [`binding`]: which session the agent process in a terminal started with.
 //! - [`input`]: how a prompt and a stop are typed into an agent's TUI, and
 //!   which prompt texts are refused.
@@ -32,6 +35,7 @@ pub mod agy;
 pub mod binding;
 pub mod claude;
 pub mod codex;
+pub mod codex_server;
 pub mod commands;
 pub mod content;
 pub mod follower;
@@ -42,6 +46,7 @@ pub mod opencode;
 pub mod pi;
 pub mod projection;
 pub mod screen;
+pub mod server;
 pub mod tail;
 pub mod tools;
 pub mod window;

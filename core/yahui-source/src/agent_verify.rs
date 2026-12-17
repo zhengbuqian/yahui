@@ -33,11 +33,13 @@
 //! background server: the server holds every rollout and lock) is bound
 //! to a session its process does not hold, while the same process runs:
 //! by the check alone (proof [`SESSION_PANEL`], the session the panel
-//! named), or by a launch's first message found in the agent's records
-//! (proof [`LAUNCH_PROMPT`], `agent_launch.rs`). Inputs then go as on any
-//! binding: nothing opens the panel again before them, so a switch inside
-//! the terminal (`/new`, `/resume`) is not seen until the user checks
-//! again. Such a binding is kept in the state directory ([`UNHELD_FILE`])
+//! named: one with a record, or on a server path one the process's server
+//! reports as a main thread), by a launch's first message found in the agent's records
+//! (proof [`LAUNCH_PROMPT`], `agent_launch.rs`), or by what the agent's
+//! background server shows (`agent_server_bind.rs`). Inputs then go as on
+//! any binding: nothing opens the panel again before them, so without a
+//! server a switch inside the terminal (`/new`, `/resume`) is not seen
+//! until the user checks again. Such a binding is kept in the state directory ([`UNHELD_FILE`])
 //! and bound again, with its proof, after a restart of the source when the
 //! probe finds the same process and the session's record still exists
 //! ([`AgentService::restore_unheld`]); otherwise it is dropped.
@@ -64,7 +66,17 @@ pub(super) const SESSION_PANEL: &str = "session_panel";
 /// agent's records say began after the launch, in the agent's directory,
 /// with that message first ([`yahui_agents::agents::AgentDef::started_with`]).
 pub(super) const LAUNCH_PROMPT: &str = "launch_prompt";
-const UNHELD_PROOFS: [&str; 2] = [SESSION_PANEL, LAUNCH_PROMPT];
+/// The two above and the proofs of the agent's background server
+/// (`agent_server_bind.rs`).
+const UNHELD_PROOFS: [&str; 7] = [
+    SESSION_PANEL,
+    LAUNCH_PROMPT,
+    yahui_agents::server::ARGV_RESUME,
+    yahui_agents::server::KEYSTROKE,
+    yahui_agents::server::FORK,
+    yahui_agents::server::SERVER_START,
+    yahui_agents::server::SWITCH,
+];
 
 /// Whether a binding's proof binds a session its process does not hold.
 pub(super) fn unheld(proof: &str) -> bool {
@@ -350,8 +362,11 @@ impl AgentService {
     }
 
     /// Binds the terminal to session `id` when a fresh proof shows the
-    /// bound process holding it ([`matches_held`]), and keeps the check:
-    /// the conversation and token it is bound to now.
+    /// bound process holding it ([`matches_held`]), or holding none while
+    /// `id` has a record or the process's connected server reports it as a
+    /// main thread ([`AgentService::server_holds`]: a thread before its
+    /// first message has no record), and keeps the check: the conversation
+    /// and token it is bound to now.
     async fn bind_named(&self, adm: &Admitted, id: &str) -> Option<(ConversationId, BindingToken)> {
         let (rt, native) = self.engine.locate(IdKind::Terminal, adm.terminal.as_str())?;
         let t = self.engine.terminal(adm.terminal.as_str())?;
@@ -360,7 +375,8 @@ impl AgentService {
         let env = self.cfg.env.clone()?;
         let (def, want) = (adm.def.0, id.to_owned());
         let path = tokio::task::spawn_blocking(move || (def.locate)(&want, &env)).await.ok().flatten();
-        let panel_only = matches!(&res, Resolution::NotStarted { process: p } if *p == process) && path.is_some();
+        let holds_none = matches!(&res, Resolution::NotStarted { process: p } if *p == process);
+        let panel_only = holds_none && (path.is_some() || self.server_holds(&adm.terminal, &process, id).await);
         if !panel_only && !matches_held(&res, &process, id, |_| path.is_some()) {
             return None;
         }

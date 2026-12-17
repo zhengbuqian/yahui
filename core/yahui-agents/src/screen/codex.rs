@@ -304,6 +304,69 @@ pub fn status_panel(s: &Screen) -> bool {
     status_overlay(s).is_some()
 }
 
+/// The session header Codex draws at the top of a conversation
+/// (`>_ OpenAI Codex (v0.177.3)`, its directory on the row under it).
+fn session_header(t: &str) -> bool {
+    let t = t.trim();
+    t.starts_with(">_ ") && t.contains("Codex (v")
+}
+
+/// A transcript cell's first row: the echo of a message (`›`) or the
+/// agent's output (`•`), at column 0.
+fn cell_row(t: &str) -> bool {
+    prompt_mark(t) || t == "•" || t.starts_with("• ")
+}
+
+/// The screen shows a new conversation with nothing in it: the input box,
+/// and between it and the lowest session header no message and no output
+/// (after `/new`, which draws the header for the new thread under the old
+/// transcript: inferred from the startup screen, not seen). A screen
+/// without a header in view, or with a dialog or menu, is not.
+pub fn fresh_transcript(s: &Screen) -> bool {
+    if !matches!(read(s), ScreenState::Input { .. }) {
+        return false;
+    }
+    let Some(c) = composer::find(s, &BOX) else { return false };
+    let Some(h) = (0..c.first()).rev().find(|&i| session_header(s.text(i))) else { return false };
+    (h + 1..c.first()).all(|i| !cell_row(s.text(i)))
+}
+
+/// The newest message the transcript shows: the lowest `›` row above the
+/// input box with its continuation rows (indented by two), joined; one
+/// above the lowest session header is the previous conversation's.
+fn last_echo(s: &Screen) -> Option<String> {
+    let c = composer::find(s, &BOX)?;
+    let from = (0..c.first()).rev().find(|&i| session_header(s.text(i))).map_or(0, |h| h + 1);
+    let top = (from..c.first()).rev().find(|&i| prompt_mark(s.text(i)))?;
+    let mut text = s.text(top).strip_prefix('›').unwrap_or("").trim().to_owned();
+    for i in top + 1..c.first() {
+        let t = s.text(i);
+        if s.rows[i].is_blank() || !t.starts_with("  ") {
+            break;
+        }
+        text.push(' ');
+        text.push_str(t.trim());
+    }
+    Some(text)
+}
+
+/// The screen shows the thread named `name` (a part of the status line
+/// under the input box: `<model> · <dir> · <thread name>`) or
+/// whose newest user message is `last_user` (the transcript's lowest
+/// echo, white space aside). Names and messages need not be unique: the
+/// caller asks every terminal and uses the answer only when one agrees.
+pub fn shows_thread(s: &Screen, name: Option<&str>, last_user: Option<&str>) -> bool {
+    if !matches!(read(s), ScreenState::Input { .. }) {
+        return false;
+    }
+    let name = name.map(str::trim).filter(|n| !n.is_empty());
+    let named = name.is_some_and(|n| {
+        status_rows(s).is_some_and(|rows| rows.iter().any(|r| r.trim_start().split("  ").next().unwrap_or("").split(" · ").any(|p| p.trim() == n)))
+    });
+    let said = last_user.map(squash).filter(|u| !u.is_empty());
+    named || said.is_some_and(|u| last_echo(s).is_some_and(|e| squash(&e) == u))
+}
+
 /// A whole UUID: 8-4-4-4-12 hex digits.
 fn uuid(v: &str) -> bool {
     let parts: Vec<&str> = v.split('-').collect();

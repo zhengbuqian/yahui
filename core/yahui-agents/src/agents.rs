@@ -84,6 +84,11 @@ pub struct AgentDef {
     /// to the one session found (`launch_prompt`): an inference, not a
     /// proof. `None`: no such lookup.
     pub started_with: Option<fn(&Env, SystemTime, &Path, &str) -> Vec<SessionRef>>,
+    /// The agent's background server, which Yahui reads as a second client
+    /// for which thread a terminal shows, switches, activity and the
+    /// thread's name (03.03 §2.1); `None`: the agent has none, or Yahui does
+    /// not attach to it.
+    pub server: Option<&'static crate::server::ServerDef>,
 }
 
 /// The agent's own command that names its session on the screen, and how
@@ -143,6 +148,7 @@ pub static AGENTS: &[AgentDef] = &[
         launch: Some(&crate::launch::CLAUDE),
         session_check: None,
         started_with: None,
+        server: None,
     },
     AgentDef {
         kind: codex::KIND,
@@ -164,6 +170,7 @@ pub static AGENTS: &[AgentDef] = &[
         launch: Some(&crate::launch::CODEX),
         session_check: Some(&CODEX_SESSION_CHECK),
         started_with: Some(started_codex),
+        server: Some(&crate::codex_server::SERVER),
     },
     AgentDef {
         kind: pi::KIND,
@@ -185,6 +192,7 @@ pub static AGENTS: &[AgentDef] = &[
         launch: Some(&crate::launch::PI),
         session_check: None,
         started_with: None,
+        server: None,
     },
     AgentDef {
         kind: pi::OMP_KIND,
@@ -207,6 +215,7 @@ pub static AGENTS: &[AgentDef] = &[
         launch: Some(&crate::launch::OMP),
         session_check: None,
         started_with: None,
+        server: None,
     },
     AgentDef {
         kind: opencode::KIND,
@@ -231,6 +240,7 @@ pub static AGENTS: &[AgentDef] = &[
         launch: Some(&crate::launch::OPENCODE),
         session_check: None,
         started_with: None,
+        server: None,
     },
     AgentDef {
         kind: agy::KIND,
@@ -255,6 +265,7 @@ pub static AGENTS: &[AgentDef] = &[
         launch: Some(&crate::launch::AGY),
         session_check: None,
         started_with: None,
+        server: None,
     },
 ];
 
@@ -1159,7 +1170,10 @@ pub fn remedies(def: &AgentDef, reason: &str) -> Vec<(&'static str, Option<&'sta
             .chain(def.session_check.map(|_| ("verify_session", None)))
             .chain(integration)
             .collect(),
-        "identity_ambiguous" | "identity_unproven" => integration.into_iter().collect(),
+        // More than one candidate: the check names the session typed input
+        // reaches (offered by the source only where it knows the process).
+        "identity_ambiguous" => def.session_check.map(|_| ("verify_session", None)).into_iter().chain(integration).collect(),
+        "identity_unproven" => integration.into_iter().collect(),
         _ => Vec::new(),
     }
 }

@@ -1,0 +1,20 @@
+› Fix the parser
+
+
+• The parser now accepts an empty line.
+
+  Worked for 4s • 10:12
+
+  >_ OpenAI Codex (v0.177.3)
+     /Users/example/project
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────
+  model-a low · /Users/example/project
+  ← for agents · ? for shortcuts

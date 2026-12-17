@@ -1,0 +1,13 @@
+{"method":"thread/status/changed","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","status":{"type":"paused"}},"emittedAtMs":1797000030000}
+{"method":"thread/status/changed","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","status":{"type":"active","activeFlags":["waitingOnSomethingNew"]}},"emittedAtMs":1797000031000}
+{"method":"thread/status/changed","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","status":{"type":"active"}},"emittedAtMs":1797000032000}
+{"method":"thread/status/changed","params":{"threadId":42,"status":{"type":"idle"}},"emittedAtMs":1797000033000}
+{"method":"thread/status/changed","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","state":"idle"},"emittedAtMs":1797000034000}
+{"method":"thread/started","params":{"thread":{"id":"019b2a3c-4d5e-7a00-8000-000000000001","ephemeral":false,"status":{"type":"idle"}}},"emittedAtMs":1797000035000}
+{"method":"thread/started","params":{"thread":{"id":"019b2a3c-4d5e-7a00-8000-000000000001","cwd":"/Users/example/project","ephemeral":"no","status":{"type":"idle"}}},"emittedAtMs":1797000036000}
+{"method":"thread/name/updated","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","threadName":7},"emittedAtMs":1797000037000}
+{"method":"thread/goal/updated","params":{"threadId":"019b2a3c-4d5e-7a00-8000-000000000001","turnId":5},"emittedAtMs":1797000038000}
+{"id":"text-id","result":{}}
+{"id":3}
+not json at all
+{"params":{}}

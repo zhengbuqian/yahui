@@ -22,6 +22,8 @@
 
 pub mod testrun;
 mod views;
+#[cfg(test)]
+pub mod app_server;
 
 use crate::backend::{
     AgentInput, Backend, BackendError, BoxFuture, EventSink, LaunchLine, Liveness, NativeSnapshot,
@@ -570,7 +572,7 @@ impl SessionWorld {
         if let Some(t) = self.terminals.iter_mut().find(|t| t.id == term) {
             t.finished = true;
         }
-        // Like herdr-app's reconciliation: a pane whose terminal ended is removed.
+        // The reconcile: a pane whose terminal ended is removed.
         self.remove_panes_of(term);
     }
 
