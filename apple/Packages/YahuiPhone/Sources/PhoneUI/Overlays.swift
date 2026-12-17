@@ -670,7 +670,14 @@ struct PaneMenu: View {
 
     var items: [Item] {
         let m = env.model, mid = ref.machineId
-        var out: [Item] = [
+        // After a jump to a Herdr address in a message: back to the pane the user was on (PaneJump.swift), first.
+        let back: [Item] = env.nav.offersJumpBack(model: m) ? [
+            Item(id: "returnFromJump", title: PL10n.t("pane.menu.returnFromJump"), icon: "arrow.uturn.backward", availability: .enabled,
+                 group: -1) { [env] in
+                env.nav.returnFromJump(model: m)
+            }
+        ] : []
+        var out: [Item] = back + [
             Item(id: "newTab", title: PL10n.t("pane.menu.newTab"), icon: ShortcutCommand.newTab.symbol, availability: m.canNewTab(ref)) {
                 Task { await m.newTab(in: ref) }
             },

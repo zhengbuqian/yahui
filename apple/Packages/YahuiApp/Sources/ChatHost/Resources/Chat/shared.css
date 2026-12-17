@@ -52,6 +52,8 @@ a.lk::before { content: ''; display: inline-block; width: .85em; height: .85em; 
   -webkit-mask: var(--lk-ic) center/contain no-repeat; mask: var(--lk-ic) center/contain no-repeat; }
 .lk-web { --lk-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4'%3E%3Ccircle cx='8' cy='8' r='6.3'/%3E%3Cellipse cx='8' cy='8' rx='2.8' ry='6.3'/%3E%3Cpath d='M1.7 8h12.6'/%3E%3C/svg%3E"); }
 a.lk-local { --lk-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round'%3E%3Crect x='1.5' y='2.5' width='13' height='9' rx='1.5'/%3E%3Cpath d='M5.5 14.3h5M8 11.5v2.8'/%3E%3C/svg%3E"); }
+/* A Herdr address (render.js herdrText): a pane's frame split in two. */
+a.lk-herdr { --lk-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4'%3E%3Crect x='1.5' y='2.5' width='13' height='11' rx='1.5'/%3E%3Cpath d='M8.5 2.5v11'/%3E%3C/svg%3E"); }
 /* Math (KaTeX, render.js mathHtml): in the text's colour. Display math is a box of its own that scrolls
    sideways when the formula is wider than the message; bad TeX is its source in the danger colour
    (KaTeX's errorColor). Without KaTeX, the source as code. */

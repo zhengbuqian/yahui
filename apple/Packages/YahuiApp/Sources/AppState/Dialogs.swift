@@ -531,6 +531,8 @@ public struct GroupSheet: Equatable, Sendable, Identifiable {
     public var removeWorktree: RemoveWorktreeAlert?
     public var confirm: CloseConfirmation?
     public var groupSheet: GroupSheet?
+    /// The jump to a Herdr address clicked in a message (HerdrLinks.swift).
+    public var herdrJump: HerdrJumpAsk?
     public var rename: InlineRename?
     /// The inline rename field holds the keyboard focus (the walkthrough waits on it).
     public var renameFocused = false
@@ -550,13 +552,14 @@ public struct GroupSheet: Equatable, Sendable, Identifiable {
         if removeWorktree != nil { return "removeWorktree" }
         if confirm != nil { return "confirm" }
         if groupSheet != nil { return "groupSheet" }
+        if herdrJump != nil { return "herdrJump" }
         return nil
     }
 
     /// Closes every sheet and alert (one at a time is shown).
     public func closeSheets(_ reason: DialogCloseReason) {
         let had = presented != nil
-        newWorkspace = nil; newWorktree = nil; agentPick = nil; openWorktree = nil; removeWorktree = nil; confirm = nil; groupSheet = nil
+        newWorkspace = nil; newWorktree = nil; agentPick = nil; openWorktree = nil; removeWorktree = nil; confirm = nil; groupSheet = nil; herdrJump = nil
         if had { closed(reason) }
     }
 

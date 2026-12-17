@@ -48,6 +48,13 @@ import Observation
     /// Where a web link leaves Yahui (`openLink`, Links.swift): set once at launch by each app (the Mac:
     /// the default browser or mail app; iPhone and iPad: `UIApplication.open`). Nothing until then.
     @ObservationIgnored public var openExternal: @MainActor (URL) -> Void = { _ in }
+    /// "Don't ask again" of the jump to a Herdr address in a message (HerdrLinks.swift), on this device.
+    public let herdrLinks: HerdrLinkPreference
+    /// How the platform shows the pane a Herdr address named (to, from: the pane of the message); nil or false: this
+    /// window's selection (`jump`). Set by the iPhone's screens.
+    @ObservationIgnored public var paneJump: (@MainActor (PaneLocation, PaneLocation?) -> Bool)?
+    /// After such a jump the platform offers the way back to the pane before it (the iPhone's Pane menu).
+    @ObservationIgnored public var jumpOffersReturn: @MainActor () -> Bool = { false }
     /// Every provider's rate limits and the sidebar footer's meters (Usage.swift).
     public let usage = UsageStore()
     /// Account usage: the assignments, the readings, each machine's tokscale (AccountUsage.swift).
@@ -151,6 +158,7 @@ import Observation
         terminalSettings = TerminalSettings(storage: storage, defaultFontSize: terminalFontSize)
         appIcon = AppIconPreference(storage: storage)
         preferences = AppPreferences(storage: storage)
+        herdrLinks = HerdrLinkPreference(storage: storage)
         chats = ChatStore(storage: storage)
         debug = DebugSwitches(storage: storage)
         launches = LaunchStore(storage: storage)

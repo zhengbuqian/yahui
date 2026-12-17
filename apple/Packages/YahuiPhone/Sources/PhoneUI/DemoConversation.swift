@@ -32,7 +32,16 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         add(id: "a1", kind: "assistant_message", turn: "T1",
             text: "The second run rebuilds the segments the first one left sealed, so it reads every vector again. "
                 + "Keeping the sealed segments, the build only reads the new ones.")
+        if Self.links {
+            add(id: "u2", kind: "user_message", turn: "T2", text: "Is the log in studio:w5:t2:p2 still growing?")
+            add(id: "a2", kind: "assistant_message", turn: "T2",
+                text: "It stopped an hour ago. The bench run in studio:w5:t1:p1 waits on you; studio:w9:t1:p1 is not there any more.")
+        }
     }
+
+    /// With `YAHUI_UITEST_DEMO_LINKS` (HerdrLinkTests): a second turn whose messages hold Herdr addresses: meadow's logs
+    /// and bench panes on studio, and one that names no pane.
+    static let links = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_LINKS"] != nil
 
     private func add(id: String, kind: String, turn: String, text: String) {
         let n = order.count + 1

@@ -53,6 +53,7 @@ public enum PhoneRoute: Hashable, Codable, Sendable {
         didSet {
             guard tab != oldValue else { return }
             reordering = nil
+            followJumpBack()
             save()
         }
     }
@@ -86,6 +87,9 @@ public enum PhoneRoute: Hashable, Codable, Sendable {
     public var paneSwitcherOpen = false
     /// The pane button's menu (New Tab, Split, Switch Pane…) is open.
     public var paneMenuOpen = false
+    /// The way back after a jump to a Herdr address (PaneJump.swift): the Pane menu offers it while the screens
+    /// stay in the workspace jumped to. Not kept.
+    public internal(set) var jumpBack: JumpBack?
     /// Any of the pane screen's popups is shown.
     public var popupOpen: Bool { tabListOpen || paneSwitcherOpen || paneMenuOpen }
 
@@ -116,6 +120,7 @@ public enum PhoneRoute: Hashable, Codable, Sendable {
         // A screen over the list in its edit state (or a stack set for a fold) leaves that state.
         if reordering == tab { reordering = nil }
         paths[tab] = path.isEmpty ? nil : path
+        followJumpBack()
         save()
     }
 
@@ -273,6 +278,7 @@ public enum PhoneRoute: Hashable, Codable, Sendable {
     public func popToHome() {
         guard !paths.isEmpty else { return }
         paths = [:]
+        followJumpBack()
         save()
     }
 

@@ -460,6 +460,9 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
             if let raw = m["kind"] as? String == "local" ? m["link"] as? String : m["url"] as? String {
                 open(link: raw, line: (m["line"] as? NSNumber)?.intValue)
             }
+        case "herdrAddress":
+            // A Herdr address in a message: the pane it names from this page's pane, after the confirmation.
+            if let address = m["address"] as? String { model?.openHerdrAddress(address, machineId: machineId, paneId: paneId) }
         case "copyForwarded":
             // Copy Forwarded Address: the forward made (or reused), its address copied.
             guard let model, let s = m["url"] as? String else { return }

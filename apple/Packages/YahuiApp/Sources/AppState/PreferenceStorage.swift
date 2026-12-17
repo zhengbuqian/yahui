@@ -329,4 +329,6 @@ public enum PreferenceKey {
     public static let updates = "yahui.updates"
     /// The name this device last showed for each machine, by machine id (ConnectionStore).
     public static let machineNames = "yahui.machineNames"
+    /// A Herdr address in a chat message jumps without asking ("Don't ask again"; HerdrLinkPreference).
+    public static let herdrJumpWithoutAsking = "yahui.herdrJumpWithoutAsking"
 }

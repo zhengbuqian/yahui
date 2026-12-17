@@ -688,7 +688,7 @@ extension AppModel {
     /// `machine:` before the catalog's address of a workspace, tab or pane.
     private func herdrAddress(_ machineId: String, local: String?) -> String? {
         guard let local, !local.isEmpty, let info = connection.machine(machineId) else { return nil }
-        let name = info.herdrName ?? info.label
+        let name = info.herdrAddressName
         guard !name.isEmpty else { return nil }
         return "\(name):\(local)"
     }

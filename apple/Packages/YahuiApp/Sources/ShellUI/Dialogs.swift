@@ -54,6 +54,9 @@ private struct ManagementDialogs: ViewModifier {
             .sheet(item: Binding(get: { d.groupSheet }, set: { if $0 == nil { model.cancelGroupSheet() } })) { _ in
                 GroupSheetView(model: model).yahuiThemeRoot()
             }
+            .sheet(item: Binding(get: { d.herdrJump }, set: { if $0 == nil { model.cancelHerdrJump() } })) { ask in
+                HerdrJumpSheet(model: model, ask: ask).yahuiThemeRoot()
+            }
     }
 }
 
@@ -773,6 +776,48 @@ struct ConfirmSheet: View {
             }
             .debugFrame("sheet")
         }
+    }
+}
+
+// MARK: - Herdr addresses in messages
+
+/// The jump to a Herdr address clicked in a chat message, alert-styled as the L1 confirmations: the target
+/// (machine › workspace › tab › pane), "Don't ask again" (kept on this device), Cancel and Jump. Return
+/// jumps, Esc cancels.
+struct HerdrJumpSheet: View {
+    let model: AppModel
+    let ask: HerdrJumpAsk
+    @State private var dontAsk = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AppIconImage()
+                .frame(width: 48, height: 48)
+                .accessibilityHidden(true)
+            Text(L10n.t("herdrLink.title")).font(.yahui(.macHeadline)).fixedSize(horizontal: false, vertical: true).debugFrame("alert-title")
+            Text(ask.message).font(.yahui(.macBody)).fixedSize(horizontal: false, vertical: true).debugFrame("alert-message")
+            Toggle(L10n.t("herdrLink.dontAskAgain"), isOn: $dontAsk)
+                #if os(macOS)
+                .toggleStyle(.checkbox)
+                #endif
+                .debugFrame("alert-dont-ask")
+            HStack {
+                Spacer(minLength: 12)
+                Button(L10n.t("common.cancel"), role: .cancel) { model.cancelHerdrJump() }
+                    .keyboardShortcut(.cancelAction)
+                    .debugFrame("sheet-cancel")
+                PrimaryButton(title: L10n.t("herdrLink.jump"), submitting: false, returnConfirms: true) {
+                    model.confirmHerdrJump(dontAskAgain: dontAsk)
+                }
+                .debugFrame("sheet-primary")
+            }
+            .padding(.top, 4)
+        }
+        .padding(20)
+        .frame(minWidth: 260, idealWidth: 380, maxWidth: 420)
+        .fixedSize(horizontal: false, vertical: true)
+        .onEscape { model.cancelHerdrJump() }
+        .debugFrame("sheet")
     }
 }
 

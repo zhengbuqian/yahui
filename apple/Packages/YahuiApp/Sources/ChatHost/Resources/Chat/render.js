@@ -138,21 +138,74 @@
     return `<a href="${esc(target.url)}" class="lk lk-${target.kind}" data-link="${esc(target.url)}" data-kind="${target.kind}"` +
       (target.path != null ? ` data-path="${esc(target.path)}"` : '') + ` title="${esc(target.path != null ? target.path : target.url)}">${inner}</a>`;
   }
-  /** Plain text (a user's message) with its web and file: URLs as links. */
-  function linkifyText(s) {
+  /** Plain text (a user's message) with its web and file: URLs as links; `opt.herdr`: its Herdr addresses too. */
+  function linkifyText(s, opt) {
     const re = /\b(?:https?:\/\/|file:\/\/\/?)[^\s<>"'`]+/gi;
+    const text = opt && opt.herdr ? herdrText : esc;
     let out = '', last = 0, m;
     while ((m = re.exec(s))) {
       let url = m[0];
       // Trailing punctuation belongs to the sentence (a closing parenthesis only when unbalanced).
       while (/[.,;:!?'"]$/.test(url) || (url.endsWith(')') && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length)) url = url.slice(0, -1);
       const t = linkTarget(url);
-      out += esc(s.slice(last, m.index)) + (t ? linkHtml(t, esc(url)) : esc(url));
+      out += text(s.slice(last, m.index)) + (t ? linkHtml(t, esc(url)) : esc(url));
       last = m.index + url.length;
       re.lastIndex = last;
     }
+    return out + text(s.slice(last));
+  }
+
+  // ------------------------------------------------------------------
+  // Herdr addresses in the text of a user's or an agent's message: `machine:workspace:tab:pane`,
+  // `workspace:tab:pane` or `tab:pane`, written as Copy Herdr Address writes them (Herdr's own IDs:
+  // `machine-a:w1:t2:p3`). Recognised by their shape alone (the page knows no machines and no catalog):
+  // not inside a word, a URL or a path, not in a fenced code block; a code span that holds one address and
+  // nothing else is one too. Drawn as a link (`.lk-herdr`); a click posts `herdrAddress {address}` and the
+  // host finds the pane, missing parts taken from the pane the page shows.
+
+  const HERDR_NAME = '[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?';
+  const HERDR_ADDR = `(?:(?:${HERDR_NAME}:)?w[0-9][A-Za-z0-9]*:)?t[0-9][A-Za-z0-9]*:p[0-9][A-Za-z0-9]*`;
+  // Not part of a longer word, number, URL, path, address or e-mail on either side (a sentence's full stop may follow).
+  const HERDR_BEFORE = '(?<![A-Za-z0-9_.:/@\\\\~-])', HERDR_AFTER = '(?![A-Za-z0-9_:/@\\\\~-]|\\.[A-Za-z0-9_])';
+  const HERDR_IN_TEXT = new RegExp(HERDR_BEFORE + HERDR_ADDR + HERDR_AFTER, 'g');
+  const HERDR_AT = new RegExp('^' + HERDR_ADDR + HERDR_AFTER);
+  const HERDR_WHOLE = new RegExp('^' + HERDR_ADDR + '$');
+  const herdrLinkHtml = (address, inner) =>
+    `<a class="lk lk-herdr" role="link" tabindex="0" data-act="herdr" data-target="${esc(address)}" title="${esc(address)}">${inner}</a>`;
+  /** Plain text, escaped, with its Herdr addresses as links. */
+  function herdrText(s) {
+    let out = '', last = 0;
+    for (const m of String(s).matchAll(HERDR_IN_TEXT)) {
+      out += esc(s.slice(last, m.index)) + herdrLinkHtml(m[0], esc(m[0]));
+      last = m.index + m[0].length;
+    }
     return out + esc(s.slice(last));
   }
+  /** The Herdr addresses `s` holds as plain text, in order (tests). */
+  const herdrAddresses = s => [...String(s).matchAll(HERDR_IN_TEXT)].map(m => m[0]);
+  // While a user's or an agent's message is parsed (mdBlocks with `herdr`): marked's own Markdown is shared with
+  // plans, messages between agents and the like, which link no address.
+  let herdrOn = false;
+  const herdrExtension = {
+    name: 'herdr', level: 'inline',
+    start(src) {
+      if (!herdrOn) return undefined;
+      HERDR_IN_TEXT.lastIndex = 0;
+      const m = HERDR_IN_TEXT.exec(src);
+      HERDR_IN_TEXT.lastIndex = 0;
+      return m ? m.index : undefined;
+    },
+    tokenizer(src, tokens) {
+      if (!herdrOn || (this.lexer && this.lexer.state && this.lexer.state.inLink)) return undefined;
+      const m = HERDR_AT.exec(src);
+      if (!m) return undefined;
+      // What came just before (the token before it ends there) is no part of a longer word or path.
+      const prev = tokens && tokens.length ? String(tokens[tokens.length - 1].raw || '') : '';
+      if (/[A-Za-z0-9_.:/@\\~-]$/.test(prev)) return undefined;
+      return { type: 'herdr', raw: m[0], text: m[0] };
+    },
+    renderer(t) { return herdrOn ? herdrLinkHtml(t.text, esc(t.text)) : esc(t.text); },
+  };
 
   /** A Mermaid diagram's place: the diagram once drawn, Source to see (and copy) what it was drawn from. */
   function mermaidHtml(src) {
@@ -256,7 +309,7 @@
     M.use({
       gfm: true,
       breaks: false,
-      extensions: mathExtensions,
+      extensions: [...mathExtensions, herdrExtension],
       tokenizer: {
         // Emphasis (`*`, `_`) sees the math ahead masked; false: marked's own, unchanged.
         emStrong(src, masked, prevChar) {
@@ -267,9 +320,18 @@
       renderer: {
         html(t) { return esc(t.text || t.raw || ''); },
         link(t) {
-          const inner = this.parser.parseInline(t.tokens);
+          // No Herdr address's link inside another link.
+          const was = herdrOn;
+          herdrOn = false;
+          let inner;
+          try { inner = this.parser.parseInline(t.tokens); } finally { herdrOn = was; }
           const target = linkTarget(t.href);
           return target ? linkHtml(target, inner) : inner;
+        },
+        // A code span that is one Herdr address and nothing else: the address's link around the code.
+        codespan(t) {
+          const code = `<code>${esc(t.text)}</code>`;
+          return herdrOn && HERDR_WHOLE.test(t.text) ? herdrLinkHtml(t.text, code) : code;
         },
         // A Markdown image. Remote: never fetched by the page (privacy, and the page's CSP
         // allows no remote image): a link chip "Image: <host>", opened only on a click. Local:
@@ -352,10 +414,17 @@
   }
 
   /** Markdown text → [{raw, md, html}] top-level blocks, with a per-raw cache. `md`: the block's source with
-   *  the link definitions its reference links use (they are blocks of their own), so it reads alone. */
-  function mdBlocks(text, cache) {
+   *  the link definitions its reference links use (they are blocks of their own), so it reads alone.
+   *  `opt.herdr`: a user's or an agent's message, its Herdr addresses linked. */
+  function mdBlocks(text, cache, opt) {
+    const herdr = !!(opt && opt.herdr);
+    const was = herdrOn;
+    herdrOn = herdr;
+    try { return mdBlocksNow(text, cache, herdr); } finally { herdrOn = was; }
+  }
+  function mdBlocksNow(text, cache, herdr) {
     setupMarked();
-    if (!root.marked) return [{ raw: text, html: `<p>${esc(text)}</p>` }];
+    if (!root.marked) return [{ raw: text, html: `<p>${herdr ? herdrText(text) : esc(text)}</p>` }];
     let tokens;
     try { tokens = root.marked.lexer(text); } catch (e) { return [{ raw: text, html: `<p>${esc(text)}</p>` }]; }
     const out = [];
@@ -369,14 +438,16 @@
         const used = defs.filter(([label]) => low.includes('[' + label.toLowerCase() + ']'));
         if (used.length) md = raw.replace(/\s+$/, '') + '\n\n' + used.map(([label, d]) => `[${label}]: ${d.href}${d.title ? ` "${d.title}"` : ''}`).join('\n');
       }
-      let html = cache && cache.get(raw);
+      // A message's block (its addresses linked) is cached apart from the same text elsewhere.
+      const key = herdr ? '\u0001h' + raw : raw;
+      let html = cache && cache.get(key);
       if (html == null) {
         try {
           const one = [tok];
           one.links = tokens.links;
           html = boxTables(root.marked.parser(one));
         } catch (e) { html = `<p>${esc(raw)}</p>`; }
-        if (cache) { cache.set(raw, html); if (cache.size > 4000) cache.delete(cache.keys().next().value); }
+        if (cache) { cache.set(key, html); if (cache.size > 4000) cache.delete(cache.keys().next().value); }
       }
       out.push({ raw, md, html });
     }
@@ -1059,7 +1130,8 @@
     for (const b of it.blocks || []) {
       if (b.type === 'text') {
         const t = bodyText(b.body, ctx);
-        if (t != null) out.push(...mdBlocks(t, ctx.md).map(x => x.html.includes('<span class="mdimg"') ? mdImages(x, ctx, it.id) : x));
+        // An agent's message: its Herdr addresses linked.
+        if (t != null) out.push(...mdBlocks(t, ctx.md, { herdr: it.kind === 'assistant_message' }).map(x => x.html.includes('<span class="mdimg"') ? mdImages(x, ctx, it.id) : x));
         else out.push({ raw: 'ref:' + (b.body.content && b.body.content.id), html: bodySection('answer', b.body, ctx, it.id + ':' + (b.body.content && b.body.content.id)) });
       } else out.push({ raw: JSON.stringify(b) + (b.type === 'image' ? '\u0000img' + imageSig(imageRef(b), ctx) : ''), html: blockHtml(b, ctx, it.id) });
     }
@@ -1136,7 +1208,7 @@
           const t = bodyText(b.body, ctx);
           if (t == null || t.indexOf('![') < 0) continue;
           if (it.kind === 'user_message' && !(lineCount(t) > USER_LONG_LINES && looksLikeMarkdown(t))) continue;
-          for (const x of mdBlocks(t, ctx.md)) {
+          for (const x of mdBlocks(t, ctx.md, { herdr: true })) {
             for (const m of x.html.matchAll(MDIMG)) {
               const loc = mdLocalImage(decodeURIComponent(m[1]), decodeURIComponent(m[3]), ctx);
               if (loc && !mdImageFailed(loc, ctx.content(loc.ref))) add(loc.ref, loc.name, loc.abs);
@@ -1268,10 +1340,11 @@
 
   /** The longest user text shown whole; a longer one shows its first lines and Show all. */
   const USER_LONG_LINES = 20, USER_PREVIEW_LINES = 8;
-  /** A user's text: as written (its URLs linked), or, when long and written in Markdown, drawn as an answer is. */
+  /** A user's text: as written (its URLs and Herdr addresses linked), or, when long and written in Markdown, drawn
+   *  as an answer is. */
   function userTextHtml(t, md, cls, ctx, key) {
-    if (!md) return `<div class="plain-text${cls}">${linkifyText(t)}</div>`;
-    const blocks = mdBlocks(t, ctx.md).map(x => x.html.includes('<span class="mdimg"') ? mdImages(x, ctx, key) : x);
+    if (!md) return `<div class="plain-text${cls}">${linkifyText(t, { herdr: true })}</div>`;
+    const blocks = mdBlocks(t, ctx.md, { herdr: true }).map(x => x.html.includes('<span class="mdimg"') ? mdImages(x, ctx, key) : x);
     return `<div class="assistant-markdown user-md${cls}">${blocks.map(b => blockBox({ md: b.md != null ? b.md : b.raw, html: b.html })).join('')}</div>`;
   }
 
@@ -1290,7 +1363,7 @@
         } else if (n > USER_LONG_LINES) {
           // Expanded: all of it, and Show less back to the preview.
           bubble.push(`${userTextHtml(t, md, '', ctx, it.id)}<div class="more-l" data-act="long" data-target="${esc(it.id)}" role="button" tabindex="0" aria-expanded="true">Show less</div>`);
-        } else bubble.push(`<div class="plain-text">${linkifyText(t)}</div>`);
+        } else bubble.push(`<div class="plain-text">${linkifyText(t, { herdr: true })}</div>`);
       } else if (b.type === 'mention' || b.type === 'file') chips.push(blockHtml(b, ctx, it.id));
       else if (b.type === 'command') bubble.push(`<div class="plain-text">${blockHtml(b, ctx, it.id)}</div>`);
       else bubble.push(blockHtml(b, ctx, it.id + ':' + bubble.length));
@@ -1700,7 +1773,7 @@
   /** A diff in a request card: its first `lines` lines, Show N more lines for the rest. */
   function diffPreview(f, ctx, key, lines) { return diffHtml(f, ctx, key, lines); }
 
-  const api = { renderRow, patchChanges, fitRecap, subagentEmpty, diagnosisHtml, imageRef, toolImages, imageList, answerBlocks, answerFooter, looksLikeMarkdown, copyHtml, USER_PREVIEW_LINES, USER_LONG_LINES, esc, fmtBytes, fmtTime, fmtDate, fmtClock, limitWords, fmtTokens, usageFacts, fmtNum, stepList, planNote, questionAnswers, toolFacts, mdBlocks, tierOf, lineCount, firstLine, bodyText, diffPreview, rel, linkTarget, linkHtml, linkifyText, quoteText };
+  const api = { renderRow, patchChanges, fitRecap, subagentEmpty, diagnosisHtml, imageRef, toolImages, imageList, answerBlocks, answerFooter, looksLikeMarkdown, copyHtml, USER_PREVIEW_LINES, USER_LONG_LINES, esc, fmtBytes, fmtTime, fmtDate, fmtClock, limitWords, fmtTokens, usageFacts, fmtNum, stepList, planNote, questionAnswers, toolFacts, mdBlocks, tierOf, lineCount, firstLine, bodyText, diffPreview, rel, linkTarget, linkHtml, linkifyText, herdrAddresses, quoteText };
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.YahuiChatRender = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

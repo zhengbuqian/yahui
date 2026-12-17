@@ -211,6 +211,14 @@ public final class KeychainVault: InviteVault {
             guard let self else { return nil }
             return PhoneOnScreen.seenScope(self.model, lock: self.lock, window: self.showsWindow, workspace: self.nav.workspace)
         }
+        // A Herdr address's pane: on the iPhone's screens in place of the shown workspace, with the Pane menu's way
+        // back (PaneJump.swift); the iPad's window selects it as any other pick (no way back there).
+        model.paneJump = { [weak self] to, from in
+            guard let self, !self.showsWindow else { return false }
+            self.nav.jump(to: to, from: from, model: self.model)
+            return true
+        }
+        model.jumpOffersReturn = { [weak self] in self?.showsWindow == false }
         // The node reached `running` or left it: the hubs are dialled again at once, with or without their
         // `tailnet:` candidates. Started now when Settings › Tailscale is on.
         tailnet.onRunningChanged = { [weak self] in self?.model.client?.recheckConnections() }

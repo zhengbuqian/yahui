@@ -151,6 +151,7 @@ public enum PL10n {
         "pane.menu.closePane": "Close Pane",
         "pane.menu.renamePane": "Rename Pane…",
         "pane.menu.renameTab": "Rename Tab…",
+        "pane.menu.returnFromJump": "Back to Previous Pane",
         "rename.save": "Rename",
         "pane.close.cancel": "Cancel",
         "pane.done": "Done",

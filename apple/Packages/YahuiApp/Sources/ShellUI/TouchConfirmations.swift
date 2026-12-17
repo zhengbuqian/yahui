@@ -5,8 +5,8 @@ import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
 // The questions the window asks by touch (iPhone, iPad, the Duo laid flat): the close
-// confirmations (workspace, group, tab, other tabs, pane, ending a terminal), Remove Worktree and
-// Delete Group, each as the system's confirmation dialog coming from where the finger last touched
+// confirmations (workspace, group, tab, other tabs, pane, ending a terminal), the jump to a Herdr
+// address in a chat message (Jump, Jump without asking again), Remove Worktree and Delete Group, each as the system's confirmation dialog coming from where the finger last touched
 // (the menu item, the swipe action, the control that asked; `DialogAnchor`); asked by a shortcut,
 // it stands in the middle. Tapping outside, Cancel and Esc cancel. The text is recomputed from the
 // catalog on every revision; a question whose target is gone goes with it. A question that fails
@@ -26,8 +26,13 @@ struct TouchAsk {
     let confirm: () -> Void
     let keepAction: () -> Void
     let cancel: () -> Void
+    /// The primary is destructive (a close); false: a plain answer (a jump).
+    var destructive = true
+    /// A second answer after the primary (Jump, Don't Ask Again).
+    var also: String?
+    var alsoAction: () -> Void = {}
 
-    /// The question the model holds now. `closes`: the close confirmations; `management`: Remove
+    /// The question the model holds now. `closes`: the close confirmations and the jump; `management`: Remove
     /// Worktree and Delete Group.
     @MainActor static func current(_ model: AppModel, closes: Bool, management: Bool) -> TouchAsk? {
         let d = model.dialogs
@@ -36,6 +41,12 @@ struct TouchAsk {
                             confirm: { Task { await model.confirmAlert(conf) } },
                             keepAction: { Task { await model.confirmAlert(conf, keep: true) } },
                             cancel: { model.cancelAlert() })
+        }
+        if closes, let j = d.herdrJump {
+            return TouchAsk(id: "herdrJump:\(j.id)", title: L10n.t("herdrLink.title"), message: j.message, primary: L10n.t("herdrLink.jump"),
+                            keep: nil, busy: false, confirm: { model.confirmHerdrJump() }, keepAction: {}, cancel: { model.cancelHerdrJump() },
+                            destructive: false, also: L10n.t("herdrLink.jumpDontAskAgain"),
+                            alsoAction: { model.confirmHerdrJump(dontAskAgain: true) })
         }
         guard management else { return nil }
         if let a = d.removeWorktree, let c = model.content(of: a) {
@@ -86,8 +97,12 @@ struct TouchConfirmations: ViewModifier {
                                 Button(keep) { answered = a.id; a.keepAction() }
                                     .accessibilityIdentifier("confirm.keep")
                             }
-                            Button(a.primary, role: .destructive) { answered = a.id; a.confirm() }
+                            Button(a.primary, role: a.destructive ? .destructive : nil) { answered = a.id; a.confirm() }
                                 .accessibilityIdentifier("confirm.primary")
+                            if let also = a.also {
+                                Button(also) { answered = a.id; a.alsoAction() }
+                                    .accessibilityIdentifier("confirm.also")
+                            }
                             Button(L10n.t("common.cancel"), role: .cancel) { answered = a.id; a.cancel() }
                                 .accessibilityIdentifier("confirm.cancel")
                         } message: { a in

@@ -81,7 +81,7 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .machines: MachinesView(env: env)
         case .tailnet: TailnetSettingsView(tailnet: env.tailnet)
-        case .appearance: AppearanceView(preferences: env.model.preferences, window: env.showsWindow)
+        case .appearance: AppearanceView(preferences: env.model.preferences, herdrLinks: env.model.herdrLinks, window: env.showsWindow)
         case .newTabsAndPanes: AgentLaunchSettingsView(model: env.model)
         default: EmptyView()
         }
@@ -464,6 +464,7 @@ struct DeviceNameRow: View {
 /// toggles (the shared `AppPreferences`, the Mac's wording).
 struct AppearanceView: View {
     let preferences: AppPreferences
+    let herdrLinks: HerdrLinkPreference
     /// The iPad's window (and the Duo laid flat): it has an inspector.
     var window = false
     @AppStorage(ThemePreference.storageKey) private var preference = ThemePreference.system
@@ -528,6 +529,9 @@ struct AppearanceView: View {
                 .accessibilityIdentifier("settings.showCopyFinal")
                 Toggle(L10n.t("settings.copyMarkdown"), isOn: Binding(get: { preferences.copyMarkdown }, set: { preferences.copyMarkdown = $0 }))
                     .accessibilityIdentifier("settings.copyMarkdown")
+                Toggle(L10n.t("settings.askBeforeHerdrJump"), isOn: Binding(get: { herdrLinks.asksBeforeJumping },
+                                                                          set: { herdrLinks.asksBeforeJumping = $0 }))
+                    .accessibilityIdentifier("settings.askBeforeHerdrJump")
                 Toggle(isOn: Binding(get: { preferences.dimCompacted }, set: { preferences.dimCompacted = $0 })) {
                     Text(L10n.t("settings.dimCompacted"))
                     Text(L10n.t("settings.dimCompactedDetail"))

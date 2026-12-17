@@ -13,6 +13,9 @@
  *   header.window_names {window: name}  the usage limit's window (`live.limit.window`) named as the app's usage meter
  *     names it ("five_hour" → "5-hour"); a window it does not name is drawn as it is
  *   openLink {kind: 'web', url} | {kind: 'local', url: file URL, path, line?}  (local only when meta.machineLocal)
+ *   herdrAddress {address}  a Herdr address in a user's or an agent's message clicked, as written (`machine-a:w1:t2:p3`,
+ *     `w1:t2:p3`, `t2:p3`): the host finds the one pane it names (what it leaves out is the page's pane's) and asks
+ *     before it jumps there; nothing is answered
  *   position {position: {following: true} | {following: false, anchor: {key, off}}}  → reset({position}) for the same conversation
  *   dismissTasks {ids}  → meta.dismissedTasks for the conversation (finished tasks' ids; a dismissed goal's `goal:…` key)
  *   yahuiChat.contentSize(req, {width, height})  an image read by `readContent` (an `att:` file) whose first chunk
@@ -4524,6 +4527,7 @@
   }, true);
   document.addEventListener('keydown', ev => {
     if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches('[role="button"][data-act]')) { ev.preventDefault(); act(ev.target.dataset.act, ev.target.dataset.target, ev.target); }
+    else if (ev.key === 'Enter' && ev.target.matches('[role="link"][data-act]')) { ev.preventDefault(); act(ev.target.dataset.act, ev.target.dataset.target, ev.target); }
     if (ev.key === 'ArrowDown' && ev.metaKey && ev.altKey) { ev.preventDefault(); focusCard(); return; }
     // ⌘↓ jumps to the latest message, except in a text field with text after the caret (or with ⇧):
     // there it is macOS's caret key (to the end of the text; ⇧ selects to there).
@@ -4752,6 +4756,8 @@
     }
     switch (kind) {
       case 'fold': ui.toggle(target); openWork(target, inChild); redraw(); break;
+      // A Herdr address in a message (render.js herdrText): the host finds the pane and jumps there.
+      case 'herdr': post({ type: 'herdrAddress', address: target }); break;
       // A task's ↑ in the open work card: the card closes and the fold that launched it opens at the top.
       case 'jump-task': dockOpen.card = null; lastDock = null; schedule(true); showLaunch(target, el && el.dataset.call); break;
       case 'tool': ui.toggle('tool:' + target); openWork(null, inChild, target); redraw(); break;

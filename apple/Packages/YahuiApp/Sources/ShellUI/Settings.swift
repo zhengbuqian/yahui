@@ -256,6 +256,9 @@ private struct AppearancePage: View {
                 .debugFrame("settings-copy-final")
                 Toggle(L10n.t("settings.copyMarkdown"), isOn: Binding(get: { preferences.copyMarkdown }, set: { preferences.copyMarkdown = $0 }))
                     .debugFrame("settings-copy-markdown")
+                Toggle(L10n.t("settings.askBeforeHerdrJump"), isOn: Binding(get: { model.herdrLinks.asksBeforeJumping },
+                                                                          set: { model.herdrLinks.asksBeforeJumping = $0 }))
+                    .debugFrame("settings-herdr-jump-ask")
                 Toggle(isOn: Binding(get: { preferences.dimCompacted }, set: { preferences.dimCompacted = $0 })) {
                     Text(L10n.t("settings.dimCompacted"))
                     Text(L10n.t("settings.dimCompactedDetail"))
