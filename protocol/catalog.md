@@ -126,6 +126,8 @@ Layout: `{kind: "pane", pane_id}` or `{kind: "split", axis, ratio, first, second
 
 Status (keeps unknown fields): `state` (known words `idle`, `working`, `blocked`, `done`, `error`, `unknown`; any other word is shown as `unknown` and kept), `reason` (string \| null; for `blocked`: `permission`, `question`, `auth` or another word), `source` (`backend_detected` · `program_reported` · `derived`), `observed_at`.
 
+`done` means an agent finished and nobody has looked at it yet, from Yahui or in the backend. A client sends `terminal.seen {terminal_id}` when a pane showing the terminal is on screen (its chat or its terminal) and the user is at that window; the terminal is then published `idle` until it reports another state, and its next `done` is unseen again. Every runtime lists `terminal.seen`. herdr-core keeps "seen" itself, in the terminal's `herdr.seen` label, shared with its other clients: its terminals are `done` while their turn is past that label, else `idle`. Herdr keeps none Yahui can write: the source keeps its own mark and publishes a marked `done` as `idle` (same `source` and `observed_at`) until the backend reports any other state; Herdr's own interface keeps its mark until it is looked at there. Details: 02.05 "Terminal 的状态", 02.06 `terminal.seen`.
+
 Agent (keeps unknown fields): `kind`, `name` (string \| null), `identified_by` (`backend` · `self_reported` · `process_proof`).
 
 ChatBinding, tagged by `state` (03.03 §2):
@@ -184,7 +186,7 @@ A snapshot of a machine with one Herdr runtime, one workspace and a tab of two p
  "runtimes": [{"id": "rt-1", "machine_id": "machine-a", "backend": "herdr", "session_name": "default",
    "epoch": "run-4", "revision": "40", "freshness": "live", "observed_at": "2026-12-01T09:00:00Z",
    "capabilities": ["workspace.create", "tab.create", "tab.mute", "pane.split", "pane.close", "pane.zoom",
-     "terminal.mute", "terminal.view"],
+     "terminal.mute", "terminal.seen", "terminal.view"],
    "backend_version": "0.9.5"}],
  "workspaces": [{"id": "ws-1", "runtime_id": "rt-1", "label": "app", "order": 0, "active_tab_id": "tab-1",
    "worktree": {"repo_key": "/Users/example/src/app/.git", "repo_name": "app",
@@ -243,3 +245,5 @@ Muting the tab (`tab.mute {tab_id: "tab-1", muted: true}`); the source keeps the
 ```
 
 Muting a pane (`terminal.mute {terminal_id: "term-1", muted: true}`) upserts `term-1` with `"muted": true` the same way. Unmuting writes the object again without `muted`.
+
+Looking at a finished terminal (`terminal.seen {terminal_id: "term-1"}` while its status is `done`) upserts `term-1` with `"status": {"state": "idle", …}`, its `source` and `observed_at` unchanged on Herdr. A `terminal.seen` on a terminal that is not `done` changes nothing.

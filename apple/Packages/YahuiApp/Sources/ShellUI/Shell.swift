@@ -43,6 +43,11 @@ import TerminalSession
     public var appHidden = false { didSet { tellWindowVisible() } }
     public var windowOccluded = false { didSet { tellWindowVisible() } }
     public var windowMiniaturized = false { didSet { tellWindowVisible() } }
+    /// The Mac's window is key (WindowChrome follows it). The model's window follows (`WindowState.windowActive`:
+    /// a `done` on screen is looked at only then, SeenMarks.swift). The iPhone and iPad set that from the scene's phase.
+    public var windowKey = false {
+        didSet { if model.window.windowActive != windowKey { model.window.windowActive = windowKey } }
+    }
     /// The window is the app's screen. iOS: false while the iPhone's screens show in its place (a
     /// compact width: the Duo folded, a narrow window); its view is then hidden, unless they show
     /// the shared pool's view by then. The model's `windowVisible` is not this window's to say

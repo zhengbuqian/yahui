@@ -455,6 +455,21 @@ pub trait Backend: Send + Sync + 'static {
         })
     }
 
+    /// A person looked at one terminal (native ID) of the runtime `session`
+    /// (`terminal.seen`). `Ok(true)`: the runtime keeps who has seen what
+    /// itself, shared with its other clients, and recorded it; its next
+    /// snapshots no longer report the terminal `done` for what was seen.
+    /// `Ok(false)`: the runtime keeps no such state, and the source keeps
+    /// its own mark ([`crate::seen`]). Default: `Ok(false)`.
+    fn terminal_seen<'a>(
+        &'a self,
+        session: &'a str,
+        terminal: &'a str,
+    ) -> BoxFuture<'a, Result<bool, ApiError>> {
+        let _ = (session, terminal);
+        Box::pin(async { Ok(false) })
+    }
+
     /// Types into an agent the source is starting (`launch.answer`,
     /// `launch.send`): as [`Backend::agent_input`], for a program the
     /// backend may not know as an agent yet (Herdr refuses its agent

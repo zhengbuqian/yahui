@@ -124,6 +124,42 @@ pub struct Engine {
     /// The user's mutes ([`crate::mutes`]): set on the published tabs and
     /// terminals, and pruned when publishing.
     mutes: Mutex<Option<Arc<crate::mutes::MuteStore>>>,
+    /// The seen marks ([`crate::seen`]): a marked terminal's `done` is
+    /// published `idle`; pruned when publishing.
+    seen: Mutex<Option<Arc<crate::seen::SeenStore>>>,
+}
+
+/// A runtime's capabilities with the commands the source runs itself, for
+/// every backend: the mutes and `terminal.seen`.
+pub fn source_capabilities(capabilities: &[String]) -> Vec<String> {
+    crate::seen::with_seen_capability(crate::mutes::with_mute_capabilities(capabilities))
+}
+
+/// What pruning the seen marks needs ([`crate::seen::Seen::prune`]): every
+/// runtime with its epoch, and of each live one its terminals as about to
+/// be published (`candidates`) and whether each is `done`; `None` before
+/// the backend listed its runtimes once.
+fn seen_listing<'a>(inner: &'a Inner, candidates: &'a [Terminal]) -> Option<HashMap<&'a str, crate::seen::Listed<'a>>> {
+    inner.listed.then(|| {
+        let mut live: HashMap<&str, HashMap<&str, bool>> = inner
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.live())
+            .map(|(id, _)| (id.as_str(), HashMap::new()))
+            .collect();
+        for t in candidates {
+            if let Some(ts) = live.get_mut(t.runtime_id.as_str()) {
+                ts.insert(t.id.as_str(), crate::seen::is_done(t));
+            }
+        }
+        inner
+            .slots
+            .iter()
+            .map(|(id, slot)| {
+                (id.as_str(), crate::seen::Listed { epoch: &slot.info.epoch, live: live.remove(id.as_str()) })
+            })
+            .collect()
+    })
 }
 
 /// Adds the source's own facts to a terminal before publishing (the chat
@@ -263,6 +299,7 @@ impl Engine {
             launchers: Mutex::new(Vec::new()),
             repos: Default::default(),
             mutes: Mutex::new(None),
+            seen: Mutex::new(None),
             inner: Mutex::new(Inner {
                 state,
                 rev: 0,
@@ -320,8 +357,15 @@ impl Engine {
         self.publish();
     }
 
-    /// Publishes again from the last snapshots (the decoration or a mute
-    /// changed).
+    /// Installs the seen marks store (once, at startup) and publishes with
+    /// it.
+    pub fn set_seen(&self, s: Arc<crate::seen::SeenStore>) {
+        *self.seen.lock().unwrap() = Some(s);
+        self.publish();
+    }
+
+    /// Publishes again from the last snapshots (the decoration, a mute or
+    /// a seen mark changed).
     pub fn republish(&self) {
         self.publish();
     }
@@ -405,7 +449,7 @@ impl Engine {
             session: slot.key.clone(),
             epoch: slot.info.epoch.clone(),
             live: slot.live(),
-            capabilities: crate::mutes::with_mute_capabilities(&slot.info.capabilities),
+            capabilities: source_capabilities(&slot.info.capabilities),
             reverse: slot.reverse.clone(),
         }
     }
@@ -570,8 +614,9 @@ impl Engine {
             revision: Revision::from(0),
             freshness: Freshness::Live,
             observed_at: String::new(),
-            // The source runs the mute commands itself, for every backend.
-            capabilities: crate::mutes::with_mute_capabilities(&info.capabilities),
+            // The source runs the mute commands and `terminal.seen` itself,
+            // for every backend.
+            capabilities: source_capabilities(&info.capabilities),
             launchers: if info.capabilities.iter().any(|c| c == crate::backend::LAUNCH_CAPABILITIES[0]) {
                 self.launchers.lock().unwrap().clone()
             } else {
@@ -650,6 +695,19 @@ impl Engine {
         if let Some(d) = self.decorator.lock().unwrap().as_ref() {
             for t in &mut cand.terminals {
                 d.decorate(t);
+            }
+        }
+        // The seen marks, pruned against the statuses as decorated (every
+        // terminal, with or without an agent), then a marked `done` is
+        // published `idle`.
+        if let Some(store) = self.seen.lock().unwrap().as_ref() {
+            let seen = store.prune_with(|s| s.prune(seen_listing(inner, &cand.terminals).as_ref()));
+            if !seen.terminals.is_empty() {
+                for t in &mut cand.terminals {
+                    if let Some(slot) = inner.slots.get(&t.runtime_id) {
+                        seen.decorate(t, &slot.info.epoch);
+                    }
+                }
             }
         }
 

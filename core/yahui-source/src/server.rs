@@ -166,6 +166,9 @@ pub struct SourceConfig {
     /// The mutes store file (`<state-dir>/mutes.json`); `None` keeps the
     /// mutes in memory only (tests).
     pub mutes_file: Option<std::path::PathBuf>,
+    /// The seen marks file (`<state-dir>/seen.json`); `None` keeps them in
+    /// memory only (tests).
+    pub seen_file: Option<std::path::PathBuf>,
     /// The account usage settings file (`<state-dir>/account-usage.json`);
     /// `None` keeps them in memory only (tests).
     pub account_usage_file: Option<std::path::PathBuf>,
@@ -188,6 +191,7 @@ impl Default for SourceConfig {
             agent: crate::agent::AgentConfig::default(),
             groups_file: None,
             mutes_file: None,
+            seen_file: None,
             account_usage_file: None,
             tools_dir: None,
             gateway_version: None,
@@ -255,6 +259,9 @@ pub struct Source {
     /// The machine's tab and terminal mutes (`tab.mute`, `terminal.mute`),
     /// published with the catalog.
     pub mutes: Arc<crate::mutes::MuteStore>,
+    /// The machine's seen marks (`terminal.seen` on runtimes that keep no
+    /// "seen" of their own), published with the catalog.
+    pub seen: Arc<crate::seen::SeenStore>,
     /// Account usage on this machine (`account_usage.*`).
     pub account_usage: Arc<crate::account_usage::AccountUsage>,
     next_conn: AtomicU64,
@@ -671,6 +678,8 @@ impl Source {
         ));
         let mutes = Arc::new(crate::mutes::MuteStore::open(cfg.mutes_file.clone()));
         engine.set_mutes(mutes.clone());
+        let seen = Arc::new(crate::seen::SeenStore::open(cfg.seen_file.clone()));
+        engine.set_seen(seen.clone());
         let tool: Arc<dyn crate::account_usage::Tool> = match &cfg.tools_dir {
             Some(d) => Arc::new(crate::tokscale::Tokscale::new(d.clone())),
             None => Arc::new(crate::account_usage::NoTool),
@@ -686,6 +695,7 @@ impl Source {
             files,
             groups,
             mutes,
+            seen,
             account_usage,
             engine,
             journal,
@@ -2375,6 +2385,12 @@ impl Source {
         // Mutes are the source's own too: kept in its state store and
         // published with the catalog; no backend call, no write gate.
         let mute = mgmt.as_ref().and_then(|s| crate::mutes::Change::of(&s.command, &rt.runtime_id, &rt.epoch));
+        // So is `terminal.seen` (the backend is only asked whether it keeps
+        // "seen" itself): no write gate.
+        let seen = match mgmt.as_ref().map(|s| &s.command) {
+            Some(yahui_protocol::command::ManagementCommand::TerminalSeen(c)) => Some(c.terminal_id.clone()),
+            _ => None,
+        };
         if received.elapsed() > self.cfg.dispatch_deadline {
             return self
                 .fail(
@@ -2404,10 +2420,11 @@ impl Source {
         let deadline = received + self.cfg.dispatch_deadline;
         tokio::spawn(crate::trace::scope(crate::trace::current(), async move {
             let _guard = guard;
-            let res = match (&launch, mute) {
-                (Some(terminal), _) => this.agent.launch_command(&id2, &rt, terminal, &native, deadline).await,
-                (None, Some(change)) => this.set_mute(change).await,
-                (None, None) => this.engine.backend().execute(&rt.session, &rt.epoch, native).await,
+            let res = match (&launch, mute, seen) {
+                (Some(terminal), _, _) => this.agent.launch_command(&id2, &rt, terminal, &native, deadline).await,
+                (None, Some(change), _) => this.set_mute(change).await,
+                (None, None, Some(terminal)) => this.set_seen(&rt, terminal, native).await,
+                (None, None, None) => this.engine.backend().execute(&rt.session, &rt.epoch, native).await,
             };
             // A launch's typing may have happened: its outcome is unknown,
             // not a failure (never retried).
@@ -2657,6 +2674,38 @@ impl Source {
         let store = self.mutes.clone();
         let changed = tokio::task::spawn_blocking(move || store.set(&change)).await.map_err(|e| {
             ApiError::new(ApiErrorCode::Unknown("io_error".into()), format!("the mutes store write did not finish: {e}"), Retry::Safe)
+        })??;
+        if changed {
+            self.engine.republish();
+        }
+        Ok(yahui_protocol::command::ManagementResult::Empty)
+    }
+
+    /// `terminal.seen` (`public`: the terminal's public ID; `native`: the
+    /// command with native IDs). A runtime that keeps "seen" itself records
+    /// it (its catalog follows); else, while the terminal is published
+    /// `done`, the source records its own mark (off the async workers) and
+    /// publishes with it. Anything else is a success that changes nothing.
+    async fn set_seen(
+        &self,
+        rt: &crate::engine::RuntimeView,
+        public: yahui_protocol::TerminalId,
+        native: yahui_protocol::command::ManagementCommand,
+    ) -> Result<yahui_protocol::command::ManagementResult, ApiError> {
+        let yahui_protocol::command::ManagementCommand::TerminalSeen(n) = native else {
+            unreachable!("set_seen takes terminal.seen");
+        };
+        if self.engine.backend().terminal_seen(&rt.session, n.terminal_id.as_str()).await? {
+            self.engine.reread(&rt.session).await;
+            return Ok(yahui_protocol::command::ManagementResult::Empty);
+        }
+        if !self.engine.terminal(public.as_str()).is_some_and(|t| crate::seen::is_done(&t)) {
+            return Ok(yahui_protocol::command::ManagementResult::Empty);
+        }
+        let mark = crate::seen::Mark { runtime_id: rt.runtime_id.clone(), terminal_id: public, epoch: rt.epoch.clone() };
+        let store = self.seen.clone();
+        let changed = tokio::task::spawn_blocking(move || store.set(&mark)).await.map_err(|e| {
+            ApiError::new(ApiErrorCode::Unknown("io_error".into()), format!("the seen marks store write did not finish: {e}"), Retry::Safe)
         })??;
         if changed {
             self.engine.republish();

@@ -33,6 +33,8 @@ public struct PhoneRoot: View {
         // The keyboard and a rotation hold the layout: a terminal's size is reported once it is at rest.
         .holdsLayoutForSystemMotion()
         .yahuiThemeRoot()
+        // A `done` on screen is looked at only while the app is active (AppState's SeenMarks.swift).
+        .onChange(of: phase, initial: true) { _, p in env.model.window.windowActive = p == .active }
         .onChange(of: phase) { _, p in
             // The network debug capsule's probes pause in the background.
             env.netCapsule.paused = p == .background

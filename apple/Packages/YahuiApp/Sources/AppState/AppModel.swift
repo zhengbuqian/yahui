@@ -119,6 +119,15 @@ import Observation
     @ObservationIgnored var onScreenFollow = 0
     /// Something the current follow read changed, and it has not read it again yet.
     @ObservationIgnored var onScreenChanged = false
+    /// The panes the platform shows, for `terminal.seen` (SeenMarks.swift); nil: this window's (`windowSeenScope`).
+    /// The iPhone's screens read their pane screen.
+    @ObservationIgnored public var seenScopeReader: (@MainActor () -> SeenScope?)? {
+        didSet { followSeen() }
+    }
+    /// The terminals `terminal.seen` was sent for, while their status is still `done` (SeenMarks.swift).
+    @ObservationIgnored var seenSent: Set<SeenKey> = []
+    /// The current `followSeen`; an earlier one's change notice is ignored.
+    @ObservationIgnored var seenFollow = 0
 
     @ObservationIgnored private var bridgeTask: Task<Void, Never>?
     @ObservationIgnored private let inbox = SignalInbox()
@@ -204,6 +213,8 @@ import Observation
         // A new client is told what is on screen once, nothing on screen included.
         onScreenTold = nil
         followOnScreen()
+        seenSent = []
+        followSeen()
         connection.phase = .connecting
         let signals = client.signals()
         let inbox = inbox

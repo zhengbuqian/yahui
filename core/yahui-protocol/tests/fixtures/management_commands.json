@@ -48,6 +48,7 @@
   {"kind": "terminal.unplace", "input": {"terminal_id": "term-2"}, "result": {}},
   {"kind": "terminal.mute", "input": {"terminal_id": "term-3", "muted": true}, "result": {}},
   {"kind": "terminal.mute", "input": {"terminal_id": "term-3", "muted": false}, "result": {}},
+  {"kind": "terminal.seen", "input": {"terminal_id": "term-3"}, "result": {}},
   {"kind": "worktree.create", "input": {"workspace_id": "ws-1", "branch": "feature/x", "base": "main", "path": "/home/dev/src/yahui-wt/x", "label": "x"},
    "result": {"workspace_id": "ws-22", "tab_id": "tab-22", "pane_id": "pane-22", "terminal_id": "term-22"}},
   {"kind": "worktree.create", "input": {"workspace_id": "ws-1", "branch": "fix/y"},

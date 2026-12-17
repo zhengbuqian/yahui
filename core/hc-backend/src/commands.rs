@@ -34,9 +34,27 @@ use crate::repo;
 use crate::terminals::{Terminals, is_local, is_live};
 use crate::tree::Axis;
 
-/// `herdr.seen`: the last turn a person looked at (herdr-app docs/labels.md:
-/// "A terminal a client starts gets `herdr.seen=0`").
+/// `herdr.seen`: the last turn a person looked at. A terminal a client
+/// starts gets `herdr.seen=0`.
 pub const SEEN_LABEL: &str = "herdr.seen";
+
+/// The turn a terminal's `herdr.seen` label (`label`: its value) says a
+/// person last looked at; `None` when the label is missing or not a number
+/// (a missing label is not `0`).
+pub fn seen_turn(label: Option<&str>) -> Option<u64> {
+    label.and_then(|v| v.trim().parse().ok())
+}
+
+/// What a person looking at a terminal at `turn` writes to its
+/// `herdr.seen`: `turn` when the
+/// label is missing or lower; `None` when it already says this turn or a
+/// later one (written only to raise it).
+pub fn seen_to_write(label: Option<&str>, turn: u64) -> Option<String> {
+    match seen_turn(label) {
+        Some(seen) if seen >= turn => None,
+        _ => Some(turn.to_string()),
+    }
+}
 
 /// Command kinds that work without an understood document (labels only
 /// then; with an understood document the creates among them write it too).
@@ -56,7 +74,7 @@ pub const TIER1: &[&str] = &[
 /// Command kinds that always edit the document (tier 2).
 pub const TIER2: &[&str] = &[
     "workspace.rename",
-    // An empty label names it herdr-app's way again (informational).
+    // An empty label gives it its automatic name again (informational).
     "workspace.rename:auto",
     "workspace.move",
     "workspace.move:group",
@@ -253,6 +271,10 @@ impl Backend {
             M::TabMute(_) | M::TerminalMute(_) => {
                 return Err(error::not_supported("mutes are kept by the source, not executed as commands"))
             }
+            // The Yahui source asks for it through `terminal_seen`.
+            M::TerminalSeen(_) => {
+                return Err(error::not_supported("terminal.seen is not executed as a command; see Backend::terminal_seen"))
+            }
             M::LayoutSetRatio(c) => {
                 self.require_writable()?;
                 let mut path = Vec::new();
@@ -290,7 +312,7 @@ impl Backend {
 
     // ---- tier 1: terminals and labels ----------------------------------
 
-    /// `terminal.run` as herdr-app does it (`hc.rs` `Core::run`: its env, and
+    /// `terminal.run` (its env, and
     /// labels `herdr.space`/`herdr.tab`/`herdr.seen=0` for a placed terminal).
     async fn spawn(
         &self,
@@ -325,6 +347,25 @@ impl Backend {
             .ok_or_else(|| ApiError::new("backend_error", format!("terminal.run returned no address: {r}"), Retry::Never))
     }
 
+    /// A person looked at the terminal `address` (`terminal.seen`): its
+    /// `herdr.seen` is raised to its `turn`, or written where it is missing
+    /// ([`seen_to_write`]); nothing to raise makes no call. Shared with every
+    /// other client of the core through the label.
+    pub async fn terminal_seen(&self, address: &str) -> Result<(), ApiError> {
+        self.client()?;
+        let write = {
+            let snap = self.snapshot();
+            let t = snap.terminals.get(address).ok_or_else(|| {
+                ApiError::new(ApiErrorCode::TargetStale, format!("herdr-core has no terminal {address}"), Retry::AfterResync)
+            })?;
+            seen_to_write(t.labels.get(SEEN_LABEL).map(String::as_str), t.turn)
+        };
+        match write {
+            Some(turn) => self.label(address, json!({SEEN_LABEL: turn})).await,
+            None => Ok(()),
+        }
+    }
+
     async fn label(&self, address: &str, labels: Value) -> Result<(), ApiError> {
         self.call("terminal.label", json!({"terminal": address, "labels": labels})).await.map(|_| ())
     }
@@ -334,15 +375,13 @@ impl Backend {
     }
 
     /// Takes a terminal out of the arrangement for good: its labels go (else
-    /// the reconcile would place it again) and it is no longer kept
-    /// (herdr-app `TerminalChange::Park`, window.rs ~2771).
+    /// the reconcile would place it again) and it is no longer kept.
     async fn park(&self, address: &str) -> Result<(), ApiError> {
         self.label(address, json!({SPACE_LABEL: "", TAB_LABEL: ""})).await?;
         ignore_gone(self.set_keep(address, false).await)
     }
 
-    /// Labels a running terminal into a space and tab and keeps it
-    /// (herdr-app `TerminalChange::Keep`).
+    /// Labels a running terminal into a space and tab and keeps it.
     async fn place_labels(&self, address: &str, space: &str, tab: &str) -> Result<(), ApiError> {
         self.label(address, json!({SPACE_LABEL: space, TAB_LABEL: tab})).await?;
         self.set_keep(address, true).await
@@ -418,7 +457,7 @@ impl Backend {
                             s.document = document::DocSnapshot { state: DocState::Understood(doc), version: new_version };
                         }
                     });
-                    // herdr-app keeps a terminal it adopts (window.rs ~2305).
+                    // A terminal the write adopts is kept.
                     for a in &written.adopted {
                         if terminals.get(a).is_some_and(|t| !t.keep) {
                             let _ = self.set_keep(a, true).await;
@@ -443,8 +482,8 @@ impl Backend {
     }
 
     /// Where a workspace is now: its first terminal's live folder, else the
-    /// folder it was made in, else home (worktree mod `place`; herdr-app
-    /// `folder_for` uses the focused pane, which is per client here).
+    /// folder it was made in, else home (not the focused pane's folder:
+    /// focus is per client here).
     fn place(&self, a: &Arrangement, w: &Workspace) -> String {
         let first = w.tabs.iter().flat_map(|t| t.panes.iter()).find_map(|p| p.content.terminal()).and_then(|t| a.terminals.get(t));
         first
@@ -756,7 +795,7 @@ impl Backend {
     }
 
     /// The workspace showing a checkout: its place is in it, and not in a
-    /// deeper checkout (worktree mod `spaceOf`).
+    /// deeper checkout.
     fn workspace_showing(&self, a: &Arrangement, path: &str, all: &[repo::Checkout]) -> Option<String> {
         a.workspaces
             .iter()
@@ -823,7 +862,7 @@ impl Backend {
             }
             return Err(error::git(if out.stderr.is_empty() { "git worktree add failed".into() } else { out.stderr }));
         }
-        // Unnamed unless asked: it follows its checkout folder (worktree mod).
+        // Unnamed unless asked: it follows its checkout folder.
         self.workspace_create(&path, c.label.as_deref()).await
     }
 
@@ -888,7 +927,7 @@ impl Backend {
                 Retry::UserAction,
             ));
         }
-        // Terminals first: a shell in the folder keeps it busy (worktree mod).
+        // Terminals first: a shell in the folder keeps it busy.
         if let Some(w) = &showing {
             self.workspace_close(w, &TerminalDisposition::End).await?;
         }
@@ -909,8 +948,8 @@ impl Backend {
 /// The worktree group `id` leads: it is the only main checkout of its
 /// repository among the workspaces, and linked worktrees of that repository
 /// are open; the parent first, then the members in order (Herdr's rule,
-/// upstream client/shell/sidebar.rs `workspace_close_is_group`; herdr-app has
-/// no group of its own, its spaces mod only nests them).
+/// upstream client/shell/sidebar.rs `workspace_close_is_group`; the herdr-core
+/// document keeps no group of its own).
 pub fn group_block(a: &Arrangement, id: &str) -> Option<Vec<String>> {
     let parent = a.workspace(id)?;
     let key = &parent.repo.as_ref().filter(|r| !r.is_linked_worktree)?.repo_key;
@@ -974,6 +1013,21 @@ mod tests {
             .flat_map(edit::tabs)
             .map(|t| format!("{}: {}", t.id.as_deref().unwrap_or(""), t.root.as_ref().map(shape).unwrap_or_default()))
             .collect()
+    }
+
+    #[test]
+    fn seen_is_written_only_to_raise_it_and_where_it_is_missing() {
+        // Missing: written, at turn 0 too (a missing label is not 0).
+        assert_eq!(seen_to_write(None, 0).as_deref(), Some("0"));
+        assert_eq!(seen_to_write(None, 4).as_deref(), Some("4"));
+        // Lower: raised.
+        assert_eq!(seen_to_write(Some("2"), 4).as_deref(), Some("4"));
+        // This turn or later (another client's): left alone.
+        assert_eq!(seen_to_write(Some("4"), 4), None);
+        assert_eq!(seen_to_write(Some("6"), 4), None);
+        // Not a number: as missing.
+        assert_eq!(seen_turn(Some("x")), None);
+        assert_eq!(seen_to_write(Some("x"), 3).as_deref(), Some("3"));
     }
 
     /// `pane.move` into a tab as `pane_move` writes it: the protocol input,

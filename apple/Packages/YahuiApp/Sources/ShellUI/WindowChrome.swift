@@ -155,6 +155,14 @@ final class WindowConfigurationView: NSView {
                      NSWindow.didDeminiaturizeNotification] {
             observers.append(nc.addObserver(forName: name, object: window, queue: .main, using: update))
         }
+        // Key or not: a `done` on screen is looked at only in the key window (SeenMarks.swift).
+        shell?.windowKey = window.isKeyWindow
+        let key: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { if let w = self?.window { self?.shell?.windowKey = w.isKeyWindow } }
+        }
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            observers.append(nc.addObserver(forName: name, object: window, queue: .main, using: key))
+        }
         let hide: @Sendable (Notification) -> Void = { [weak self] _ in
             MainActor.assumeIsolated { if let w = self?.window { Self.hideToolbarView(w) } }
         }

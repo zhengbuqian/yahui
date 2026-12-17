@@ -1077,6 +1077,20 @@ extension AppModel {
     }
 }
 
+// MARK: - Seen
+
+extension AppModel {
+    /// `terminal.seen`: the terminal's `done` is on screen and the user is at the window (SeenMarks.swift,
+    /// `followSeen`). Nobody asked for it, so a failure is not reported; the status that comes back says the rest.
+    func markSeen(_ machineId: String, runtimeId: String, terminalId: String) async {
+        await commands.perform(CommandIntent(
+            machineId: machineId, runtimeId: runtimeId, kind: SeenMarks.kind, input: ["terminal_id": .string(terminalId)],
+            target: target(.terminal, terminalId, machineId), verb: .change,
+            name: catalog.catalog(machineId)?.terminal(terminalId)?.label ?? "", machineLabel: machineName(machineId)),
+            reportFailure: false)
+    }
+}
+
 // MARK: - Terminals (herdr-core)
 
 extension AppModel {

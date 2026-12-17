@@ -206,6 +206,11 @@ public final class KeychainVault: InviteVault {
         }
         // What is on screen as chat: the iPad's window, else the pane screen's pane.
         model.onScreenReader = { [weak self] in self?.onScreen() ?? .nothing }
+        // The panes looked at, for `terminal.seen`: the iPad's window, else the pane screen's pane.
+        model.seenScopeReader = { [weak self] in
+            guard let self else { return nil }
+            return PhoneOnScreen.seenScope(self.model, lock: self.lock, window: self.showsWindow, workspace: self.nav.workspace)
+        }
         // The node reached `running` or left it: the hubs are dialled again at once, with or without their
         // `tailnet:` candidates. Started now when Settings › Tailscale is on.
         tailnet.onRunningChanged = { [weak self] in self?.model.client?.recheckConnections() }

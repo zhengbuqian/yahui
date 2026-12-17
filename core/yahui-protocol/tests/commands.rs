@@ -305,6 +305,33 @@ fn mute_commands_name_their_object_and_need_their_own_capability() {
 }
 
 #[test]
+fn terminal_seen_names_the_terminal_and_needs_its_own_capability() {
+    let p = |k: &str, v| ManagementCommand::parse(k, &v).unwrap().unwrap();
+    let seen = p("terminal.seen", json!({"terminal_id": "term-3"}));
+    assert_eq!(
+        seen,
+        ManagementCommand::TerminalSeen(TerminalRef {
+            terminal_id: "term-3".into()
+        })
+    );
+    assert_eq!(seen.kind(), CommandKind::TerminalSeen);
+    assert_eq!(
+        seen.target(),
+        CommandTarget {
+            terminal_id: Some("term-3".into()),
+            ..Default::default()
+        }
+    );
+    assert_eq!(seen.required_capabilities(), ["terminal.seen"]);
+    assert!(!seen.supported_by(&["terminal.mute"]));
+    assert!(ManagementCommand::parse("terminal.seen", &json!({})).is_err());
+    assert_eq!(
+        ManagementResult::parse(&CommandKind::TerminalSeen, &json!({})).unwrap(),
+        ManagementResult::Empty
+    );
+}
+
+#[test]
 fn result_of_empty_kinds_accepts_null_or_object() {
     for v in [json!(null), json!({}), json!({"future": 1})] {
         assert_eq!(

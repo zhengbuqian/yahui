@@ -6,11 +6,14 @@ use crate::journal::Journal;
 use crate::server::{Source, SourceConfig};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 use std::os::unix::fs::PermissionsExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 use yahui_protocol::catalog::{CatalogState, Freshness};
 use yahui_protocol::command::{ManagementSubmission, TabMute, TerminalMute};
-use yahui_protocol::{CommandId, MachineId};
+use yahui_protocol::{CommandId, MachineId, Retry};
 
 // ---------------------------------------------------------------------------
 // The records and their pruning
@@ -175,7 +178,7 @@ fn pruning_changes_memory_and_the_writer_follows() {
 // A source over the fake backend
 
 /// One JSON-RPC connection to a source; pushes are kept until asked for.
-struct Wire {
+pub(crate) struct Wire {
     rd: ReadHalf<DuplexStream>,
     wr: WriteHalf<DuplexStream>,
     next: u64,
@@ -217,7 +220,7 @@ impl Wire {
     }
 
     /// The next push of `watch`.
-    async fn event(&mut self, watch: &str) -> Value {
+    pub(crate) async fn event(&mut self, watch: &str) -> Value {
         loop {
             if let Some(i) = self.pushes.iter().position(|m| m["params"]["watch_id"] == watch) {
                 return self.pushes.remove(i).unwrap();
@@ -228,7 +231,7 @@ impl Wire {
     }
 
     /// No push of `watch` arrives within a short while.
-    async fn quiet(&mut self, watch: &str) {
+    pub(crate) async fn quiet(&mut self, watch: &str) {
         assert!(!self.pushes.iter().any(|m| m["params"]["watch_id"] == watch), "{:?}", self.pushes);
         if let Ok(m) = tokio::time::timeout(Duration::from_millis(300), self.read()).await {
             assert_ne!(m["params"]["watch_id"], watch, "unexpected push {m}");
@@ -237,21 +240,26 @@ impl Wire {
     }
 }
 
-/// A machine: the fake backend, its engine, and a source whose mutes are
-/// in `state` (the state directory), with the store's writer running as
-/// the daemon runs it.
-struct Machine {
-    fb: Arc<FakeBackend>,
-    engine: Arc<Engine>,
-    source: Arc<Source>,
-    wire: Wire,
+/// A machine: the fake backend, its engine, and a source whose mutes and
+/// seen marks are in `state` (the state directory), with the stores'
+/// writers running as the daemon runs them.
+pub(crate) struct Machine {
+    pub(crate) fb: Arc<FakeBackend>,
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) source: Arc<Source>,
+    pub(crate) wire: Wire,
     n: u64,
     _journal: tempfile::TempDir,
 }
 
 impl Machine {
-    async fn open(state: &Path) -> Machine {
-        let fb = Arc::new(FakeBackend::open(None).unwrap());
+    pub(crate) async fn open(state: &Path) -> Machine {
+        Self::open_with(state, Arc::new(FakeBackend::open(None).unwrap())).await
+    }
+
+    /// A machine over `fb`: a source started again over a backend that kept
+    /// running.
+    pub(crate) async fn open_with(state: &Path, fb: Arc<FakeBackend>) -> Machine {
         let engine = Engine::new(
             Arc::new(IdDeriver::new(&[3; 32], MachineId::from("m_t"))),
             fb.clone(),
@@ -261,15 +269,20 @@ impl Machine {
         engine.refresh_all().await;
         let journal = tempfile::tempdir().unwrap();
         crate::store::ensure_private_dir(journal.path()).unwrap();
-        let cfg = SourceConfig { mutes_file: Some(state.join(FILE_NAME)), ..SourceConfig::default() };
+        let cfg = SourceConfig {
+            mutes_file: Some(state.join(FILE_NAME)),
+            seen_file: Some(state.join(crate::seen::FILE_NAME)),
+            ..SourceConfig::default()
+        };
         let source = Source::new(engine.clone(), Arc::new(Journal::open(journal.path()).unwrap()), None, cfg);
         tokio::spawn(source.mutes.clone().run());
+        tokio::spawn(source.seen.clone().run());
         let wire = Wire::open(&source).await;
         Machine { fb, engine, source, wire, n: 0, _journal: journal }
     }
 
     /// The runtime of the fake's session `session` and its epoch now.
-    fn runtime(&self, session: &str) -> (RuntimeId, String) {
+    pub(crate) fn runtime(&self, session: &str) -> (RuntimeId, String) {
         let snap = self.engine.snapshot();
         let r = snap
             .runtimes
@@ -283,22 +296,22 @@ impl Machine {
         self.engine.deriver().tab_id(&self.runtime("main").0, native)
     }
 
-    fn term(&self, native: &str) -> TerminalId {
+    pub(crate) fn term(&self, native: &str) -> TerminalId {
         self.engine.deriver().terminal_id(&self.runtime("main").0, native)
     }
 
-    fn published(&self) -> CatalogState {
+    pub(crate) fn published(&self) -> CatalogState {
         CatalogState::from_snapshot(self.engine.snapshot()).unwrap()
     }
 
-    async fn watch(&mut self) -> String {
+    pub(crate) async fn watch(&mut self) -> String {
         let w = self.wire.call("catalog.watch", json!({"machine_id": "m_t"})).await;
         w["result"]["watch_id"].as_str().unwrap_or_else(|| panic!("{w}")).to_owned()
     }
 
     /// Submits `command` to the runtime of `session` at its current epoch;
     /// the command record.
-    async fn submit_to(&mut self, session: &str, command: ManagementCommand) -> Value {
+    pub(crate) async fn submit_to(&mut self, session: &str, command: ManagementCommand) -> Value {
         self.n += 1;
         let (runtime_id, runtime_epoch) = self.runtime(session);
         let sub = ManagementSubmission {
@@ -312,7 +325,7 @@ impl Machine {
         r["result"].clone()
     }
 
-    async fn submit(&mut self, command: ManagementCommand) -> Value {
+    pub(crate) async fn submit(&mut self, command: ManagementCommand) -> Value {
         self.submit_to("main", command).await
     }
 
@@ -328,14 +341,14 @@ impl Machine {
 
     /// Another client of the backend does `kind` (native IDs); the source
     /// reads the runtime again.
-    async fn external(&self, kind: &str, input: Value) -> Value {
+    pub(crate) async fn external(&self, kind: &str, input: Value) -> Value {
         let cmd = ManagementCommand::parse(kind, &input).unwrap().unwrap();
         let r = self.fb.external("main", &cmd).unwrap().to_value();
         self.engine.reread("main").await;
         r
     }
 
-    async fn control(&self, method: &str, p: Value) {
+    pub(crate) async fn control(&self, method: &str, p: Value) {
         self.fb.control(method, &p).unwrap().unwrap();
         self.engine.refresh_all().await;
     }
@@ -357,7 +370,7 @@ impl Machine {
     }
 }
 
-fn submitted(r: &Value) {
+pub(crate) fn submitted(r: &Value) {
     assert_eq!(r["state"], "submitted", "{r}");
     assert_eq!(r["result"], json!({}), "{r}");
 }

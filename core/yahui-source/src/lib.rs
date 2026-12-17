@@ -21,6 +21,9 @@
 //! - [`groups`]: the machine's Workspace Groups store (`groups.*`).
 //! - [`mutes`]: the machine's tab and terminal mutes (`tab.mute`,
 //!   `terminal.mute`), published with the catalog.
+//! - [`seen`]: the machine's seen marks (`terminal.seen`), published with
+//!   the catalog (a seen `done` is `idle`).
+//! - [`records`]: the small record stores in the state store (mutes, seen).
 //! - [`account_usage`]: the agents' subscription quota read by tokscale
 //!   (`account_usage.*`): settings copy, schedule, readings.
 //! - [`tokscale`]: downloading, installing and running tokscale; its output.
@@ -60,7 +63,9 @@ pub mod launch;
 pub mod metered;
 pub mod mutes;
 pub mod proxy;
+pub mod records;
 pub mod remotes;
+pub mod seen;
 pub mod server;
 pub mod store;
 pub mod surface;

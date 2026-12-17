@@ -8,7 +8,7 @@
 //! label adoption: `p-<address>`, `tb-<address>`), terminal = core address
 //! (`t7`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use hc_backend::arrange::{
     arrange, Arrangement, Context, Lifecycle as HcLifecycle, Origin, PaneContent as HcContent,
@@ -113,7 +113,21 @@ fn other_type(kind: &str, name: Option<&String>) -> String {
     }
 }
 
-fn status_of(s: &StatusInfo, obs: Option<&StatusObs>) -> TerminalStatus {
+/// The published state of a terminal's status. Where the terminal carries
+/// `herdr.seen`, a state that does not need the
+/// user and is not working is `done` while `turn` is past the last turn a
+/// person looked at, else `idle`: "seen" is shared by every client of the
+/// core. Without the label, the core's own state.
+fn shown_state(state: &str, labels: &BTreeMap<String, String>, turn: u64) -> String {
+    let seen = labels.get(hc_backend::commands::SEEN_LABEL).map(String::as_str);
+    match (state, hc_backend::commands::seen_turn(seen)) {
+        ("blocked" | "error" | "working", _) | (_, None) => state.to_owned(),
+        (_, Some(seen)) if turn > seen => "done".to_owned(),
+        _ => "idle".to_owned(),
+    }
+}
+
+fn status_of(s: &StatusInfo, obs: Option<&StatusObs>, labels: &BTreeMap<String, String>, turn: u64) -> TerminalStatus {
     let observed_at = obs
         .filter(|o| o.state == s.state && o.reason == s.reason)
         .map(|o| o.observed_at.clone())
@@ -132,7 +146,7 @@ fn status_of(s: &StatusInfo, obs: Option<&StatusObs>) -> TerminalStatus {
         extra.insert("progress".into(), p.into());
     }
     TerminalStatus {
-        state: s.state.clone(),
+        state: shown_state(&s.state, labels, turn),
         reason: s.reason.clone(),
         source: StatusSource::ProgramReported,
         observed_at,
@@ -215,7 +229,7 @@ fn terminal_of(t: &TerminalInfo, statuses: &Statuses) -> Terminal {
         status: t
             .status
             .as_ref()
-            .map(|s| status_of(s, statuses.get(&t.address))),
+            .map(|s| status_of(s, statuses.get(&t.address), &t.labels, t.turn)),
         agent,
         active_conversation_id: None,
         chat_binding: chat_binding_unavailable(has_agent),

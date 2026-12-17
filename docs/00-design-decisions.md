@@ -195,6 +195,17 @@ Claude Code、Codex、Antigravity CLI、Grok Build 的订阅额度（账户用�
 
 详见 [目录协议](02-gateway/02.05-catalog.md#tab-与-terminal-的静音)。
 
+### 看过
+
+`done` 是 agent 做完了、还没人看过。用户在 Yahui 里看到它（显示它的 pane 在屏幕上，用户在这个窗口前），它就变回 `idle`。
+
+- **Yahui 有自己的“看过”消息。** 客户端发管理命令 `terminal.seen {terminal_id}`，每个 runtime 都列出这个能力。不复用 terminal 视图的焦点消息：聊天里看到也算看过，而聊天不打开 terminal 视图；焦点消息照旧只管焦点。
+- **后端自己记“看过”时记在后端。** herdr-core 的 `herdr.seen` 标签和它的其他客户端共用，所以在 Yahui 里看过，在那些客户端里也是看过。
+- **否则由 source 记，和静音一样。** Herdr 没有 Yahui 能写的“看过”。标记存在 terminal 所在机器的 source 里（`seen.json`），随目录发布，所以用户的所有 Yahui 设备看到的一样；Herdr 自己的界面不受影响。后端报告别的状态时标记删掉，所以清错了最多是一个 `done` 早一步变成 `idle`，下一个 `done` 照常出现。
+- **由状态和能力决定。** GUI 只看 pane 的状态和 runtime 的 `terminal.seen` 能力，不看 agent 的名字。
+
+详见 [目录协议](02-gateway/02.05-catalog.md#terminal-的状态) 和 [管理命令](02-gateway/02.06-management-commands.md)。
+
 ## 网络
 
 - **不看不传输。** 会话只为订阅（`agent.watch`）读取：客户端订阅它要画的会话和预加载的会话，source 只读取被订阅的会话；没有订阅的会话不解析、不读取。

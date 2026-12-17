@@ -26,4 +26,15 @@ public enum PhoneOnScreen {
         guard lock.showsContent else { return .nothing }
         return window ? model.windowOnScreen() : of(model, workspace: workspace)
     }
+
+    /// The panes looked at, for `terminal.seen` (AppState's SeenMarks.swift): nothing while the lock covers the
+    /// app; the iPad's window (`window`) as the Mac's (`AppModel.windowSeenScope`); else the pane screen's one pane,
+    /// the displayed tab's focused pane as this device keeps it, in its chat or its terminal alike. Home's lists
+    /// (`workspace` nil) look at no pane.
+    @MainActor public static func seenScope(_ model: AppModel, lock: AppLock, window: Bool, workspace: WorkspaceRef?) -> SeenScope? {
+        guard lock.showsContent else { return nil }
+        if window { return model.windowSeenScope() }
+        guard let ref = workspace, let tab = model.displayedTab(of: ref), let pane = model.window.focusedPane(in: tab) else { return nil }
+        return model.seenScope(ref.machineId, tab, alone: pane)
+    }
 }

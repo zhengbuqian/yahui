@@ -28,7 +28,7 @@ fn full_capabilities() -> Vec<String> {
     c.push(b::AGENT_INPUT_CAPABILITY.into());
     c.push(b::AGENT_DRAFT_GUARD_CAPABILITY.into());
     c.extend(b::LAUNCH_CAPABILITIES.iter().map(|k| (*k).to_owned()));
-    yahui_source::mutes::with_mute_capabilities(&c)
+    yahui_source::engine::source_capabilities(&c)
 }
 
 /// The core address of a public terminal ID.

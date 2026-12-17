@@ -54,6 +54,7 @@ open_enum! {
         LaunchSend => "launch.send",
         TabMute => "tab.mute",
         TerminalMute => "terminal.mute",
+        TerminalSeen => "terminal.seen",
     }
 }
 
@@ -349,7 +350,8 @@ pub struct TerminalCreate {
     pub placement: Option<Placement>,
 }
 
-/// Input of `terminal.end`, `terminal.remove` and `terminal.unplace`.
+/// Input of `terminal.end`, `terminal.remove`, `terminal.unplace` and
+/// `terminal.seen`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalRef {
     pub terminal_id: TerminalId,
@@ -509,6 +511,13 @@ pub enum ManagementCommand {
     TabMute(TabMute),
     #[serde(rename = "terminal.mute")]
     TerminalMute(TerminalMute),
+    /// The user looked at the terminal (its pane is on screen in a
+    /// client): its `done` status (catalog `Terminal.status`) is published
+    /// as `idle` until the status changes. The source keeps the mark; no
+    /// backend is involved and the write gate is not taken. A terminal whose
+    /// status is not `done` is a success that changes nothing.
+    #[serde(rename = "terminal.seen")]
+    TerminalSeen(TerminalRef),
 }
 
 impl ManagementCommand {
@@ -542,6 +551,7 @@ impl ManagementCommand {
             M::LaunchSend(_) => CommandKind::LaunchSend,
             M::TabMute(_) => CommandKind::TabMute,
             M::TerminalMute(_) => CommandKind::TerminalMute,
+            M::TerminalSeen(_) => CommandKind::TerminalSeen,
         }
     }
 
@@ -647,6 +657,7 @@ impl ManagementCommand {
             M::LaunchSend(c) => t.terminal_id = Some(c.terminal_id.clone()),
             M::TabMute(c) => t.tab_id = Some(c.tab_id.clone()),
             M::TerminalMute(c) => t.terminal_id = Some(c.terminal_id.clone()),
+            M::TerminalSeen(c) => t.terminal_id = Some(c.terminal_id.clone()),
         }
         t
     }

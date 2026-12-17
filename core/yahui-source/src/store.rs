@@ -9,6 +9,7 @@
 //! journal/      one file per command (see `journal`)
 //! groups.json   the Workspace Groups store (see `groups`), written on its first change
 //! mutes.json    the tab and terminal mutes (see `mutes`), written on the first mute
+//! seen.json     the seen marks (see `seen`), written on the first mark
 //! source.log    stderr of a daemon started detached by `bridge`
 //! ```
 //!
@@ -292,6 +293,11 @@ impl StateStore {
     /// The tab and terminal mutes file ([`crate::mutes`]).
     pub fn mutes_file(&self) -> PathBuf {
         self.dir.join(crate::mutes::FILE_NAME)
+    }
+
+    /// The seen marks file ([`crate::seen`]).
+    pub fn seen_file(&self) -> PathBuf {
+        self.dir.join(crate::seen::FILE_NAME)
     }
     /// The unheld bindings kept over a restart ([`crate::agent::UNHELD_FILE`]).
     pub fn unheld_file(&self) -> PathBuf {

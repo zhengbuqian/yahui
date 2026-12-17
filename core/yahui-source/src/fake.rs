@@ -1227,10 +1227,10 @@ impl SessionWorld {
                 "agent launches are run by the source, not executed as commands",
                 Retry::Never,
             )),
-            // The source keeps mutes in its own state store.
-            M::TabMute(_) | M::TerminalMute(_) => Err(ApiError::new(
+            // The source keeps mutes and seen marks in its own state store.
+            M::TabMute(_) | M::TerminalMute(_) | M::TerminalSeen(_) => Err(ApiError::new(
                 ApiErrorCode::CommandNotSupported,
-                "mutes are kept by the source, not executed as commands",
+                "mutes and seen marks are kept by the source, not executed as commands",
                 Retry::Never,
             )),
         }
@@ -1744,6 +1744,8 @@ struct FakeState {
     /// (`fake.screen_delay`): the screen is taken when the read starts and
     /// returned this much later.
     screen_delay: HashMap<(String, String), std::time::Duration>,
+    /// Sessions that keep "seen" themselves ([`FakeBackend::set_owns_seen`]).
+    owns_seen: std::collections::HashSet<String>,
 }
 
 /// The fake backend. See the module docs.
@@ -1775,7 +1777,7 @@ impl FakeBackend {
             _ => FakeWorld::seed(),
         };
         let fb = FakeBackend {
-            state: Mutex::new(FakeState { world, hold: None, input_fault: None, process_delay: HashMap::new(), screen_delay: HashMap::new() }),
+            state: Mutex::new(FakeState { world, hold: None, input_fault: None, process_delay: HashMap::new(), screen_delay: HashMap::new(), owns_seen: Default::default() }),
             path: path.map(Path::to_owned),
             sink: OnceLock::new(),
             release: Notify::new(),
@@ -1797,7 +1799,7 @@ impl FakeBackend {
         let home = std::fs::canonicalize(home).map_err(|e| format!("{}: {e}", home.display()))?;
         yahui_testrun::FsSink::new(&home)?;
         let fb = Arc::new_cyclic(|me| FakeBackend {
-            state: Mutex::new(FakeState { world: testrun::world(&home), hold: None, input_fault: None, process_delay: HashMap::new(), screen_delay: HashMap::new() }),
+            state: Mutex::new(FakeState { world: testrun::world(&home), hold: None, input_fault: None, process_delay: HashMap::new(), screen_delay: HashMap::new(), owns_seen: Default::default() }),
             path: None,
             sink: OnceLock::new(),
             release: Notify::new(),
@@ -1846,6 +1848,18 @@ impl FakeBackend {
     pub fn with_kind(mut self, kind: &str) -> FakeBackend {
         self.kind = kind.to_owned();
         self
+    }
+
+    /// The runtime `session` keeps "seen" itself, as herdr-core does with
+    /// its `herdr.seen` label (for tests): `terminal_seen` then turns the
+    /// terminal's `done` into `idle` in the world and says so.
+    pub fn set_owns_seen(&self, session: &str, on: bool) {
+        let mut st = self.state.lock().unwrap();
+        if on {
+            st.owns_seen.insert(session.to_owned());
+        } else {
+            st.owns_seen.remove(session);
+        }
     }
 
     /// The fake's terminal views (for tests).
@@ -2317,6 +2331,31 @@ impl Backend for FakeBackend {
     ) -> BoxFuture<'a, Result<ViewHandle, ApiError>> {
         let world = self.world();
         let r = self.views.open(&world, req, events);
+        Box::pin(async move { r })
+    }
+
+    /// Where the session keeps "seen" ([`FakeBackend::set_owns_seen`]): a
+    /// `done` terminal becomes `idle` in the world; else none is kept.
+    fn terminal_seen<'a>(
+        &'a self,
+        session: &'a str,
+        terminal: &'a str,
+    ) -> BoxFuture<'a, Result<bool, ApiError>> {
+        let r = (|| {
+            if !self.state.lock().unwrap().owns_seen.contains(session) {
+                return Ok(false);
+            }
+            self.mutate(|w| {
+                let sw = Self::session_mut(w, session)?;
+                let i = sw.term_idx(terminal)?;
+                if let Some(st) = sw.terminals[i].status.as_mut().filter(|st| st.state == "done") {
+                    st.state = "idle".into();
+                }
+                Ok(())
+            })?;
+            self.invalidate(session);
+            Ok(true)
+        })();
         Box::pin(async move { r })
     }
 

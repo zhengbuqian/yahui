@@ -253,6 +253,21 @@ impl Backend for MeteredBackend {
         ))
     }
 
+    fn terminal_seen<'a>(
+        &'a self,
+        session: &'a str,
+        terminal: &'a str,
+    ) -> BoxFuture<'a, Result<bool, ApiError>> {
+        Box::pin(timed(
+            &self.meter,
+            Purpose::Management,
+            Some("backend.terminal_seen"),
+            0,
+            |_| 0,
+            self.inner.terminal_seen(session, terminal),
+        ))
+    }
+
     fn launch_input<'a>(
         &'a self,
         session: &'a str,

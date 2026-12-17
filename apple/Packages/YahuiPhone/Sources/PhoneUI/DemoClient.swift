@@ -46,12 +46,12 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
             Work(label: "fix-sync", repo: "yahui", linked: true, tabs: [("sync", Pane(title: "Sync", agent: "agy", status: "working", chat: true))]),
             Work(label: "meadow", repo: "meadow", tabs: [("bench", Pane(title: "Compaction", agent: "claude", status: "blocked")),
                                                          ("logs", Pane()), ("notes", Pane()), ("deploy", Pane()), ("docs", Pane())],
-                 split: ["notes"], second: Pane(title: "Scratch", agent: "claude", chat: true)),
+                 split: ["notes"], second: Pane(title: "Scratch", agent: "claude", status: done ? "done" : nil, chat: true)),
             Work(label: "carousel", repo: "carousel", tabs: [("main", Pane(agent: "codex", status: "working", chat: true))]),
         ]),
         Machine(id: "m-build", label: long ? "build-box-in-the-north-rack-beside-the-window" : "build-box", reachable: true, route: .viaHub, work: [
             Work(label: "carousel", repo: "carousel", tabs: [("index", Pane(title: "Index build", agent: "codex", status: "blocked"))]),
-            Work(label: "kingfish", repo: "kingfish", tabs: [("1", Pane(agent: "claude", status: "idle", chat: true))],
+            Work(label: "kingfish", repo: "kingfish", tabs: [("1", Pane(agent: "claude", status: done ? "done" : "idle", chat: true))],
                  split: chats ? ["1"] : [], second: Pane(title: "Review", agent: "claude", status: "idle", chat: true,
                                                         conversation: DemoConversation.id + "-review")),
         ]),
@@ -65,7 +65,7 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
     private static let capabilities = ["tab.create", "tab.rename", "tab.close", "tab.move", "pane.rename", "pane.close", "pane.split",
                                        "workspace.create", "workspace.rename", "workspace.close", "workspace.move", "worktree.list", "worktree.open",
                                        "worktree.create", "worktree.remove", "worktree.remove:path", "pane.swap", "pane.move",
-                                       "layout.set_ratio", "tab.mute", "terminal.mute"]
+                                       "layout.set_ratio", "tab.mute", "terminal.mute", "terminal.seen"]
 
     /// The pane drops' entries: Herdr's composed ones, or with `YAHUI_UITEST_DEMO_DIRECT_DROPS` the direct ones. The
     /// demo carries out both in one step, to the final layout.
@@ -89,6 +89,10 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
     /// With `YAHUI_UITEST_DEMO_MUTED` (PhoneTabsTests): meadow's bench tab muted, so its waiting agent (Compaction)
     /// is in no Needs you row, badge or dot, and its capsule, tab row and tile draw the muted glyph.
     private static let mutedTab = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_MUTED"] != nil
+
+    /// With `YAHUI_UITEST_DEMO_DONE` (SeenTests): kingfish's agent and meadow's Scratch (the notes tab's second pane)
+    /// have finished a turn nobody has looked at (`done`), until a `terminal.seen` turns them `idle`.
+    private static let done = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_DONE"] != nil
 
     /// With `YAHUI_UITEST_DEMO_LONG` (PadWindowTests' screenshots): build-box has a long name and a second Herdr
     /// instance, `nightly`, which runs its last workspace, so its sections' headers carry the instance.
@@ -265,9 +269,13 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
         var agents: [SidebarRow] = []
         for m in machines {
             for (wi, w) in m.work.enumerated() {
-                for (ti, (label, p)) in w.tabs.enumerated() {
+                // Each tab's pane, and a split tab's second pane after it.
+                let panes = w.tabs.enumerated().flatMap { ti, t in
+                    [(ti, t.0, t.1, "x")] + (w.split.contains(t.0) ? [(ti, t.0, w.second, "x2")] : [])
+                }
+                for (ti, label, p, x) in panes {
                     guard let kind = p.agent else { continue }
-                    let xid = "\(Self.workspaceId(m, wi))-t\(ti)-x"
+                    let xid = "\(Self.workspaceId(m, wi))-t\(ti)-\(x)"
                     // A muted agent's row: no status and no attention, the muted glyph instead.
                     let muted = quiet.contains(xid)
                     agents.append(SidebarRow(id: "agent:\(xid)", kind: .agent, title: p.title ?? kind, subtitle: "\(w.label) / \(label)",
@@ -321,7 +329,8 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
     /// iPad's pane drags); what they do not allow is refused as a runtime refuses it. `tab.move` reorders the tabs
     /// (the iPad's tab strip); `tab.create` adds a shell tab at the end (the strip's room by touch); `workspace.create`,
     /// `workspace.rename`, `workspace.close` and `workspace.move` change the workspaces (`manageWorkspace`); `tab.mute`
-    /// and `terminal.mute` set their flags (`mute`). Other commands fail.
+    /// and `terminal.mute` set their flags (`mute`); `terminal.seen` turns a `done` terminal `idle` (`seen`). Other
+    /// commands fail.
     func submit(machineId: String, kind: String, inputJSON: String, runtimeId: String?, timeoutMs: UInt32) async throws -> SubmitOutcome {
         if kind == "pane.rename", let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
            let pane = input["pane_id"] as? String, let title = input["title"] as? String {
@@ -339,6 +348,10 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
            let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
            let muted = input["muted"] as? Bool {
             return try mute(machineId, kind, input, muted)
+        }
+        if kind == "terminal.seen", let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
+           let terminal = input["terminal_id"] as? String {
+            return seen(machineId, terminal)
         }
         if ["workspace.create", "workspace.rename", "workspace.close", "workspace.move"].contains(kind),
            let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any] {
@@ -415,6 +428,21 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
         guard let signal else { throw Unavailable() }
         signal.yield(.catalogs([machineId]))
         return SubmitOutcome(commandId: "demo-tab.move", status: .accepted)
+    }
+
+    /// `terminal.seen`: a `done` terminal is published `idle`, as a source does; any other status is left as it is
+    /// (a success all the same).
+    private func seen(_ machineId: String, _ terminalId: String) -> SubmitOutcome {
+        let signal: AsyncStream<ClientSignal>.Continuation? = lock.withLock {
+            guard var c = catalogs[machineId], let i = c.terminals.firstIndex(where: { $0.id == terminalId }),
+                  c.terminals[i].status == "done" else { return nil }
+            c.terminals[i].status = "idle"
+            c.revision = String((Int(c.revision) ?? 1) + 1)
+            catalogs[machineId] = c
+            return continuation
+        }
+        signal?.yield(.catalogs([machineId]))
+        return SubmitOutcome(commandId: "demo-terminal.seen", status: .accepted)
     }
 
     /// `tab.mute` and `terminal.mute`: the tab's or the terminal's own flag set to `muted`; the terminals' alerts

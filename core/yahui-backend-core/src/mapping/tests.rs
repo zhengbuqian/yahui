@@ -228,7 +228,7 @@ fn unplaced_children_and_finished_terminals_are_all_listed() {
             block("p1", "t1"), block("p2", "t2"), block("p3", "t3")]}}]}]});
     let terms = vec![
         term("t1"),
-        finished("t2", "server_stop"), // keeps its pane (herdr-app `checked_closed`)
+        finished("t2", "server_stop"), // keeps its pane
         finished("t3", "exited"),      // its pane is stale: dropped from the view
         term("t4"),                    // unplaced
         with(term("t5"), "parent", json!("t1")), // child of a placed terminal
@@ -383,6 +383,43 @@ fn empty_tabs_and_floating_panes() {
         "terminal"
     );
     assert_eq!(n.terminals.len(), 3);
+}
+
+/// With `herdr.seen`, a state that does not need
+/// the user and is not working is `done` past the last seen turn, else
+/// `idle`; without the label the core's state stands.
+#[test]
+fn the_seen_label_decides_done_or_idle() {
+    let t = |addr: &str, state: &str, turn: u64, seen: Option<&str>| {
+        let mut v = term(addr);
+        v["status"] = json!({"state": state});
+        v["turn"] = turn.into();
+        if let Some(seen) = seen {
+            v["labels"]["herdr.seen"] = seen.into();
+        }
+        v
+    };
+    let s = snap(
+        Value::Null,
+        vec![
+            t("t1", "done", 3, Some("2")),
+            t("t2", "done", 3, Some("3")),
+            t("t3", "idle", 3, Some("2")),
+            t("t4", "idle", 3, Some("3")),
+            t("t5", "done", 3, None),
+            t("t6", "idle", 3, None),
+            t("t7", "working", 3, Some("2")),
+            t("t8", "blocked", 3, Some("2")),
+            t("t9", "error", 3, Some("3")),
+        ],
+    );
+    let a = view(&s, HOME);
+    let n = map_arrangement(&a, &a.document, &Statuses::new());
+    let state = |id: &str| terminal(&n, id).status.as_ref().unwrap().state.clone();
+    assert_eq!(
+        ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"].map(state),
+        ["done", "idle", "done", "idle", "done", "idle", "working", "blocked", "error"]
+    );
 }
 
 #[test]

@@ -231,6 +231,7 @@ fn rewrite_command(
         M::LaunchSend(c) => tr(Te, &mut c.terminal_id.0)?,
         M::TabMute(c) => tr(T, &mut c.tab_id.0)?,
         M::TerminalMute(c) => tr(Te, &mut c.terminal_id.0)?,
+        M::TerminalSeen(c) => tr(Te, &mut c.terminal_id.0)?,
     }
     Ok(())
 }

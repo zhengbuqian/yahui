@@ -363,6 +363,23 @@ impl Backend for CompositeBackend {
         })
     }
 
+    fn terminal_seen<'a>(
+        &'a self,
+        session: &'a str,
+        terminal: &'a str,
+    ) -> BoxFuture<'a, Result<bool, ApiError>> {
+        Box::pin(async move {
+            match self.route(session) {
+                Some((c, s)) => c.backend.terminal_seen(s, terminal).await,
+                None => Err(ApiError::new(
+                    ApiErrorCode::TargetStale,
+                    format!("no runtime {session}"),
+                    Retry::AfterResync,
+                )),
+            }
+        })
+    }
+
     fn launch_input<'a>(
         &'a self,
         session: &'a str,

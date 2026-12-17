@@ -57,6 +57,10 @@ public struct WorkspaceRef: Equatable, Hashable, Sendable, Codable {
     /// the window stays occluded, so nothing is on screen until it shows,
     /// and the client is told then. Not persisted.
     public var windowVisible = true
+    /// The user is at this window: the Mac's window is key; the iPhone's and iPad's app is active. A `done` on
+    /// screen counts as looked at only then (SeenMarks.swift). The platform's shell sets it; false until it
+    /// does. Not persisted.
+    public var windowActive = false
     /// The focused pane of a tab zoomed in Herdr is the zoomed pane (the
     /// split layouts of the Mac and iPad). The iPhone, which shows one pane
     /// at a time, keeps its own. Not persisted.

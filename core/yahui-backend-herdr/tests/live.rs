@@ -20,7 +20,7 @@ fn live(st: &CatalogState) -> bool {
 /// commands the source runs itself.
 fn catalog_capabilities() -> Vec<String> {
     let c: Vec<String> = CAPABILITIES.iter().map(|k| (*k).to_owned()).collect();
-    yahui_source::mutes::with_mute_capabilities(&c)
+    yahui_source::engine::source_capabilities(&c)
 }
 
 fn root_ratio(st: &CatalogState, tab: &str) -> Option<f64> {

@@ -238,6 +238,20 @@ impl Backend for CoreBackend {
         })
     }
 
+    /// herdr-core keeps "seen" itself: the terminal's `herdr.seen` label,
+    /// shared with every client of the core.
+    fn terminal_seen<'a>(
+        &'a self,
+        session: &'a str,
+        terminal: &'a str,
+    ) -> BoxFuture<'a, Result<bool, ApiError>> {
+        Box::pin(async move {
+            let s = self.session(session).ok_or_else(|| mapping::target_stale(format!("no herdr-core session {session}")))?;
+            let b = s.backend().ok_or_else(hc_backend::error::offline)?;
+            b.terminal_seen(terminal).await.map(|()| true)
+        })
+    }
+
     fn terminal_screen<'a>(
         &'a self,
         session: &'a str,
