@@ -44,11 +44,11 @@ struct PadSidebar: View {
                     ZStack {
                         if nav.groupPickerOpen, !groups.isEmpty {
                             TabColumn.groups(env: env, groups: groups, current: HomeModel.chosenGroup(model: model, group: nav.group)?.id,
-                                             lifted: false, anchor: groupsX, barHeight: 0)
+                                             lifted: false, anchor: groupsX, barHeight: 0, margin: HomeTabBar.margin)
                                 .transition(popupTransition(.bottom, reduceMotion: reduceMotion))
                         }
                         if nav.needsPickerOpen {
-                            TabColumn.needs(env: env, lifted: false, anchor: needsX, barHeight: 0)
+                            TabColumn.needs(env: env, lifted: false, anchor: needsX, barHeight: 0, margin: HomeTabBar.margin)
                                 .transition(popupTransition(.bottom, reduceMotion: reduceMotion))
                         }
                     }
@@ -60,7 +60,7 @@ struct PadSidebar: View {
             }
             HomeTabBar(tabs: nav.barTabs(grouped: grouped, groups: groups.map(\.id)), shown: tab, needs: needs, needsList: nav.needs,
                        tap: { nav.tapTab($0) }, settings: openSettings, groupsX: { groupsX = $0 }, needsX: { needsX = $0 })
-                .padding([.horizontal, .bottom], 12)
+                .padding([.horizontal, .bottom], HomeTabBar.margin)
         }
         .environment(\.homeSidebarPick, HomeSidebarPick(open: { [env, overlays] row, ref in
             Self.open(row, ref, env: env, overlays: overlays)
@@ -103,6 +103,8 @@ struct HomeTabBar: View {
     @Environment(\.theme) private var theme
 
     private static let height = DesignTokens.Layout.touchTarget + 8
+    /// Its margin from the sidebar card's edges (the tab columns keep it too).
+    static let margin: CGFloat = 12
 
     var body: some View {
         GlassEffectContainer(spacing: 8) {

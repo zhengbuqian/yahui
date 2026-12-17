@@ -3,11 +3,12 @@ import XCTest
 
 // The Needs you tab's column on the debug build's made-up fleet (YAHUI_UITEST_DEMO, DemoClient): a tap on the Needs
 // you item (from another tab, or when shown over its list) selects it and puts up the column of Needs you and
-// Recent over the item; a second tap and a tap beside it take it down. Recent renames the item, with the clock
-// symbol, and lists only the workspaces this device showed, by machine; the list's search field filters them; with
-// none it says "No workspaces"; the choice comes back after a relaunch. On the iPad the same column stands over the
-// sidebar's Needs you item, before and after a rotation, and a workspace picked in the window is listed under
-// Recent (YAHUI_SHOTS: needs-*.png; YAHUI_THEME=dark: the dark shots).
+// Recent over the item, moved in no further than keeps it inside the tab bar's edges; a second tap and a tap beside
+// it take it down. Recent renames the item, with the clock symbol, and lists only the workspaces this device showed,
+// by machine; the list's search field filters them; with none it says "No workspaces"; the choice comes back after a
+// relaunch. On the iPad the same column stands over the sidebar's Needs you item, inside its bar's edges, before and
+// after a rotation, and a workspace picked in the window is listed under Recent (YAHUI_SHOTS: needs-*.png;
+// YAHUI_THEME=dark: the dark shots).
 
 final class NeedsRecentTests: XCTestCase {
     let env = ProcessInfo.processInfo.environment
@@ -60,6 +61,31 @@ final class NeedsRecentTests: XCTestCase {
 
     var column: XCUIElement { el("needs.picker") }
 
+    /// The column's capsules, together.
+    var capsules: CGRect {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'needs.pick.'"))
+            .allElementsBoundByIndex.reduce(CGRect.null) { $0.union($1.frame) }
+    }
+
+    /// The tab bar's capsule's edges, the column's limits: the iPhone's floating bar 21 pt inside the screen; the iPad's
+    /// sidebar bar from its first item's capsule edge to the Settings button's.
+    var bar: (lead: CGFloat, trail: CGFloat) {
+        if pad { return (el("sidebar.tab.needsYou").frame.minX - 4, el("sidebar.settings").frame.maxX) }
+        let w = app.windows.firstMatch.frame
+        return (w.minX + 21, w.maxX - 21)
+    }
+
+    /// The column stands over `item`, as close to its centre as the bar's edges let it: centred on it, or its edge at
+    /// the bar's edge.
+    func standsOver(_ item: XCUIElement) -> Bool {
+        let c = capsules, (lead, trail) = bar
+        guard !c.isNull else { return false }
+        let want = min(max(item.frame.midX, lead + c.width / 2), trail - c.width / 2)
+        return abs(c.midX - want) <= 4 && c.minX >= lead - 1 && c.maxX <= trail + 1
+    }
+
+    func placement(_ item: XCUIElement) -> String { "capsules \(capsules), item \(item.frame), bar \(bar)" }
+
     /// The item shows the clock symbol: an image in it named so (the system tab bar names its images by symbol).
     func showsClock(_ item: XCUIElement) -> Bool {
         item.images.allElementsBoundByIndex.contains { $0.identifier == "clock" || $0.label.localizedCaseInsensitiveContains("clock") }
@@ -85,8 +111,7 @@ final class NeedsRecentTests: XCTestCase {
         XCTAssertEqual(pickNeeds.value as? String, "current")
         XCTAssertNotEqual(pickRecent.value as? String, "current")
         XCTAssertLessThan(pickNeeds.frame.midY, pickRecent.frame.midY, "Needs you on top")
-        XCTAssertTrue(waitFor(3) { abs(self.column.frame.midX - needs.frame.midX) <= 4 },
-                      "over the item: column \(column.frame), item \(needs.frame)")
+        XCTAssertTrue(waitFor(3) { self.standsOver(needs) }, "over the item, inside the bar's edges: \(placement(needs))")
         XCTAssertLessThan(pickRecent.frame.maxY, needs.frame.minY, "above the tab bar")
         for p in [pickNeeds, pickRecent] { XCTAssertGreaterThanOrEqual(p.frame.height, 44, "a 44 pt target: \(p.frame)") }
         shot("needs-1-column")
@@ -124,7 +149,7 @@ final class NeedsRecentTests: XCTestCase {
         recent.tap()
         wait(column, 5, "the column over the Recent item")
         XCTAssertEqual(el("needs.pick.recent").value as? String, "current")
-        XCTAssertTrue(waitFor(3) { abs(self.column.frame.midX - recent.frame.midX) <= 4 }, "over the item")
+        XCTAssertTrue(waitFor(3) { self.standsOver(recent) }, "over the item: \(placement(recent))")
         el("needs.pick.needsYou").tap()
         gone(column, 5, "the column after a pick")
         wait(app.homeTabButton("Needs you"), 5, "the item named Needs you again")
@@ -187,8 +212,7 @@ final class NeedsRecentTests: XCTestCase {
         let needs = el("sidebar.tab.needsYou")
         needs.tap()
         wait(column, 5, "the column over the sidebar's Needs you")
-        XCTAssertTrue(waitFor(3) { abs(self.column.frame.midX - needs.frame.midX) <= 4 },
-                      "over the item: column \(column.frame), item \(needs.frame)")
+        XCTAssertTrue(waitFor(3) { self.standsOver(needs) }, "over the item, inside the bar's edges: \(placement(needs))")
         XCTAssertLessThan(el("needs.pick.recent").frame.maxY, needs.frame.minY + 1, "above the bar")
         XCTAssertGreaterThanOrEqual(el("needs.pick.recent").frame.height, 44)
         XCTAssertGreaterThanOrEqual(needs.frame.height, 44, "the item: \(needs.frame)")
@@ -208,8 +232,7 @@ final class NeedsRecentTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         sleep(2)
         if column.exists && needs.exists && needs.isHittable {
-            XCTAssertTrue(waitFor(5) { abs(self.column.frame.midX - needs.frame.midX) <= 4 },
-                          "after a rotation: column \(column.frame), item \(needs.frame)")
+            XCTAssertTrue(waitFor(5) { self.standsOver(needs) }, "after a rotation: \(placement(needs))")
             shot("needs-6-pad-column-portrait")
         } else {
             // The sidebar folded away in portrait: shown again, the column put up again stands over the item.
@@ -217,8 +240,7 @@ final class NeedsRecentTests: XCTestCase {
             wait(needs, 5, "the sidebar's Needs you in portrait")
             if !column.exists { needs.tap() }
             wait(column, 5, "the column in portrait")
-            XCTAssertTrue(waitFor(5) { abs(self.column.frame.midX - needs.frame.midX) <= 4 },
-                          "in portrait: column \(column.frame), item \(needs.frame)")
+            XCTAssertTrue(waitFor(5) { self.standsOver(needs) }, "in portrait: \(placement(needs))")
             shot("needs-6-pad-column-portrait")
         }
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -228,8 +250,7 @@ final class NeedsRecentTests: XCTestCase {
             wait(needs, 5).tap()
         }
         wait(column, 5)
-        XCTAssertTrue(waitFor(5) { abs(self.column.frame.midX - needs.frame.midX) <= 4 },
-                      "back in landscape: column \(column.frame), item \(needs.frame)")
+        XCTAssertTrue(waitFor(5) { self.standsOver(needs) }, "back in landscape: \(placement(needs))")
 
         // Recent: the item says so; kingfish, picked in the window, is listed.
         el("needs.pick.recent").tap()
