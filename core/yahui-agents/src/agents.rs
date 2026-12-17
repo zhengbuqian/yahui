@@ -1086,7 +1086,8 @@ fn resolve_agy(facts: &ProcessFacts, env: &Env) -> Resolution {
     presence_lock(facts, &agy::app_dir(&env.home).join("presence"), &env.home).unwrap_or_else(|| match reported(facts, &["agy", "antigravity", "antigravity-cli"], agy::KIND, env, locate_agy) {
         Some((session, process)) => Resolution::Bound { process, session, proof: "reported", others: Vec::new() },
         None => match binding::candidates(facts).into_iter().find(|(p, _)| facts.argv0(p.pid).is_some_and(|a| a == "agy")) {
-            // agy runs but holds no lock (yet): it takes one while it starts.
+            // agy runs but holds no lock (yet): 1.5.18 took one while it started,
+            // 1.5.32 takes it with its first message.
             Some((p, _)) => Resolution::NotStarted { process: p.key() },
             None if facts.root_pid.is_none() => Resolution::Unavailable("no_process"),
             None => Resolution::Unavailable("identity_unproven"),
@@ -1094,10 +1095,14 @@ fn resolve_agy(facts: &ProcessFacts, env: &Env) -> Resolution {
     })
 }
 
-/// The evidence proof of agy (1.5.18, observed): the agy process
+/// The evidence proof of agy (observed): the agy process
 /// (argv0 `agy`) holds `presence/<conversation>.lock` open for the
-/// conversation it shows, from its start (before the first prompt) on, and
-/// moves it at once on `/new`, `/fork` and `/resume`; the file stays behind
+/// conversation it shows, and moves it at once on `/new`, `/fork` and
+/// `/resume`. 1.5.18 held it from its start (before the first prompt) on;
+/// 1.5.32 makes the conversation with its first message (the lock, the
+/// record and the database together, about 0.2 s after the message is
+/// typed), so a started agy that has had no message holds none: not
+/// started, and a launch stays ready until its first message. The file stays behind
 /// when the process ends, so only a held lock counts. Exactly one lock held
 /// by the nearest agy process proves the session it types into now (proof
 /// `presence_lock`, sendable). Several agy processes in the terminal or
