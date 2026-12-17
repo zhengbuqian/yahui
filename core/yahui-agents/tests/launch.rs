@@ -685,6 +685,30 @@ fn an_unknown_screen_names_its_most_prominent_line() {
     assert_eq!(l, LaunchScreen::Unknown { why: "no_input_box", detail: Some("Something new to say".into()) });
 }
 
+/// A slow shell start (zsh running its startup files when the line is
+/// typed): the screen before the line was blank (no prompt yet), the shell
+/// echoes the line typed ahead, draws its prompt with the line again, and
+/// agy draws under them. Read as agy's input box, not as the agent gone; an
+/// agent started by hand (no line typed, no screen before) is read the same.
+/// The shell back in the foreground after the agent's process was there
+/// ends the launch.
+#[test]
+fn a_line_typed_ahead_of_a_slow_shell_reads_the_agent_under_it() {
+    let command = def("agy").command_line(false);
+    let start = raw("agy", "v1532-start", "txt");
+    let now = Screen::from_text(&format!("{command}\n{PROMPT} {command}\n{start}"));
+    let blank = Screen::from_text("");
+    let ready = LaunchScreen::Ready { input: Some(InputBox::Unreadable) };
+    // While the shell starts (the line echoed, then the prompt with the
+    // line): not read as the agent gone.
+    for early in [command.clone(), format!("{command}\n{PROMPT} {command}")] {
+        assert!(matches!(launch_read("agy", &blank, &Screen::from_text(&early), false), LaunchScreen::Unknown { .. }), "{early}");
+    }
+    assert_eq!(launch_read("agy", &blank, &now, false), ready);
+    assert_eq!(def("agy").read(&now, &Shell::default()), ready);
+    assert_eq!(launch_read("agy", &blank, &now, true), LaunchScreen::NeedsTerminal { reason: LaunchReason::AgentExited, detail: None });
+}
+
 #[test]
 fn an_earlier_runs_screen_above_the_command_line_is_not_the_agents() {
     // An earlier run's sign-in choice left on the screen (Claude Code,

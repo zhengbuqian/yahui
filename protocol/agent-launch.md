@@ -11,7 +11,7 @@ Wire fields and examples for starting an agent in a terminal's shell. Design and
 | launcher | `name` | display name |
 | launcher | `yolo_args` | arguments `yolo: true` adds to the command line, as typed; left out when the agent has no such mode |
 | `Runtime` | `capabilities` | `agent.launch`, `launch.answer`, `launch.send`, listed together |
-| `Terminal` | `launch` | present from the accepted `agent.launch` until the session is bound; left out otherwise |
+| `Terminal` | `launch` | present from the accepted `agent.launch` until the session is bound; for an agent started by hand that waits for its first message, present only while it is `ready` or `asking` (below); left out otherwise |
 | launch | `id` | assigned by the source at acceptance |
 | launch | `agent` | the launcher's `agent` |
 | launch | `state` | `starting` · `asking` · `ready` · `needs_terminal` |
@@ -43,7 +43,15 @@ Refusals (`state: failed`, nothing typed, the word in `error.details.reason`):
 
 `launch.answer` also refuses with the words of `request.answer`, `launch.send` with those of `prompt.submit` (03.03 §7.3, §9), with `error.details.overridable` and `error.details.diagnosis` as there.
 
+The shell alone in the terminal's foreground makes a launch `agent_exited` only after the agent's own process was there or after the launch had become `ready`, and `launch.send` never types while the shell alone is there (refused `not_ready`, also with `force`).
+
 An agent whose process never holds its record (Codex on its background server) is not bound by a probe. Its first message binds it. On a server path (the source attached to the agent's server as a client, [03.03 §2.1](../docs/03-agents/03.03-message-representation.md)): when exactly one thread turns active around the submit key of `launch.send` and its newest turn holds exactly the text sent, the terminal is bound to that thread within about a third of a second, while that turn runs, with nothing more typed (the keystroke match, a proof). Without a server path: when the agent's records show exactly one session begun after the launch line was typed, in the agent's directory, with the text sent with `launch.send` as its first user message, and still only that one two seconds after the message, the terminal is bound to it while that turn runs, with nothing typed (an inference, not a proof). With two candidates, or none once that turn is over and the terminal is still `awaiting_first_prompt`, the source runs the session check once by itself ([agent-session-verification.md](agent-session-verification.md)). The launch ends when any of them binds. No wire field changes with the way the launch is bound.
+
+An agent the user started by hand in a terminal, recognised by its process and waiting for its first message (`chat_binding` unavailable, reason `awaiting_first_prompt`), gets a launch from the source when the terminal has none (or only a final one) and the runtime lists `launch.send`. Its screen is read as a typed launch's is, but only two states are published: `ready` (its empty input box, held for the ready hold) and `asking` (a startup ask it knows; after an answer, `starting` until the box shows). On any other screen nothing is published: no `starting`, no `needs_terminal`. `launch.send` and `launch.answer` work as for a typed launch; the records are searched from the agent process's start. The launch is removed, with no card, when the session is bound, when the agent's process ends or the shell is in front again after it, and when it offered its box or an ask and then offered nothing for 3 s with no message sent through it. The wire is the same as a typed launch's; the GUI treats both alike.
+
+```json
+{"id": "ln_5c19a0e2", "agent": "agy", "state": "ready"}
+```
 
 ## Examples
 

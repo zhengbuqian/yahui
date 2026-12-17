@@ -11,7 +11,7 @@
 //! - the shell's own lines first ([`read_shell`]): its "command not found"
 //!   line after the command line, or its prompt back after it, or (the main
 //!   signal, from the backend) the shell in the foreground again after the
-//!   agent was there: `needs_terminal`, final;
+//!   agent's own process was there: `needs_terminal`, final;
 //! - then the agent's launch reader ([`LaunchDef::screen`]): its input box
 //!   (`ready`), a startup confirmation or offer Yahui answers by keys
 //!   ([`LaunchAsk`], `asking`: a folder or hooks to trust, YOLO mode, an
@@ -440,12 +440,18 @@ pub struct Shell<'a> {
     pub command: &'a str,
     /// The terminal's screen as read right before the command was typed: an
     /// idle shell, its prompt the last row. It tells the command line just
-    /// typed from older ones on the screen. `None` (not read): the shell's
-    /// lines are not read for an ending; only `returned` ends a launch.
+    /// typed from older ones on the screen. `None` (not read, or no command
+    /// typed by Yahui: an agent started by hand): the shell's lines are not
+    /// read for an ending; only `returned` ends a launch.
     pub before: Option<&'a Screen>,
-    /// The backend showed a program other than the shell in the terminal's
-    /// foreground since the command was typed, and shows the shell there
-    /// again ([`is_shell`]): the agent ended. The main signal.
+    /// The agent was there since the command was typed (the backend showed
+    /// its own process in the terminal's foreground: its adapter's process
+    /// test, [`crate::agents::AgentDef::own_process`]; or its input box held
+    /// for the ready hold), and the backend shows the shell alone there
+    /// again ([`is_shell`]): the agent ended. The main signal. What the
+    /// shell runs on its own while it starts or draws its prompt never
+    /// counts; an alias or wrapper whose process the test does not know
+    /// counts only once its box held.
     pub returned: bool,
 }
 

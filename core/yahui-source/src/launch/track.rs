@@ -23,6 +23,14 @@
 //!   `launch_timeout` (not final).
 //! - After the user declined an ask, the shell back ends the launch: it is
 //!   removed, not `agent_exited`.
+//! - A launch Yahui did not type (`adopted`: an agent the user started by
+//!   hand, found waiting for its first message) is published only from when
+//!   it first offers its input box (`ready`) or an ask (`asking`). It has no
+//!   start limit and no unknown screen, and never needs the terminal (a
+//!   sign-in or setup screen offers nothing); the shell back removes it. Until
+//!   a message went in through it ([`Track::sent`]), reads that offer
+//!   neither the box (a draft or a menu over it counts) nor an ask for
+//!   [`LOST_HOLD`] remove it.
 
 use super::adapter::LaunchScreen;
 use std::time::{Duration, Instant};
@@ -36,6 +44,9 @@ pub const START_LIMIT: Duration = Duration::from_secs(30);
 pub const UNKNOWN_LIMIT: Duration = Duration::from_secs(5);
 /// How long the input box must stay up before the launch is `ready`.
 pub const READY_HOLD: Duration = Duration::from_secs(1);
+/// How long an adopted launch that offered something may offer nothing
+/// before it is removed (a redraw, a dialog flashing by keep it).
+pub const LOST_HOLD: Duration = Duration::from_secs(3);
 
 /// The id of a launch's ask: the same while the same dialog is shown to
 /// the same launch (as a bound agent's request id is per binding token).
@@ -71,12 +82,46 @@ pub struct Track {
     hold: Duration,
     /// Since when every read showed the input box (not yet `ready`).
     ready_since: Option<Instant>,
+    /// Yahui did not type the command line: an agent started by hand, found
+    /// waiting for its first message.
+    pub adopted: bool,
+    /// An adopted launch offered its input box or an ask: published since.
+    offered: bool,
+    /// A message went in through the launch (`launch.send`).
+    pub sent: bool,
+    /// Since when every read of an adopted launch that offered something
+    /// offered nothing.
+    lost_since: Option<Instant>,
 }
 
 impl Track {
     /// A launch typed at `now`, `ready` after `hold` of input box.
     pub fn new(now: Instant, hold: Duration) -> Track {
-        Track { state: LaunchState::Starting, started: now, asked: Duration::ZERO, asking_since: None, unknown: None, declined: false, hold, ready_since: None }
+        Track {
+            state: LaunchState::Starting,
+            started: now,
+            asked: Duration::ZERO,
+            asking_since: None,
+            unknown: None,
+            declined: false,
+            hold,
+            ready_since: None,
+            adopted: false,
+            offered: false,
+            sent: false,
+            lost_since: None,
+        }
+    }
+
+    /// A launch of an agent started by hand, found at `now`.
+    pub fn adopted(now: Instant, hold: Duration) -> Track {
+        Track { adopted: true, ..Track::new(now, hold) }
+    }
+
+    /// Whether the state is published (`Terminal.launch`): a launch Yahui
+    /// typed always; an adopted one once it offered something.
+    pub fn published(&self) -> bool {
+        !self.adopted || self.offered
     }
 
     /// Time spent `starting` (or `asking`) since the line was typed, the
@@ -101,6 +146,7 @@ impl Track {
         if next == LaunchState::Ready {
             self.declined = false;
         }
+        self.offered |= matches!(next, LaunchState::Ready | LaunchState::Asking { .. });
         self.state = next;
     }
 
@@ -109,6 +155,14 @@ impl Track {
     pub fn see(&mut self, seen: LaunchScreen, hash: u64, launch: &str, now: Instant) -> Step {
         if self.state.is_final() {
             return Step::Keep;
+        }
+        if self.adopted {
+            let offers = matches!(seen, LaunchScreen::Ready { .. } | LaunchScreen::Ask(_));
+            if offers || !self.offered || self.sent {
+                self.lost_since = None;
+            } else if now.saturating_duration_since(*self.lost_since.get_or_insert(now)) >= LOST_HOLD {
+                return Step::Remove;
+            }
         }
         if !matches!(seen, LaunchScreen::Unknown { .. }) {
             self.unknown = None;
@@ -119,7 +173,9 @@ impl Track {
             self.ready_since = None;
         }
         let next = match seen {
-            LaunchScreen::NeedsTerminal { reason: LaunchReason::AgentExited, .. } if self.declined => return Step::Remove,
+            LaunchScreen::NeedsTerminal { reason: LaunchReason::AgentExited, .. } if self.declined || self.adopted => return Step::Remove,
+            // Yahui did not type it: the user is at the terminal already.
+            LaunchScreen::NeedsTerminal { .. } if self.adopted => None,
             LaunchScreen::NeedsTerminal { reason, detail } => Some(LaunchState::NeedsTerminal { reason, detail, overridable: reason.overridable(), diagnosis: None }),
             LaunchScreen::Ready { .. } if self.state == LaunchState::Ready => None,
             // A draft in the box, or a menu over it: not ready (a waiting
@@ -146,7 +202,7 @@ impl Track {
                     self.unknown = Some((hash, now, detail));
                 }
                 let (_, since, detail) = self.unknown.as_ref().expect("set above");
-                let early = matches!(self.state, LaunchState::Starting | LaunchState::Asking { .. });
+                let early = !self.adopted && matches!(self.state, LaunchState::Starting | LaunchState::Asking { .. });
                 (early && now.saturating_duration_since(*since) >= UNKNOWN_LIMIT)
                     .then(|| LaunchState::NeedsTerminal { reason: LaunchReason::ScreenUnknown, detail: detail.clone(), overridable: LaunchReason::ScreenUnknown.overridable(), diagnosis: None })
             }
@@ -171,10 +227,11 @@ impl Track {
     }
 
     /// A read that failed (or one that showed neither the input box nor a
-    /// state change): the input box is not seen held; the start limit.
+    /// state change): the input box is not seen held; the start limit (not
+    /// for an adopted launch).
     pub fn timed_out(&mut self, now: Instant) -> Step {
         self.ready_since = None;
-        if self.state == LaunchState::Starting && self.starting_for(now) >= START_LIMIT {
+        if !self.adopted && self.state == LaunchState::Starting && self.starting_for(now) >= START_LIMIT {
             let detail = self.unknown.as_ref().and_then(|(_, _, d)| d.clone());
             self.set(LaunchState::NeedsTerminal { reason: LaunchReason::LaunchTimeout, detail, overridable: LaunchReason::LaunchTimeout.overridable(), diagnosis: None }, now);
             return Step::Set(self.state.clone());
@@ -404,5 +461,51 @@ mod tests {
             assert_eq!(t.see(empty(), 3, "l", t0 + s(50)), Step::Keep);
             assert_eq!(t.see(empty(), 3, "l", t0 + s(50) + READY_HOLD), Step::Set(LaunchState::Ready));
         }
+    }
+
+    /// An agent started by hand: nothing is published until its input box
+    /// has held or it asks; no unknown screen, no timeout, no sign-in card;
+    /// a draft or a menu over the box still offers it; anything else for
+    /// `LOST_HOLD` removes it, unless a message went in through it; the
+    /// agent's end removes it, never `agent_exited`.
+    #[test]
+    fn an_adopted_launch_offers_only_its_box_or_an_ask() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut t = Track::adopted(t0, READY_HOLD);
+        assert!(!t.published());
+        assert_eq!(t.see(unknown("Loading"), 1, "l", t0), Step::Keep);
+        assert_eq!(t.see(unknown("Loading"), 1, "l", t0 + s(60)), Step::Keep);
+        assert_eq!(t.timed_out(t0 + s(61)), Step::Keep);
+        let signed_out = LaunchScreen::NeedsTerminal { reason: LaunchReason::SignedOut, detail: None };
+        assert_eq!(t.see(signed_out, 2, "l", t0 + s(62)), Step::Keep);
+        assert_eq!((t.state.clone(), t.published()), (LaunchState::Starting, false));
+        assert_eq!(t.see(ready(), 3, "l", t0 + s(63)), Step::Keep, "the hold");
+        assert_eq!(t.see(ready(), 3, "l", t0 + s(63) + READY_HOLD), Step::Set(LaunchState::Ready));
+        assert!(t.published());
+        let from = t0 + s(70);
+        for input in [Some(InputBox::Draft), None] {
+            assert_eq!(t.see(LaunchScreen::Ready { input }, 4, "l", from + LOST_HOLD * 2), Step::Keep, "{input:?}");
+        }
+        assert_eq!(t.see(unknown("Working"), 5, "l", from + LOST_HOLD * 2), Step::Keep);
+        assert_eq!(t.see(unknown("Working"), 5, "l", from + LOST_HOLD * 3 - ms(1)), Step::Keep);
+        assert_eq!(t.see(ready(), 3, "l", from + LOST_HOLD * 3), Step::Keep, "back: the hold starts again");
+        assert_eq!(t.see(LaunchScreen::Starting, 6, "l", from + LOST_HOLD * 4), Step::Keep);
+        assert_eq!(t.see(LaunchScreen::Starting, 6, "l", from + LOST_HOLD * 5), Step::Remove);
+
+        // A message went in: it stays while the agent works; its end removes it.
+        let mut t = Track::adopted(t0, Duration::ZERO);
+        assert_eq!(t.see(ready(), 1, "l", t0), Step::Set(LaunchState::Ready));
+        t.sent = true;
+        assert_eq!(t.see(unknown("Working"), 2, "l", t0 + s(1)), Step::Keep);
+        assert_eq!(t.see(unknown("Working"), 2, "l", t0 + s(600)), Step::Keep);
+        assert_eq!(t.see(exited(), 3, "l", t0 + s(601)), Step::Remove);
+
+        // An ask is offered; answered, `starting` is published until the box.
+        let mut t = Track::adopted(t0, Duration::ZERO);
+        assert!(matches!(t.see(ask(), 1, "l", t0), Step::Set(LaunchState::Asking { .. })));
+        t.set(LaunchState::Starting, t0 + s(1));
+        assert!(t.published());
+        assert_eq!(t.see(ready(), 2, "l", t0 + s(2)), Step::Set(LaunchState::Ready));
     }
 }

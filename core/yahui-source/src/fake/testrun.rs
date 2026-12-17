@@ -81,6 +81,7 @@ pub(super) fn world(home: &Path) -> FakeWorld {
         screen_on_paste: None,
         reported: None,
         busy: None,
+        foreground: None,
     };
     let leaf = |pane: &str, t: &str| {
         Box::new(FLayout::Pane(FPane {

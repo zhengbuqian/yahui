@@ -6,6 +6,7 @@
 
 use crate::backend::LaunchLine;
 use yahui_agents::agents::{self, AgentDef};
+use yahui_agents::binding::{Env, ProcessFacts};
 use yahui_agents::launch::LaunchDef;
 use yahui_agents::screen::Screen;
 use yahui_protocol::catalog::Launcher;
@@ -61,6 +62,14 @@ impl Def {
     /// agent's startup screens.
     pub fn read(&self, s: &Screen, shell: &Shell) -> LaunchScreen {
         self.launch.read(s, shell)
+    }
+
+    /// Whether process `pid` of the terminal's foreground is the agent's
+    /// own, by the test its binding uses (`AgentDef::own_process`). `env`:
+    /// where the agents keep their files (`None`: not known, so a record
+    /// cannot be read).
+    pub fn owns(&self, facts: &ProcessFacts, pid: u32, env: Option<&Env>) -> bool {
+        env.is_some_and(|e| (self.agent.own_process)(facts, pid, e))
     }
 }
 

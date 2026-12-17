@@ -21,17 +21,45 @@
 //! ends, when the agent ends after the user declined an ask, or when a new
 //! `agent.launch` replaces a final one.
 //!
+//! The shell back in the foreground ends a launch (`agent_exited`) only
+//! after the agent was there: its own process ([`Front::Agent`]: its
+//! adapter's process test, the one its binding uses), or its input box held
+//! (the launch became `ready`). What the shell runs on its own while it
+//! starts or draws its prompt (a startup file's command, a forked shell,
+//! command substitutions in the shell's own group) never counts. An alias
+//! or wrapper whose process the test does not know ends by the shell back
+//! once it was `ready`, else by the screen (the prompt back after the
+//! command line) or by `launch_timeout`. `launch.send` never types while
+//! the shell alone is in the foreground.
+//!
+//! # An agent started by hand
+//!
+//! A launch is an agent process in a terminal without a bound session,
+//! whoever typed the command. A terminal whose binding names the agent's
+//! process but no session (`awaiting_first_prompt`), of an agent Yahui can
+//! start, on a runtime that takes `launch.send`, with no launch or a final
+//! one, gets one of the source's own ([`AgentService::adopt`]): no line
+//! typed, read and probed as any other, its first message sent and bound
+//! the same ways (its records looked up since the agent process's start).
+//! It is published only once it offers the agent's input box (`ready`) or
+//! an ask (`asking`) ([`Track::published`]); it never needs the terminal,
+//! times out or shows an unknown screen. It goes when the session is bound,
+//! when the agent's process ends or the shell is back (never
+//! `agent_exited`), and, until a message went in through it, after reads
+//! that offer nothing ([`track::LOST_HOLD`]); the next tick may find the
+//! agent again. It never refuses an `agent.launch` as `launch_active`.
+//!
 //! # The watcher (the bound)
 //!
 //! The watcher is a task of its own: the binder's rounds (process lookups
 //! of up to 4 s each) and the conversation poller never hold back a
 //! launch's reads. Only terminals with a launch that is not final are
-//! read: every [`LAUNCH_EVERY`] while `starting`, every [`LAUNCH_SLOW`]
-//! otherwise (`asking`, `ready`, a `needs_terminal` that is not final),
-//! never while Yahui types into the terminal. Each read is one screen read
-//! ([`READ_TIMEOUT`]) and, at the same time, where the catalog does not
-//! say whether the shell is in the foreground (`Terminal.busy`), one
-//! process lookup; the terminals due are read at the same time.
+//! read: every [`LAUNCH_EVERY`] while a published launch is `starting`,
+//! every [`LAUNCH_SLOW`] otherwise (`asking`, `ready`, a `needs_terminal`
+//! that is not final, an adopted launch not published), never while Yahui
+//! types into the terminal. Each read is one screen read ([`READ_TIMEOUT`])
+//! and, at the same time, one process lookup; the terminals due are read
+//! at the same time.
 //!
 //! # The hand-over
 //!
@@ -77,7 +105,7 @@ use crate::launch::adapter::{self, After, Def, LaunchScreen, Shell};
 use crate::launch::probe;
 use crate::launch::track::{self, Step, Track};
 use std::time::SystemTime;
-use yahui_agents::binding::SessionRef;
+use yahui_agents::binding::{ProcessFacts, SessionRef};
 use yahui_agents::screen::{self as scr, InputBox, Screen};
 use yahui_protocol::catalog::{KnownState, Lifecycle};
 use yahui_protocol::command::{AgentLaunch, LaunchAnswer, LaunchSend, ManagementCommand, ManagementResult};
@@ -86,6 +114,8 @@ use yahui_protocol::command::{AgentLaunch, LaunchAnswer, LaunchSend, ManagementC
 pub(super) const LAUNCH_EVERY: Duration = Duration::from_millis(300);
 /// How often any other launch's terminal is read.
 const LAUNCH_SLOW: Duration = Duration::from_secs(1);
+/// How long one lookup of a terminal's process facts may take.
+const FACTS_TIMEOUT: Duration = Duration::from_secs(4);
 /// The read of the shell before the line is typed.
 const BEFORE_READ: Duration = Duration::from_secs(1);
 /// How often a terminal the catalog has a program in front of is read
@@ -118,10 +148,15 @@ pub(super) struct Launch {
     token_at_launch: Option<BindingToken>,
     /// The shell's screen right before the line was typed.
     before: Option<Arc<Screen>>,
-    /// The line was typed (or may have been): the watcher reads.
+    /// The line was typed (or may have been), or the agent was started by
+    /// hand: the watcher reads.
     typed: bool,
-    /// A program other than the shell was in the foreground since.
-    away: bool,
+    /// The agent was there: its own process was in the terminal's
+    /// foreground ([`Front::Agent`]), or its input box held (the launch
+    /// became `ready`). The shell alone in front since ends the launch.
+    agent_seen: bool,
+    /// The agent was started by hand (no line typed by Yahui): its process.
+    adopted: Option<ProcessKey>,
     /// An answer or a message is being typed: the watcher keeps off.
     busy: bool,
     next_read: Instant,
@@ -131,8 +166,8 @@ pub(super) struct Launch {
     next_probe: Instant,
     /// What of the agent's own the reads last showed ([`shown_of`]).
     shown: Option<&'static str>,
-    /// When the line was about to be typed: records begun since may be
-    /// the launched agent's.
+    /// When the line was about to be typed (an agent started by hand: when
+    /// its process started): records begun since may be the agent's.
     launched_at: SystemTime,
     /// The first message the launch typed (`launch.send`).
     prompt: Option<FirstPrompt>,
@@ -243,15 +278,55 @@ fn hash_of(text: &str) -> u64 {
     h.finish()
 }
 
-/// Whether a program other than the shell is in the terminal's foreground,
-/// by the backend's process facts (Herdr: the foreground processes and the
-/// shell's pid). `None`: they do not say.
-fn other_in_front(f: &yahui_agents::binding::ProcessFacts) -> Option<bool> {
+/// What the terminal's foreground holds, by the backend's process facts
+/// (Herdr: the processes of the foreground group and the shell's pid).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Front {
+    /// The shell alone (its own pid, or processes named as a shell).
+    Shell,
+    /// The agent's own process ([`Def::owns`]), whatever runs beside it.
+    Agent,
+    /// Another program: what the shell runs while it starts or draws its
+    /// prompt, an alias's or wrapper's process, anything else.
+    Other,
+}
+
+/// What `f` says is in the foreground; `own`: the agent's process test.
+/// `None`: the facts list no foreground.
+fn front_of(f: &ProcessFacts, own: impl Fn(u32) -> bool) -> Option<Front> {
     if f.candidates.is_empty() {
         return None;
     }
+    if f.candidates.iter().any(|p| own(*p)) {
+        return Some(Front::Agent);
+    }
     let shell = |pid: u32| f.root_pid == Some(pid) || f.procs.iter().any(|p| p.pid == pid && p.name.as_deref().is_some_and(adapter::is_shell));
-    Some(!f.candidates.iter().all(|p| shell(*p)))
+    Some(if f.candidates.iter().all(|p| shell(*p)) { Front::Shell } else { Front::Other })
+}
+
+/// Whether process `p` (pid and start) still runs.
+fn alive(p: &ProcessKey) -> bool {
+    yahui_agents::binding::inspect(p.pid).is_some_and(|x| x.start == p.start)
+}
+
+/// When process `p` started (whole seconds, rounded down); `None` when it
+/// no longer runs.
+fn started_at(p: &ProcessKey) -> Option<SystemTime> {
+    let x = yahui_agents::binding::inspect(p.pid).filter(|x| x.start == p.start)?;
+    let secs = u64::try_from(yahui_agents::binding::start_unix(&x)?).ok()?;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+}
+
+/// What one read of a launch's terminal needs ([`AgentService::look`]).
+struct Due {
+    terminal: TerminalId,
+    id: LaunchId,
+    session: String,
+    native: String,
+    def: Def,
+    adopted: Option<ProcessKey>,
+    /// The terminal's status as the catalog has it.
+    status: Option<KnownState>,
 }
 
 impl AgentService {
@@ -312,8 +387,9 @@ impl AgentService {
             };
             {
                 let mut inner = self.inner.lock().unwrap();
-                // Before the foreground: the agent being started is that program.
-                if inner.launches.get(terminal).is_some_and(|l| !l.track.state.is_final()) {
+                // Before the foreground: the agent being started is that
+                // program. An agent started by hand is the foreground's.
+                if inner.launches.get(terminal).is_some_and(|l| !l.track.state.is_final() && l.adopted.is_none()) {
                     return Err(refused(LaunchRefusal::LaunchActive, "an agent is already starting in this terminal"));
                 }
                 if t.agent.is_none() && t.busy != Some(true) {
@@ -334,7 +410,8 @@ impl AgentService {
                             token_at_launch,
                             before: None,
                             typed: false,
-                            away: false,
+                            agent_seen: false,
+                            adopted: None,
                             busy: false,
                             next_read: now,
                             probing: false,
@@ -419,6 +496,7 @@ impl AgentService {
     /// Reads the terminals of launches that are due, at the same time, and
     /// starts the binding probes that are due (see the module docs).
     pub(super) async fn launch_tick(self: &Arc<Self>) {
+        self.adopt();
         let ids: Vec<TerminalId> = self.inner.lock().unwrap().launches.keys().cloned().collect();
         if ids.is_empty() {
             return;
@@ -446,7 +524,7 @@ impl AgentService {
                 }
                 if l.typed && !l.busy && !gated && !l.track.state.is_final() && l.next_read <= now {
                     let status = x.status.as_ref().map(|s| s.known_state());
-                    due.push((t, l.id.clone(), l.session.clone(), l.native.clone(), x.busy, status));
+                    due.push(Due { terminal: t, id: l.id.clone(), session: l.session.clone(), native: l.native.clone(), def: l.def, adopted: l.adopted.clone(), status });
                 }
             }
             (gone, due, probes)
@@ -458,11 +536,78 @@ impl AgentService {
             self.probe_launch(&t, &id);
         }
         let mut reads = tokio::task::JoinSet::new();
-        for (t, id, session, native, busy, status) in due {
+        for d in due {
             let this = self.clone();
-            reads.spawn(async move { this.look(&t, &id, &session, &native, busy, status).await });
+            reads.spawn(async move { this.look(d).await });
         }
         while reads.join_next().await.is_some() {}
+    }
+
+    /// Agents started by hand that wait for their first message (see the
+    /// module docs): each gets a launch of the source's own, read from the
+    /// next tick on and published once it offers something. A final launch
+    /// it replaces is taken out of the catalog at once.
+    fn adopt(&self) {
+        let mut replaced = false;
+        let found: Vec<(TerminalId, Def, ProcessKey)> = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .bindings
+                .iter()
+                .filter(|(t, b)| b.token.is_none() && b.reason == "awaiting_first_prompt" && inner.launches.get(*t).is_none_or(|l| l.track.state.is_final()))
+                .filter_map(|(t, b)| Some((t.clone(), adapter::definition(b.agent.kind)?, b.process.clone()?)))
+                .collect()
+        };
+        for (t, def, process) in found {
+            // The engine first (its lock is never taken under ours).
+            let Some((rv, native)) = self.engine.locate(IdKind::Terminal, t.as_str()) else { continue };
+            if !rv.capabilities.iter().any(|c| c == "launch.send") {
+                continue;
+            }
+            // A process that ended is not adopted.
+            let Some(since) = started_at(&process) else { continue };
+            let key = format!("{t}\u{1f}{}\u{1f}{}", process.pid, process.start);
+            let id = LaunchId::from(format!("ln_{}", yahui_agents::follower::short_hash(key.as_bytes()).trim_start_matches('g')));
+            let now = Instant::now();
+            let mut inner = self.inner.lock().unwrap();
+            let still = inner.bindings.get(&t).is_some_and(|b| b.token.is_none() && b.process.as_ref() == Some(&process))
+                && inner.launches.get(&t).is_none_or(|l| l.track.state.is_final());
+            if !still {
+                continue;
+            }
+            info!(terminal = %t, agent = def.kind(), launch = %id, "an agent started by hand waits for its first message; its launch is read");
+            replaced |= inner.launches.insert(
+                t,
+                Launch {
+                    id,
+                    def,
+                    command: String::new(),
+                    session: rv.session.clone(),
+                    native,
+                    track: Track::adopted(now, self.cfg.launch_ready_hold),
+                    token_at_launch: None,
+                    before: None,
+                    typed: true,
+                    agent_seen: false,
+                    adopted: Some(process),
+                    busy: false,
+                    next_read: now,
+                    probing: false,
+                    next_probe: now + self.cfg.bind_interval,
+                    shown: None,
+                    launched_at: since,
+                    prompt: None,
+                    worked: false,
+                    looking: false,
+                    fallback: false,
+                    checked: false,
+                },
+            )
+            .is_some();
+        }
+        if replaced {
+            self.engine.republish();
+        }
     }
 
     /// The terminals whose binding probes the launch watcher makes (the
@@ -500,23 +645,31 @@ impl AgentService {
         });
     }
 
-    /// One read of a launching terminal and what follows from it. `status`:
-    /// the terminal's status as the catalog has it.
-    async fn look(self: &Arc<Self>, t: &TerminalId, id: &LaunchId, session: &str, native: &str, busy: Option<bool>, status: Option<KnownState>) {
+    /// What terminal `native`'s foreground holds now, by one lookup of its
+    /// process facts ([`FACTS_TIMEOUT`] at most); `None`: no facts, or no
+    /// foreground in them.
+    async fn front_now(&self, session: &str, native: &str, def: Def) -> Option<Front> {
         let backend: Arc<dyn Backend> = self.engine.backend().clone();
-        let read = tokio::time::timeout(READ_TIMEOUT, backend.terminal_screen(session, native));
+        let facts = tokio::time::timeout(FACTS_TIMEOUT, backend.terminal_process(session, native)).await.ok().flatten()?;
+        let env = self.cfg.env.clone();
+        // The process test may read a record (Claude Code's).
+        tokio::task::spawn_blocking(move || front_of(&facts, |pid| def.owns(&facts, pid, env.as_ref()))).await.ok().flatten()
+    }
+
+    /// One read of a launching terminal and what follows from it.
+    async fn look(self: &Arc<Self>, d: Due) {
+        let (t, id, status) = (&d.terminal, &d.id, d.status);
+        let backend: Arc<dyn Backend> = self.engine.backend().clone();
+        let read = tokio::time::timeout(READ_TIMEOUT, backend.terminal_screen(&d.session, &d.native));
         let front = async {
-            match busy {
-                Some(b) => Some(b),
-                None => tokio::time::timeout(Duration::from_secs(4), backend.terminal_process(session, native))
-                    .await
-                    .ok()
-                    .flatten()
-                    .as_ref()
-                    .and_then(other_in_front),
-            }
+            let front = self.front_now(&d.session, &d.native, d.def).await;
+            let ended = match d.adopted.clone() {
+                Some(p) => tokio::task::spawn_blocking(move || !alive(&p)).await.unwrap_or(false),
+                None => false,
+            };
+            (front, ended)
         };
-        let (read, in_front) = tokio::join!(read, front);
+        let (read, (front, ended)) = tokio::join!(read, front);
         let now = Instant::now();
         let (step, probe_now, check, lookup) = {
             let mut inner = self.inner.lock().unwrap();
@@ -528,14 +681,16 @@ impl AgentService {
                 l.worked = true;
             }
             let mut empty_box = false;
-            if in_front == Some(true) {
-                l.away = true;
+            if front == Some(Front::Agent) {
+                l.agent_seen = true;
             }
             let mut probe_now = false;
             let step = match &read {
+                // The process of an agent started by hand ended.
+                _ if ended => Step::Remove,
                 Ok(Ok(text)) => {
                     let screen = screen_of(text);
-                    let shell = Shell { command: &l.command, before: l.before.as_deref(), returned: l.away && in_front == Some(false) };
+                    let shell = Shell { command: &l.command, before: l.before.as_deref(), returned: l.agent_seen && front == Some(Front::Shell) };
                     let seen = l.def.read(&screen, &shell);
                     empty_box = matches!(seen, LaunchScreen::Ready { input: Some(InputBox::Empty) });
                     // Something new of the agent's own: its session may be
@@ -554,14 +709,27 @@ impl AgentService {
                 }
                 _ => l.track.timed_out(now),
             };
-            probe_now |= step == Step::Set(LaunchState::Ready);
+            if step == Step::Remove {
+                inner.launches.remove(t);
+                drop(inner);
+                info!(terminal = %t, launch = %id, by_hand = d.adopted.is_some(), "the launch is removed: the agent ended after a decline, or one started by hand ended or offers nothing");
+                self.engine.republish();
+                return;
+            }
+            if step == Step::Set(LaunchState::Ready) {
+                // Its input box held: the agent was there, whatever process
+                // (an alias's, a wrapper's) runs it.
+                l.agent_seen = true;
+                probe_now = true;
+            }
             if probe_now {
                 l.next_probe = now;
             }
             let started_with = l.def.agent.started_with.is_some();
             // The launch's first message waits for its record.
             let waiting = started_with && l.prompt.is_some() && !l.fallback && !l.checked && unbound.is_some();
-            l.next_read = now + if l.track.state == LaunchState::Starting || waiting { LAUNCH_EVERY } else { LAUNCH_SLOW };
+            let fast = (l.track.state == LaunchState::Starting && l.track.published()) || waiting;
+            l.next_read = now + if fast { LAUNCH_EVERY } else { LAUNCH_SLOW };
             let turn_over = status == Some(KnownState::Done) || (l.worked && status == Some(KnownState::Idle));
             // Looked up in the agent's records, one lookup at a time.
             let lookup = match (&l.prompt, &unbound) {
@@ -585,9 +753,6 @@ impl AgentService {
             if check {
                 l.checked = true;
             }
-            if step == Step::Remove {
-                inner.launches.remove(t);
-            }
             (step, probe_now, check, lookup)
         };
         if probe_now {
@@ -599,20 +764,13 @@ impl AgentService {
         if check {
             tokio::spawn(self.clone().launch_check(t.clone(), id.clone()));
         }
-        match step {
-            Step::Keep => {}
-            Step::Set(s) => {
-                info!(terminal = %t, launch = %id, state = s.word(), reason = ?match &s { LaunchState::NeedsTerminal { reason, .. } => Some(reason.word()), _ => None }, "launch state");
-                if matches!(s, LaunchState::NeedsTerminal { reason: LaunchReason::CommandNotFound, .. }) {
-                    // What is installed may have changed.
-                    self.launch_probe.notify_one();
-                }
-                self.engine.republish();
+        if let Step::Set(s) = step {
+            info!(terminal = %t, launch = %id, state = s.word(), reason = ?match &s { LaunchState::NeedsTerminal { reason, .. } => Some(reason.word()), _ => None }, "launch state");
+            if matches!(s, LaunchState::NeedsTerminal { reason: LaunchReason::CommandNotFound, .. }) {
+                // What is installed may have changed.
+                self.launch_probe.notify_one();
             }
-            Step::Remove => {
-                info!(terminal = %t, launch = %id, "the agent ended after the user declined; the launch is over");
-                self.engine.republish();
-            }
+            self.engine.republish();
         }
     }
 
@@ -756,7 +914,8 @@ impl AgentService {
     }
 
     /// `launch.send`: as `prompt.submit` for text alone: the text checked,
-    /// the gate, the screen checked to show the agent's input box free,
+    /// the gate, the foreground checked not to be the shell alone, the
+    /// screen checked to show the agent's input box free,
     /// then the text and the submit key once. Sent anyway (`force`, 03.03
     /// §9 "Send anyway"): also to a launch that needs the terminal for a
     /// screen Yahui does not recognise, and without the screen check; a
@@ -774,6 +933,12 @@ impl AgentService {
         let h = self.hold_launch(command, terminal, &c.launch_id, true, c.force)?;
         let mut keyed = false;
         let r: Result<(), ApiError> = async {
+            // The shell alone in the foreground: the agent ended, whatever
+            // its old screen still shows (never typed into, also with force).
+            // No facts: no verdict, the screen decides.
+            if self.front_now(&h.session, &h.native, h.def).await == Some(Front::Shell) {
+                return Err(unavailable(UnavailableReason::NotReady, "the agent is not at its input box"));
+            }
             let checked: Result<(), ApiError> = match self.read_held_screen(&h).await {
                 Ok((LaunchScreen::Ready { input: Some(InputBox::Empty | InputBox::Unreadable) }, _)) => Ok(()),
                 Ok((LaunchScreen::Ready { input: Some(InputBox::Draft) }, _)) => Err(message_refusal(refusal(
@@ -815,6 +980,7 @@ impl AgentService {
         let typed = r.is_ok();
         let process = self.inner.lock().unwrap().bindings.get(terminal).filter(|b| b.token.is_none()).and_then(|b| b.process.clone());
         self.release_launch(terminal, &c.launch_id, |l| {
+            l.track.sent |= typed;
             if typed && l.prompt.is_none() {
                 l.prompt = Some(FirstPrompt { text, sent: Instant::now(), process });
                 // Bound by the keystroke match, not by a lookup in the
@@ -915,6 +1081,10 @@ impl AgentService {
             inner.launches.remove(&t.id);
             return;
         }
+        // An agent started by hand that has offered nothing yet.
+        if !l.track.published() {
+            return;
+        }
         t.launch = Some(TerminalLaunch { id: l.id.clone(), agent: l.def.kind().to_owned(), state: l.track.state.clone() });
     }
 }
@@ -983,7 +1153,7 @@ mod tests {
             Some(os) => AgentService::new_with(engine.clone(), cfg, os),
             None => AgentService::new(engine.clone(), cfg),
         };
-        engine.set_launchers(["claude", "codex"].iter().map(|k| adapter::definition(k).unwrap().launcher()).collect());
+        engine.set_launchers(["claude", "codex", "agy"].iter().map(|k| adapter::definition(k).unwrap().launcher()).collect());
         World { _dir: dir, fb, engine, svc }
     }
 
@@ -1367,6 +1537,266 @@ mod tests {
         let l2 = w.term().await.launch.unwrap();
         assert_ne!(l2.id, l.id);
         assert_eq!(l2.state, LaunchState::Starting);
+    }
+
+    // The terminal's foreground: the shell back ends a launch only after
+    // the agent's own process was there.
+
+    /// Pids no process has (above the highest pid Linux and macOS give).
+    const SHELL: u32 = 4_200_000;
+
+    impl World {
+        /// The terminal's foreground as the backend lists it: `procs` (pid,
+        /// name, the name also its argv0) of the terminal whose shell is
+        /// `shell`.
+        fn front(&self, shell: u32, procs: &[(u32, &str)]) {
+            let fg: Vec<serde_json::Value> = procs.iter().map(|(pid, name)| json!({"pid": pid, "name": name, "argv0": name})).collect();
+            self.ctl("fake.set_terminal", json!({"pid": shell, "foreground": fg}));
+        }
+    }
+
+    fn agy_command() -> String {
+        adapter::definition("agy").unwrap().line(false).command
+    }
+
+    /// agy 1.5.32's first screen: its empty input box.
+    fn agy_start() -> String {
+        include_str!("../../yahui-agents/tests/fixtures/screens/agy/v1532-start.txt").to_owned()
+    }
+
+    /// A slow shell start (startup files that run programs, observed with
+    /// zsh): the line typed ahead is echoed, the shell runs its own
+    /// programs in the foreground and is alone in front again before it
+    /// runs agy. The launch stays `starting`, then is `ready` on agy's
+    /// box. Before: the first program in front counted as the agent and
+    /// the shell alone after it as the agent gone (`agent_exited`, final).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_shell_start_is_not_the_agent_exiting() {
+        let w = world().await;
+        w.screen("", None);
+        w.launch(1, "agy", false).await.expect("typed");
+        // No busy flag from the backend: its process facts say what is in front.
+        w.ctl("fake.set_terminal", json!({"busy": null}));
+        let cmd = agy_command();
+        let s = SHELL;
+        let steps: [&[(u32, &str)]; 5] = [
+            &[(s, "zsh")],
+            &[(s + 1, "getent")],
+            &[(s + 2, "zsh")],
+            &[(s + 2, "zsh"), (s + 3, "zsh"), (s + 4, "zsh"), (s + 5, "tail"), (s + 6, "printf"), (s + 7, "cut"), (s + 8, "sed")],
+            &[(s, "zsh")],
+        ];
+        for (i, fg) in steps.iter().enumerate() {
+            if i == 4 {
+                w.screen(&format!("{cmd}\n{PROMPT} {cmd}"), None);
+            }
+            w.front(s, fg);
+            w.tick().await;
+            assert_eq!(w.term().await.launch.map(|l| l.state), Some(LaunchState::Starting), "step {i}: {fg:?}");
+        }
+        w.front(s, &[(s + 9, "agy")]);
+        w.screen(&format!("{cmd}\n{PROMPT} {cmd}\n{}", agy_start()), None);
+        w.watch("ready", |l| l.is_some_and(|l| l.state == LaunchState::Ready)).await;
+    }
+
+    /// agy's own process in front, then the shell alone: the agent ended,
+    /// `agent_exited` (final, nothing to send anyway).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_shell_back_after_the_agent_ends_the_launch() {
+        let w = world().await;
+        w.screen("", None);
+        w.launch(1, "agy", false).await.expect("typed");
+        w.ctl("fake.set_terminal", json!({"busy": null}));
+        let cmd = agy_command();
+        w.screen(&format!("{cmd}\n{PROMPT} {cmd}"), None);
+        w.front(SHELL, &[(SHELL + 9, "agy")]);
+        w.tick().await;
+        assert_eq!(w.term().await.launch.map(|l| l.state), Some(LaunchState::Starting));
+        w.front(SHELL, &[(SHELL, "zsh")]);
+        let l = w.watch("agent_exited", |l| l.is_some_and(|l| l.state.is_final())).await.unwrap();
+        assert_eq!(l.state, LaunchState::NeedsTerminal { reason: LaunchReason::AgentExited, detail: None, overridable: false, diagnosis: None });
+    }
+
+    impl World {
+        /// agy started through a wrapper whose process its adapter's test
+        /// does not know (`node` in front), `ready` on agy's box.
+        async fn wrapped_ready(&self) -> LaunchId {
+            self.screen("", None);
+            self.launch(1, "agy", false).await.expect("typed");
+            self.ctl("fake.set_terminal", json!({"busy": null}));
+            let cmd = agy_command();
+            self.front(SHELL, &[(SHELL + 9, "node")]);
+            self.screen(&format!("{cmd}\n{PROMPT} {cmd}\n{}", agy_start()), None);
+            self.watch("ready", |l| l.is_some_and(|l| l.state == LaunchState::Ready)).await.unwrap().id
+        }
+    }
+
+    /// An agent started through an alias or wrapper, `ready` on its box,
+    /// then the shell alone in front while its old box is still on the
+    /// screen: the agent ended, `agent_exited`. Before: the launch stayed
+    /// `ready` (only the agent's own process counted as the agent there).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wrapped_agent_that_was_ready_ends_when_the_shell_is_back() {
+        let w = world().await;
+        w.wrapped_ready().await;
+        w.front(SHELL, &[(SHELL, "zsh")]);
+        let l = w.watch("agent_exited", |l| l.is_some_and(|l| l.state.is_final())).await.unwrap();
+        assert_eq!(l.state, LaunchState::NeedsTerminal { reason: LaunchReason::AgentExited, detail: None, overridable: false, diagnosis: None });
+    }
+
+    /// The same, a message sent before the watcher read the shell back:
+    /// the old box on the screen passes the screen check, but the shell
+    /// alone in front refuses it `not_ready`, also with `force`; nothing
+    /// typed. Before: typed into the shell.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_is_never_typed_into_the_shell_alone_in_front() {
+        let w = world().await;
+        let id = w.wrapped_ready().await;
+        w.front(SHELL, &[(SHELL, "zsh")]);
+        let t = w.public().await;
+        for (n, force) in [(1, false), (2, true)] {
+            let cmd = CommandId::from(format!("s-{n}"));
+            let c = ManagementCommand::LaunchSend(LaunchSend { terminal_id: TerminalId::from("term-1"), launch_id: id.clone(), text: "hello".into(), force });
+            let r = w.svc.launch_command(&cmd, &w.rt(), &t, &c, Instant::now()).await;
+            w.svc.finish(&t, &cmd, Delivered::Settled);
+            let e = r.expect_err("refused");
+            assert_eq!(e.details.unwrap()["reason"], "not_ready", "force {force}");
+        }
+        assert!(w.keys().is_empty(), "nothing typed: {:?}", w.keys());
+    }
+
+    // An agent started by hand that waits for its first message.
+
+    /// agy started by hand (a real process stands in for it): ended when
+    /// dropped.
+    struct ByHand(std::process::Child);
+    impl Drop for ByHand {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    impl World {
+        /// agy started by hand in term-1: the backend names it and lists
+        /// its process (argv0 `agy`) in the foreground. The binder's probe
+        /// finds it waiting for its first message.
+        async fn by_hand(&self) -> ByHand {
+            let agy = ByHand(std::process::Command::new("sleep").arg("60").spawn().unwrap());
+            let pid = agy.0.id();
+            self.ctl("fake.set_terminal", json!({"agent": "agy", "pid": pid, "foreground": [{"pid": pid, "name": "agy", "argv0": "agy"}]}));
+            let t = self.until("named", |t| t.agent.is_some()).await;
+            self.svc.probe(&t).await;
+            let b = self.svc.inner.lock().unwrap().bindings.get(&t.id).map(|b| (b.reason, b.process.as_ref().map(|p| p.pid)));
+            assert_eq!(b, Some(("awaiting_first_prompt", Some(pid))));
+            agy
+        }
+
+        /// `launch.send` of `text` through launch `id`.
+        async fn send(&self, n: u32, id: &LaunchId, text: &str) -> Result<ManagementResult, ApiError> {
+            let t = self.public().await;
+            let cmd = CommandId::from(format!("s-{n}"));
+            let c = ManagementCommand::LaunchSend(LaunchSend { terminal_id: TerminalId::from("term-1"), launch_id: id.clone(), text: text.into(), force: false });
+            let r = self.svc.launch_command(&cmd, &self.rt(), &t, &c, Instant::now()).await;
+            self.svc.finish(&t, &cmd, Delivered::Settled);
+            r
+        }
+    }
+
+    /// agy started by hand at its empty input box, after a launch Yahui
+    /// typed ended `command_not_found`: nothing is offered until the box
+    /// has held for the ready hold, then a `ready` launch; `launch.send`
+    /// types the message; the session bound, the launch is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_started_by_hand_at_its_box_is_offered_ready() {
+        let w = world_with(Duration::from_millis(600)).await;
+        w.screen(PROMPT, None);
+        w.launch(1, "codex", false).await.expect("typed");
+        w.screen(&format!("{PROMPT} codex\nzsh: command not found: codex\n{PROMPT}"), None);
+        let typed = w.watch("not found", |l| l.is_some_and(|l| l.state.is_final())).await.unwrap();
+
+        let _agy = w.by_hand().await;
+        w.screen(&agy_start(), None);
+        w.tick().await;
+        let t = w.public().await;
+        let adopted = w.svc.inner.lock().unwrap().launches.get(&t).map(|l| (l.id.clone(), l.adopted.is_some()));
+        assert!(adopted.as_ref().is_some_and(|(id, by_hand)| *id != typed.id && *by_hand), "{adopted:?}");
+        assert_eq!(w.term().await.launch, None, "nothing offered before the hold");
+        let l = w.watch("ready", |l| l.is_some_and(|l| l.state == LaunchState::Ready)).await.unwrap();
+        assert_eq!((l.agent.as_str(), &l.id), ("agy", &adopted.unwrap().0));
+
+        w.send(1, &l.id, "hello").await.expect("typed");
+        assert_eq!(w.keys().last().unwrap(), "prompt:hello");
+        w.ctl("fake.set_terminal", json!({"reported": {"agent": "agy", "kind": "id", "value": "00000000-0000-4000-8000-000000000002"}}));
+        w.svc.probe(&w.term().await).await;
+        w.engine.republish();
+        let after = w.term().await;
+        assert!(bound(&after), "{:?} {:?}", after.chat_binding, after.launch);
+        assert!(w.svc.inner.lock().unwrap().launches.is_empty());
+    }
+
+    /// agy started by hand on a screen that offers nothing (its sign-in, a
+    /// screen the adapter does not know): no launch is published, not even
+    /// after the time that makes a typed launch `screen_unknown`. Its box
+    /// later: `ready`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_started_by_hand_offers_nothing_on_other_screens() {
+        let w = world().await;
+        let _agy = w.by_hand().await;
+        let t = w.public().await;
+        let sign_in = include_str!("../../yahui-agents/tests/fixtures/screens/agy/launch-signed-out.txt");
+        let unknown = "  Something new 9.9\n\n  >> not a box we know\n";
+        for (screen, during) in [(sign_in, Duration::from_millis(600)), (unknown, track::UNKNOWN_LIMIT + Duration::from_secs(1))] {
+            w.screen(screen, None);
+            let from = Instant::now();
+            while from.elapsed() < during {
+                w.tick().await;
+                assert_eq!(w.term().await.launch, None);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(w.svc.inner.lock().unwrap().launches.contains_key(&t), "read, not published");
+        }
+        w.screen(&agy_start(), None);
+        w.watch("ready", |l| l.is_some_and(|l| l.state == LaunchState::Ready)).await;
+    }
+
+    /// The process of an agent started by hand ends: its launch is removed
+    /// (no `agent_exited` card) and not made again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_started_by_hand_that_ends_leaves_no_card() {
+        let w = world().await;
+        let agy = w.by_hand().await;
+        w.screen(&agy_start(), None);
+        w.watch("ready", |l| l.is_some_and(|l| l.state == LaunchState::Ready)).await;
+        drop(agy);
+        w.screen(PROMPT, None);
+        w.watch("removed", |l| {
+            assert!(!l.is_some_and(|l| matches!(l.state, LaunchState::NeedsTerminal { .. })), "{l:?}");
+            l.is_none()
+        })
+        .await;
+        for _ in 0..5 {
+            w.tick().await;
+        }
+        assert!(w.svc.inner.lock().unwrap().launches.is_empty());
+        assert_eq!(w.term().await.launch, None);
+    }
+
+    /// agy started by hand in a folder it does not trust yet: its trust
+    /// ask is offered (`asking`) and answered by its keys; then its box.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_started_by_hand_offers_its_trust_ask() {
+        let w = world().await;
+        let _agy = w.by_hand().await;
+        let trust = include_str!("../../yahui-agents/tests/fixtures/screens/agy/folder-trust.ansi");
+        w.ctl("fake.set_screen", json!({"text": trust, "on_key": [{"key": "enter", "text": agy_start()}]}));
+        let l = w.watch("asking", |l| l.is_some_and(|l| l.state.word() == "asking")).await.unwrap();
+        let LaunchState::Asking { ask } = &l.state else { unreachable!() };
+        assert_eq!(ask.kind, RequestKind::Trust);
+        let a = w.answer(1, &l.id, &ask.id, "o1").await.unwrap();
+        assert_eq!((a.outcome, a.confirmed), (AnswerOutcome::Sent, Some(true)));
+        assert_eq!(w.keys(), ["enter"]);
+        w.watch("ready", |l| l.is_some_and(|l| l.state == LaunchState::Ready)).await;
     }
 
     // Codex's launch asks (`launch.answer`): each option with exactly the

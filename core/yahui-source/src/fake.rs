@@ -282,6 +282,21 @@ pub struct FTerminal {
     /// `fake.set_terminal {busy}` (`null`: the fake cannot tell).
     #[serde(default)]
     pub busy: Option<bool>,
+    /// The processes of the terminal's foreground, as Herdr's
+    /// `pane.process_info` lists them (`fake.set_terminal {foreground:
+    /// [{pid, name, argv0?}]}`); `None`: none listed (as herdr-core without
+    /// a foreground).
+    #[serde(default)]
+    pub foreground: Option<Vec<FProc>>,
+}
+
+/// One foreground process of a fake terminal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FProc {
+    pub pid: u32,
+    pub name: String,
+    #[serde(default)]
+    pub argv0: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -629,6 +644,7 @@ impl SessionWorld {
             screen_on_paste: None,
             reported: None,
             busy: None,
+            foreground: None,
         });
         id
     }
@@ -1584,6 +1600,7 @@ impl FakeWorld {
             screen_on_paste: None,
             reported: None,
             busy: None,
+            foreground: None,
         };
         let main = SessionWorld {
             epoch: 1,
@@ -1883,7 +1900,7 @@ impl FakeBackend {
     /// - `fake.apply {session, kind, input}` → applies a management command
     ///   with native IDs as an external client; returns its native result.
     /// - `fake.set_terminal {session, terminal_id, title?, status?, agent?,
-    ///   cwd?, pid?, reported?, busy?}`.
+    ///   cwd?, pid?, reported?, busy?, foreground?}`.
     /// - `fake.liveness {session, state: "online"|"stale"}`.
     /// - `fake.restart {session}` → new epoch, same native IDs, online.
     /// - `fake.corrupt {session, on}` → snapshots carry a dangling reference.
@@ -1970,6 +1987,9 @@ impl FakeBackend {
                         }
                         if let Some(b) = p.get("busy") {
                             t.busy = b.as_bool();
+                        }
+                        if let Some(f) = p.get("foreground") {
+                            t.foreground = serde_json::from_value(f.clone()).map_err(|e| invalid(format!("foreground: {e}")))?;
                         }
                         if let Some(r) = p.get("reported") {
                             let s = |k: &str| r.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -2300,9 +2320,10 @@ impl Backend for FakeBackend {
         Box::pin(async move { r })
     }
 
-    /// The terminal's `pid` as the root process and its agent kind, like
-    /// herdr-core (no foreground list, no reported session), after the
-    /// terminal's `fake.process_delay`.
+    /// The terminal's `pid` as the root process, its agent kind, the
+    /// session it reports and its `foreground` list (as Herdr's
+    /// `pane.process_info`; none: as herdr-core without a foreground),
+    /// after the terminal's `fake.process_delay`.
     fn terminal_process<'a>(
         &'a self,
         session: &'a str,
@@ -2316,13 +2337,14 @@ impl Backend for FakeBackend {
             let world = self.world();
             let s = world.sessions.get(session)?;
             let t = s.terminals.iter().find(|t| t.id == terminal)?;
+            let fg = t.foreground.clone().unwrap_or_default();
             Some(yahui_agents::binding::ProcessFacts {
                 agent: t.agent.clone(),
                 root_pid: t.pid,
-                candidates: vec![],
+                candidates: fg.iter().map(|p| p.pid).collect(),
                 tty: None,
                 reported: t.reported.as_ref().map(|(agent, kind, value)| yahui_agents::binding::ReportedSession { agent: agent.clone(), kind: kind.clone(), value: value.clone() }),
-                procs: Vec::new(),
+                procs: fg.into_iter().map(|p| yahui_agents::binding::FgProc { pid: p.pid, name: Some(p.name), argv0: p.argv0, cwd: None }).collect(),
             })
         })
     }

@@ -29,6 +29,13 @@ pub struct AgentDef {
     pub store: Store,
     /// Proves the session of the agent process in a terminal.
     pub resolve: fn(&ProcessFacts, &Env) -> Resolution,
+    /// Whether process `pid` of a terminal (one the backend lists in its
+    /// foreground) is this agent's own: the test [`AgentDef::resolve`] uses
+    /// to find the agent's process (its argv0; Claude Code: the record it
+    /// writes for its process, whatever the process is called). A launch
+    /// tells the agent it started from what the shell runs on its own while
+    /// it starts or draws its prompt.
+    pub own_process: fn(&ProcessFacts, u32, &Env) -> bool,
     /// Finds the session file of a session id (it may not exist yet).
     pub locate: fn(&str, &Env) -> Option<PathBuf>,
     /// How Yahui types into this agent's TUI; `None`: it cannot be sent to.
@@ -127,6 +134,7 @@ pub static AGENTS: &[AgentDef] = &[
         factory: claude::factory,
         store: Store::Files,
         resolve: resolve_claude,
+        own_process: claude_own,
         locate: locate_claude,
         input: Some(&input::CLAUDE),
         // Written against Claude Code 2.1.332.
@@ -156,6 +164,7 @@ pub static AGENTS: &[AgentDef] = &[
         factory: codex::factory,
         store: Store::Files,
         resolve: resolve_codex,
+        own_process: codex_own,
         locate: locate_codex,
         input: Some(&input::CODEX),
         screen: Some(crate::screen::codex::read),
@@ -178,6 +187,7 @@ pub static AGENTS: &[AgentDef] = &[
         factory: pi::factory,
         store: Store::Files,
         resolve: resolve_pi,
+        own_process: pi_own,
         locate: locate_pi,
         input: Some(&input::PI),
         screen: Some(crate::screen::pi::read_pi),
@@ -200,6 +210,7 @@ pub static AGENTS: &[AgentDef] = &[
         factory: pi::factory,
         store: Store::Files,
         resolve: resolve_omp,
+        own_process: omp_own,
         locate: locate_omp,
         // omp is a pi fork with pi's input box and keys.
         input: Some(&input::OMP),
@@ -223,6 +234,7 @@ pub static AGENTS: &[AgentDef] = &[
         factory: opencode::factory,
         store: Store::OpencodeDb,
         resolve: resolve_opencode,
+        own_process: opencode_own,
         locate: locate_opencode,
         input: Some(&input::OPENCODE),
         // Written against opencode 2.4.2.
@@ -248,6 +260,7 @@ pub static AGENTS: &[AgentDef] = &[
         factory: agy::factory,
         store: Store::Files,
         resolve: resolve_agy,
+        own_process: agy_own,
         locate: locate_agy,
         input: Some(&input::AGY),
         // Written against agy 1.5.18.
@@ -483,25 +496,38 @@ fn reported(facts: &ProcessFacts, kinds: &[&str], agent: &'static str, env: &Env
 // ---------------------------------------------------------------------
 // Claude Code: the per-process record `<config>/sessions/<pid>.json`.
 
+/// The session Claude Code's per-process record names for process `p`,
+/// when the record is that process's (pid, start time, PID domain) and of
+/// an interactive session.
+fn claude_record(p: &binding::Proc, env: &Env) -> Option<String> {
+    let v = binding::read_small_json(&env.claude().join("sessions").join(format!("{}.json", p.pid)), 64 * 1024)?;
+    let pid_ok = v.get("pid").and_then(Value::as_u64) == Some(p.pid as u64);
+    let interactive = v.get("kind").and_then(Value::as_str).is_none_or(|k| k == "interactive");
+    let start_ok = v.get("procStart").and_then(Value::as_str).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")) == Some(p.start.clone());
+    let domain_ok = match v.get("pidDomain").and_then(Value::as_str) {
+        Some(d) => binding::pid_domain(p.pid).as_deref() == Some(d),
+        None => true,
+    };
+    let sid = v.get("sessionId").and_then(Value::as_str).filter(|s| valid_uuid(s))?;
+    (pid_ok && interactive && start_ok && domain_ok).then(|| sid.to_owned())
+}
+
+/// Claude Code's own process: one its record names ([`claude_record`]).
+fn claude_own(_: &ProcessFacts, pid: u32, env: &Env) -> bool {
+    binding::inspect(pid).is_some_and(|p| claude_record(&p, env).is_some())
+}
+
+/// Whether the argv0 of process `pid` (the backend's, else the process
+/// table's) is one of `names`.
+fn argv0_in(facts: &ProcessFacts, pid: u32, names: &[&str]) -> bool {
+    facts.argv0(pid).is_some_and(|a| names.contains(&a.as_str()))
+}
+
 fn resolve_claude(facts: &ProcessFacts, env: &Env) -> Resolution {
-    let dir = env.claude().join("sessions");
     let mut found: Vec<(u32, ProcessKey, String)> = Vec::new();
     for (p, depth) in binding::candidates(facts) {
-        let Some(v) = binding::read_small_json(&dir.join(format!("{}.json", p.pid)), 64 * 1024) else {
-            continue;
-        };
-        let pid_ok = v.get("pid").and_then(Value::as_u64) == Some(p.pid as u64);
-        let interactive = v.get("kind").and_then(Value::as_str).is_none_or(|k| k == "interactive");
-        let start_ok = v.get("procStart").and_then(Value::as_str).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")) == Some(p.start.clone());
-        let domain_ok = match v.get("pidDomain").and_then(Value::as_str) {
-            Some(d) => binding::pid_domain(p.pid).as_deref() == Some(d),
-            None => true,
-        };
-        let Some(sid) = v.get("sessionId").and_then(Value::as_str).filter(|s| valid_uuid(s)) else {
-            continue;
-        };
-        if pid_ok && interactive && start_ok && domain_ok {
-            found.push((depth, p.key(), sid.to_owned()));
+        if let Some(sid) = claude_record(&p, env) {
+            found.push((depth, p.key(), sid));
         }
     }
     // The nearest session-naming process is the pane's agent; two at the
@@ -719,11 +745,17 @@ fn resolve_codex(facts: &ProcessFacts, env: &Env) -> Resolution {
         // background server the server holds them). Its process: the
         // nearest below the pane's shell, or the pane's own process when
         // that is Codex (exec'd into the pane, or the pane's command).
-        None => match binding::candidates(facts).into_iter().find(|(p, d)| *d > 0 || facts.argv0(p.pid).is_some_and(|a| a == "codex")) {
+        None => match binding::candidates(facts).into_iter().find(|(p, d)| *d > 0 || codex_own(facts, p.pid, env)) {
             Some((p, _)) if facts.agent.is_some() => Resolution::NotStarted { process: p.key() },
             _ => Resolution::Unavailable("identity_unproven"),
         },
     }
+}
+
+/// Codex's own process: argv0 `codex` (the native binary, also under the
+/// npm launcher's `node`).
+fn codex_own(facts: &ProcessFacts, pid: u32, _: &Env) -> bool {
+    argv0_in(facts, pid, &["codex"])
 }
 
 fn locate_codex(id: &str, env: &Env) -> Option<PathBuf> {
@@ -856,6 +888,14 @@ pub struct SessionFiles {
 pub static PI_FILES: SessionFiles = SessionFiles { argv0: &["pi"], folders: pi_folders };
 pub static OMP_FILES: SessionFiles = SessionFiles { argv0: &["omp"], folders: omp_folders };
 
+fn pi_own(facts: &ProcessFacts, pid: u32, _: &Env) -> bool {
+    argv0_in(facts, pid, PI_FILES.argv0)
+}
+
+fn omp_own(facts: &ProcessFacts, pid: u32, _: &Env) -> bool {
+    argv0_in(facts, pid, OMP_FILES.argv0)
+}
+
 fn enc(p: &str) -> String {
     p.trim_start_matches('/').replace(['/', '\\', ':'], "-")
 }
@@ -911,7 +951,7 @@ pub fn session_files(facts: &ProcessFacts, def: &SessionFiles, root: &Path, home
     }
     let procs: Vec<binding::Proc> = binding::candidates(facts)
         .into_iter()
-        .filter(|(p, _)| facts.argv0(p.pid).is_some_and(|a| def.argv0.contains(&a.as_str())))
+        .filter(|(p, _)| argv0_in(facts, p.pid, def.argv0))
         .map(|(p, _)| p)
         .collect();
     let p = match procs.as_slice() {
@@ -995,6 +1035,13 @@ fn session_header(path: &Path, cwd: &Path) -> Option<String> {
 // the selected session from the first prompt on); otherwise the evidence
 // of what opencode wrote to its database.
 
+/// The argv0 of opencode's TUI (its servers run as `opencode.exe serve …`).
+const OPENCODE_ARGV0: &[&str] = &["opencode"];
+
+fn opencode_own(facts: &ProcessFacts, pid: u32, _: &Env) -> bool {
+    argv0_in(facts, pid, OPENCODE_ARGV0)
+}
+
 fn locate_opencode(id: &str, env: &Env) -> Option<PathBuf> {
     let db = opencode::db_path(&env.home);
     opencode::has_session(&db, id).then_some(db)
@@ -1005,7 +1052,7 @@ fn resolve_opencode(facts: &ProcessFacts, env: &Env) -> Resolution {
         Some((session, process)) => {
             // The process is the TUI (argv0 `opencode`), not its private
             // server below it.
-            let tui = binding::candidates(facts).into_iter().find(|(p, _)| facts.argv0(p.pid).is_some_and(|a| a == "opencode")).map(|(p, _)| p.key());
+            let tui = binding::candidates(facts).into_iter().find(|(p, _)| argv0_in(facts, p.pid, OPENCODE_ARGV0)).map(|(p, _)| p.key());
             Resolution::Bound { process: tui.unwrap_or(process), session, proof: "reported", others: Vec::new() }
         }
         None => opencode_db(facts, &opencode::db_path(&env.home)),
@@ -1035,7 +1082,7 @@ pub fn opencode_db(facts: &ProcessFacts, db: &Path) -> Resolution {
     }
     let procs: Vec<binding::Proc> = binding::candidates(facts)
         .into_iter()
-        .filter(|(p, _)| facts.argv0(p.pid).is_some_and(|a| a == "opencode"))
+        .filter(|(p, _)| argv0_in(facts, p.pid, OPENCODE_ARGV0))
         .map(|(p, _)| p)
         .collect();
     let p = match procs.as_slice() {
@@ -1046,7 +1093,7 @@ pub fn opencode_db(facts: &ProcessFacts, db: &Path) -> Resolution {
     let (Some(cwd), Some(start)) = (facts.cwd(p.pid), binding::start_unix(&p)) else {
         return Resolution::Unavailable("identity_unproven");
     };
-    let shared = binding::pids_named(&["opencode"])
+    let shared = binding::pids_named(OPENCODE_ARGV0)
         .into_iter()
         .filter(|o| *o != p.pid)
         .take(16)
@@ -1078,6 +1125,12 @@ pub fn opencode_db(facts: &ProcessFacts, db: &Path) -> Resolution {
 // conversation it shows; otherwise the session Herdr's integration reports
 // (its PreInvocation hook, from the first prompt on).
 
+const AGY_ARGV0: &[&str] = &["agy"];
+
+fn agy_own(facts: &ProcessFacts, pid: u32, _: &Env) -> bool {
+    argv0_in(facts, pid, AGY_ARGV0)
+}
+
 fn locate_agy(id: &str, env: &Env) -> Option<PathBuf> {
     agy::valid_uuid(id).then(|| agy::transcript_path(&env.home, id))
 }
@@ -1085,7 +1138,7 @@ fn locate_agy(id: &str, env: &Env) -> Option<PathBuf> {
 fn resolve_agy(facts: &ProcessFacts, env: &Env) -> Resolution {
     presence_lock(facts, &agy::app_dir(&env.home).join("presence"), &env.home).unwrap_or_else(|| match reported(facts, &["agy", "antigravity", "antigravity-cli"], agy::KIND, env, locate_agy) {
         Some((session, process)) => Resolution::Bound { process, session, proof: "reported", others: Vec::new() },
-        None => match binding::candidates(facts).into_iter().find(|(p, _)| facts.argv0(p.pid).is_some_and(|a| a == "agy")) {
+        None => match binding::candidates(facts).into_iter().find(|(p, _)| agy_own(facts, p.pid, env)) {
             // agy runs but holds no lock (yet): 1.5.18 took one while it started,
             // 1.5.32 takes it with its first message.
             Some((p, _)) => Resolution::NotStarted { process: p.key() },
@@ -1109,7 +1162,7 @@ fn resolve_agy(facts: &ProcessFacts, env: &Env) -> Resolution {
 /// several locks held → `identity_ambiguous`. `None`: no agy process holds
 /// a lock (lsof found nothing).
 pub fn presence_lock(facts: &ProcessFacts, presence: &Path, home: &Path) -> Option<Resolution> {
-    let procs: Vec<binding::Proc> = binding::candidates(facts).into_iter().filter(|(p, _)| facts.argv0(p.pid).is_some_and(|a| a == "agy")).map(|(p, _)| p).collect();
+    let procs: Vec<binding::Proc> = binding::candidates(facts).into_iter().filter(|(p, _)| argv0_in(facts, p.pid, AGY_ARGV0)).map(|(p, _)| p).collect();
     let p = match procs.as_slice() {
         [] => return None,
         [p] => p.clone(),
@@ -1369,6 +1422,40 @@ mod tests {
         assert_eq!(since("waiting", at), (Some(Ok("blocked")), None));
         assert_eq!(since("something_new", at), (Some(Err("something_new".into())), None));
         assert_eq!(since("idle", None), (Some(Ok("idle")), None), "no time written");
+    }
+
+    /// Each agent's own process by the test its binding uses: the argv0
+    /// the backend lists (pi runs as `node` with argv0 `pi`), Claude Code
+    /// by the record it writes for its process, whatever the process is
+    /// called. What a shell runs while it starts or draws its prompt
+    /// (`getent`, a forked `zsh`, `sed`) is no agent's.
+    #[test]
+    fn an_agents_own_process_by_its_binding_test() {
+        let t = tempfile::tempdir().unwrap();
+        let env = Env::from_home(t.path());
+        let me = std::process::id();
+        let facts = |argv0: &str| ProcessFacts {
+            root_pid: Some(me),
+            candidates: vec![me],
+            procs: vec![binding::FgProc { pid: me, name: Some(argv0.into()), argv0: Some(argv0.into()), cwd: None }],
+            ..Default::default()
+        };
+        let own = |kind: &str, argv0: &str| (find(kind).unwrap().own_process)(&facts(argv0), me, &env);
+        for (kind, argv0) in [("agy", "agy"), ("codex", "codex"), ("opencode", "opencode"), ("pi", "pi"), ("omp", "omp")] {
+            assert!(own(kind, argv0), "{kind}");
+            for other in ["zsh", "getent", "sed", "node", "claude"] {
+                assert!(!own(kind, other), "{kind}: {other}");
+            }
+        }
+        assert!(!own("agy", "codex"));
+        // Claude Code: only with its record of this process.
+        assert!(!own("claude", "claude"));
+        let dir = env.claude().join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = binding::inspect(me).unwrap().start;
+        let rec = serde_json::json!({"pid": me, "sessionId": "11111111-2222-3333-4444-555555555555", "procStart": start, "kind": "interactive"});
+        std::fs::write(dir.join(format!("{me}.json")), rec.to_string()).unwrap();
+        assert!(own("claude", "2.1.332"), "the native installer's version-named binary");
     }
 
     #[test]
