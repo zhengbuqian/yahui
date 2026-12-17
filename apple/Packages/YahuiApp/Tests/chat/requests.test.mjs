@@ -415,7 +415,9 @@ test('a launch: the view of each state', () => {
   assert.equal(Q.launchView(null, 'Claude Code'), null);
   const v = state => Q.launchView({id: 'ln-1', agent: 'claude', state}, 'Claude Code');
   assert.deepEqual(v('starting'), {view: 'start', holds: true, ready: false, final: false, text: 'Starting Claude Code…'});
-  assert.deepEqual(v('ready'), {view: 'start', holds: true, ready: true, final: false, text: 'Starting Claude Code…'});
+  // Ready: the agent is up; nothing says "Starting".
+  assert.deepEqual(v('ready'), {view: 'start', holds: true, ready: true, final: false, text: 'Claude Code'});
+  assert.equal(Q.launchView({id: 'ln-1', state: 'ready'}, '').text, 'The agent');
   // A state word this page does not know: still starting (a message waits, nothing goes).
   assert.deepEqual(v('warming_up'), {view: 'start', holds: true, ready: false, final: false, text: 'Starting Claude Code…'});
   assert.deepEqual(Q.launchView({id: 'ln-1', agent: 'claude', state: 'asking', ask: folderTrust}, 'Claude Code'), {view: 'ask', holds: true, ready: false, final: false});

@@ -351,7 +351,8 @@
 
   /**
    * What the page draws for a launch (`Terminal.launch`, 03.03 §2.2), from its state alone:
-   *   start     starting, ready (and a state word this page does not know): the agent's mark, "Starting <agent>…"
+   *   start     starting (and a state word this page does not know): the agent's mark, "Starting <agent>…";
+   *             ready: the agent's mark and its name (the agent is up; its session comes with the first message)
    *   ask       asking: the ask, drawn as a request card
    *   signin    needs_terminal, signed_out: the sign-in card
    *   terminal  any other needs_terminal: the reason in one sentence, the screen's line, Open terminal
@@ -375,7 +376,8 @@
         detail: l.detail ? firstLine(String(l.detail)) || null : null,
       };
     }
-    return { view: 'start', holds: true, ready: l.state === 'ready', final: false, text: `Starting ${agent || 'the agent'}…` };
+    const ready = l.state === 'ready';
+    return { view: 'start', holds: true, ready, final: false, text: ready ? agent || 'The agent' : `Starting ${agent || 'the agent'}…` };
   }
 
   const api = { card, reduce, words, inTerminal, composerHint, helpsInTerminal, asking, answerability, firstLine, launchView, refusalWords, anywayWords, shortVersion, REASONS, IN_TERMINAL, TERMINAL_HELPS, SETTLE_LINGER, CONFIRM_WAIT };

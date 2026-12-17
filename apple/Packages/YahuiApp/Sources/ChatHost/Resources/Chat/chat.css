@@ -663,7 +663,8 @@ html[data-input="touch"] #pane.drop-no::after { content: attr(data-drop-reason);
 .yx-qi .yx-held-send { height: 24px; padding: 0 10px; font-size: 12px; font-weight: 600; }
 [data-input="touch"] .kf-pane .yx-qi .yx-held-send { min-height: 44px; min-width: 44px; padding: 0 14px; }
 /* A launch (chat.js launchHtml): in the middle of the pane above the dock, in place of the empty list. Starting:
- * the agent's mark in a turning ring and one line; an ask or why the terminal is needed: one card. */
+ * the agent's mark in a turning ring and one line; ready: the mark and the agent's name; an ask or why the
+ * terminal is needed: one card. */
 .launch { position: absolute; left: 0; right: 0; top: 0; bottom: var(--list-bottom, 0px); display: flex; padding: 16px var(--chat-content-gutter) 6vh;
   box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; pointer-events: none; }
 .launch[hidden] { display: none; }
@@ -672,6 +673,8 @@ html[data-input="touch"] #pane.drop-no::after { content: attr(data-drop-reason);
 .lc-ring { position: relative; width: 44px; height: 44px; display: grid; place-items: center; }
 .lc-ring::before { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 1.8px solid var(--neutral-border); border-top-color: var(--agent, var(--link)); animation: yx-spin 1s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .lc-ring::before { animation: none; } }
+/* Ready: the agent is up, nothing is in progress: no ring. */
+.lc-start[data-launch="ready"] .lc-ring::before { display: none; }
 /* The host's mark (ChatMeta.markHtml) sizes itself inline: the ring's and the kicker's size win. */
 .lc-ring > img, .lc-ring > .mk, .lc-ring > .agm { width: 22px !important; height: 22px !important; }
 .lc-mk { display: inline-grid; place-items: center; width: 13px; height: 13px; flex: none; }

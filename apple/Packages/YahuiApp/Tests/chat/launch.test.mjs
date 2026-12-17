@@ -147,6 +147,8 @@ for (const engine of ['chromium', 'webkit']) {
       assert.equal(await t.page.locator('#launch').isVisible(), true);
       assert.equal(await t.text('#launch'), 'Starting Claude Code…');
       assert.equal(await t.page.locator('#launch .lc-ring .mk').count(), 1, "the agent's mark");
+      const ring = () => t.page.$eval('#launch .lc-ring', el => getComputedStyle(el, '::before').display);
+      assert.notEqual(await ring(), 'none', 'starting: the ring is drawn');
       assert.equal(await t.page.locator('#rows .row').count(), 0, 'no conversation yet');
       assert.deepEqual((await t.dbg()).launch, {id: 'ln-1', state: 'starting', view: 'start', shown: true});
       assert.equal(t.posts('commands').length, 0, 'no conversation to list commands for');
@@ -167,7 +169,9 @@ for (const engine of ['chromium', 'webkit']) {
       for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i][0] >= boxes[i - 1][1] - 1, JSON.stringify(boxes));
       // Ready: the first goes, alone.
       await t.setLaunch(L('ready'));
-      assert.equal(await t.text('#launch'), 'Starting Claude Code…');
+      assert.equal(await t.text('#launch'), 'Claude Code', 'ready: the agent is up, nothing says it is starting');
+      assert.equal(await ring(), 'none', 'ready: no ring');
+      assert.equal(await t.page.locator('#launch .lc-ring .mk').count(), 1, "ready: the agent's mark stays");
       assert.deepEqual(t.posts('launchSend').map(m => [m.launch_id, m.text, m.id]), [['ln-1', TEXT, 'ls1']]);
       assert.deepEqual(await t.rows(), ['sending', 'waiting']);
       assert.equal(await t.page.locator('#tray .yx-qi.held[data-q="sending"] button').count(), 0, 'on its way: no longer editable');

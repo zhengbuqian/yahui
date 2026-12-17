@@ -1460,7 +1460,8 @@
       `<div class="yx-kicker">${kicker}</div>${title}${detail ? `<p class="auth-detail" title="${e(detail)}">${e(detail)}</p>` : ''}${btn}</div>`;
   }
   // A launch (03.03 §2.2) in the middle of the pane, in place of a conversation (requests.js launchView):
-  // starting and ready the agent's mark in a turning ring and "Starting <agent>…"; asking its ask as a
+  // starting the agent's mark in a turning ring and "Starting <agent>…"; ready the mark and the agent's name,
+  // nothing turning (the agent is up and takes the first message); asking its ask as a
   // request card (the options as the agent words them, in its order; the decline in the danger tone);
   // needs_terminal the reason in one sentence under a red dot and the agent's name, the screen's line, and
   // Open terminal, or for signed_out the sign-in card.
