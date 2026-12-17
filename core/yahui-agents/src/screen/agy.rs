@@ -1,18 +1,21 @@
-//! Antigravity CLI's screen (written against agy 1.5.18;
-//! constructed-equivalent captures in `tests/fixtures/screens/agy/`).
+//! Antigravity CLI's screen (written against agy 1.5.18, checked up to
+//! 1.5.32; constructed-equivalent captures in `tests/fixtures/screens/agy/`).
 //!
 //! agy draws its input box between two full-width `─` rules: prompt rows
-//! `> …` (continuation rows indented), the footer under the lower rule (left
+//! `> …` (continuation rows indented; from 1.5.32 an empty box holds a
+//! faint placeholder after the mark, [`BOX`]), the footer under the lower
+//! rule (left
 //! "? for shortcuts", "esc to cancel" while it works, empty with a draft;
 //! right "[mode · ]model[ · effort]" ending at the pane's edge; a
 //! `statusLine` command's output replaces it or follows it). The transcript separates turns with shorter `─`
 //! rules and echoes each prompt as `> …`; the box is the lowest prompt row
 //! with a rule right above it and one as wide under it ([`composer`]), at
-//! any pane width; what is drawn under it is not read.
+//! any pane width; what is drawn under it is not read, nor a notice above
+//! its upper rule (1.5.32: rows with a `┃` bar, "esc to dismiss").
 //!
 //! | Screen | Anchor (the lowest on the live screen) |
 //! | --- | --- |
-//! | input box | the lowest prompt row, between two rules as wide as the pane |
+//! | input box | the lowest prompt row, between two rules as wide as the pane; empty when every cell after the mark is faint (1.5.32's placeholder) or there is none |
 //! | slash menu | rows under the box, then `↑/↓ Navigate · enter Select · tab Complete` |
 //! | dialog (command, file creation, file edit, question) | no box; numbered options `> 1. …` above a `↑/↓ Navigate · …` hint row; the title above a full-width rule ("Command", "Create file", "Pending edit", "Question") |
 //! | a question's write-in entry | "Your answer:" under the options, the text typed, then `enter Submit[ All] · esc Back` |
@@ -201,7 +204,12 @@ fn survey_choices(t: &str) -> bool {
     parts.len() >= 2 && parts.iter().all(|p| choice(p)) && parts.iter().any(|p| p.starts_with("[0]"))
 }
 
-/// agy's input box for the shared finder: always ruled, no placeholder.
+/// agy's input box for the shared finder: always ruled. Up to 1.5.27 the
+/// empty box is the bare mark; 1.5.32 draws a placeholder in it after the
+/// mark ("Auto mode: … (shift+tab to cycle)", colour 8, faint), and typed
+/// text in the default colour. So text in the box is a draft only when a
+/// cell of it is not faint, and a read without styles cannot tell
+/// (`Unreadable`, as Codex's).
 const BOX: composer::Spec = composer::Spec {
     marks: &['>', '!'],
     upper_rule: rule_len,
@@ -209,7 +217,7 @@ const BOX: composer::Spec = composer::Spec {
     max_rows: usize::MAX,
     echo: no_echo,
     unruled: None,
-    placeholder: composer::Placeholder::None,
+    placeholder: composer::Placeholder::Faint,
 };
 
 fn no_echo(_: &Row) -> bool {

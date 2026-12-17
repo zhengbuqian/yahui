@@ -610,7 +610,7 @@ async fn agy_held_messages_are_taken_back_and_the_box_emptied() {
 
     // A draft in the terminal's box: nothing pressed.
     assert!(held.contains("\n>\n"));
-    a.call("fake.set_screen", json!({"session": "main", "terminal_id": "term-1", "text": held.replace("\n>\n", "\n> my draft\n")}));
+    a.call("fake.set_screen", json!({"session": "main", "terminal_id": "term-1", "text": agy_styled(&held.replace("\n>\n", "\n> my draft\n"))}));
     tokio::time::sleep(Duration::from_millis(800)).await;
     let (r, _) = cw.edit_queued(second, TIMEOUT).await.unwrap();
     assert_eq!(reason(&r.receipt), "draft_present");
@@ -618,13 +618,13 @@ async fn agy_held_messages_are_taken_back_and_the_box_emptied() {
     cw.dismiss(&r.command_id);
 
     // Up gives back both; ctrl+u and backspace a round at a time.
-    let taken_back = agy_screen("queued-two-taken-back");
+    let taken_back = agy_styled(&agy_screen("queued-two-taken-back"));
     let one_line = taken_back.replace("  Second: then the docs.\n", "");
     assert_ne!(one_line, taken_back);
     a.call(
         "fake.set_screen",
         json!({"session": "main", "terminal_id": "term-1", "text": held,
-               "on_key": [{"key": "up", "text": taken_back}, {"key": "ctrl+u", "text": one_line}, {"key": "ctrl+u", "text": agy_screen("queued-cleared")}]}),
+               "on_key": [{"key": "up", "text": taken_back}, {"key": "ctrl+u", "text": one_line}, {"key": "ctrl+u", "text": agy_styled(&agy_screen("queued-cleared"))}]}),
     );
     until(&cw, "no draft", |s| s.capabilities().allows(PROMPT_SUBMIT) && s.capabilities().allows(AGENT_EDIT_QUEUED)).await;
     // The taken-back text in the terminal's box is no draft of the user's:
@@ -667,6 +667,13 @@ async fn agy_held_messages_are_taken_back_and_the_box_emptied() {
     agent.kill().unwrap();
     let _ = agent.wait();
     ctl.shutdown();
+}
+
+/// An agy screen read with styles (as Herdr reads it), nothing faint: text
+/// in its box is typed. A read without styles cannot tell it from agy's
+/// faint placeholder (1.5.32) and reads the box as unreadable.
+fn agy_styled(text: &str) -> String {
+    format!("\x1b[0m{text}")
 }
 
 fn claude_screen(name: &str) -> String {

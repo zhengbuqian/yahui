@@ -54,8 +54,6 @@ pub struct Spec {
 /// How an agent shows that its box is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placeholder {
-    /// Nothing: any text in the box is typed.
-    None,
     /// A faint placeholder; a text-only read cannot tell it from typed text
     /// (`Unreadable`).
     Faint,
@@ -159,7 +157,6 @@ pub fn content(s: &Screen, c: &Composer, placeholder: Placeholder) -> InputBox {
         return InputBox::Empty;
     }
     match placeholder {
-        Placeholder::None => InputBox::Draft,
         Placeholder::Faint if !s.styled => InputBox::Unreadable,
         Placeholder::Faint => {
             if cells().all(|(row, i)| row.faint_at(i)) {

@@ -182,7 +182,7 @@
    "file": "screens/agy/sending.txt"
   },
   "taken-back": {
-   "file": "screens/agy/taken-back.txt"
+   "file": "screens/agy/taken-back.ansi"
   },
   "held-edited": {
    "file": "screens/agy/held-edited.txt"
@@ -191,7 +191,7 @@
    "file": "screens/agy/sending-edited.txt"
   },
   "taken-back-edited": {
-   "file": "screens/agy/taken-back-edited.txt"
+   "file": "screens/agy/taken-back-edited.ansi"
   },
   "w-t4b": {
    "file": "screens/agy/w-t4b.txt"

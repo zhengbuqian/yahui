@@ -315,6 +315,9 @@ fn agy_sign_in_and_first_run_need_the_terminal() {
         assert_eq!(seen("agy", &text("agy", name)), LaunchScreen::NeedsTerminal { reason: LaunchReason::FirstRunSetup, detail: None }, "{name}");
     }
     assert_eq!(seen("agy", &ansi("agy", "idle-empty")), READY);
+    // agy 1.5.32: its placeholder in the empty box (faint), under a notice.
+    assert_eq!(seen("agy", &ansi("agy", "v1532-start")), READY);
+    assert_eq!(seen("agy", &text("agy", "v1532-start")), LaunchScreen::Ready { input: Some(InputBox::Unreadable) });
 }
 
 // ---------------------------------------------------------------------------

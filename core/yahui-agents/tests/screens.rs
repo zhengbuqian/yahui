@@ -1473,7 +1473,8 @@ fn agy_input_box() {
         assert_eq!(agy::read(&text("agy", name)).word(), "input_empty", "{name} (text)");
     }
     assert_eq!(agy::read(&ansi("agy", "draft")).word(), "draft");
-    assert_eq!(agy::read(&text("agy", "draft")).word(), "draft");
+    // Without styles typed text and 1.5.32's faint placeholder look alike.
+    assert_eq!(agy::read(&text("agy", "draft")).word(), "input_unreadable");
     assert_eq!(agy::status_line(&text("agy", "idle-empty"), &Known::default()), vec![(SettingCategory::Model, "router/codex/gpt-6-luna:low".to_owned())]);
     assert_eq!(agy::status_line(&text("agy", "draft"), &Known::default()), vec![(SettingCategory::Model, "router/codex/gpt-6-luna:low".to_owned())]);
     assert_eq!(
@@ -1501,6 +1502,8 @@ fn agy_input_box_in_a_narrow_pane() {
     use yahui_agents::launch::LaunchScreen;
     for (name, input) in [("idle-39", InputBox::Empty), ("draft-39", InputBox::Draft)] {
         for (how, s) in [("ansi", ansi("agy", name)), ("text", text("agy", name))] {
+            // Text without styles may be the placeholder (1.5.32).
+            let input = if how == "text" && input == InputBox::Draft { InputBox::Unreadable } else { input };
             assert_eq!(agy::read(&s), ScreenState::Input { input }, "{name} {how}");
             assert_eq!(agy::launch(&s), LaunchScreen::Ready { input: Some(input) }, "{name} {how}");
         }
@@ -1515,6 +1518,47 @@ fn agy_input_box_in_a_narrow_pane() {
     assert_eq!(agy::read(&Screen::from_text(&tiny)).word(), "unknown");
     let eight = format!("{}\n>\n{}\n? for shortcuts", "─".repeat(8), "─".repeat(8));
     assert_eq!(agy::read(&Screen::from_text(&eight)).word(), "input_empty");
+}
+
+/// agy 1.5.32 just started (constructed in the shape of a real start
+/// screen; invented account and folder): a notice with a `┃` bar above the
+/// box, and in the empty box a placeholder in colour 8 (faint) after the
+/// `>` mark. Typed text is drawn in the default colour. Before, agy's box
+/// had no placeholder in Yahui's reader: the placeholder read as a draft,
+/// the launch never read ready and a send was refused (`draft_present`).
+/// A read without styles cannot tell the placeholder from typed text:
+/// `input_unreadable`, as for Codex. `v1532-start-40`: the placeholder
+/// wrapped onto a second row (how agy wraps it at 40 columns was not
+/// observed).
+#[test]
+fn agy_v1532_placeholder_is_an_empty_box() {
+    use yahui_agents::launch::LaunchScreen;
+    for (name, input) in [("v1532-start", InputBox::Empty), ("v1532-start-40", InputBox::Empty), ("v1532-draft", InputBox::Draft)] {
+        let s = ansi("agy", name);
+        assert_eq!(agy::read(&s), ScreenState::Input { input }, "{name}");
+        assert_eq!(agy::launch(&s), LaunchScreen::Ready { input: Some(input) }, "{name}");
+        assert!(agy::queue(&s).is_empty(), "{name}");
+        let t = text("agy", name);
+        assert_eq!(agy::read(&t), ScreenState::Input { input: InputBox::Unreadable }, "{name} text");
+        assert_eq!(agy::launch(&t), LaunchScreen::Ready { input: Some(InputBox::Unreadable) }, "{name} text");
+    }
+    let luna = vec![(SettingCategory::Model, "router/codex/gpt-6-luna:low".to_owned())];
+    assert_eq!(agy::status_line(&ansi("agy", "v1532-start"), &Known::default()), luna);
+    assert_eq!(agy::status_line(&ansi("agy", "v1532-draft"), &Known::default()), luna);
+    // The notice above the box's upper rule changes no read.
+    let raw = fixture_ansi("agy", "v1532-start");
+    let notice: Vec<&str> = raw.split('\n').filter(|r| r.contains('┃')).collect();
+    assert_eq!(notice.len(), 3);
+    let mut without = raw.clone();
+    for r in &notice {
+        without = without.replacen(&format!("{r}\n"), "", 1);
+    }
+    assert_eq!(agy::read(&Screen::from_ansi(&without)), agy::read(&ansi("agy", "v1532-start")));
+    assert_eq!(agy::status_line(&Screen::from_ansi(&without), &Known::default()), luna);
+    // Typed text after the placeholder's mark in the default colour, a
+    // faint cell among it: still a draft.
+    let mixed = raw.replace("\x1b[38;5;8mAuto mode: edits", "\x1b[0mfix \x1b[38;5;8mAuto mode: edits");
+    assert_eq!(agy::read(&Screen::from_ansi(&mixed)).word(), "draft");
 }
 
 /// Messages agy holds while it works (shapes observed on agy 1.5.18;
@@ -1539,7 +1583,7 @@ fn agy_queued_messages() {
     }
     // Up took both back into the box (one per line): a draft, nothing held;
     // after the clear keys an empty box.
-    assert_eq!(agy::read(&text("agy", "queued-two-taken-back")).word(), "draft");
+    assert_eq!(agy::read(&styled(&fixture("agy", "queued-two-taken-back"), &[])).word(), "draft");
     assert!(q("queued-two-taken-back").is_empty());
     assert_eq!(agy::read(&text("agy", "queued-cleared")).word(), "input_empty");
     assert!(q("queued-cleared").is_empty());
@@ -1731,7 +1775,7 @@ fn agy_background_task_panel_under_the_box() {
     assert_eq!(agy::read(&s).word(), "input_empty");
     assert_eq!(agy::status_line(&s, &Known::default()), vec![(SettingCategory::Model, "router/codex/gpt-6-luna:low".to_owned())]);
     let draft = rows.join("\n").replacen("\n>\n", "\n> queued text\n", 1);
-    assert_eq!(agy::read(&Screen::from_text(&draft)).word(), "draft");
+    assert_eq!(agy::read(&styled(&draft, &[])).word(), "draft");
 }
 
 /// agy 1.5.27 with a `statusLine` command printing "statusline probe" and
@@ -1753,6 +1797,7 @@ fn agy_background_task_panel_under_the_box() {
 fn agy_feedback_survey_is_a_picker() {
     for (name, word) in [("collision-feedback", "menu"), ("survey-native", "menu"), ("collision-control", "input_empty"), ("survey-typing-after", "draft")] {
         for (how, s) in [("ansi", ansi("agy", name)), ("text", text("agy", name))] {
+            let word = if how == "text" && word == "draft" { "input_unreadable" } else { word };
             assert_eq!(agy::read(&s).word(), word, "{name} {how}");
             if word == "menu" {
                 assert!(agy::queue(&s).is_empty() && agy::status_line(&s, &Known::default()).is_empty(), "{name} {how}");
@@ -1777,6 +1822,7 @@ fn agy_footer_under_a_status_line_command() {
         ("status-stacked-draft", "draft", luna.clone()),
     ] {
         for (how, s) in [("ansi", ansi("agy", name)), ("text", text("agy", name))] {
+            let word = if how == "text" && word == "draft" { "input_unreadable" } else { word };
             assert_eq!(agy::read(&s).word(), word, "{name} {how}");
             assert_eq!(agy::status_line(&s, &Known::default()), want, "{name} {how}");
         }
@@ -1917,7 +1963,7 @@ fn pi_opencode_agy_input_box_after_deletion() {
     // agy: the box between rules.
     let raw = fixture("agy", "draft");
     for (t, want) in [(">", "input_empty"), (">    ", "input_empty"), ("> line one\n  line two", "draft")] {
-        assert_eq!(agy::read(&Screen::from_text(&raw.replace("> draft text here", t))).word(), want, "{t:?}");
+        assert_eq!(agy::read(&styled(&raw.replace("> draft text here", t), &[])).word(), want, "{t:?}");
     }
 }
 
@@ -2071,7 +2117,7 @@ fn agy_input_box_with_rows_below() {
     // eight rows of the footer).
     let raw = fixture("agy", "idle-tasks-below");
     assert_eq!(agy::read(&Screen::from_text(&raw)).word(), "input_empty");
-    assert_eq!(agy::read(&Screen::from_text(&raw.replacen("\n>\n", "\n> run the tests\n", 1))).word(), "draft");
+    assert_eq!(agy::read(&styled(&raw.replacen("\n>\n", "\n> run the tests\n", 1), &[])).word(), "draft");
     assert_eq!(agy::status_line(&Screen::from_text(&raw), &Known::default()), vec![(SettingCategory::Model, "router/codex/gpt-6-luna:low".to_owned())]);
     // A full-width pair with a prompt row quoted in the transcript: the lowest is the box.
     assert_eq!(agy::read(&text("agy", "idle-lookalike-above")).word(), "input_empty");
