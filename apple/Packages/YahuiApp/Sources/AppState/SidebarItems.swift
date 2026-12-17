@@ -31,7 +31,7 @@ public struct SidebarItem: Identifiable, Equatable, Sendable {
         case nothingNeedsYou
         /// A group's list: the line under it, `count` members not reachable.
         case groupUnavailable
-        /// A group with no member to show (and none unavailable).
+        /// A group with no member to show (and none unavailable); Recent with no workspace.
         case noMembers
         /// A search that matches nothing.
         case noResults
@@ -87,6 +87,9 @@ public enum SidebarItems {
 
     /// The lines of one filter (`SidebarFilter`), narrowed by `search`.
     /// - All: Projects (shared), Machines, Agents. Projects, Machines: that section alone.
+    /// - Recent: All's Projects and Machines with only the workspaces in `recent` and the rows that
+    ///   lead to them (`SidebarTree.keeping`); no Agents section, no machine's own Unplaced group.
+    ///   Nothing left: one "No workspaces" line.
     /// - Needs You: `needsYou`'s sections, a header per project and a line per agent.
     /// - A group: its members flat (each with its machine as `text`), then how many are not reachable.
     ///   A group not in the tree is All.
@@ -94,19 +97,21 @@ public enum SidebarItems {
     ///   that lead to them; collapsed rows and Unplaced groups are opened for it.
     public static func flatten(_ tree: SidebarTree, filter: SidebarFilter, search: String, collapsed: Set<String>,
                                expandedUnplaced: Set<String>, runtimes: (String) -> [RuntimeInfo],
-                               unplaced: (String) -> [String?: [TerminalInfo]], needsYou: [NeedsYouSection] = []) -> [SidebarItem] {
+                               unplaced: (String) -> [String?: [TerminalInfo]], needsYou: [NeedsYouSection] = [],
+                               recent: Set<WorkspaceRef> = []) -> [SidebarItem] {
         // The builder keeps the lookups only while it runs.
         withoutActuallyEscaping(runtimes) { runtimes in
             withoutActuallyEscaping(unplaced) { unplaced in
                 build(tree, filter: filter, search: search, collapsed: collapsed, expandedUnplaced: expandedUnplaced,
-                      runtimes: runtimes, unplaced: unplaced, needsYou: needsYou)
+                      runtimes: runtimes, unplaced: unplaced, needsYou: needsYou, recent: recent)
             }
         }
     }
 
     private static func build(_ tree: SidebarTree, filter: SidebarFilter, search: String, collapsed: Set<String>,
                               expandedUnplaced: Set<String>, runtimes: @escaping (String) -> [RuntimeInfo],
-                              unplaced: @escaping (String) -> [String?: [TerminalInfo]], needsYou: [NeedsYouSection]) -> [SidebarItem] {
+                              unplaced: @escaping (String) -> [String?: [TerminalInfo]], needsYou: [NeedsYouSection],
+                              recent: Set<WorkspaceRef>) -> [SidebarItem] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let searching = !query.isEmpty
         let isOpen: (String) -> Bool = { searching || !collapsed.contains($0) }
@@ -117,6 +122,18 @@ public enum SidebarItems {
             b.projects(tree, always: false)
             b.machines(tree)
             b.agents(tree)
+        case .recent:
+            let kept = tree.keeping(recent)
+            if kept.machines.isEmpty && kept.sharedProjects.isEmpty {
+                b.add(SidebarItem(id: "empty:recent", kind: .noMembers, section: .machines, depth: 0))
+            } else {
+                // A machine's own terminals are no workspace: its Unplaced group is left out.
+                var r = Builder(isOpen: isOpen, isUnplacedOpen: isUnplacedOpen, runtimes: runtimes,
+                                unplaced: { unplaced($0).filter { $0.key != nil } })
+                r.projects(kept, always: false)
+                r.machines(kept)
+                b = r
+            }
         case .projects:
             b.projects(tree, always: true)
         case .machines:
@@ -304,6 +321,31 @@ public enum SidebarItems {
     }
 }
 
+extension SidebarTree {
+    /// The tree with only the workspaces in `workspaces` and the rows that lead to them, in their
+    /// places and order (the Recent filter). A kept workspace keeps its rows that are not
+    /// workspaces; a workspace not kept stays only to lead to a kept one below it (a linked
+    /// worktree), and a project, machine or Home only while something below it is kept. Agents
+    /// and groups are left out.
+    public func keeping(_ workspaces: Set<WorkspaceRef>) -> SidebarTree {
+        func kept(_ r: SidebarRow) -> Bool {
+            guard r.kind == .workspace, let m = r.machineId, let w = r.workspaceId else { return false }
+            return workspaces.contains(WorkspaceRef(machineId: m, workspaceId: w))
+        }
+        func prune(_ r: SidebarRow) -> SidebarRow? {
+            var r = r
+            if kept(r) {
+                r.children = r.children.compactMap { $0.kind == .workspace ? prune($0) : $0 }
+                return r
+            }
+            r.children = r.children.compactMap(prune)
+            return r.children.isEmpty ? nil : r
+        }
+        return SidebarTree(sharedProjects: sharedProjects.compactMap(prune), machines: machines.compactMap(prune),
+                           groupHome: groupHome)
+    }
+}
+
 extension AppModel {
     /// The sidebar's lines now (All, no search).
     public var sidebarItems: [SidebarItem] { sidebarItems(filter: .all, search: "") }
@@ -311,13 +353,16 @@ extension AppModel {
     /// The sidebar's lines under a filter and a search. Reads the tree's shape (no statuses), the
     /// collapsed rows, the open Unplaced groups and each machine's runtimes and unplaced terminals:
     /// an agent's status change does not recompute it (each row reads its own status), except
-    /// under Needs You, whose lines are the agents waiting.
+    /// under Needs You, whose lines are the agents waiting. Under Recent it reads this device's
+    /// visits: a visit recomputes it, and a visit older than 24 hours goes at the next recompute
+    /// for any reason (no timer).
     public func sidebarItems(filter: SidebarFilter, search: String) -> [SidebarItem] {
         let filter = filter.resolved(in: sidebar.shape, projects: sidebar.preferences.groupProjects)
         return SidebarItems.flatten(sidebar.shape, filter: filter, search: search, collapsed: Set(sidebar.preferences.collapsed),
                                     expandedUnplaced: sidebar.expandedUnplaced,
                                     runtimes: { catalog.runtimes($0) }, unplaced: { catalog.unplacedTerminals($0) },
-                                    needsYou: filter == .needsYou ? NeedsYou.sections(model: self) : [])
+                                    needsYou: filter == .needsYou ? NeedsYou.sections(model: self) : [],
+                                    recent: filter == .recent ? visits.recent : [])
     }
 
     /// This window's filter as the list applies it (a group that is gone is All; so is

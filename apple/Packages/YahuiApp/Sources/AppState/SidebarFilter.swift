@@ -5,6 +5,9 @@ import Foundation
 public enum SidebarFilter: Equatable, Hashable, Sendable, Codable {
     /// Projects (shared), Machines, Agents: the whole sidebar.
     case all
+    /// All's sidebar with only the workspaces this device showed in the last 24 hours
+    /// (`WorkspaceVisits`), and the rows that lead to them.
+    case recent
     /// Every agent waiting on the user, one section per project.
     case needsYou
     /// The Projects section alone.
@@ -25,10 +28,11 @@ public enum SidebarFilter: Equatable, Hashable, Sendable, Codable {
         return self
     }
 
-    /// The saved form: `all`, `needsYou`, `projects`, `machines`, `group:<id>`.
+    /// The saved form: `all`, `recent`, `needsYou`, `projects`, `machines`, `group:<id>`.
     public var key: String {
         switch self {
         case .all: "all"
+        case .recent: "recent"
         case .needsYou: "needsYou"
         case .projects: "projects"
         case .machines: "machines"
@@ -39,6 +43,7 @@ public enum SidebarFilter: Equatable, Hashable, Sendable, Codable {
     /// The filter a saved key names; an unknown key is All.
     public init(key: String) {
         switch key {
+        case "recent": self = .recent
         case "needsYou": self = .needsYou
         case "projects": self = .projects
         case "machines": self = .machines

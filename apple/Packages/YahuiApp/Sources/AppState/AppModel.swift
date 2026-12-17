@@ -19,6 +19,8 @@ import Observation
     public let appIcon: AppIconPreference
     public let preferences: AppPreferences
     public let window: WindowState
+    /// When this device last showed each workspace (the Recent list; WorkspaceVisits.swift).
+    public let visits: WorkspaceVisits
     /// Chat sessions, pane modes and drafts.
     public let chats: ChatStore
     /// Settings › Agents, launch placeholders and the launch commands' late answers (AgentLaunch.swift).
@@ -144,6 +146,7 @@ import Observation
         connection = ConnectionStore(storage: storage)
         sidebar = SidebarStore(storage: storage)
         window = WindowState(id: windowId, storage: storage)
+        visits = WorkspaceVisits(storage: storage)
         shortcuts = ShortcutStore(storage: storage)
         terminalSettings = TerminalSettings(storage: storage, defaultFontSize: terminalFontSize)
         appIcon = AppIconPreference(storage: storage)

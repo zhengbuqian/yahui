@@ -5,22 +5,36 @@ import PhoneState
 import SwiftUI
 import UIKit
 
-/// The Groups tab's column (docs/01-overview/01.08 › Phone): one Liquid Glass
-/// capsule per group in the projection's order, risen above the tab bar at the
-/// Groups item; the shown group highlighted, an offline store's groups marked.
-/// A capsule shows its group; a tap beside the column (the tab bar aside)
-/// takes it down. Reduce Motion: it fades (HomeTabs, `popupTransition`).
-struct GroupPicker: View {
-    let env: PhoneEnvironment
-    let groups: [SidebarGroupRow]
+/// A tab's column (docs/01-overview/01.08 › Phone): one Liquid Glass capsule per choice, risen
+/// above the tab bar at the tab's item; the shown choice highlighted. The Groups tab's lists the
+/// groups in the projection's order (an offline store's marked); the Needs you tab's, Needs you and
+/// Recent. A capsule shows its choice; a tap beside the column (the tab bar aside) takes it down.
+/// Reduce Motion: it fades (HomeTabs, `popupTransition`).
+struct TabColumn: View {
+    struct Item: Identifiable {
+        var id: String
+        var name: String
+        /// The accessibility identifier's last part (the group's name; the list's raw value).
+        var key: String
+        var offline = false
+    }
+
+    let items: [Item]
     let current: String?
+    /// The accessibility identifiers' first part: `groups` (`groups.picker`, `groups.pick.<name>`,
+    /// `groups.outside`), `needs`.
+    let prefix: String
     /// The status slot rides above the tab bar: the column rises above it too.
     let lifted: Bool
-    /// The Groups item's centre in window coordinates, read from the tab bar (`TabItemCenter`).
+    /// The tab's item centre in window coordinates, read from the tab bar (`TabItemCenter`).
     let anchor: CGFloat?
+    /// Until the tab bar is read: the item's centre as a part of the bar's capsule (`tabCenter`).
+    let slot: CGFloat
     /// The bar under the column: iOS 26's floating tab bar; 0 in the iPad's sidebar, where the
     /// column stands on the list's foot, above the sidebar's own bar.
-    var barHeight: CGFloat = GroupPicker.bar
+    var barHeight: CGFloat = TabColumn.bar
+    let pick: (String) -> Void
+    let close: () -> Void
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -29,41 +43,44 @@ struct GroupPicker: View {
     static let accessory: CGFloat = 56
     static let capsule: CGFloat = 48
     static let spacing: CGFloat = 8
+    /// The Groups item: the fourth of four equal slots; Needs you: the first.
+    static let groupsSlot: CGFloat = 3.5 / 4
+    static let needsSlot: CGFloat = 0.5 / 4
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .bottom) {
                 // Beside the column, not over the tab bar: a tap on another tab goes to the bar.
                 Color.clear.contentShape(Rectangle())
-                    .onTapGesture { close() }
+                    .onTapGesture { animate(close) }
                     .padding(.bottom, barHeight)
                     .accessibilityHidden(true)
-                    .accessibilityIdentifier("groups.outside")
+                    .accessibilityIdentifier("\(prefix).outside")
                 column
-                    .offset(x: (anchor.map { $0 - geo.frame(in: .global).minX } ?? Self.tabCenter(width: geo.size.width)) - geo.size.width / 2)
+                    .offset(x: (anchor.map { $0 - geo.frame(in: .global).minX } ?? Self.tabCenter(width: geo.size.width, slot: slot)) - geo.size.width / 2)
                     .padding(.bottom, barHeight + Self.spacing + (lifted ? Self.accessory : 0))
             }
         }
     }
 
-    /// Until the tab bar is read: the Groups item's centre in iOS 26's bar, the fourth of four
-    /// equal slots in the capsule from the leading margin to the detached Settings circle.
-    static func tabCenter(width: CGFloat) -> CGFloat {
+    /// Until the tab bar is read: the item's centre in iOS 26's bar, `slot` of the capsule from the
+    /// leading margin to the detached Settings circle.
+    static func tabCenter(width: CGFloat, slot: CGFloat) -> CGFloat {
         let margin: CGFloat = 21, circle: CGFloat = 62, gap: CGFloat = 12
-        return margin + (width - margin * 2 - circle - gap) * 3.5 / 4
+        return margin + (width - margin * 2 - circle - gap) * slot
     }
 
     private var column: some View {
-        let n = CGFloat(groups.count)
+        let n = CGFloat(items.count)
         return ScrollView {
             GlassEffectContainer(spacing: Self.spacing) {
                 VStack(spacing: Self.spacing) {
-                    ForEach(groups) { g in
-                        Button { pick(g) } label: { face(g) }
+                    ForEach(items) { item in
+                        Button { animate { pick(item.id) } } label: { face(item) }
                             .buttonStyle(.plain)
-                            .accessibilityIdentifier("groups.pick.\(g.name)")
-                            .accessibilityValue(g.id == current ? "current" : "")
-                            .accessibilityAddTraits(g.id == current ? .isSelected : [])
+                            .accessibilityIdentifier("\(prefix).pick.\(item.key)")
+                            .accessibilityValue(item.id == current ? "current" : "")
+                            .accessibilityAddTraits(item.id == current ? .isSelected : [])
                     }
                 }
                 .padding(.vertical, 2)
@@ -74,18 +91,18 @@ struct GroupPicker: View {
         .frame(height: min(n * Self.capsule + (n - 1) * Self.spacing + 4, 420))
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("groups.picker")
+        .accessibilityIdentifier("\(prefix).picker")
     }
 
-    private func face(_ g: SidebarGroupRow) -> some View {
-        let on = g.id == current
+    private func face(_ item: Item) -> some View {
+        let on = item.id == current
         return HStack(spacing: 8) {
-            Text(g.name)
+            Text(item.name)
                 .font(.body.weight(on ? .semibold : .regular))
                 .foregroundStyle(on ? theme.color(.link) : theme.color(.text))
                 .lineLimit(1)
                 .frame(maxWidth: 200)
-            if g.offline {
+            if item.offline {
                 Image(systemName: "wifi.slash")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -98,18 +115,33 @@ struct GroupPicker: View {
         .glassEffect(on ? .regular.tint(theme.color(.link).opacity(0.25)).interactive() : .regular.interactive(), in: Capsule())
     }
 
-    private func pick(_ g: SidebarGroupRow) {
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.3)) { env.nav.chooseGroup(g.id) }
-    }
-
-    private func close() {
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.3)) { env.nav.groupPickerOpen = false }
+    private func animate(_ change: () -> Void) {
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.3), change)
     }
 }
+
+extension TabColumn {
+    /// The Groups tab's column: the groups, the shown one `current`.
+    static func groups(env: PhoneEnvironment, groups: [SidebarGroupRow], current: String?, lifted: Bool, anchor: CGFloat?,
+                       barHeight: CGFloat = TabColumn.bar) -> TabColumn {
+        TabColumn(items: groups.map { Item(id: $0.id, name: $0.name, key: $0.name, offline: $0.offline) }, current: current,
+                  prefix: "groups", lifted: lifted, anchor: anchor, slot: groupsSlot, barHeight: barHeight,
+                  pick: { env.nav.chooseGroup($0) }, close: { env.nav.groupPickerOpen = false })
+    }
+
+    /// The Needs you tab's column: Needs you and Recent, the listed one current.
+    static func needs(env: PhoneEnvironment, lifted: Bool, anchor: CGFloat?, barHeight: CGFloat = TabColumn.bar) -> TabColumn {
+        TabColumn(items: NeedsList.allCases.map { Item(id: $0.rawValue, name: $0.title, key: $0.rawValue) },
+                  current: env.nav.needs.rawValue, prefix: "needs", lifted: lifted, anchor: anchor, slot: needsSlot,
+                  barHeight: barHeight,
+                  pick: { NeedsList(rawValue: $0).map(env.nav.chooseNeeds) }, close: { env.nav.needsPickerOpen = false })
+    }
+}
+
 /// The centre of the tab bar item titled `item`, in window coordinates, from the UIKit tab bar
 /// controller the TabView runs on (reached as `TabBarAlongsideBack` reaches it): the item's own
 /// view, found by its accessibility label; nil when the bar has none (GroupPicker's estimate).
-/// Placed in the Groups tab, so the column stands over the real Groups item.
+/// Placed in the Groups and Needs you tabs, so each column stands over its real item.
 struct TabItemCenter: UIViewControllerRepresentable {
     let item: String
     let report: (CGFloat?) -> Void

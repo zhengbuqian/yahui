@@ -26,11 +26,18 @@ extension XCUIApplication {
         return b.exists ? "\"\(b.label)\", value \"\(b.value as? String ?? "")\"" : "no \(name) tab"
     }
 
-    /// Shows Home's tab `name` (a pane screen open in it stays open).
+    /// Shows Home's tab `name` (a pane screen open in it stays open). Needs you (named Recent while it lists
+    /// that) puts its column (Needs you, Recent) up over its list, as Groups does: a tap beside it takes it
+    /// down, the list unchanged.
     func showHomeTab(_ name: String, _ timeout: TimeInterval = 15) {
         let end = Date().addingTimeInterval(timeout)
         while !homeTabButton(name).exists && Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
         homeTabButton(name).tap()
+        guard name == "Needs you" || name == "Recent" else { return }
+        let column = descendants(matching: .any).matching(identifier: "needs.picker").firstMatch
+        guard column.waitForExistence(timeout: 2) else { return }
+        coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.25)).tap()
+        XCTAssertTrue(column.waitForNonExistence(timeout: 5), "the Needs you column after a tap beside it")
     }
 
     /// The shown list's search field, pulled down from under the navigation bar when it is not shown.

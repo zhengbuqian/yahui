@@ -55,9 +55,11 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
 /// that wait on the user).
 @MainActor public enum HomeModel {
     /// A tab's sections, filtered by its search field's `search` (Settings has none; Groups: the
-    /// group `group`, `PhoneNavigation.group`).
-    public static func sections(_ tab: HomeTab, model: AppModel, search: String = "", group: String? = nil) -> [HomeSection] {
+    /// group `group`, `PhoneNavigation.group`; Needs you: what it lists, `PhoneNavigation.needs`).
+    public static func sections(_ tab: HomeTab, model: AppModel, search: String = "", group: String? = nil,
+                                needs: NeedsList = .needsYou) -> [HomeSection] {
         switch tab {
+        case .needsYou where needs == .recent: matching(recent(model: model, visited: model.visits.recent), query(search))
         case .needsYou: matching(needsYou(model: model), query(search))
         case .projects: projects(model: model, search: search)
         case .machines: machines(model: model, search: search)
@@ -293,6 +295,24 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
                 HomeRow(id: e.id, kind: .workspace(e.workspace), title: e.title, subtitle: e.subtitle, icon: "agent",
                         attention: true, disabled: e.disabled, children: [], agentKind: e.agentKind)
             })
+        }
+    }
+
+    /// Recent: the Projects and Machines tabs' sections, one after the other, with only the
+    /// workspaces in `visited` and the rows that lead to them, in their places and order (a section
+    /// left without rows goes). Read at each redraw: a visit older than 24 hours goes at the next
+    /// one (no timer).
+    public static func recent(model: AppModel, visited: Set<WorkspaceRef>) -> [HomeSection] {
+        func keep(_ r: HomeRow) -> HomeRow? {
+            if case .workspace(let ref) = r.kind { return visited.contains(ref) ? r : nil }
+            var r = r
+            r.children = r.children.compactMap(keep)
+            return r.children.isEmpty ? nil : r
+        }
+        return sections(model: model).compactMap { s in
+            var s = s
+            s.rows = s.rows.compactMap(keep)
+            return s.rows.isEmpty ? nil : s
         }
     }
 

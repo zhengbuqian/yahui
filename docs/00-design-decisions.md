@@ -237,7 +237,7 @@ Claude Code、Codex、Antigravity CLI、Grok Build 的订阅额度（账户用�
 - **路径输入框列出所选机器上的下一层文件夹，经文件协议读取，可达范围与链接相同。** New Workspace 和 New Worktree 的文件夹输入框下面列出所输入目录的子文件夹：`files.list`（link 范围，不带来源 terminal/conversation），由那台机器自己的 source 读，不经 Herdr，没有单独的管理请求。control 设备本来就能经终端读到整台机器；read 设备仍只到各工作区，也没有这两张表单。理由：读一层目录是文件协议已有的能力，按机器路由、权限和符号链接的规则都已定好，为表单另设一个请求就是第二套同样的规则。详见 [01.04](01-overview/01.04-files.md#path-inputs)。
 - **音视频按范围串流，用系统播放器。** `files.stream` 只传按文件头认出的音视频文件；它的可达范围与读文本、图片相同（read 设备只到各工作区），不是任意二进制文件的下载。字节走流帧，在每一跳都排在终端输出之后。播放器经 resource loader 向客户端库要字节，不在 App 里开本地 HTTP 服务，设备上不存盘。理由：音视频文件常比查看器的上限大得多，而系统播放器只需要它正在播的那一段。详见 [01.04](01-overview/01.04-files.md#media-streams)。
 - **移动端两套布局，按窗口宽度选择。** 紧凑宽度是单 pane 布局（一个 tab 胶囊、pane 按钮、滑动切换 tab），常规宽度是多 pane 布局（所有 tab 胶囊、可调整的 pane 网格、下拉胶囊显示所有 tab 的布局并可直接切到任一 pane）。选择只看窗口宽度，不看设备。pane 里面的内容在两套布局中是同一份实现；多 pane 布局不复用 Mac 的 pane 内容。详见 [01.03 平台](01-overview/01.03-product-features.md#移动端的两套布局)。
-- **侧边栏由客户端计算**，对所有 hub 的机器并集投影一次。机器的排列顺序是客户端自己的偏好。Workspace Group 的成员行也由这份投影给出；侧边栏的筛选（All、Needs You、Projects、Machines、某个分组）只换列表，不换中间的内容，筛选的选择是每个窗口自己的状态。
+- **侧边栏由客户端计算**，对所有 hub 的机器并集投影一次。机器的排列顺序是客户端自己的偏好。Workspace Group 的成员行也由这份投影给出；侧边栏的筛选（All、Recent、Needs You、Projects、Machines、某个分组）只换列表，不换中间的内容，筛选的选择是每个窗口自己的状态。Recent 依据的访问时间只存在本机，不同步。
 
 详见 [产品功能与交互设计](01-overview/01.03-product-features.md)。
 

@@ -15,11 +15,12 @@ struct SidebarFilterBarTests {
 
     @Test func theButtonsComeInTheirOrder() {
         let none = SidebarFilterRow.buttons(groups: [], needsYou: 0)
-        #expect(none.map(\.id) == ["all", "needsYou", "projects", "machines", "add"])
-        #expect(none.map(\.kind) == [.filter(.all), .filter(.needsYou), .filter(.projects), .filter(.machines), .add])
+        #expect(none.map(\.id) == ["all", "recent", "needsYou", "projects", "machines", "add"])
+        #expect(none.map(\.kind) == [.filter(.all), .filter(.recent), .filter(.needsYou), .filter(.projects), .filter(.machines), .add])
+        #expect(none[1].title == "Recent" && none[1].count == nil, "Recent right after All, without a count")
 
         let some = SidebarFilterRow.buttons(groups: Self.groups, needsYou: 0)
-        #expect(some.map(\.id) == ["all", "needsYou", "projects", "machines", "add", "group:group:A/g1", "group:group:B/g2"],
+        #expect(some.map(\.id) == ["all", "recent", "needsYou", "projects", "machines", "add", "group:group:A/g1", "group:group:B/g2"],
                 "a button per group after `+`, in the projection's order")
         #expect(some.suffix(2).map(\.title) == ["Release", "Frontend"])
         #expect(Set(some.map(\.id)).count == some.count, "one identity per button")
@@ -28,13 +29,13 @@ struct SidebarFilterBarTests {
     /// "Group matching projects across machines" off: no Projects button.
     @Test func projectsIsOfferedOnlyWhileProjectsAreGrouped() {
         let off = SidebarFilterRow.buttons(groups: Self.groups, needsYou: 0, projects: false)
-        #expect(off.map(\.id) == ["all", "needsYou", "machines", "add", "group:group:A/g1", "group:group:B/g2"])
+        #expect(off.map(\.id) == ["all", "recent", "needsYou", "machines", "add", "group:group:A/g1", "group:group:B/g2"])
         #expect(SidebarFilterRow.buttons(groups: [], needsYou: 0, projects: true).map(\.id).contains("projects"))
     }
 
     @Test func theSelectedButtonIsTheWindowsFilter() {
         let buttons = SidebarFilterRow.buttons(groups: Self.groups, needsYou: 2)
-        for filter in [SidebarFilter.all, .needsYou, .projects, .machines, .group("group:B/g2")] {
+        for filter in [SidebarFilter.all, .recent, .needsYou, .projects, .machines, .group("group:B/g2")] {
             let selected = buttons.filter { $0.isSelected(filter) }
             #expect(selected.map(\.kind) == [.filter(filter)], "exactly one button selected for \(filter.key)")
         }
@@ -43,14 +44,14 @@ struct SidebarFilterBarTests {
     }
 
     @Test func needsYouCountsTheAgentsWaiting() {
-        #expect(SidebarFilterRow.buttons(groups: [], needsYou: 0)[1].count == nil, "no count while nobody waits")
-        #expect(SidebarFilterRow.buttons(groups: [], needsYou: 3)[1].count == 3)
+        #expect(SidebarFilterRow.buttons(groups: [], needsYou: 0)[2].count == nil, "no count while nobody waits")
+        #expect(SidebarFilterRow.buttons(groups: [], needsYou: 3)[2].count == 3)
         #expect(SidebarFilterRow.buttons(groups: [], needsYou: 3).filter { $0.count != nil }.count == 1, "only Needs You counts")
     }
 
     @Test func anOfflineGroupIsMarked() {
         let b = SidebarFilterRow.buttons(groups: Self.groups, needsYou: 0)
-        #expect(b.map(\.offline) == [false, false, false, false, false, false, true])
+        #expect(b.map(\.offline) == [false, false, false, false, false, false, false, true])
     }
 
     // MARK: Wrapping

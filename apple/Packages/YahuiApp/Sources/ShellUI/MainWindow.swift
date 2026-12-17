@@ -353,6 +353,8 @@ private struct ShellSync: ViewModifier {
                 if old.inspector != new.inspector { shell.inspectorVisibilityChanged(new.inspector) } else { shell.syncFiles() }
             }
             .onChange(of: shell.focusKey, initial: true) { _, _ in shell.syncFocusedTerminal() }
+            // The workspace the window shows, by any route (the one restored at launch too): a visit (Recent).
+            .onChange(of: model.window.selectedWorkspace, initial: true) { _, w in if let w { model.visits.visit(w) } }
             .onChange(of: theme.id, initial: true) { _, _ in shell.applyTheme(theme) }
             .onChange(of: model.terminalSettings.value) { _, _ in shell.applyTheme(theme, force: true) }
     }

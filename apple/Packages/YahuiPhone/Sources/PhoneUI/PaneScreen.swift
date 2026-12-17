@@ -115,9 +115,12 @@ struct PaneScreen: View {
             env.nav.closePopups()
             if renameAsk != nil { model.cancelRename() }
         }
-        // The workspace and pane shown: the pane switcher's recent capsules (kept on this device).
+        // The workspace and pane shown: the pane switcher's recent capsules and the Recent list (kept on this device).
         .onChange(of: env.nav.workspace == ref ? RecentWorkspaces.Visit(workspace: ref, paneId: pane) : nil, initial: true) { _, v in
-            if let v, tab != nil { env.recents.visit(v.workspace, paneId: v.paneId) }
+            if let v, tab != nil {
+                env.recents.visit(v.workspace, paneId: v.paneId)
+                model.visits.visit(v.workspace)
+            }
         }
         // The pane switcher opens (from the pane menu or a drag from the pane button): the keyboard goes first.
         .onChange(of: env.nav.paneSwitcherOpen) { _, open in

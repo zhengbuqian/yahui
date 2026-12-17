@@ -30,10 +30,11 @@ struct SidebarFilterButton: Equatable, Identifiable {
 
 /// The filter row's buttons and how they wrap (pure; tested).
 enum SidebarFilterRow {
-    /// All, Needs You (with its count), Projects (only while projects are grouped across
+    /// All, Recent, Needs You (with its count), Projects (only while projects are grouped across
     /// machines: `projects`), Machines, `+`, then one per group in the projection's order.
     static func buttons(groups: [SidebarGroupRow], needsYou: Int, projects: Bool = true) -> [SidebarFilterButton] {
         [SidebarFilterButton(kind: .filter(.all), title: L10n.t("sidebar.filter.all")),
+         SidebarFilterButton(kind: .filter(.recent), title: L10n.t("sidebar.filter.recent")),
          SidebarFilterButton(kind: .filter(.needsYou), title: L10n.t("sidebar.filter.needsYou"), count: needsYou > 0 ? needsYou : nil)]
             + (projects ? [SidebarFilterButton(kind: .filter(.projects), title: L10n.t("sidebar.section.projects"))] : [])
             + [SidebarFilterButton(kind: .filter(.machines), title: L10n.t("sidebar.section.machines")),

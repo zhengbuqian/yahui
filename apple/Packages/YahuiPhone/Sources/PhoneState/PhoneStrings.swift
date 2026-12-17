@@ -9,6 +9,7 @@ public enum PL10n {
         "home.needsYou": "Needs you",
         "home.needsYou.waiting": "%d waiting",
         "home.groups": "Groups",
+        "home.recent": "Recent",
         "home.groupUnavailable": "%@ not reachable",
         "home.groupOffline": "Offline",
         "home.nothingNeedsYou": "Nothing needs you",

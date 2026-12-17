@@ -130,8 +130,45 @@ struct SidebarFilterTests {
         #expect(Self.ids(found) == ["section:machines", "machine:A", "machine:A#unplaced", "terminal:A:x9"], "a closed Unplaced group opens")
     }
 
+    /// Recent: All's sections, places and order with only the visited workspaces (one on another
+    /// machine, B, included) and the rows that lead to them; no Agents section.
+    @Test func recentIsAllWithOnlyTheVisitedWorkspaces() {
+        let ref = { (w: String, m: String) in WorkspaceRef(machineId: m, workspaceId: w) }
+        let visited: Set<WorkspaceRef> = [ref("b1", "B"), ref("l1", "A"), ref("r1-wt2", "A"), ref("gone", "A")]
+        let flat = { (search: String, collapsed: Set<String>) in
+            SidebarItems.flatten(Self.tree, filter: .recent, search: search, collapsed: collapsed, expandedUnplaced: [],
+                                 runtimes: { _ in [] }, unplaced: { _ in [:] }, recent: visited)
+        }
+        let items = flat("", [])
+        #expect(Self.ids(items) == ["section:projects", "project:alpha", "project:alpha/machine:B", "workspace:b1",
+                                    "section:machines", "machine:A", "workspace:r1", "workspace:r1-wt2", "workspace:l1"])
+        // The same depths, chevrons and order as under All.
+        let all = Dictionary(uniqueKeysWithValues: Self.flat(.all).map { ($0.id, $0) })
+        for i in items {
+            #expect(i.depth == all[i.id]?.depth && i.section == all[i.id]?.section, "\(i.id) as under All")
+        }
+        let allOrder = Self.ids(Self.flat(.all))
+        #expect(Self.ids(items) == allOrder.filter(Set(Self.ids(items)).contains), "All's order")
+        #expect(!items.contains { $0.section == .agents }, "no Agents section")
+        // A collapsed row and the search work as under All.
+        #expect(!Self.ids(flat("", ["workspace:r1"])).contains("workspace:r1-wt2"))
+        #expect(Self.ids(flat("l1", [])) == ["section:machines", "machine:A", "workspace:l1"])
+
+        // A machine's own Unplaced terminals are no workspace; a visited workspace's are kept.
+        let loose: [String: [String?: [TerminalInfo]]] = ["A": [nil: [TerminalInfo(id: "x9", runtimeId: "rt-a", label: "w")],
+                                                                "l1": [TerminalInfo(id: "x8", runtimeId: "rt-a", label: "v")]]]
+        let withLoose = SidebarItems.flatten(Self.tree, filter: .recent, search: "", collapsed: [], expandedUnplaced: [],
+                                             runtimes: { _ in [] }, unplaced: { loose[$0] ?? [:] }, recent: visited)
+        #expect(Self.ids(withLoose).contains("workspace:l1#unplaced") && !Self.ids(withLoose).contains("machine:A#unplaced"))
+
+        // Nothing visited: the empty line of a filtered list.
+        let none = Self.flat(.recent)
+        #expect(Self.ids(none) == ["empty:recent"] && none[0].kind == .noMembers)
+        #expect(SidebarFilter.recent.resolved(in: SidebarTree()) == .recent)
+    }
+
     @Test func filterKeys() {
-        for f in [SidebarFilter.all, .needsYou, .projects, .machines, .group("group:A/g1")] {
+        for f in [SidebarFilter.all, .recent, .needsYou, .projects, .machines, .group("group:A/g1")] {
             #expect(SidebarFilter(key: f.key) == f)
             let data = try! JSONEncoder().encode(f)
             #expect(try! JSONDecoder().decode(SidebarFilter.self, from: data) == f)

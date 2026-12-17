@@ -17,6 +17,8 @@ struct PadSidebar: View {
     @State private var showConnection = false
     /// The Groups item's centre in the bar, window coordinates.
     @State private var groupsX: CGFloat?
+    /// The Needs you item's centre in the bar, window coordinates.
+    @State private var needsX: CGFloat?
     @Environment(\.sidebarOverlays) private var overlays
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -37,22 +39,27 @@ struct PadSidebar: View {
                 .id(tab)
                 // A column as narrow as an iPhone: the list, its search field and bar as there.
                 .environment(\.horizontalSizeClass, .compact)
-                // The Groups tab's column, from the bar up.
+                // The Groups and Needs you tabs' columns, from the bar up.
                 .overlay {
                     ZStack {
                         if nav.groupPickerOpen, !groups.isEmpty {
-                            GroupPicker(env: env, groups: groups, current: HomeModel.chosenGroup(model: model, group: nav.group)?.id,
-                                        lifted: false, anchor: groupsX, barHeight: 0)
+                            TabColumn.groups(env: env, groups: groups, current: HomeModel.chosenGroup(model: model, group: nav.group)?.id,
+                                             lifted: false, anchor: groupsX, barHeight: 0)
+                                .transition(popupTransition(.bottom, reduceMotion: reduceMotion))
+                        }
+                        if nav.needsPickerOpen {
+                            TabColumn.needs(env: env, lifted: false, anchor: needsX, barHeight: 0)
                                 .transition(popupTransition(.bottom, reduceMotion: reduceMotion))
                         }
                     }
                     .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.3), value: nav.groupPickerOpen)
+                    .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.3), value: nav.needsPickerOpen)
                 }
             if status.shows {
                 status.padding(.horizontal, 8).glassEffect(.regular, in: Capsule()).padding(.horizontal, 12)
             }
-            HomeTabBar(tabs: nav.barTabs(grouped: grouped, groups: groups.map(\.id)), shown: tab, needs: needs,
-                       tap: { nav.tapTab($0) }, settings: openSettings, groupsX: { groupsX = $0 })
+            HomeTabBar(tabs: nav.barTabs(grouped: grouped, groups: groups.map(\.id)), shown: tab, needs: needs, needsList: nav.needs,
+                       tap: { nav.tapTab($0) }, settings: openSettings, groupsX: { groupsX = $0 }, needsX: { needsX = $0 })
                 .padding([.horizontal, .bottom], 12)
         }
         .environment(\.homeSidebarPick, HomeSidebarPick(open: { [env, overlays] row, ref in
@@ -82,14 +89,17 @@ struct PadSidebar: View {
 }
 
 /// Home's tab bar in the sidebar: the lists in one glass capsule (symbol, name, the Needs you
-/// badge), Settings the round glass button at its trailing end.
+/// badge; the Needs you item named and drawn as what it lists), Settings the round glass button at
+/// its trailing end.
 struct HomeTabBar: View {
     let tabs: [HomeTab]
     let shown: HomeTab
     let needs: Int
+    let needsList: NeedsList
     let tap: (HomeTab) -> Void
     let settings: () -> Void
     let groupsX: (CGFloat) -> Void
+    let needsX: (CGFloat) -> Void
     @Environment(\.theme) private var theme
 
     private static let height = DesignTokens.Layout.touchTarget + 8
@@ -122,7 +132,7 @@ struct HomeTabBar: View {
         let on = t == shown
         return Button { tap(t) } label: {
             VStack(spacing: 2) {
-                Image(systemName: t.symbol)
+                Image(systemName: t == .needsYou ? needsList.symbol : t.symbol)
                     .font(.system(size: 17, weight: .medium))
                     .frame(height: 22)
                     .overlay(alignment: .topTrailing) {
@@ -136,7 +146,7 @@ struct HomeTabBar: View {
                                 .offset(x: 10, y: -6)
                         }
                     }
-                Text(t.title)
+                Text(t == .needsYou ? needsList.title : t.title)
                     .font(.system(size: 10, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -151,6 +161,7 @@ struct HomeTabBar: View {
         .accessibilityValue(t == .needsYou ? HomeModel.needsYouValue(needs) ?? "" : "")
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { x in
             if t == .groups { groupsX(x) }
+            if t == .needsYou { needsX(x) }
         }
     }
 }

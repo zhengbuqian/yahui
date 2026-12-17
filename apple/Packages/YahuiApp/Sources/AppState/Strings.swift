@@ -449,6 +449,7 @@ public enum L10n {
         "sidebar.search": "Search",
         "sidebar.clearSearch": "Clear Search",
         "sidebar.filter.all": "All",
+        "sidebar.filter.recent": "Recent",
         "sidebar.filter.needsYou": "Needs You",
         "sidebar.filter.needsYouCount": "Needs You, %d waiting",
         "sidebar.filter.newGroup": "New Workspace Group",
