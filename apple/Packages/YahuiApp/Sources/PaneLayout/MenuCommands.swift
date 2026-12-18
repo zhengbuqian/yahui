@@ -58,11 +58,11 @@ extension AppModel {
     public func entry(_ command: ShortcutCommand, on t: MenuTarget) -> CommandEntry {
         if peekCovers(t.tabId) {
             // The peek over the tab's panes: Close Pane and Close Tab close it and nothing else; what
-            // would change the panes under it is off.
+            // would change the panes under it (their layout, a pane's name or its alerts) is off.
             switch command {
             case .closePane, .closeTab:
                 return CommandEntry(.enabled) { self.closePeek() }
-            case .splitRight, .splitDown, .toggleMaximize, .swapLeft, .swapRight, .swapUp, .swapDown:
+            case .splitRight, .splitDown, .toggleMaximize, .swapLeft, .swapRight, .swapUp, .swapDown, .renamePane, .toggleMutePane:
                 return CommandEntry(.disabled(L10n.t("availability.peekShown")))
             default:
                 break

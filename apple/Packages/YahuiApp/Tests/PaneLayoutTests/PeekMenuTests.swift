@@ -4,7 +4,7 @@ import Testing
 @testable import PaneLayout
 
 /// The pane and tab commands while an unplaced terminal is shown over the pane area (`AppModel.peek`): Close
-/// Pane and Close Tab close the peek and nothing else; split, maximize, swap, move and hide are off.
+/// Pane and Close Tab close the peek and nothing else; split, rename, maximize, swap, move, mute and hide are off.
 @Suite("Peek menu commands") @MainActor
 struct PeekMenuTests {
     static let pane = MenuTarget(machineId: "A", workspaceId: "w1", tabId: "t1", paneId: "p1")
@@ -14,7 +14,7 @@ struct PeekMenuTests {
     private func model() async throws -> (AppModel, MuteMenuTests.Stub) {
         let stub = MuteMenuTests.Stub()
         stub.edit {
-            $0.runtimes[0].capabilities += ["tab.close", "pane.split", "pane.close", "pane.move", "pane.swap", "terminal.unplace"]
+            $0.runtimes[0].capabilities += ["tab.close", "pane.split", "pane.close", "pane.move", "pane.swap", "pane.rename", "terminal.unplace"]
             $0.terminals.append(TerminalInfo(id: "x9", runtimeId: "r1", label: "logs", live: true))
         }
         let m = AppModel(storage: MemoryStorage())
@@ -75,6 +75,26 @@ struct PeekMenuTests {
         #expect(!m.perform(.splitRight, on: m.currentMenuTarget))
         m.closePeek()
         #expect(m.entry(.splitRight, on: Self.pane).availability == .enabled)
+    }
+
+    /// Rename… and Mute Pane would act on the pane under the peek: off there in the pane menu and by their
+    /// keys, with the same reason; the peek closed, they act again.
+    @Test func renameAndMuteOfThePaneUnderThePeekAreOff() async throws {
+        let (m, _) = try await model()
+        let tab = try #require(m.displayedTab)
+        let before = flatten(m.paneMenu("A", tab: tab, paneId: "p1", maximized: false))
+        #expect(before["renamePane"] == .enabled && before["toggleMutePane"] == .enabled)
+
+        m.showPeek(terminalId: "x9", machineId: "A")
+        let off = Availability.disabled(L10n.t("availability.peekShown"))
+        let under = flatten(m.paneMenu("A", tab: tab, paneId: "p1", maximized: false))
+        #expect(under["renamePane"] == off && under["toggleMutePane"] == off, "\(under)")
+        #expect(!m.perform(.renamePane, on: m.currentMenuTarget) && m.dialogs.rename == nil, "⌥F2")
+        #expect(!m.perform(.toggleMutePane, on: m.currentMenuTarget), "⌃⌘M")
+
+        m.closePeek()
+        let after = flatten(m.paneMenu("A", tab: tab, paneId: "p1", maximized: false))
+        #expect(after["renamePane"] == .enabled && after["toggleMutePane"] == .enabled)
     }
 
     /// Swap With and Move to Tab under the peek are drawn as disabled items with the reason, not as submenus
