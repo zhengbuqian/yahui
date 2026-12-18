@@ -87,6 +87,7 @@ fn q(id: &str, text: &str, header: &str, labels: &[&str], multi: bool) -> Questi
         allows_text: Some(true),
         secret: None,
         value_type: None,
+        secret_unknown: None,
         required: None,
     }
 }

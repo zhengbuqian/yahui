@@ -7,6 +7,13 @@ extension PaneGeometry {
     /// screen (`width` × `height` points; no plate headers, gaps or insets
     /// there). The server then arbitrates as for any viewer (Herdr's
     /// geometry controller; herdr-core: the last active viewer sets it).
+    /// The shown terminal's own size on the iPhone (for a view that sizes each
+    /// terminal): the whole pane area in cells, 2...500 × 2...300.
+    public static func phoneTerminalCells(width: Double, height: Double, cellWidth: Double, cellHeight: Double) -> TerminalCells {
+        guard cellWidth > 0, cellHeight > 0 else { return TerminalCells(cols: 80, rows: 24) }
+        return TerminalCells(cols: min(500, max(2, Int(width / cellWidth))), rows: min(300, max(2, Int(height / cellHeight))))
+    }
+
     public static func phoneViewSize(_ tree: LayoutTree?, paneId: String, width: Double, height: Double,
                                      cellWidth: Double, cellHeight: Double) -> (cols: Int, rows: Int) {
         guard cellWidth > 0, cellHeight > 0 else { return (80, 24) }

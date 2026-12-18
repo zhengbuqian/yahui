@@ -146,6 +146,8 @@ struct TabCapsule: View {
     @State private var dragDX: CGFloat = 0
     @State private var dragFrom = 0
     @State private var dragTo = 0
+    /// The row's size: with the capsule's padding around it, the area a pointer's release drops a tab in.
+    @State private var rowSize: CGSize = .zero
     /// The order a release committed, shown until the catalog brings it (or the move fails).
     @State private var hold = TabOrderHold()
     /// Touch: the strip's visible width, how far it is scrolled (0 or less), and what the finger on it drives.
@@ -199,6 +201,7 @@ struct TabCapsule: View {
                 endCarry(commit: false)
             }
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { rowSize = $0 }
         .coordinateSpace(name: Self.space)
         .offset(x: strip ? stripX : 0)
         // Where the row starts in the window when not scrolled (an offset moves only what is drawn).
@@ -419,10 +422,13 @@ struct TabCapsule: View {
     }
 
     /// The carried tab under the finger: the strip's own scroll since it was picked up is taken off, so it
-    /// stays under the finger; a selection tick each time its slot changes.
+    /// stays under the finger; a selection tick each time its slot changes. Off the strip's visible part
+    /// (with the capsule's padding), the other tabs go back: a release there leaves the order as it was.
     private func carryChanged(_ v: DragGesture.Value) {
         guard var c = carry else { return }
-        if c.move(Double(v.translation.width - (stripX - carryFrom))) { motion?.ticked() }
+        let area = CGRect(origin: origin.point, size: CGSize(width: room, height: rowSize.height))
+            .insetBy(dx: -Layout.macTabCapsulePadding, dy: -Layout.macTabCapsulePadding)
+        if c.move(Double(v.translation.width - (stripX - carryFrom)), inside: area.contains(v.location)) { motion?.ticked() }
         carry = c
         if c.movable { scrollAtEdge() }
     }
@@ -493,14 +499,16 @@ struct TabCapsule: View {
                     dragTo = from
                 }
                 dragDX = v.translation.width
-                let to = TabReorder.target(from: dragFrom, dx: dragDX, widths: ids.map { frames[$0]?.width ?? 0 })
+                // Outside the capsule the neighbours go back: a release there leaves the order as it was.
+                let to = landing(v, ids: ids) ?? dragFrom
                 if to != dragTo { withAnimation(slide) { dragTo = to } }
             }
-            .onEnded { _ in
+            .onEnded { v in
                 guard dragged == tab.id else { return }
                 let ids = shown.map(\.id)
-                let move = TabReorder.move(ids, from: dragFrom, to: dragTo)
-                let order = TabReorder.order(ids, from: dragFrom, to: dragTo)
+                let to = landing(v, ids: ids) ?? dragFrom
+                let move = TabReorder.move(ids, from: dragFrom, to: to)
+                let order = TabReorder.order(ids, from: dragFrom, to: to)
                 var number = 0
                 withAnimation(slide) {
                     if move != nil { number = hold.hold(order) }
@@ -509,6 +517,13 @@ struct TabCapsule: View {
                 }
                 if let move { send(move.tab, before: move.before, hold: number) }
             }
+    }
+
+    /// Where the pointer's dragged tab lands for the drag at `v`: nil while the pointer is outside the capsule.
+    private func landing(_ v: DragGesture.Value, ids: [String]) -> Int? {
+        let area = CGRect(origin: .zero, size: rowSize).insetBy(dx: -Layout.macTabCapsulePadding, dy: -Layout.macTabCapsulePadding)
+        return TabReorder.target(from: dragFrom, dx: v.translation.width, widths: ids.map { frames[$0]?.width ?? 0 },
+                                 location: v.location, area: area)
     }
 }
 
@@ -681,6 +696,14 @@ enum TabReorder {
             }
         }
         return to
+    }
+
+    /// The index the tab at `from` lands at when the pointer, `dx` from where it was picked up, is at
+    /// `location`: as `target(from:dx:widths:)` while the pointer is inside the drop `area` (the capsule,
+    /// in the same space); nil outside it, where a release puts the tab back and sends nothing.
+    static func target(from: Int, dx: CGFloat, widths: [CGFloat], location: CGPoint, area: CGRect) -> Int? {
+        guard area.contains(location) else { return nil }
+        return target(from: from, dx: dx, widths: widths)
     }
 
     /// How far the tab at `index` moves aside while the tab at `from` would land at `to`: the tabs it

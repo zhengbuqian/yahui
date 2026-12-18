@@ -540,6 +540,7 @@ fn tool_meta(name: &str, args: &Value) -> (ToolKind, Option<ToolDisplay>, Option
                     allows_text: Some(true),
                     secret: None,
                     value_type: None,
+                    secret_unknown: None,
                     required: None,
                 })
                 .collect();

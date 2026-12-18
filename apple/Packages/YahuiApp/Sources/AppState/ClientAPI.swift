@@ -78,8 +78,12 @@ public protocol ClientAPI: AnyObject, Sendable {
     /// `command.resolve` of a command whose outcome is unknown (Unblock on a
     /// launch's message): the terminal it held takes input again. Nothing is resent.
     func resolveCommand(machineId: String, commandId: String) async throws
-    /// Opens a terminal view of a tab (`cols` × `rows`: the whole tab area).
-    func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle
+    /// Opens a terminal view of a tab (`cols` × `rows`: the whole tab area; `terminals`: each
+    /// terminal's own size, used by a view whose `describe().terminalSizes` is true).
+    func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) async throws -> any TerminalViewHandle
+    /// Opens a terminal view of one terminal, placed in a pane or not (`cols` × `rows`: the
+    /// terminal's own size). Its one member is that terminal; no layout changes.
+    func openTerminalView(machineId: String, terminalId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle
     /// Watches an agent conversation (a terminal's chat binding, or a subagent's child conversation).
     func watchConversation(machineId: String, conversationId: String) throws -> any ConversationHandle
     /// Watches a conversation ahead of need (03.03 §8.2): the surface view, `preload: true`, `limit`
@@ -197,6 +201,17 @@ public enum ViewMode: String, Equatable, Sendable {
     case stream
 }
 
+/// A terminal's own size in cells: its content area as the client draws it
+/// (protocol/terminal-sizes.md).
+public struct TerminalCells: Equatable, Hashable, Sendable {
+    public var cols: Int
+    public var rows: Int
+
+    public init(cols: Int, rows: Int) {
+        self.cols = cols; self.rows = rows
+    }
+}
+
 public struct ViewMemberSize: Equatable, Hashable, Sendable {
     public var terminalId: String
     public var cols: Int?
@@ -219,11 +234,14 @@ public struct ViewDescription: Equatable, Sendable {
     /// The view reads a selection's text from the terminal itself
     /// (`readSelection`: wrapped lines joined). False: copy the drawn text.
     public var readSelection: Bool
+    /// The view sizes each terminal by the size given for it (`terminals` of
+    /// `enqueueResize` and `openView`). False: one size for the whole view.
+    public var terminalSizes: Bool
 
     public init(viewId: String, mode: ViewMode, members: [ViewMemberSize] = [], recoveries: Int = 0, visibility: Bool = false,
-                readSelection: Bool = false) {
+                readSelection: Bool = false, terminalSizes: Bool = false) {
         self.viewId = viewId; self.mode = mode; self.members = members; self.recoveries = recoveries
-        self.visibility = visibility; self.readSelection = readSelection
+        self.visibility = visibility; self.readSelection = readSelection; self.terminalSizes = terminalSizes
     }
 }
 
@@ -409,7 +427,9 @@ public protocol TerminalViewHandle: AnyObject, Sendable {
     /// The window's focus; `terminalId`: the member terminal with this
     /// window's focus (Herdr focuses its pane).
     func enqueueFocus(_ focused: Bool, terminalId: String?) throws(ViewInputError) -> UInt64
-    func enqueueResize(cols: UInt16, rows: UInt16) throws(ViewInputError) -> UInt64
+    /// The whole tab area and, only when `describe().terminalSizes`, each shown terminal's own size
+    /// (a terminal not named keeps its last one).
+    func enqueueResize(cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) throws(ViewInputError) -> UInt64
     /// Hides (`false`: stays connected, keeps its output, acts on nothing)
     /// or shows the view (`true`: the active client of its tab again, as
     /// opening). Only when `describe().visibility`.

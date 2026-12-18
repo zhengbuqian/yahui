@@ -222,6 +222,10 @@ pub struct TabCreate {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// An existing unplaced terminal for the new tab's first pane (option
+    /// `existing`) instead of a new one; `folder` does not apply then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_id: Option<TerminalId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,11 +326,16 @@ pub struct PaneZoom {
     pub zoomed: bool,
 }
 
+/// `layout.set_ratio`: moves one divider. Afterwards the catalog shows
+/// `ratio` at `path`. When the split's `second` `continues` its line, only
+/// the two parts beside the divider change (`first` and the `first` of
+/// `second`, their sum kept); otherwise `second` changes as a whole.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayoutSetRatio {
     pub tab_id: TabId,
     /// From the root to the target split; empty means the root split.
     pub path: Vec<SplitBranch>,
+    /// The new share of the split's `first`, in (0, 1).
     pub ratio: f64,
 }
 
@@ -594,6 +603,10 @@ impl ManagementCommand {
             }) => Some("unplaced"),
             M::PaneSplit(PaneSplit {
                 terminal: SplitTerminal::Existing { .. },
+                ..
+            })
+            | M::TabCreate(TabCreate {
+                terminal_id: Some(_),
                 ..
             }) => Some("existing"),
             M::WorkspaceClose(WorkspaceClose {

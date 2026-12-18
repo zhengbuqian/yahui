@@ -12,8 +12,10 @@
 //!   independently decodable repaint of one terminal that a newer `full`
 //!   frame of the same terminal may replace. Input is `semantic`; the
 //!   backend encodes it for the real terminal modes.
-//! - **stream** (herdr-core): one `full` frame per terminal, then `append`
-//!   events whose bytes follow the previous event of that terminal in order
+//! - **stream** (herdr-core): one `full` frame per terminal (the start of
+//!   the backend's paint, history above the screen first; the client's
+//!   emulator starts afresh for it), then `append` events whose bytes follow
+//!   the previous event of that terminal in order
 //!   (they must never be dropped or reordered; a hop that cannot keep up
 //!   discards its backlog and continues with a new `full`). The client's
 //!   emulator encodes input and sends `bytes`; its automatic replies
@@ -23,6 +25,12 @@
 //! `focus` that names a `terminal_id` also says which member terminal has
 //! the client's focus (Herdr: `pane.focus`, so its focused pane, and with
 //! it the one cursor of a rendered tab, follows the client).
+//!
+//! A view whose open result says `terminal_sizes: true` sizes each terminal
+//! by the size the client gives for it (`terminals` of the open and of
+//! `resize`: the terminal's content area as the client draws it), not by a
+//! share of the whole view's size; the view's `cols`/`rows` then only size
+//! the terminals the client gave no size for (protocol/terminal-sizes.md).
 //! Inner event and input shapes follow the earlier implemented wire
 //! (protocol/pane-shell.md) with the target changed from `pane_id` to
 //! `terminal_id`.
@@ -55,9 +63,38 @@ pub const MAX_COLS: u16 = 500;
 pub const MIN_ROWS: u16 = 2;
 pub const MAX_ROWS: u16 = 300;
 
+/// Maximum entries of `terminals` in an open or a `resize`.
+pub const MAX_TERMINAL_SIZES: usize = 64;
+
 /// Whether `cols` x `rows` is inside the view geometry bounds.
 pub fn geometry_valid(cols: u16, rows: u16) -> bool {
     (MIN_COLS..=MAX_COLS).contains(&cols) && (MIN_ROWS..=MAX_ROWS).contains(&rows)
+}
+
+/// One terminal's own size (its content area in cells, as the client draws
+/// it) for a view that takes a size per terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSize {
+    pub terminal_id: TerminalId,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// Checks the whole view's size and each terminal's: inside the bounds, at
+/// most [`MAX_TERMINAL_SIZES`] terminals, each named once.
+pub fn sizes_valid(cols: u16, rows: u16, terminals: &[TerminalSize]) -> Result<(), InputError> {
+    if !geometry_valid(cols, rows) || terminals.iter().any(|t| !geometry_valid(t.cols, t.rows)) {
+        return Err(InputError::Geometry);
+    }
+    if terminals.len() > MAX_TERMINAL_SIZES {
+        return Err(InputError::TerminalSizes("too many terminals"));
+    }
+    for (i, t) in terminals.iter().enumerate() {
+        if terminals[..i].iter().any(|o| o.terminal_id == t.terminal_id) {
+            return Err(InputError::TerminalSizes("a terminal is named twice"));
+        }
+    }
+    Ok(())
 }
 
 open_enum! {
@@ -77,6 +114,9 @@ open_enum! {
 /// size follows the layout; with `terminal_id`, they are that terminal's
 /// size (a terminal inside a tab is shown through its tab's view, filtered
 /// to that terminal; the backend documents the exact geometry rule).
+/// `terminals`: each terminal's own size as the client draws it; a view that
+/// takes sizes per terminal (`terminal_sizes` in the result) attaches those
+/// terminals at those sizes, other views ignore it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalViewOpenParams {
     /// Routing key for the hub.
@@ -89,6 +129,8 @@ pub struct TerminalViewOpenParams {
     pub terminal_id: Option<TerminalId>,
     pub cols: u16,
     pub rows: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminals: Vec<TerminalSize>,
 }
 
 /// What a view shows.
@@ -99,8 +141,9 @@ pub enum TerminalViewTarget<'a> {
 }
 
 impl TerminalViewOpenParams {
+    /// The view's size and every terminal's ([`sizes_valid`]).
     pub fn geometry_valid(&self) -> bool {
-        geometry_valid(self.cols, self.rows)
+        sizes_valid(self.cols, self.rows, &self.terminals).is_ok()
     }
 
     /// The target, when exactly one of `tab_id` / `terminal_id` is given.
@@ -150,6 +193,13 @@ pub struct TerminalViewOpenResult {
     /// already holds the lines and their wraps.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_selection: bool,
+    /// The view sizes each terminal by the client's size for it
+    /// (`terminals` of the open and of `resize`); the view's `cols`/`rows`
+    /// size only the terminals the client gave no size for. Absent (false):
+    /// one size for the whole view, `terminals` is ignored and the client
+    /// does not send it in `resize`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminal_sizes: bool,
 }
 
 /// One cell for `terminal.view.read_selection`: `row` counts the rows of the
@@ -205,7 +255,7 @@ pub struct TerminalViewReadSelectionResult {
 ///
 /// `terminal_id` is required for `semantic`, `bytes` and `automatic`,
 /// optional for `focus` (the member terminal that has the client's focus)
-/// and ignored by `resize` and `theme`.
+/// and ignored by `resize` (whose `terminals` name their own) and `theme`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TerminalViewSendParams {
     pub view_id: ViewId,
@@ -262,10 +312,13 @@ pub enum TerminalViewInput {
     Focus {
         focused: bool,
     },
-    /// Client surface size of the whole view (not a layout operation).
+    /// Client surface size of the whole view (not a layout operation), and
+    /// for a view with `terminal_sizes`, each shown terminal's own size
+    /// (`terminals`; empty otherwise).
     Resize {
         cols: u16,
         rows: u16,
+        terminals: Vec<TerminalSize>,
     },
     Theme(Theme),
     /// The client shows (`visible: true`) or hides the view (optional;
@@ -298,7 +351,12 @@ pub enum TerminalViewInput {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum TerminalViewInputWire {
     Focus { focused: bool },
-    Resize { cols: u16, rows: u16 },
+    Resize {
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        terminals: Vec<TerminalSize>,
+    },
     Theme(Theme),
     Visibility { visible: bool },
     Semantic { events: Vec<InputEvent> },
@@ -312,9 +370,14 @@ impl Serialize for TerminalViewInput {
             TerminalViewInput::Focus { focused } => {
                 TerminalViewInputWire::Focus { focused: *focused }
             }
-            TerminalViewInput::Resize { cols, rows } => TerminalViewInputWire::Resize {
+            TerminalViewInput::Resize {
+                cols,
+                rows,
+                terminals,
+            } => TerminalViewInputWire::Resize {
                 cols: *cols,
                 rows: *rows,
+                terminals: terminals.clone(),
             },
             TerminalViewInput::Theme(t) => TerminalViewInputWire::Theme(t.clone()),
             TerminalViewInput::Visibility { visible } => TerminalViewInputWire::Visibility {
@@ -351,9 +414,15 @@ impl<'de> Deserialize<'de> for TerminalViewInput {
         Ok(
             match TerminalViewInputWire::deserialize(v).map_err(D::Error::custom)? {
                 TerminalViewInputWire::Focus { focused } => TerminalViewInput::Focus { focused },
-                TerminalViewInputWire::Resize { cols, rows } => {
-                    TerminalViewInput::Resize { cols, rows }
-                }
+                TerminalViewInputWire::Resize {
+                    cols,
+                    rows,
+                    terminals,
+                } => TerminalViewInput::Resize {
+                    cols,
+                    rows,
+                    terminals,
+                },
                 TerminalViewInputWire::Theme(t) => TerminalViewInput::Theme(t),
                 TerminalViewInputWire::Visibility { visible } => {
                     TerminalViewInput::Visibility { visible }
@@ -381,6 +450,8 @@ pub enum InputError {
     ByteCount(usize),
     #[error("resize outside 2..=500 x 2..=300")]
     Geometry,
+    #[error("terminal sizes: {0}")]
+    TerminalSizes(&'static str),
     #[error("{input} input is not accepted by a {mode} view")]
     WrongMode {
         input: &'static str,
@@ -450,13 +521,11 @@ impl TerminalViewInput {
                 }
                 Ok(())
             }
-            TerminalViewInput::Resize { cols, rows } => {
-                if geometry_valid(*cols, *rows) {
-                    Ok(())
-                } else {
-                    Err(InputError::Geometry)
-                }
-            }
+            TerminalViewInput::Resize {
+                cols,
+                rows,
+                terminals,
+            } => sizes_valid(*cols, *rows, terminals),
             TerminalViewInput::Focus { .. }
             | TerminalViewInput::Theme(_)
             | TerminalViewInput::Visibility { .. } => Ok(()),
@@ -702,7 +771,9 @@ pub struct OutputFrame {
     /// backend's repaint and can lack them (herdr-core's has none). A client
     /// treats every URI as untrusted.
     pub data: Base64Bytes,
-    /// Size of the terminal's content area the frame was drawn for.
+    /// Size of the terminal's content area the frame was drawn for. On a
+    /// stream `append`: the terminal's grid changes to this size before the
+    /// frame's bytes (which may be empty: a size change alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cols: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -135,11 +135,8 @@ public struct NewWorkspaceTouchSheet: View {
 
     /// One row per machine (and runtime, when a machine runs several) that takes `workspace.create`.
     @ViewBuilder private func machines(_ f: NewWorkspaceForm) -> some View {
-        let targets = model.newWorkspaceTargets
-        let perMachine = Dictionary(grouping: targets, by: { $0.machine.id }).mapValues(\.count)
-        ForEach(Array(targets.enumerated()), id: \.offset) { _, t in
-            let several = (perMachine[t.machine.id] ?? 0) > 1
-            let label = RuntimeLabel(machine: model.machineName(t.machine.id), runtime: several ? t.runtime.displayName : nil)
+        ForEach(Array(model.newWorkspaceTargets.enumerated()), id: \.offset) { _, t in
+            let label = model.newWorkspaceLabel(machineId: t.machine.id, runtime: t.runtime)
             choice(t.machine.reachable ? label : label.within("sheet.newWorkspace.machineOffline"), systemImage: "desktopcomputer",
                    chosen: t.machine.id == f.machineId && t.runtime.id == f.runtimeId) {
                 model.dialogs.newWorkspace?.switchMachine(t.machine.id, runtimeId: t.runtime.id)

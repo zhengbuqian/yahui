@@ -31,7 +31,7 @@ import UIKit
 /// (`onLinkHover`), and a ⌘-click opens it.
 ///
 /// Threads (see `GhosttySurfaceCore`): UI calls on the main thread;
-/// `feed`, `resetTerminal` and `setGrid` run on `ioQueue`.
+/// `feed`, `prepareRepaint` and `setGrid` run on `ioQueue`.
 public final class TerminalSurfaceView: UIView, TerminalSurfaceHosting {
     public let core: GhosttySurfaceCore
     public var inputRoute: TerminalInputRoute = .encode

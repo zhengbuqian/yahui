@@ -3895,10 +3895,13 @@ public protocol TerminalViewProtocol: AnyObject, Sendable {
     func enqueuePaste(terminalId: String, text: String) throws  -> UInt64
     
     /**
-     * Queues a resize; a resize not sent yet takes the newest size (the
-     * same item id is returned).
+     * Queues a resize: the whole view's size and, only when
+     * `info().terminal_sizes`, each shown terminal's own size (a terminal
+     * not named keeps its last one). A resize not sent yet takes the newest
+     * size and the newest size of each terminal of both (the same item id
+     * is returned).
      */
-    func enqueueResize(cols: UInt16, rows: UInt16) throws  -> UInt64
+    func enqueueResize(cols: UInt16, rows: UInt16, terminals: [TerminalSize]) throws  -> UInt64
     
     /**
      * Rendered views: queues a batch of 1–64 semantic events (one input).
@@ -3979,9 +3982,10 @@ public protocol TerminalViewProtocol: AnyObject, Sendable {
     func readSelection(terminalId: String, anchor: TerminalCell, cursor: TerminalCell, contentRevision: UInt64?) async throws  -> String
     
     /**
-     * The client surface size of the whole view (2..=500 × 2..=300).
+     * The client surface size of the whole view (2..=500 × 2..=300), and
+     * as `enqueue_resize` each shown terminal's own size.
      */
-    func resize(cols: UInt16, rows: UInt16) async throws 
+    func resize(cols: UInt16, rows: UInt16, terminals: [TerminalSize]) async throws 
     
     /**
      * Rendered views: a batch of 1–64 semantic events, sent as one input.
@@ -4222,16 +4226,20 @@ open func enqueuePaste(terminalId: String, text: String)throws  -> UInt64  {
 }
     
     /**
-     * Queues a resize; a resize not sent yet takes the newest size (the
-     * same item id is returned).
+     * Queues a resize: the whole view's size and, only when
+     * `info().terminal_sizes`, each shown terminal's own size (a terminal
+     * not named keeps its last one). A resize not sent yet takes the newest
+     * size and the newest size of each terminal of both (the same item id
+     * is returned).
      */
-open func enqueueResize(cols: UInt16, rows: UInt16)throws  -> UInt64  {
+open func enqueueResize(cols: UInt16, rows: UInt16, terminals: [TerminalSize])throws  -> UInt64  {
     return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
     uniffi_yahui_ffi_fn_method_terminalview_enqueue_resize(
             self.uniffiCloneHandle(),
         FfiConverterUInt16.lower(cols),
-        FfiConverterUInt16.lower(rows),uniffiCallStatus
+        FfiConverterUInt16.lower(rows),
+        FfiConverterSequenceTypeTerminalSize.lower(terminals),uniffiCallStatus
     )
 })
 }
@@ -4455,14 +4463,15 @@ open func readSelection(terminalId: String, anchor: TerminalCell, cursor: Termin
 }
     
     /**
-     * The client surface size of the whole view (2..=500 × 2..=300).
+     * The client surface size of the whole view (2..=500 × 2..=300), and
+     * as `enqueue_resize` each shown terminal's own size.
      */
-open func resize(cols: UInt16, rows: UInt16)async throws   {
+open func resize(cols: UInt16, rows: UInt16, terminals: [TerminalSize])async throws   {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_yahui_ffi_fn_method_terminalview_resize(
-                        self.uniffiCloneHandle(),FfiConverterUInt16.lower(cols),FfiConverterUInt16.lower(rows)
+                        self.uniffiCloneHandle(),FfiConverterUInt16.lower(cols),FfiConverterUInt16.lower(rows),FfiConverterSequenceTypeTerminalSize.lower(terminals)
                 )
             },
             pollFunc: ffi_yahui_ffi_rust_future_poll_void,
@@ -4731,11 +4740,13 @@ public protocol YahuiClientProtocol: AnyObject, Sendable {
     
     /**
      * Opens a terminal view of a tab or terminal over the machine's
-     * selected route (`cols` × `rows`: the tab area, or the terminal).
+     * selected route (`cols` × `rows`: the tab area, or the terminal;
+     * `terminals`: each terminal's own size, used by a view whose
+     * `info().terminal_sizes` is true, ignored by others).
      * No VT parsing happens on this side: output goes to the caller's
      * emulator as bytes. `trace`: the latency trace this is part of.
      */
-    func openView(machineId: String, target: ViewTarget, cols: UInt16, rows: UInt16, timeoutMs: UInt32, trace: String?) async throws  -> TerminalView
+    func openView(machineId: String, target: ViewTarget, cols: UInt16, rows: UInt16, timeoutMs: UInt32, terminals: [TerminalSize], trace: String?) async throws  -> TerminalView
     
     /**
      * Renames this device on hub `hub` (the Mac it paired with).
@@ -5475,16 +5486,18 @@ open func networkChanged()  {try! rustCall() {
     
     /**
      * Opens a terminal view of a tab or terminal over the machine's
-     * selected route (`cols` × `rows`: the tab area, or the terminal).
+     * selected route (`cols` × `rows`: the tab area, or the terminal;
+     * `terminals`: each terminal's own size, used by a view whose
+     * `info().terminal_sizes` is true, ignored by others).
      * No VT parsing happens on this side: output goes to the caller's
      * emulator as bytes. `trace`: the latency trace this is part of.
      */
-open func openView(machineId: String, target: ViewTarget, cols: UInt16, rows: UInt16, timeoutMs: UInt32, trace: String? = nil)async throws  -> TerminalView  {
+open func openView(machineId: String, target: ViewTarget, cols: UInt16, rows: UInt16, timeoutMs: UInt32, terminals: [TerminalSize], trace: String? = nil)async throws  -> TerminalView  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_yahui_ffi_fn_method_yahuiclient_open_view(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(machineId),FfiConverterTypeViewTarget_lower(target),FfiConverterUInt16.lower(cols),FfiConverterUInt16.lower(rows),FfiConverterUInt32.lower(timeoutMs),FfiConverterOptionString.lower(trace)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(machineId),FfiConverterTypeViewTarget_lower(target),FfiConverterUInt16.lower(cols),FfiConverterUInt16.lower(rows),FfiConverterUInt32.lower(timeoutMs),FfiConverterSequenceTypeTerminalSize.lower(terminals),FfiConverterOptionString.lower(trace)
                 )
             },
             pollFunc: ffi_yahui_ffi_rust_future_poll_u64,
@@ -11508,6 +11521,63 @@ public func FfiConverterTypeRateLimitWindowRecord_lower(_ value: RateLimitWindow
 
 
 /**
+ * The ratios a runtime keeps (`Runtime.ratio_range`), both ends included.
+ */
+public struct RatioRange: Equatable, Hashable {
+    public var min: Double
+    public var max: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(min: Double, max: Double) {
+        self.min = min
+        self.max = max
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RatioRange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRatioRange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RatioRange {
+        return
+            try RatioRange(
+                min: FfiConverterDouble.read(from: &buf), 
+                max: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RatioRange, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.min, into: &buf)
+        FfiConverterDouble.write(value.max, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRatioRange_lift(_ buf: RustBuffer) throws -> RatioRange {
+    return try FfiConverterTypeRatioRange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRatioRange_lower(_ value: RatioRange) -> RustBuffer {
+    return FfiConverterTypeRatioRange.lower(value)
+}
+
+
+/**
  * The repository the workspace's root belongs to.
  */
 public struct RepoStateRecord: Equatable, Hashable {
@@ -11743,6 +11813,11 @@ public struct Runtime: Equatable, Hashable {
      */
     public var launchers: [Launcher]
     /**
+     * The ratios the runtime keeps for `layout.set_ratio` (a divider is
+     * dragged only inside them); none: any ratio in (0, 1).
+     */
+    public var ratioRange: RatioRange?
+    /**
      * The version the backend reports of itself (`0.9.5`); while the
      * runtime is stale, the last one it reported; none until it has
      * reported one. Display only.
@@ -11767,6 +11842,10 @@ public struct Runtime: Equatable, Hashable {
          * in the source's order; empty when none or not reported.
          */launchers: [Launcher], 
         /**
+         * The ratios the runtime keeps for `layout.set_ratio` (a divider is
+         * dragged only inside them); none: any ratio in (0, 1).
+         */ratioRange: RatioRange?, 
+        /**
          * The version the backend reports of itself (`0.9.5`); while the
          * runtime is stale, the last one it reported; none until it has
          * reported one. Display only.
@@ -11780,6 +11859,7 @@ public struct Runtime: Equatable, Hashable {
         self.capabilities = capabilities
         self.revision = revision
         self.launchers = launchers
+        self.ratioRange = ratioRange
         self.backendVersion = backendVersion
     }
 
@@ -11808,6 +11888,7 @@ public struct FfiConverterTypeRuntime: FfiConverterRustBuffer {
                 capabilities: FfiConverterSequenceString.read(from: &buf), 
                 revision: FfiConverterString.read(from: &buf), 
                 launchers: FfiConverterSequenceTypeLauncher.read(from: &buf), 
+                ratioRange: FfiConverterOptionTypeRatioRange.read(from: &buf), 
                 backendVersion: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -11822,6 +11903,7 @@ public struct FfiConverterTypeRuntime: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.capabilities, into: &buf)
         FfiConverterString.write(value.revision, into: &buf)
         FfiConverterSequenceTypeLauncher.write(value.launchers, into: &buf)
+        FfiConverterOptionTypeRatioRange.write(value.ratioRange, into: &buf)
         FfiConverterOptionString.write(value.backendVersion, into: &buf)
     }
 }
@@ -12582,6 +12664,14 @@ public struct SidebarNode: Equatable, Hashable {
     public var actions: [SidebarAction]
     public var collapsed: Bool
     public var children: [SidebarNode]
+    /**
+     * Machine rows of a machine with more than one runtime: one row per
+     * runtime (id `<machine row id>#<runtime id>`, no children) with that
+     * runtime's status, counts, staleness and actions; empty otherwise.
+     * Control and display: the Mac draws them as the machine's runtime rows
+     * ("Show backends"), their marks and dimming from these fields.
+     */
+    public var runtimes: [SidebarNode]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -12606,7 +12696,14 @@ public struct SidebarNode: Equatable, Hashable {
          * Agents rows: the agent's status alerts are muted (its own mute or
          * its tab's): no status and no attention; draw the muted glyph. False
          * on other rows, whose status and counts leave muted agents out.
-         */muted: Bool, actions: [SidebarAction], collapsed: Bool, children: [SidebarNode]) {
+         */muted: Bool, actions: [SidebarAction], collapsed: Bool, children: [SidebarNode], 
+        /**
+         * Machine rows of a machine with more than one runtime: one row per
+         * runtime (id `<machine row id>#<runtime id>`, no children) with that
+         * runtime's status, counts, staleness and actions; empty otherwise.
+         * Control and display: the Mac draws them as the machine's runtime rows
+         * ("Show backends"), their marks and dimming from these fields.
+         */runtimes: [SidebarNode]) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -12628,6 +12725,7 @@ public struct SidebarNode: Equatable, Hashable {
         self.actions = actions
         self.collapsed = collapsed
         self.children = children
+        self.runtimes = runtimes
     }
 
     
@@ -12666,7 +12764,8 @@ public struct FfiConverterTypeSidebarNode: FfiConverterRustBuffer {
                 muted: FfiConverterBool.read(from: &buf), 
                 actions: FfiConverterSequenceTypeSidebarAction.read(from: &buf), 
                 collapsed: FfiConverterBool.read(from: &buf), 
-                children: FfiConverterSequenceTypeSidebarNode.read(from: &buf)
+                children: FfiConverterSequenceTypeSidebarNode.read(from: &buf), 
+                runtimes: FfiConverterSequenceTypeSidebarNode.read(from: &buf)
         )
     }
 
@@ -12692,6 +12791,7 @@ public struct FfiConverterTypeSidebarNode: FfiConverterRustBuffer {
         FfiConverterSequenceTypeSidebarAction.write(value.actions, into: &buf)
         FfiConverterBool.write(value.collapsed, into: &buf)
         FfiConverterSequenceTypeSidebarNode.write(value.children, into: &buf)
+        FfiConverterSequenceTypeSidebarNode.write(value.runtimes, into: &buf)
     }
 }
 
@@ -13429,10 +13529,16 @@ public struct Terminal: Equatable, Hashable {
     public var id: String
     public var runtimeId: String
     /**
-     * Display label: the title, else the agent's name or kind, else the last
-     * component of the working directory, else empty.
+     * Display label: the title, else the name the backend gives the
+     * terminal, else the agent's name or kind, else the last component of
+     * the working directory, else empty.
      */
     public var label: String
+    /**
+     * Which of those `label` is. Control: a row cuts a title or folder
+     * label in the middle (its end tells rows apart), others at the end.
+     */
+    public var labelSource: TerminalLabelSource
     public var title: String?
     public var cwd: String?
     public var lifecycle: Lifecycle
@@ -13480,9 +13586,14 @@ public struct Terminal: Equatable, Hashable {
     // declare one manually.
     public init(id: String, runtimeId: String, 
         /**
-         * Display label: the title, else the agent's name or kind, else the last
-         * component of the working directory, else empty.
-         */label: String, title: String?, cwd: String?, lifecycle: Lifecycle, agent: AgentInfo?, status: TerminalStatus?, 
+         * Display label: the title, else the name the backend gives the
+         * terminal, else the agent's name or kind, else the last component of
+         * the working directory, else empty.
+         */label: String, 
+        /**
+         * Which of those `label` is. Control: a row cuts a title or folder
+         * label in the middle (its end tells rows apart), others at the end.
+         */labelSource: TerminalLabelSource, title: String?, cwd: String?, lifecycle: Lifecycle, agent: AgentInfo?, status: TerminalStatus?, 
         /**
          * Panes that show it; empty: not placed.
          */placement: [TerminalPlacement], 
@@ -13514,6 +13625,7 @@ public struct Terminal: Equatable, Hashable {
         self.id = id
         self.runtimeId = runtimeId
         self.label = label
+        self.labelSource = labelSource
         self.title = title
         self.cwd = cwd
         self.lifecycle = lifecycle
@@ -13549,6 +13661,7 @@ public struct FfiConverterTypeTerminal: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 runtimeId: FfiConverterString.read(from: &buf), 
                 label: FfiConverterString.read(from: &buf), 
+                labelSource: FfiConverterTypeTerminalLabelSource.read(from: &buf), 
                 title: FfiConverterOptionString.read(from: &buf), 
                 cwd: FfiConverterOptionString.read(from: &buf), 
                 lifecycle: FfiConverterTypeLifecycle.read(from: &buf), 
@@ -13570,6 +13683,7 @@ public struct FfiConverterTypeTerminal: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.runtimeId, into: &buf)
         FfiConverterString.write(value.label, into: &buf)
+        FfiConverterTypeTerminalLabelSource.write(value.labelSource, into: &buf)
         FfiConverterOptionString.write(value.title, into: &buf)
         FfiConverterOptionString.write(value.cwd, into: &buf)
         FfiConverterTypeLifecycle.write(value.lifecycle, into: &buf)
@@ -13879,6 +13993,68 @@ public func FfiConverterTypeTerminalPlacement_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeTerminalPlacement_lower(_ value: TerminalPlacement) -> RustBuffer {
     return FfiConverterTypeTerminalPlacement.lower(value)
+}
+
+
+/**
+ * One terminal's own size: its content area in cells as the client draws
+ * it (2..=500 × 2..=300).
+ */
+public struct TerminalSize: Equatable, Hashable {
+    public var terminalId: String
+    public var cols: UInt16
+    public var rows: UInt16
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(terminalId: String, cols: UInt16, rows: UInt16) {
+        self.terminalId = terminalId
+        self.cols = cols
+        self.rows = rows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TerminalSize: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTerminalSize: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TerminalSize {
+        return
+            try TerminalSize(
+                terminalId: FfiConverterString.read(from: &buf), 
+                cols: FfiConverterUInt16.read(from: &buf), 
+                rows: FfiConverterUInt16.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TerminalSize, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.terminalId, into: &buf)
+        FfiConverterUInt16.write(value.cols, into: &buf)
+        FfiConverterUInt16.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTerminalSize_lift(_ buf: RustBuffer) throws -> TerminalSize {
+    return try FfiConverterTypeTerminalSize.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTerminalSize_lower(_ value: TerminalSize) -> RustBuffer {
+    return FfiConverterTypeTerminalSize.lower(value)
 }
 
 
@@ -14521,6 +14697,12 @@ public struct ViewInfo: Equatable, Hashable {
      * terminal holds it, wrapped lines joined). False: copy the drawn text.
      */
     public var readSelection: Bool
+    /**
+     * The view sizes each terminal by the size given for it
+     * (`terminals` of `enqueue_resize` and `open_view`). False: one size
+     * for the whole view; send no terminal sizes.
+     */
+    public var terminalSizes: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -14542,7 +14724,12 @@ public struct ViewInfo: Equatable, Hashable {
         /**
          * The view answers `read_selection` (the text between two cells as the
          * terminal holds it, wrapped lines joined). False: copy the drawn text.
-         */readSelection: Bool) {
+         */readSelection: Bool, 
+        /**
+         * The view sizes each terminal by the size given for it
+         * (`terminals` of `enqueue_resize` and `open_view`). False: one size
+         * for the whole view; send no terminal sizes.
+         */terminalSizes: Bool) {
         self.viewId = viewId
         self.machineId = machineId
         self.hub = hub
@@ -14553,6 +14740,7 @@ public struct ViewInfo: Equatable, Hashable {
         self.closed = closed
         self.visibility = visibility
         self.readSelection = readSelection
+        self.terminalSizes = terminalSizes
     }
 
     
@@ -14580,7 +14768,8 @@ public struct FfiConverterTypeViewInfo: FfiConverterRustBuffer {
                 members: FfiConverterSequenceTypeViewMember.read(from: &buf), 
                 closed: FfiConverterOptionTypeViewClosed.read(from: &buf), 
                 visibility: FfiConverterBool.read(from: &buf), 
-                readSelection: FfiConverterBool.read(from: &buf)
+                readSelection: FfiConverterBool.read(from: &buf), 
+                terminalSizes: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -14595,6 +14784,7 @@ public struct FfiConverterTypeViewInfo: FfiConverterRustBuffer {
         FfiConverterOptionTypeViewClosed.write(value.closed, into: &buf)
         FfiConverterBool.write(value.visibility, into: &buf)
         FfiConverterBool.write(value.readSelection, into: &buf)
+        FfiConverterBool.write(value.terminalSizes, into: &buf)
     }
 }
 
@@ -17828,7 +18018,11 @@ public indirect enum LayoutNode: Equatable, Hashable {
     case split(axis: Axis, 
         /**
          * Share of `first`, in (0, 1).
-         */ratio: Double, first: LayoutNode, second: LayoutNode
+         */ratio: Double, first: LayoutNode, second: LayoutNode, 
+        /**
+         * The rest of the parent split's row or column (catalog `continues`):
+         * the parent's divider moves only the two parts beside it.
+         */continues: Bool
     )
 
 
@@ -17854,7 +18048,7 @@ public struct FfiConverterTypeLayoutNode: FfiConverterRustBuffer {
         case 1: return .leaf(paneId: try FfiConverterString.read(from: &buf)
         )
         
-        case 2: return .split(axis: try FfiConverterTypeAxis.read(from: &buf), ratio: try FfiConverterDouble.read(from: &buf), first: try FfiConverterTypeLayoutNode.read(from: &buf), second: try FfiConverterTypeLayoutNode.read(from: &buf)
+        case 2: return .split(axis: try FfiConverterTypeAxis.read(from: &buf), ratio: try FfiConverterDouble.read(from: &buf), first: try FfiConverterTypeLayoutNode.read(from: &buf), second: try FfiConverterTypeLayoutNode.read(from: &buf), continues: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -17870,12 +18064,13 @@ public struct FfiConverterTypeLayoutNode: FfiConverterRustBuffer {
             FfiConverterString.write(paneId, into: &buf)
             
         
-        case let .split(axis,ratio,first,second):
+        case let .split(axis,ratio,first,second,continues):
             writeInt(&buf, Int32(2))
             FfiConverterTypeAxis.write(axis, into: &buf)
             FfiConverterDouble.write(ratio, into: &buf)
             FfiConverterTypeLayoutNode.write(first, into: &buf)
             FfiConverterTypeLayoutNode.write(second, into: &buf)
+            FfiConverterBool.write(continues, into: &buf)
             
         }
     }
@@ -19226,6 +19421,99 @@ public func FfiConverterTypeSubmitStatus_lower(_ value: SubmitStatus) -> RustBuf
 
 
 /**
+ * Where a terminal's `label` comes from.
+ */
+
+public enum TerminalLabelSource: Equatable, Hashable {
+    
+    case title
+    case name
+    case agent
+    case folder
+    /**
+     * No label.
+     */
+    case empty
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TerminalLabelSource: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTerminalLabelSource: FfiConverterRustBuffer {
+    typealias SwiftType = TerminalLabelSource
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TerminalLabelSource {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .title
+        
+        case 2: return .name
+        
+        case 3: return .agent
+        
+        case 4: return .folder
+        
+        case 5: return .empty
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TerminalLabelSource, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .title:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .name:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .agent:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .folder:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .empty:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTerminalLabelSource_lift(_ buf: RustBuffer) throws -> TerminalLabelSource {
+    return try FfiConverterTypeTerminalLabelSource.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTerminalLabelSource_lower(_ value: TerminalLabelSource) -> RustBuffer {
+    return FfiConverterTypeTerminalLabelSource.lower(value)
+}
+
+
+
+/**
  * Terminal status words; `Unknown` also for the word `unknown` itself.
  */
 
@@ -20322,6 +20610,30 @@ fileprivate struct FfiConverterOptionTypeMachine: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeMachine.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRatioRange: FfiConverterRustBuffer {
+    typealias SwiftType = RatioRange?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRatioRange.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRatioRange.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -21706,6 +22018,31 @@ fileprivate struct FfiConverterSequenceTypeTerminalPlacement: FfiConverterRustBu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeTerminalSize: FfiConverterRustBuffer {
+    typealias SwiftType = [TerminalSize]
+
+    public static func write(_ value: [TerminalSize], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTerminalSize.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TerminalSize] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TerminalSize]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTerminalSize.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeUnresolvedMachine: FfiConverterRustBuffer {
     typealias SwiftType = [UnresolvedMachine]
 
@@ -22399,7 +22736,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_yahui_ffi_checksum_method_yahuiclient_network_changed() != 57400) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_yahui_ffi_checksum_method_yahuiclient_open_view() != 60844) {
+    if (uniffi_yahui_ffi_checksum_method_yahuiclient_open_view() != 15990) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yahui_ffi_checksum_method_yahuiclient_rename_this_device() != 39396) {
@@ -22678,7 +23015,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_yahui_ffi_checksum_method_terminalview_enqueue_paste() != 19930) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_yahui_ffi_checksum_method_terminalview_enqueue_resize() != 8168) {
+    if (uniffi_yahui_ffi_checksum_method_terminalview_enqueue_resize() != 22657) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yahui_ffi_checksum_method_terminalview_enqueue_semantic() != 18862) {
@@ -22717,7 +23054,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_yahui_ffi_checksum_method_terminalview_read_selection() != 25481) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_yahui_ffi_checksum_method_terminalview_resize() != 1791) {
+    if (uniffi_yahui_ffi_checksum_method_terminalview_resize() != 12098) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yahui_ffi_checksum_method_terminalview_semantic() != 64080) {

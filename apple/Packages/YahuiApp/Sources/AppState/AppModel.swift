@@ -89,6 +89,8 @@ import Observation
     @ObservationIgnored var moveFollow: PaneMoveFollow?
     /// Where the keyboard focus is (menu-bar targeting). Not persisted.
     public var focusArea: FocusArea = .sidebar
+    /// The unplaced terminal shown live over the pane area (`showPeek(terminalId:machineId:)`); nil: none.
+    public internal(set) var peek: TerminalPeek?
     /// The Settings page to show when Settings opens (a menu asked for it).
     public var settingsPage: String?
     public private(set) var client: (any ClientAPI)?
@@ -577,6 +579,8 @@ import Observation
     }
 
     public func select(rowId: String?) {
+        // A selected row takes the keyboard's place from a terminal's line.
+        if sidebar.terminalCursor != nil { sidebar.terminalCursor = nil }
         guard let rowId, let row = sidebar.tree.row(rowId) else {
             window.select(row: nil, workspace: nil)
             return

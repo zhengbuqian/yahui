@@ -5,8 +5,10 @@
 //! and code invented). The question form is then read from the screen when
 //! it is drawn whole. Screens: Codex 0.177.3 test sessions with invented
 //! prompts (`v177-ask-whole` at 119 columns, `v177-ask-wrapped` at 57,
-//! `v177-ask-short` 10 rows high); the screens made from `v177-ask-whole`
-//! by an edit (the cursor moved, the hint's "option k/N" alone) are
+//! `v177-ask-short` 10 rows high); `v177-ask-none`, `v177-ask-notes` and
+//! `v177-ask-noted` (a typed answer's notes) written by hand after the
+//! screens of a test session; the screens made from those by an edit (the
+//! cursor moved, the hint's "option k/N" alone, the notes masked) are
 //! CONSTRUCTED.
 
 use serde_json::{json, Value};
@@ -207,12 +209,11 @@ fn a_one_page_form_takes_its_question_from_the_screen() {
             ("q1.o4", "Valley", Some("A sheltered route through a quiet green valley.")),
         ]
     );
-    // "None of the above" takes notes, but a secret question is drawn as
-    // any other (only its notes are masked, once typed): Yahui types no
-    // answer into a form read from the screen; a typed answer is given in
-    // the terminal.
-    assert_eq!((q.allows_text, q.secret), (Some(true), None));
-    assert!(!d.form.as_ref().unwrap().types_text);
+    // "None of the above" takes notes: Yahui types them. A secret question
+    // is drawn as any other (only its notes are masked, once typed), so
+    // whether this one is secret is not known.
+    assert_eq!((q.allows_text, q.secret, q.secret_unknown), (Some(true), None, Some(true)));
+    assert!(d.form.as_ref().unwrap().types_text);
     assert_eq!(ask::offer(&d, &qs), Ok(()));
     // The same screen for another open call is another request.
     let later = record(vec![exec(10, "call_later", ASK)]);
@@ -229,7 +230,7 @@ fn a_one_page_form_takes_its_question_from_the_screen() {
     let d = checked(&raw("v177-ask-whole"), &direct);
     assert_eq!((d.answer_in_terminal, d.form.as_ref().unwrap().types_text), (None, true));
     let qs = ask::questions(&d, Some(direct.projection())).unwrap();
-    assert_eq!(qs.iter().map(|q| (q.id.as_str(), q.allows_text, q.options[0].id.as_str())).collect::<Vec<_>>(), [("trail", Some(true), "trail.0")]);
+    assert_eq!(qs.iter().map(|q| (q.id.as_str(), q.allows_text, q.secret_unknown, q.options[0].id.as_str())).collect::<Vec<_>>(), [("trail", Some(true), None, "trail.0")]);
 }
 
 /// The first, a middle and the last option: the arrows from the cursor,
@@ -255,16 +256,45 @@ fn the_walk_answers_any_option_of_the_screen_question() {
     assert_eq!(w.next(&read(3)), Move::Submit("enter"));
 }
 
-/// "None of the above" takes notes, which could be a secret question's:
-/// refused before any key, the typed answer given in the terminal.
+/// "None of the above" takes notes: a typed answer goes there. The cursor
+/// onto it, Enter opens the notes, the text is pasted, and Enter, the key
+/// that sends, only once the notes show the text as typed. Screens:
+/// `v177-ask-none` (the cursor on "None of the above"), `v177-ask-notes`
+/// (the notes open, empty: "Add notes", faint) and `v177-ask-noted` (the
+/// notes holding the text), written by hand after the screens of a Codex
+/// 0.177.3 test session at 119 columns, with the example values of
+/// `v177-ask-whole`: the notes open between two rules right under the
+/// option, the hint right under them; the form grows by two rows and the
+/// transcript above scrolls up.
 #[test]
-fn a_typed_answer_to_the_screen_question_is_refused_before_any_key() {
+fn a_typed_answer_to_the_screen_question_is_typed_into_its_notes() {
     let f = asking();
     let qs = screen_questions(&raw("v177-ask-whole"), &f);
     let first = checked(&raw("v177-ask-whole"), &f);
-    let Err((reason, _)) = AskWalk::answer(&first, &qs, &answer(&[], Some("the coastal loop"))) else { panic!("text taken") };
-    assert_eq!(reason, NotSentReason::TextUnsupported);
-    // Nor an option with text beside it.
+    let read = |s: String| ScreenState::Dialog { dialog: checked(&s, &f) };
+    let text = "the coastal loop";
+
+    let mut w = AskWalk::answer(&first, &qs, &answer(&[], Some(text))).unwrap();
+    assert_eq!(w.next(&read(cursor_on(0))), Move::Keys(vec!["down", "down", "down", "down"]));
+    assert_eq!(w.next(&read(raw("v177-ask-none"))), Move::Keys(vec!["enter"]));
+    assert_eq!(w.next(&read(raw("v177-ask-notes"))), Move::Type(text.into()));
+    assert_eq!(w.next(&read(raw("v177-ask-noted"))), Move::Submit("enter"));
+
+    // Notes drawn masked (a secret question; CONSTRUCTED, never observed):
+    // the text pasted does not show as typed, so Enter is never pressed
+    // and the answer stays in the terminal.
+    let mut w = AskWalk::answer(&first, &qs, &answer(&[], Some(text))).unwrap();
+    assert_eq!(w.next(&read(raw("v177-ask-none"))), Move::Keys(vec!["enter"]));
+    assert_eq!(w.next(&read(raw("v177-ask-notes"))), Move::Type(text.into()));
+    let mask = "*".repeat(text.chars().count());
+    let masked = edit(&raw("v177-ask-noted"), &[(&format!("› {text}"), &format!("› {mask}"))]);
+    for _ in 0..3 {
+        assert_eq!(w.next(&read(masked.clone())), Move::Again);
+    }
+    assert_eq!(w.stalled().0, NotSentReason::AnswerInTerminal);
+
+    // Refused before any key: text over two lines, an option with text beside it.
+    assert_eq!(AskWalk::answer(&first, &qs, &answer(&[], Some("the coastal\nloop"))).err().map(|e| e.0), Some(NotSentReason::TextUnsupported));
     assert!(AskWalk::answer(&first, &qs, &answer(&["q1.o2"], Some("after lunch"))).is_err());
     // "None of the above" is not one of the question's options.
     assert_eq!(qs[0].options.len(), 4);

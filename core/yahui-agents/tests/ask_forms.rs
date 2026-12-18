@@ -95,6 +95,7 @@ fn q(id: &str, text: &str, header: Option<&str>, labels: &[&str], multi: bool) -
         allows_text: Some(true),
         secret: None,
         value_type: None,
+        secret_unknown: None,
         required: None,
     }
 }

@@ -141,7 +141,7 @@ fn subscribe_snapshot_and_notifications_parse() {
     let Notification::Event(removed) = &parsed[6] else { panic!() };
     assert!(matches!(&removed.data, EventData::Removed {}));
     let Notification::Event(unknown) = &parsed[7] else { panic!() };
-    assert!(matches!(&unknown.data, EventData::Other(v) if v["type"] == "something_new"));
+    assert!(matches!(&unknown.data, EventData::Other { kind, .. } if kind == "something_new"));
     assert!(matches!(parsed[8], Notification::Heartbeat { seq: 49 }));
     assert!(matches!(&parsed[9], Notification::Missed { seq: 57, terminals } if terminals.len() == 1));
 }

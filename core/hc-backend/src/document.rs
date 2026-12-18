@@ -60,16 +60,14 @@ pub enum DocKind {
 /// Classifies a `doc.get` value.
 ///
 /// Understood means: herdr-app-doc parses it and `validate()` passes, and on
-/// top of that (checks of this crate, all things herdr-app itself relies on
-/// when it edits the layout):
+/// top of that (checks of this crate, all things an edit of the layout
+/// relies on):
 /// - every space and tab has a non-empty id, unique in the document;
-/// - every block has content of a kind herdr-app knows (herdr-app `layout.rs`
-///   `Content` is an untagged enum: anything else fails its whole read, so
-///   herdr-app itself would not understand the document either);
+/// - every block has content of a known kind (a document with any other
+///   kind fails herdr-app's read as a whole too);
 /// - node ids are unique within a tab, and block ids across the document
-///   (herdr-app finds panes by id in every tab);
-/// - a tab's root is a container (herdr-app `Tab::with_pane` always makes
-///   one; splits and removals assume it).
+///   (a pane is found by its id across every tab);
+/// - a tab's root is a container (splits and removals assume it).
 pub fn classify(value: Value) -> DocState {
     if value.is_null() {
         return DocState::Missing;
@@ -90,8 +88,8 @@ pub fn classify(value: Value) -> DocState {
 fn check(doc: &Document) -> Result<(), String> {
     let mut spaces = HashSet::new();
     let mut tabs = HashSet::new();
-    // herdr-app finds a pane by id across every tab (model.rs `address_of`,
-    // `tab_of`): the same block id in two tabs is ambiguous to it.
+    // A pane is found by its id across every tab: the same block id in two
+    // tabs is ambiguous.
     let mut blocks: HashSet<&str> = HashSet::new();
     for space in doc.spaces() {
         let id = space.id.as_deref().unwrap_or("");
@@ -108,6 +106,17 @@ fn check(doc: &Document) -> Result<(), String> {
             }
             if !tabs.insert(tid) {
                 return Err(format!("tab id {tid:?} is used twice"));
+            }
+            // A newer herdr-app's floating blocks (`edit::rest_floating`):
+            // kept as they are, but a terminal in one this code cannot read
+            // would count as unplaced and be placed a second time.
+            for float in tab.rest.get("floating").and_then(Value::as_array).into_iter().flatten() {
+                let Some(pane) = float.get("pane") else { continue };
+                let node: herdr_app_doc::Node = serde_json::from_value(pane.clone())
+                    .map_err(|e| format!("tab {tid:?}: a floating pane does not decode: {e}"))?;
+                if tree::walk(&node).iter().any(|n| n.content.as_ref().is_some_and(|c| c.kind() == ContentKind::Unknown)) {
+                    return Err(format!("tab {tid:?}: a floating pane has content of an unknown kind"));
+                }
             }
             let Some(root) = &tab.root else { continue };
             if !tree::is_container(root) {
@@ -168,6 +177,10 @@ mod tests {
                 {"id": "t", "root": {"id": "t", "type": "row", "children": [{"id": "p", "type": "block", "content": {"terminal": "t1"}}]}},
                 {"id": "u", "root": {"id": "u", "type": "row", "children": [{"id": "p", "type": "block", "content": {"terminal": "t2"}}]}}]}]}),
              "the same pane id in two tabs"),
+            (json!({"spaces": [{"id": "s", "tabs": [{"id": "t", "floating": [{"pane": {"id": 7, "type": "block"}}]}]}]}),
+             "a floating pane that does not decode"),
+            (json!({"spaces": [{"id": "s", "tabs": [{"id": "t", "floating": [{"pane": {"id": "f", "type": "block", "content": {"hologram": 1}}}]}]}]}),
+             "a floating pane of an unknown kind"),
         ] {
             assert!(matches!(classify(bad.clone()), DocState::NotUnderstood { .. }), "{why}: {bad}");
         }

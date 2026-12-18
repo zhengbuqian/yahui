@@ -37,6 +37,47 @@ struct PlateFillTests {
         #expect(f.tab == (cols: 95, rows: 24))
     }
 
+    /// A view that sizes each terminal gets each shown pane's plate content (`paneCells`, the same
+    /// parameters as `viewSize`): both sides of a stacked split as wide as their plates, not half a tab
+    /// size each; a folded pane is not listed; a plate too small for 2 × 2 still asks for 2 × 2.
+    @Test func eachTerminalsOwnSizeIsItsPlate() {
+        func cells(_ tree: LayoutTree, _ width: Double, _ height: Double, folded: Set<String> = [],
+                   stacked: Set<[SplitStep]> = []) -> [String: TerminalCells] {
+            PaneGeometry.paneCells(tree, areaWidth: width, areaHeight: height, gap: 8, header: 44, inset: 6, side: 14,
+                                   cellWidth: 8, cellHeight: 16, folded: folded, stacked: stacked)
+        }
+        let stacked = cells(two, 420, 900, stacked: [[]])
+        #expect(stacked == ["a": TerminalCells(cols: 47, rows: 24), "b": TerminalCells(cols: 47, rows: 24)])
+        let side = cells(two, 1000, 900)
+        for p in PaneGeometry.layout(two, width: 1000, height: 900, gap: 8, line: 44).panes {
+            let room = TouchLayout.cells(plate: p.rect, header: 44, inset: 6, side: 14, cellWidth: 8, cellHeight: 16)
+            #expect(side[p.id] == TerminalCells(cols: room.cols, rows: room.rows), "\(p.id)")
+        }
+        let three: LayoutTree = .split(.vertical, ratio: 0.5, first: two, second: .pane("c"))
+        #expect(Set(cells(three, 1000, 900, folded: ["c"]).keys) == ["a", "b"])
+        #expect(cells(.pane("a"), 30, 60)["a"] == TerminalCells(cols: 2, rows: 2))
+    }
+
+    /// A maximized pane's terminal gets the whole plate area it is drawn in; the panes hidden behind it are
+    /// not listed (they keep their sizes). Restored, every pane is its own plate again.
+    @Test func aMaximizedPanesTerminalIsThePlateArea() {
+        let left: LayoutTree = .split(.vertical, ratio: 0.5, first: .pane("d"), second: .pane("i"))
+        let right: LayoutTree = .split(.vertical, ratio: 0.5, first: .pane("e"), second: .pane("f"))
+        let five: LayoutTree = .split(.horizontal, ratio: 0.25, first: left,
+                                      second: .split(.horizontal, ratio: 0.33, first: .pane("h"), second: right))
+        func cells(_ maximized: String?) -> [String: TerminalCells] {
+            PaneGeometry.paneCells(five, areaWidth: 1012, areaHeight: 752, gap: 8, header: 44, inset: 6, side: 6,
+                                   cellWidth: 8, cellHeight: 16, maximized: maximized)
+        }
+        let whole = TouchLayout.cells(plate: PaneGeometry.plateArea(1012, 752, gap: 8), header: 44, inset: 6, side: 6,
+                                      cellWidth: 8, cellHeight: 16)
+        let tiled = cells(nil)
+        #expect(Set(tiled.keys) == ["d", "i", "h", "e", "f"])
+        #expect(tiled["h"]!.cols < whole.cols / 2)
+        #expect(cells("h") == ["h": TerminalCells(cols: whole.cols, rows: whole.rows)], "only h, at the plate area's size")
+        #expect(cells("q") == tiled, "a pane not in the tab maximizes nothing")
+    }
+
     /// Drawn stacked, both sides of a skewed split get the same height (Herdr gives them the same rows);
     /// the side with the larger share fills its width, the other shows its share of the columns.
     @Test func aSkewedStackedSplitKeepsEqualHeights() {

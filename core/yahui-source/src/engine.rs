@@ -622,6 +622,7 @@ impl Engine {
             } else {
                 Vec::new()
             },
+            ratio_range: info.ratio_range.clone(),
             backend_version: info.backend_version.clone(),
             extra: Default::default(),
         }

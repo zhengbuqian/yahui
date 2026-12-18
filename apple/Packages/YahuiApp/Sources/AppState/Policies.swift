@@ -89,8 +89,6 @@ public enum ClosePlan: Equatable, Sendable {
     case confirm(agents: [String], keep: Bool)
     /// Close now, ending its terminals.
     case direct
-    /// Close now, keeping the terminal running (`pane.close:keep`); toast with Show.
-    case keep
 }
 
 public enum ClosePlanner {
@@ -107,16 +105,13 @@ public enum ClosePlanner {
         return agents.isEmpty ? .direct : .confirm(agents: agents, keep: keepCapable)
     }
 
-    /// A pane: last pane of the last tab → the workspace alert; last pane of a tab → the tab
-    /// rule; `pane.close:keep` (unless ⌥ asked to end it) → keep; working
-    /// agent → alert; else direct.
-    public static func closePane(_ paneId: String, in c: CatalogSnapshot, keepCapable: Bool, tabKeepCapable: Bool,
-                                 forceEnd: Bool) -> ClosePlan {
+    /// A pane: the tab's last pane → the tab rule. Otherwise as a tab of that one pane: closing ends
+    /// its terminal; a working agent → alert (`keep` with `pane.close:keep`); else direct.
+    public static func closePane(_ paneId: String, in c: CatalogSnapshot, keepCapable: Bool, tabKeepCapable: Bool) -> ClosePlan {
         guard let pane = c.pane(paneId), let tab = c.tab(pane.tabId) else { return .direct }
         if tab.paneIds.count <= 1 { return closeTab(tab.id, in: c, keepCapable: tabKeepCapable) }
-        if keepCapable && !forceEnd { return .keep }
         let agents = busyAgents(panes: [paneId], in: c)
-        return agents.isEmpty ? .direct : .confirm(agents: agents, keep: false)
+        return agents.isEmpty ? .direct : .confirm(agents: agents, keep: keepCapable)
     }
 
     /// "Close Other Tabs": confirm only when one of them has a working agent.
@@ -248,7 +243,13 @@ public enum SidebarGrouping {
         let rows = machine.children
         var order = runtimes.map(\.id)
         for rid in rows.compactMap(\.runtimeId) + unplaced.map(\.runtimeId) where !order.contains(rid) { order.append(rid) }
-        guard order.count > 1 else {
+        // A runtime that is not online and has nothing to show has no group; a machine none of whose
+        // runtimes is online is one group (its machine row, offline).
+        let offline = Set(runtimes.filter { !$0.live }.map(\.id))
+        order.removeAll { rid in
+            offline.contains(rid) && !rows.contains { $0.runtimeId == rid } && !unplaced.contains { $0.runtimeId == rid }
+        }
+        guard order.count > 1, runtimes.isEmpty || offline.count < runtimes.count else {
             return rows.isEmpty && unplaced.isEmpty ? []
                 : [SidebarGroup(id: "\(machine.id)#all", header: nil, runtimeId: nil, rows: rows, unplaced: unplaced)]
         }
@@ -261,9 +262,10 @@ public enum SidebarGrouping {
         }
     }
 
-    /// The Mac sidebar's row of one runtime of a machine (a group with a header): the machine's row
-    /// with the group's id and runtime, without children. The library has no row of that id, so it
-    /// has no status or counts of its own: the machine's are of all its runtimes.
+    /// The Mac sidebar's row of one runtime of a machine (a group with a header): the library's row of
+    /// that runtime (`SidebarRow.runtimes`, the same id), with its runtime's status, attention,
+    /// staleness and actions. A runtime the library has no row for (its catalog changed between the
+    /// two reads): the machine's row with the group's id and runtime, without status.
     public static func row(of machine: SidebarRow, _ group: SidebarGroup) -> SidebarRow {
         runtimeRow(machine, id: group.id, runtimeId: group.runtimeId)
     }
@@ -279,10 +281,12 @@ public enum SidebarGrouping {
     }
 
     private static func runtimeRow(_ machine: SidebarRow, id: String, runtimeId: String?) -> SidebarRow {
+        if let own = machine.runtimes.first(where: { $0.id == id }) { return own }
         var r = machine
         r.id = id
         r.runtimeId = runtimeId
         r.children = []
+        r.runtimes = []
         r.status = nil
         r.attentionCount = 0
         r.ownStatus = nil

@@ -138,6 +138,7 @@ public enum L10n {
         // Close pane
         "alert.paneClose.title": "Close pane “%@”?",
         "alert.paneClose.confirm": "Close Pane",
+        "alert.paneClose.keep": "Keep Terminal Running",
 
         // End terminal
         "alert.terminalEnd.title": "End “%@”?",
@@ -641,7 +642,6 @@ public enum L10n {
         "command.openWorktree": "Open Worktree…",
         "command.closeTab": "Close Tab",
         "command.closePane": "Close Pane",
-        "command.closePaneEndTerminal": "Close Pane and End Terminal",
         "command.closeWindow": "Close Window",
         "command.renameWorkspace": "Rename Workspace",
         "command.moveWorkspaceUp": "Move Up",
@@ -773,9 +773,16 @@ public enum L10n {
         "menu.reconnect": "Reconnect",
         "menu.machineSettings": "Machine Settings…",
         "menu.openInNewTab": "Open in New Tab",
-        "menu.openBeside": "Open Beside Focused Pane",
         "menu.endTerminal": "End Terminal",
         "menu.removeTerminal": "Remove",
+        "menu.terminal.openInNewTab": "Open in New Tab",
+        "menu.terminal.openBeside": "Open Beside",
+        "menu.terminal.openBelow": "Open Below",
+        "menu.removeFinishedTerminals": "Remove Finished Terminals",
+        "availability.noWorkspaceForTerminal": "No workspace on this runtime",
+        "availability.noTabForTerminal": "Open a tab on this machine first",
+        "availability.peekShown": "A terminal is shown over the panes",
+        "peek.close": "Close",
         "menu.checkAgain": "Check Again",
         "menu.showSidebar": "Show Sidebar",
         "menu.hideSidebar": "Hide Sidebar",

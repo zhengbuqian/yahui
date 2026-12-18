@@ -56,7 +56,10 @@ struct SidebarListTests {
         func command(machineId: String, commandId: String) async throws -> CommandRecordInfo {
             CommandRecordInfo(id: commandId, kind: "", state: .accepted)
         }
-        func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
+        func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) async throws -> any TerminalViewHandle {
+            throw ViewInputError.closed(code: "unreachable")
+        }
+        func openTerminalView(machineId: String, terminalId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
             throw ViewInputError.closed(code: "unreachable")
         }
         func shutdown() {}
@@ -340,6 +343,40 @@ struct SidebarListTests {
         #expect(model.window.focusedPanes["tab2"] == "p3")
         #expect(model.window.sidebarFilter == .needsYou, "the filter stays")
         #expect(SidebarPick.line(items, selectedRowId: model.window.selectedRowId) == line.id)
+    }
+
+    /// An arrow key onto a live unplaced terminal's line gives the keyboard's place, not a selection;
+    /// a finished terminal's line and a tree row give none.
+    @Test func aLiveTerminalsLineIsTheKeyboardsPlaceOnly() {
+        func line(_ id: String, live: Bool) -> SidebarItem {
+            SidebarItem(id: "terminal:m1:\(id)", kind: .terminal, section: .machines, depth: 1, machineId: "m1",
+                        terminal: TerminalInfo(id: id, runtimeId: "r1", label: id, live: live))
+        }
+        let live = line("x7", live: true)
+        #expect(SidebarPick.cursor(live) == SidebarTerminalCursor(line: live.id, terminal: TerminalPeek(machineId: "m1", terminalId: "x7")))
+        #expect(SidebarPick.row(live) == nil, "it selects no row")
+        #expect(SidebarPick.cursor(line("x9", live: false)) == nil)
+        #expect(SidebarPick.cursorLine([live], cursor: SidebarPick.cursor(live)) == live.id)
+        #expect(SidebarPick.cursorLine([], cursor: SidebarPick.cursor(live)) == nil, "a line the list no longer shows")
+    }
+
+    /// The keyboard's place on a terminal's line is drawn as the selection, and the selected workspace's row is
+    /// then not; without it, or when the list no longer shows its line, the selected row's line is.
+    @Test func theKeyboardsPlaceIsDrawnAsTheSelection() {
+        let ws = SidebarItem(id: "workspace:b1", kind: .row, section: .machines, depth: 1, row: Self.ws("b1", "B"), machineId: "B")
+        let term = SidebarItem(id: "terminal:B:x7", kind: .terminal, section: .machines, depth: 2, machineId: "B",
+                               terminal: TerminalInfo(id: "x7", runtimeId: "rt-B", label: "x7", live: true))
+        let items = [ws, term]
+        func drawn(_ cursor: SidebarTerminalCursor?) -> [String] {
+            let line = SidebarPick.cursorLine(items, cursor: cursor)
+            return items.filter {
+                SidebarPick.marks(line: $0.id, row: SidebarPick.row($0)?.id, cursorLine: line, selectedRowId: "workspace:b1")
+            }.map(\.id)
+        }
+        #expect(drawn(SidebarPick.cursor(term)) == [term.id])
+        #expect(drawn(nil) == [ws.id])
+        let gone = SidebarTerminalCursor(line: "terminal:B:x9", terminal: TerminalPeek(machineId: "B", terminalId: "x9"))
+        #expect(drawn(gone) == [ws.id])
     }
 
     /// A muted agent's Agents row (the library gives it no status) draws the muted glyph with its

@@ -86,6 +86,8 @@ pub const TIER2: &[&str] = &[
     "tab.move",
     "tab.close",
     "tab.close:keep",
+    // A new tab showing an existing unplaced terminal.
+    "tab.create:existing",
     "pane.split",
     "pane.split:existing",
     "pane.close",
@@ -141,12 +143,6 @@ fn tab_destination(tab: &TabId, beside: Option<&PaneId>, direction: Option<&Pane
         beside: beside.map(|b| b.as_str().to_owned()),
         side: move_side(direction.unwrap_or(&PaneDirection::Right))?,
     })
-}
-
-/// What a document write produced.
-struct Written<T> {
-    value: T,
-    adopted: Vec<String>,
 }
 
 /// What an edit sees besides the document: the core's terminals (fresh) and
@@ -217,7 +213,7 @@ impl Backend {
                 ManagementResult::Empty
             }
             M::WorkspaceClose(c) => {
-                // herdr-app closes one space; its members stay.
+                // One space closes; its members stay.
                 let block = match c.group {
                     Some(true) => group_block(&self.arrangement(), c.workspace_id.as_str()),
                     _ => None,
@@ -228,9 +224,15 @@ impl Backend {
                 }
                 ManagementResult::Empty
             }
-            M::TabCreate(c) => ManagementResult::TabCreated(
-                self.tab_create(c.workspace_id.as_str(), c.label.as_deref(), c.folder.as_deref()).await?,
-            ),
+            M::TabCreate(c) => ManagementResult::TabCreated(match &c.terminal_id {
+                Some(t) => {
+                    if c.folder.is_some() {
+                        return Err(error::invalid("tab.create takes a folder or a terminal_id, not both"));
+                    }
+                    self.tab_create_existing(c.workspace_id.as_str(), c.label.as_deref(), t.as_str()).await?
+                }
+                None => self.tab_create(c.workspace_id.as_str(), c.label.as_deref(), c.folder.as_deref()).await?,
+            }),
             M::TabRename(c) => {
                 self.require_writable()?;
                 self.write(HashSet::new(), |doc, _| edit::rename_tab(doc, c.tab_id.as_str(), &c.label)).await?;
@@ -396,10 +398,21 @@ impl Backend {
     }
 
     /// The core's terminals now, all of them (finished too), this machine only.
+    /// A write decides from these which panes are stale (`edit::is_gone`): a
+    /// terminal of this machine whose record does not decode must not count
+    /// as gone, so then no write is made at all. Another machine's records are
+    /// not needed and do not stop it.
     async fn fresh_terminals(&self) -> Result<Terminals, ApiError> {
-        let r = self.call("terminal.list", json!({"all": true})).await?;
-        let list: Vec<hc_client::types::Terminal> =
-            serde_json::from_value(r["terminals"].clone()).map_err(|e| ApiError::new("backend_error", e.to_string(), Retry::Never))?;
+        let mut r = self.call("terminal.list", json!({"all": true})).await?;
+        let records = match r["terminals"].take() {
+            Value::Array(records) => records,
+            _ => return Err(ApiError::new("backend_error", "terminal.list: no terminals", Retry::Never)),
+        };
+        let (list, skipped) = hc_client::events::decode_records(records);
+        if let Some(s) = skipped.iter().find(|s| s.address.as_deref().is_none_or(is_local)) {
+            tracing::warn!(terminal = s.address.as_deref().unwrap_or("?"), error = %s.error, "a terminal record does not decode; the layout is not written");
+            return Err(ApiError::new("backend_error", format!("a terminal record does not decode ({})", s.error), Retry::Never));
+        }
         Ok(list.into_iter().filter(|t| is_local(&t.address)).map(|t| (t.address.clone(), t)).collect())
     }
 
@@ -448,22 +461,27 @@ impl Backend {
             let folded = edit::fold_reconcile(&mut doc, &terminals, &skip, &home);
             let value = edit(&mut doc, &Pass { terminals: &terminals, folded: &folded }).map_err(error::edit)?;
             let body = serde_json::to_value(&doc).map_err(|e| ApiError::new("backend_error", e.to_string(), Retry::Never))?;
+            // Nothing changed (a peer wrote the same first): no write.
+            if got["value"] == body {
+                return Ok(Some(value));
+            }
+            // An adopted terminal is kept before the document shows it, so a
+            // failed keep fails the write (the caller retries) instead of
+            // leaving a placed terminal that is not kept.
+            for a in &folded.adopted {
+                if terminals.get(&a.terminal).is_some_and(|t| !t.keep) {
+                    self.set_keep(&a.terminal, true).await?;
+                }
+            }
             match self.call("doc.set", json!({"name": DOC_NAME, "value": body, "version": version})).await {
                 Ok(r) => {
                     let new_version = r["version"].as_u64().unwrap_or(version + 1);
-                    let written = Written { value, adopted: folded.adopted.iter().map(|a| a.terminal.clone()).collect() };
                     self.update(|s| {
                         if s.document.version < new_version {
                             s.document = document::DocSnapshot { state: DocState::Understood(doc), version: new_version };
                         }
                     });
-                    // A terminal the write adopts is kept.
-                    for a in &written.adopted {
-                        if terminals.get(a).is_some_and(|t| !t.keep) {
-                            let _ = self.set_keep(a, true).await;
-                        }
-                    }
-                    return Ok(Some(written.value));
+                    return Ok(Some(value));
                 }
                 Err(e) if error::backend_kind(&e) == Some("conflict") => {
                     last_conflict = e.message;
@@ -487,8 +505,7 @@ impl Backend {
     fn place(&self, a: &Arrangement, w: &Workspace) -> String {
         let first = w.tabs.iter().flat_map(|t| t.panes.iter()).find_map(|p| p.content.terminal()).and_then(|t| a.terminals.get(t));
         first
-            .map(|t| t.foreground_cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| t.cwd.clone()))
-            .filter(|c| !c.is_empty())
+            .and_then(|t| t.live_folder().map(str::to_owned))
             .or_else(|| (!w.folder.is_empty()).then(|| w.folder.clone()))
             .unwrap_or_else(|| self.home())
     }
@@ -559,6 +576,88 @@ impl Backend {
         Ok(TabCreated { tab_id: tab.into(), pane_id: pane.into(), terminal_id: address.into() })
     }
 
+    /// `tab.create:existing`: a new tab at the end of the workspace whose one
+    /// pane shows an unplaced terminal. Labeled and kept first, before the
+    /// document follows: from then on
+    /// the terminal is placed by its labels whether or not the document
+    /// write lands.
+    ///
+    /// Unnamed, the write is the one an unnamed `tab.create` makes: it never
+    /// creates a missing document nor writes one not understood. When it
+    /// does not land, the command still succeeds and the adoption writes the
+    /// tab later, under the pane id it gives.
+    ///
+    /// Named, the write is a named `tab.create`'s (a missing document is
+    /// created; one not understood, or a second conflict, fails it): a tab's
+    /// name lives only in the document, the labels carry ids, and an adopted
+    /// tab is unnamed. When it does not land, the labels and the keep are put
+    /// back, so the terminal stays unplaced instead of being adopted into an
+    /// unnamed tab, and the command fails.
+    async fn tab_create_existing(&self, workspace: &str, label: Option<&str>, address: &str) -> Result<TabCreated, ApiError> {
+        self.require_writable()?;
+        let a = self.arrangement();
+        self.workspace_of(&a, workspace)?;
+        unplaced_live(&a, address)?;
+        let name = label.map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned);
+        let was_kept = self.snapshot().terminals.get(address).is_some_and(|t| t.keep);
+        let tab = fresh_id("tb");
+        self.place_labels(address, workspace, &tab).await?;
+        let fresh = fresh_id("p");
+        let skip = HashSet::from([address.to_owned()]);
+        let place = |doc: &mut Document, p: &Pass| -> EditResult<String> {
+            let pane = p.folded.pane_id_for(address, &fresh);
+            edit::add_tab(doc, workspace, edit::new_tab(&tab, name.as_deref().unwrap_or(""), edit::terminal_pane(&pane, address)))?;
+            Ok(pane)
+        };
+        let pane = match &name {
+            Some(_) => match self.write(skip, place).await {
+                Ok(pane) => pane,
+                Err(e) => {
+                    // A reply that never came may hide a write that landed:
+                    // then the document shows the terminal, and its labels
+                    // must stay.
+                    if e.code != ApiErrorCode::OutcomeUnknown {
+                        self.unplace(address, was_kept).await;
+                    }
+                    return Err(e);
+                }
+            },
+            None => match self.write_if_understood(skip, place).await {
+                Ok(Some(pane)) => pane,
+                Ok(None) => edit::adopted_pane_id(address),
+                Err(e) => {
+                    tracing::warn!(terminal = address, error = ?error::backend_kind(&e), code = ?e.code,
+                        "the new tab is placed by its labels; the document write did not land");
+                    edit::adopted_pane_id(address)
+                }
+            },
+        };
+        Ok(TabCreated { tab_id: tab.into(), pane_id: pane.into(), terminal_id: address.into() })
+    }
+
+    /// Undoes [`Self::place_labels`] of a terminal that was unplaced: its
+    /// labels go, and it is kept only if it was before. A failure is logged:
+    /// the labels then still place it (unnamed, by the adoption).
+    async fn unplace(&self, address: &str, was_kept: bool) {
+        let mut undone = self.label(address, json!({SPACE_LABEL: "", TAB_LABEL: ""})).await;
+        if undone.is_ok() && !was_kept {
+            undone = ignore_gone(self.set_keep(address, false).await);
+        }
+        if let Err(e) = undone {
+            tracing::warn!(terminal = address, error = ?error::backend_kind(&e), code = ?e.code,
+                "the labels of a tab that was not written stay; the adoption places it unnamed");
+        }
+    }
+
+    /// Writes the pending reconcile into the document: the labeled terminals
+    /// no pane shows are adopted (and kept), stale panes dropped. Only
+    /// into a document that exists and is
+    /// understood; nothing is written when the document already shows them.
+    pub(crate) async fn adopt(&self) -> Result<(), ApiError> {
+        self.client()?;
+        self.write_if_understood(HashSet::new(), |_, _| Ok(())).await.map(|_| ())
+    }
+
     async fn pane_split(&self, c: &PaneSplit) -> Result<PaneSplitResult, ApiError> {
         self.require_writable()?;
         let a = self.arrangement();
@@ -576,20 +675,14 @@ impl Backend {
                     p.content
                         .terminal()
                         .and_then(|t| a.terminals.get(t))
-                        .map(|t| t.foreground_cwd.clone().unwrap_or_else(|| t.cwd.clone()))
+                        .and_then(|t| t.live_folder().map(str::to_owned))
                         .unwrap_or_else(|| self.place(&a, w))
                 });
                 self.spawn(argv.as_deref(), Some(&cwd), None, Some((&space, &tab)), true).await?
             }
             SplitTerminal::Existing { terminal_id } => {
                 let addr = terminal_id.as_str();
-                let info = a.terminals.get(addr).ok_or_else(|| error::conflict(format!("no terminal {addr:?} on this machine")))?;
-                if info.lifecycle != crate::arrange::Lifecycle::Live {
-                    return Err(error::invalid(format!("terminal {addr} has finished")));
-                }
-                if a.pane_of(addr).is_some() {
-                    return Err(error::invalid(format!("terminal {addr} is already in a pane")));
-                }
+                unplaced_live(&a, addr)?;
                 self.place_labels(addr, &space, &tab).await?;
                 addr.to_owned()
             }
@@ -649,10 +742,13 @@ impl Backend {
             PaneDestination::Tab { tab_id, beside_pane_id, direction } => tab_destination(tab_id, beside_pane_id.as_ref(), direction.as_ref())?,
             PaneDestination::NewTab { new_tab_in } => Destination::NewTab { space: new_tab_in.as_str().to_owned(), tab: fresh_id("tb") },
             PaneDestination::NewWorkspace { .. } => {
+                // The new space's folder is the pane's
+                // live folder. Unknown: the folder of the workspace it leaves
+                // (where its terminal was started), not home.
                 let folder = terminal
                     .as_deref()
                     .and_then(|t| a.terminals.get(t))
-                    .map(|t| t.foreground_cwd.clone().unwrap_or_else(|| t.cwd.clone()))
+                    .and_then(|t| t.live_folder().map(str::to_owned))
                     .unwrap_or_else(|| w.folder.clone());
                 Destination::NewSpace { space: fresh_id("sp"), tab: fresh_id("tb"), folder }
             }
@@ -704,27 +800,25 @@ impl Backend {
 
     async fn terminal_unplace(&self, address: &str) -> Result<(), ApiError> {
         self.park(address).await?;
-        // The labels are gone; panes the document still has go with a write.
-        let doc = self.snapshot().document.state;
-        let in_doc = doc.document().is_some_and(|d| edit::placed(d).contains(address));
-        if in_doc {
-            let addr = address.to_owned();
-            self.write(HashSet::new(), |doc, _| {
-                let panes: Vec<String> = doc
-                    .spaces()
-                    .iter()
-                    .flat_map(edit::tabs)
-                    .flat_map(edit::tab_terminals)
-                    .filter(|(_, a)| *a == addr)
-                    .map(|(p, _)| p)
-                    .collect();
-                for p in panes {
-                    tolerate_gone(edit::remove_pane(doc, &p).map(|_| ()))?;
-                }
-                Ok(())
-            })
-            .await?;
-        }
+        // The labels are gone; panes the document has go with a write. Which
+        // panes is decided on the document as read under the write lock: an
+        // adoption written just before the labels went is undone too.
+        let addr = address.to_owned();
+        self.write_if_understood(HashSet::new(), |doc, _| {
+            let panes: Vec<String> = doc
+                .spaces()
+                .iter()
+                .flat_map(edit::tabs)
+                .flat_map(edit::tab_terminals)
+                .filter(|(_, a)| *a == addr)
+                .map(|(p, _)| p)
+                .collect();
+            for p in panes {
+                tolerate_gone(edit::remove_pane(doc, &p).map(|_| ()))?;
+            }
+            Ok(())
+        })
+        .await?;
         Ok(())
     }
 
@@ -967,6 +1061,18 @@ pub fn group_block(a: &Arrangement, id: &str) -> Option<Vec<String>> {
     (block.len() > 1).then_some(block)
 }
 
+/// A terminal a command may place: on this machine, live, in no pane.
+fn unplaced_live(a: &Arrangement, address: &str) -> Result<(), ApiError> {
+    let info = a.terminals.get(address).ok_or_else(|| error::conflict(format!("no terminal {address:?} on this machine")))?;
+    if info.lifecycle != crate::arrange::Lifecycle::Live {
+        return Err(error::invalid(format!("terminal {address} has finished")));
+    }
+    if a.pane_of(address).is_some() {
+        return Err(error::invalid(format!("terminal {address} is already in a pane")));
+    }
+    Ok(())
+}
+
 fn ignore_gone(r: Result<(), ApiError>) -> Result<(), ApiError> {
     match r {
         Err(e) if matches!(error::backend_kind(&e), Some("finished" | "not_found")) => Ok(()),
@@ -1109,5 +1215,17 @@ mod tests {
         assert!(!caps.iter().any(|x| x.contains(":composed_")), "herdr-core composes nothing");
         let read_only = capabilities(&DocKind::NotUnderstood("x".into()));
         assert!(!read_only.iter().any(|x| x.starts_with("pane.move") || x.starts_with("pane.swap")));
+    }
+
+    #[test]
+    fn a_new_tab_takes_an_existing_terminal_while_the_document_can_be_written() {
+        for doc in [DocKind::Understood, DocKind::Missing] {
+            let caps = capabilities(&doc);
+            assert!(caps.iter().any(|x| x == "tab.create:existing"), "{doc:?}");
+            assert!(caps.iter().any(|x| x == "pane.split:existing"), "{doc:?}");
+        }
+        let read_only = capabilities(&DocKind::NotUnderstood("x".into()));
+        assert!(!read_only.iter().any(|x| x == "tab.create:existing"));
+        assert!(read_only.iter().any(|x| x == "tab.create"));
     }
 }

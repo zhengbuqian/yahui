@@ -140,6 +140,8 @@
 
   /** Typed text in a line of words (a pending line): its first line. */
   const firstLine = s => s.trim().split(/\r?\n/)[0];
+  /** Typed text in words on the pending line: its first line, or "your answer" where it may be secret. */
+  const typedWords = (s, hidden) => hidden ? 'your answer' : firstLine(s);
 
   /**
    * A request that takes every question together (`answer_by: questions`, 03.03 §6): each question
@@ -153,6 +155,8 @@
    * types text (`types_text`), a question that `allows_text` has a text entry (`entry`): on a question
    * of one choice the text is its answer in place of an option once chosen (`other`, the text kept when
    * an option is chosen again); on one of several it is one more choice, counted when not blank.
+   * The summary names typed text by its first line, or "your answer" where the question's secrecy is
+   * not known (`secret_unknown`: the text may be secret, so it is not drawn from this page's copy).
    */
   function together(r, a, off, given) {
     const mine = (a.ok && given) || {};
@@ -167,11 +171,12 @@
       // The text the answer carries, as typed: only where it is the answer (or part of it) and not blank.
       const said = entry && entry.on && value.trim() ? value : null;
       const options = (q.options || []).map(o => ({ id: o.id, label: o.label, description: o.description || null, disabled: off, on: chosen.includes(o.id) }));
-      return { id: q.id, header: q.header || null, text: q.text || '', multi, typed: q.allows_text === true, entry, options, chosen, said, answered: chosen.length > 0 || said != null };
+      return { id: q.id, header: q.header || null, text: q.text || '', multi, typed: q.allows_text === true, entry, options, chosen, said, answered: chosen.length > 0 || said != null,
+               hidden: q.secret_unknown === true };
     });
     const sub = (r.options || []).find(o => o.kind === 'submit') || (r.options || [])[0] || null;
     const complete = questions.length > 0 && questions.every(q => q.answered);
-    const words = q => [...q.options.filter(o => o.on).map(o => o.label), ...(q.said != null ? [firstLine(q.said)] : [])].join(', ');
+    const words = q => [...q.options.filter(o => o.on).map(o => o.label), ...(q.said != null ? [typedWords(q.said, q.hidden)] : [])].join(', ');
     const submit = {
       disabled: off || !complete || !sub, why: complete ? '' : 'Answer every question',
       option: sub ? sub.id : null, label: sub ? sub.label : 'Submit',
@@ -258,7 +263,8 @@
       // Question: radio rows for its choices, the rest (Cancel) in the foot, Submit once a choice is made
       // (a choice typed on the card: once its text is not blank; `text` is then the answer's, as typed).
       submit: all ? all.submit : question ? { disabled: !a.ok || busy || held || !chosen || needsText, why: !chosen ? 'Choose an answer' : needsText ? 'Type your answer' : '',
-        option: chosen ? chosen.id : null, terminal: !!(chosen && chosen.terminal), text: typed != null && !needsText ? typed : null } : null,
+        option: chosen ? chosen.id : null, terminal: !!(chosen && chosen.terminal), text: typed != null && !needsText ? typed : null,
+        said: typed != null && !needsText ? typedWords(typed, question.secret_unknown === true) : null } : null,
       status, held, busy,
     };
   }

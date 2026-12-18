@@ -17,8 +17,11 @@
 //! 3. **Machine groups.** The rest stays under its machine, groups in the
 //!    order of their first workspace (Herdr's workspace order per runtime;
 //!    runtimes by session name, backend, id), a group's main workspaces
-//!    first, each with its linked worktrees (same `repo_key`) as children,
-//!    then linked worktrees without a main workspace.
+//!    first, each with its linked worktrees (same `repo_key`, same runtime)
+//!    as children, then linked worktrees without a main workspace in their
+//!    runtime. A workspace is always under its own runtime: a worktree in
+//!    one runtime of a main in another keeps the main's project name (rule
+//!    1) but is a workspace of its own runtime, not the main's child.
 //! 4. **Machines** in the client's preferred order ([`SidebarPrefs::machine_order`]),
 //!    the others after them in the input order (hub order).
 //! 5. **Home.** A workspace whose directory is its machine's home directory
@@ -215,6 +218,12 @@ pub struct SidebarNode {
     /// From [`SidebarPrefs::collapsed`].
     pub collapsed: bool,
     pub children: Vec<SidebarNode>,
+    /// Machine rows of a machine with more than one runtime: one row per
+    /// runtime, id `<machine row id>#<runtime id>`, without children. Its
+    /// counts and status roll up the children of this row in that runtime;
+    /// `stale` is also set when that runtime is not live; its actions are
+    /// that runtime's. Empty on every other row.
+    pub runtimes: Vec<SidebarNode>,
 }
 
 /// One Workspace Group as the sidebar shows it (rule 7).
@@ -333,12 +342,13 @@ pub fn changes(old: &Sidebar, new: &Sidebar) -> SidebarChanges {
             actions,
             collapsed,
             children: _,
+            runtimes,
         } = a;
         (id, kind, title, subtitle, machine_id, runtime_id, workspace_id, terminal_id)
             == (&b.id, &b.kind, &b.title, &b.subtitle, &b.machine_id, &b.runtime_id, &b.workspace_id, &b.terminal_id)
             && (backend, reachable, stale, upgrade_required, linked_worktree, counts, status, actions, collapsed)
                 == (&b.backend, &b.reachable, &b.stale, &b.upgrade_required, &b.linked_worktree, &b.counts, &b.status, &b.actions, &b.collapsed)
-            && (own_status, own_attention, muted) == (&b.own_status, &b.own_attention, &b.muted)
+            && (own_status, own_attention, muted, runtimes) == (&b.own_status, &b.own_attention, &b.muted, &b.runtimes)
     }
     let a: Vec<&SidebarNode> = old.walk();
     let b: Vec<&SidebarNode> = new.walk();
@@ -640,6 +650,7 @@ impl<'a> Prepared<'a> {
             status,
             actions: acts,
             children: Vec::new(),
+            runtimes: Vec::new(),
         }
     }
 
@@ -665,8 +676,9 @@ impl<'a> Prepared<'a> {
         out
     }
 
-    /// A group's workspaces: mains (each with its linked worktrees), then
-    /// linked worktrees without a main in the group.
+    /// A group's workspaces: mains (each with its linked worktrees in its
+    /// own runtime), then linked worktrees without a main in the group and
+    /// their runtime.
     fn group_nodes(&self, ws: &[&Workspace], prefs: &SidebarPrefs) -> Vec<SidebarNode> {
         let mut out = Vec::new();
         let mut placed = BTreeSet::new();
@@ -678,6 +690,7 @@ impl<'a> Prepared<'a> {
                     .filter(|w| {
                         is_linked(w)
                             && !placed.contains(&w.id)
+                            && w.runtime_id == m.runtime_id
                             && w.worktree.as_ref().is_some_and(|t| &t.repo_key == key)
                     })
                     .collect();
@@ -719,16 +732,59 @@ impl<'a> Prepared<'a> {
         let mut acts = Vec::new();
         let mut runtime_id = None;
         let mut backend = None;
+        let mut runtimes = Vec::new();
+        // A machine none of whose runtimes is live is offline as a whole.
+        let mut none_live = false;
         if machine_row {
             if let Some(st) = self.st {
                 let mut rts: Vec<_> = st.runtimes().collect();
+                none_live = !rts.is_empty() && rts.iter().all(|r| r.freshness != Freshness::Live);
                 rts.sort_by(|a, b| (&a.session_name, &a.id).cmp(&(&b.session_name, &b.id)));
                 if rts.len() == 1 {
                     runtime_id = Some(rts[0].id.clone());
                     backend = Some(rts[0].backend.as_str().to_owned());
                 }
-                for r in rts {
-                    acts.extend(actions(st, &r.id, MACHINE_ACTIONS, !self.stale));
+                for r in &rts {
+                    let mine = actions(st, &r.id, MACHINE_ACTIONS, !self.stale);
+                    acts.extend(mine.iter().cloned());
+                    if rts.len() == 1 {
+                        continue;
+                    }
+                    // The runtime's own row: the rollup of this row's children in it.
+                    // Every child of a machine row is in one runtime (a workspace
+                    // row, or a runtime's Home row, which carries its runtime), so
+                    // the runtime rows add up to the machine row.
+                    let mut rc = SidebarCounts::default();
+                    let mut rs = None;
+                    for c in children.iter().filter(|c| c.runtime_id.as_ref() == Some(&r.id)) {
+                        add(&mut rc, &c.counts);
+                        rs = worse(rs, c.status.clone());
+                    }
+                    let rid = format!("{id}#{}", r.id);
+                    runtimes.push(SidebarNode {
+                        collapsed: prefs.collapsed.contains(&rid),
+                        id: rid,
+                        kind,
+                        title: title.clone(),
+                        subtitle: None,
+                        machine_id: Some(self.src.id.clone()),
+                        runtime_id: Some(r.id.clone()),
+                        workspace_id: None,
+                        terminal_id: None,
+                        backend: Some(r.backend.as_str().to_owned()),
+                        reachable: self.src.reachable,
+                        stale: self.stale || r.freshness != Freshness::Live,
+                        upgrade_required: self.src.upgrade_required,
+                        linked_worktree: false,
+                        counts: rc,
+                        status: rs,
+                        own_status: None,
+                        own_attention: 0,
+                        muted: false,
+                        actions: mine,
+                        children: Vec::new(),
+                        runtimes: Vec::new(),
+                    });
                 }
             }
         }
@@ -744,7 +800,7 @@ impl<'a> Prepared<'a> {
             terminal_id: None,
             backend,
             reachable: self.src.reachable,
-            stale: self.stale || self.st.is_none(),
+            stale: self.stale || self.st.is_none() || none_live,
             upgrade_required: machine_row && self.src.upgrade_required,
             linked_worktree: false,
             counts,
@@ -754,6 +810,7 @@ impl<'a> Prepared<'a> {
             muted: false,
             actions: acts,
             children,
+            runtimes,
         }
     }
 
@@ -808,6 +865,7 @@ impl<'a> Prepared<'a> {
                 muted: st.alerts_muted(t.id.as_str()),
                 actions: actions(st, &t.runtime_id, AGENT_ACTIONS, !stale),
                 children: Vec::new(),
+                runtimes: Vec::new(),
             });
         };
         for w in &self.order {
@@ -1028,6 +1086,9 @@ pub fn project_with_groups(
         // Actions live on the machine rows of the machine section.
         for c in &mut children {
             c.actions.clear();
+            for r in &mut c.runtimes {
+                r.actions.clear();
+            }
         }
         shared_projects.push(SidebarNode {
             collapsed: prefs.collapsed.contains(&pid),
@@ -1051,6 +1112,7 @@ pub fn project_with_groups(
             muted: false,
             actions: Vec::new(),
             children,
+            runtimes: Vec::new(),
         });
     }
 
@@ -1702,6 +1764,14 @@ mod tests {
             homes.iter().map(|h| (h.counts.workspaces, h.counts.attention)).collect::<Vec<_>>(),
             [(1, 0), (2, 1)]
         );
+        // Every child is in one runtime, Home rows and project workspaces
+        // alike: the runtime rows add up to the machine row.
+        assert!(m.children.iter().all(|c| c.runtime_id.is_some()));
+        let mut sum = SidebarCounts::default();
+        for r in &m.runtimes {
+            add(&mut sum, &r.counts);
+        }
+        assert_eq!(sum, m.counts);
 
         // Off, each Home takes its place by its first workspace.
         let off = project(
@@ -1715,6 +1785,131 @@ mod tests {
             ids(&off.machines[0].children),
             ["machine:A/home/rt-A", "workspace:w-proj", "machine:A/home/rt-core"]
         );
+    }
+
+    /// A machine with two runtimes has a row per runtime, each with the
+    /// status, counts, staleness and actions of its own runtime; a machine
+    /// with one runtime has none.
+    #[test]
+    fn each_runtime_has_its_own_rollup() {
+        let a = MachineId::from("A");
+        let c = catalog(
+            "A",
+            &["workspace.create"],
+            vec![
+                ("w1", "one", 0, None, vec![("t1", true, Some("working"))]),
+                ("w2", "two", 1, None, vec![("t2", true, Some("blocked"))]),
+                ("w3", "three", 2, None, vec![("t3", true, Some("done"))]),
+            ],
+        );
+        let one = project(&[src(&a, "A", Some(&c))], &SidebarPrefs::default());
+        assert!(one.machines[0].runtimes.is_empty());
+
+        let c = with_second_runtime(c, &["w2", "w3"]);
+        let s = project(&[src(&a, "A", Some(&c))], &SidebarPrefs::default());
+        let m = &s.machines[0];
+        assert_eq!(ids(&m.runtimes), ["machine:A#rt-A", "machine:A#rt-core"]);
+        let state = |n: &SidebarNode| n.status.as_ref().map(|s| s.state.clone());
+        assert_eq!(state(m).as_deref(), Some("blocked"));
+        let (ra, rc) = (&m.runtimes[0], &m.runtimes[1]);
+        assert_eq!(state(ra).as_deref(), Some("working"));
+        assert_eq!(state(rc).as_deref(), Some("blocked"));
+        assert_eq!((ra.counts.workspaces, ra.counts.agents, ra.counts.attention), (1, 1, 0));
+        assert_eq!((rc.counts.workspaces, rc.counts.agents, rc.counts.attention), (2, 2, 2));
+        assert_eq!(
+            m.runtimes.iter().map(|r| (r.kind, r.title.as_str(), r.runtime_id.as_ref().map(|x| x.as_str()))).collect::<Vec<_>>(),
+            [(NodeKind::Machine, "A", Some("rt-A")), (NodeKind::Machine, "A", Some("rt-core"))]
+        );
+        assert!(m.runtimes.iter().all(|r| r.children.is_empty() && !r.stale));
+        assert_eq!(rc.actions.iter().map(|x| x.runtime_id.as_str()).collect::<Vec<_>>(), ["rt-core"]);
+
+        // One runtime offline, its sibling live: only its own row is stale.
+        let mut v = serde_json::to_value(c.to_snapshot()).unwrap();
+        v["runtimes"][1]["freshness"] = json!("stale");
+        let c = CatalogState::from_snapshot(serde_json::from_value(v).unwrap()).unwrap();
+        let s = project(&[src(&a, "A", Some(&c))], &SidebarPrefs::default());
+        let m = &s.machines[0];
+        assert_eq!(m.runtimes.iter().map(|r| r.stale).collect::<Vec<_>>(), [false, true]);
+        assert!(m.runtimes[1].actions.is_empty() && !m.runtimes[0].actions.is_empty());
+        assert!(!m.stale);
+        // No runtime live: the machine's row is offline as a whole.
+        let mut v = serde_json::to_value(c.to_snapshot()).unwrap();
+        v["runtimes"][0]["freshness"] = json!("stale");
+        let none = CatalogState::from_snapshot(serde_json::from_value(v).unwrap()).unwrap();
+        let s2 = project(&[src(&a, "A", Some(&none))], &SidebarPrefs::default());
+        assert!(s2.machines[0].stale && s2.machines[0].runtimes.iter().all(|r| r.stale));
+        // A change of a runtime's row alone is a change of its machine's row.
+        let mut t = s.clone();
+        t.machines[0].runtimes[0].status = None;
+        assert_eq!(changes(&s, &t).changed, ["machine:A"]);
+    }
+
+    /// A linked worktree goes under its main only in one runtime: a worktree
+    /// in one runtime of a main in another is a workspace of its own
+    /// runtime, counted in that runtime's row, under the main's project.
+    #[test]
+    fn a_worktree_stays_in_its_own_runtime() {
+        let a = MachineId::from("A");
+        let c = catalog(
+            "A",
+            &[],
+            vec![
+                ("w-main", "repo", 0, Some(("k", false)), vec![("t1", true, Some("working"))]),
+                ("w-feat", "feat", 1, Some(("k", true)), vec![("t2", true, Some("blocked"))]),
+            ],
+        );
+        let c = with_second_runtime(c, &["w-feat"]);
+        let s = project(&[src(&a, "A", Some(&c))], &SidebarPrefs::default());
+        let m = &s.machines[0];
+        assert_eq!(ids(&m.children), ["workspace:w-main", "workspace:w-feat"]);
+        let (main, feat) = (&m.children[0], &m.children[1]);
+        assert!(main.children.is_empty());
+        assert_eq!(main.runtime_id.as_ref().map(|r| r.as_str()), Some("rt-A"));
+        assert_eq!(feat.runtime_id.as_ref().map(|r| r.as_str()), Some("rt-core"));
+        assert!(feat.linked_worktree);
+        let state = |n: &SidebarNode| n.status.as_ref().map(|s| s.state.clone());
+        assert_eq!(state(main).as_deref(), Some("working"));
+        assert_eq!((main.counts.workspaces, main.counts.agents, main.counts.attention), (1, 1, 0));
+        assert_eq!(ids(&m.runtimes), ["machine:A#rt-A", "machine:A#rt-core"]);
+        let (ra, rc) = (&m.runtimes[0], &m.runtimes[1]);
+        assert_eq!((ra.counts.workspaces, ra.counts.agents, ra.counts.attention), (1, 1, 0));
+        assert_eq!((rc.counts.workspaces, rc.counts.agents, rc.counts.attention), (1, 1, 1));
+        assert_eq!((state(ra).as_deref(), state(rc).as_deref()), (Some("working"), Some("blocked")));
+
+        // A main of the same repository and name in each runtime: the
+        // worktree goes under its own runtime's main.
+        let mut v = serde_json::to_value(c.to_snapshot()).unwrap();
+        let mut second = v["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == "w-main")
+            .unwrap()
+            .clone();
+        second["id"] = json!("w-main2");
+        second["runtime_id"] = json!("rt-core");
+        v["workspaces"].as_array_mut().unwrap().push(second);
+        let c2 = CatalogState::from_snapshot(serde_json::from_value(v).unwrap()).unwrap();
+        let s2 = project(&[src(&a, "A", Some(&c2))], &SidebarPrefs::default());
+        let m2 = &s2.machines[0];
+        assert_eq!(ids(&m2.children), ["workspace:w-main", "workspace:w-main2"]);
+        assert!(m2.children[0].children.is_empty());
+        assert_eq!(ids(&m2.children[1].children), ["workspace:w-feat"]);
+        assert_eq!(m2.runtimes[1].counts.workspaces, 2);
+
+        // The project on a second machine: the Projects section groups the
+        // worktree with its main's project, each under its own runtime.
+        let b = MachineId::from("B");
+        let cb = catalog("B", &[], vec![("w-b", "repo", 0, None, term("t9"))]);
+        let s3 = project(&[src(&a, "A", Some(&c)), src(&b, "B", Some(&cb))], &SidebarPrefs::default());
+        assert_eq!(ids(&s3.shared_projects), ["project:repo"]);
+        let pa = &s3.shared_projects[0].children[0];
+        assert_eq!(ids(&pa.children), ["workspace:w-main", "workspace:w-feat"]);
+        assert_eq!(
+            pa.runtimes.iter().map(|r| r.counts.workspaces).collect::<Vec<_>>(),
+            [1, 1]
+        );
+        assert!(s3.machines[0].children.is_empty());
     }
 
     #[test]

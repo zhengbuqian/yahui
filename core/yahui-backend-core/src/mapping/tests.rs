@@ -85,6 +85,7 @@ fn mapped(s: &hc_backend::Snapshot) -> (NativeSnapshot, CatalogState) {
         observed_at: "2026-01-01T00:00:00Z".into(),
         capabilities: hc_backend::capabilities(&a.document),
         launchers: Vec::new(),
+        ratio_range: None,
         backend_version: None,
         extra: Map::new(),
     };
@@ -130,6 +131,7 @@ fn shape(l: &PaneLayout) -> String {
             ratio,
             first,
             second,
+            ..
         } => format!(
             "({} {:.2} {} {})",
             if *axis == Axis::Horizontal { "H" } else { "V" },
@@ -138,6 +140,37 @@ fn shape(l: &PaneLayout) -> String {
             shape(second)
         ),
     }
+}
+
+/// Shares from weights: unset is 1, a share
+/// is `w / total`, a weight of 0 gets nothing. The catalog's ratios are open
+/// (0, 1), so a side that gets nothing has the smallest share, not half.
+#[test]
+fn ratios_are_herdr_app_shares() {
+    let row = |id: &str, children: Vec<Value>| {
+        json!({"id": id, "name": "", "root": {"id": id, "type": "row", "children": children}})
+    };
+    let w = |b: Value, weight: f64| with(b, "size", json!({ "weight": weight }));
+    let doc = json!({"spaces": [{"id": "s1", "name": "Work", "folder": "/home/u/proj", "tabs": [
+        row("tb1", vec![block("p1", "t1"), w(block("p2", "t2"), 0.5)]),
+        row("tb2", vec![w(block("p3", "t3"), 0.5), w(block("p4", "t4"), 0.5), w(block("p5", "t5"), 0.0)]),
+        row("tb3", vec![w(block("p6", "t6"), 0.0), w(block("p7", "t7"), 0.0)]),
+    ]}]});
+    let terms = (1..=7).map(|i| term(&format!("t{i}"))).collect();
+    let (n, _) = mapped(&snap(doc, terms));
+    let ratios = |id: &str| {
+        let mut out = Vec::new();
+        let mut l = tab(&n, id).layout.as_ref().unwrap();
+        while let PaneLayout::Split { ratio, second, .. } = l {
+            out.push(*ratio);
+            l = second;
+        }
+        out
+    };
+    let r = ratios("tb1");
+    assert!((r[0] - 2.0 / 3.0).abs() < 1e-12, "unset is 1: 1 / 1.5, {r:?}");
+    assert_eq!(ratios("tb2"), [0.5, 0.999], "0.5, 0.5, 0: the third gets the smallest share");
+    assert_eq!(ratios("tb3"), [0.5], "every weight 0: even");
 }
 
 #[test]
@@ -214,7 +247,7 @@ fn non_terminal_panes_are_other_with_the_mod_name() {
         }
     );
     assert_eq!(pane_ids(tab(&n, "tb1")), ["p1", "p2", "p3"]);
-    // An unnamed workspace in the home folder is `~` (herdr-app).
+    // An unnamed workspace in the home folder is `~`.
     assert_eq!(
         n.workspaces[0].label, "proj",
         "named after its first terminal's folder"
@@ -344,7 +377,7 @@ fn a_document_not_understood_is_shown_from_labels_and_shrinks_capabilities() {
     ] {
         assert!(caps.iter().any(|c| c == k), "{k}");
     }
-    // The same pane id in two tabs is ambiguous to herdr-app: not understood.
+    // The same pane id in two tabs is ambiguous: not understood.
     let dup = json!({"spaces": [{"id": "s", "tabs": [
         {"id": "a", "root": {"id": "a", "type": "row", "children": [block("p", "t1")]}},
         {"id": "b", "root": {"id": "b", "type": "row", "children": [block("p", "t2")]}}]}]});

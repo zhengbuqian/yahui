@@ -129,9 +129,11 @@ import UIKit
     /// draws its real terminal during a drag), hidden once open; only for a
     /// direct neighbour (`slot` ±1), not for a pane that shows its chat
     /// (`OnePaneViews.warm`).
-    func warm(machineId: String, tabId: String, paneId: String, slot: Int, cols: Int, rows: Int) {
+    func warm(machineId: String, tabId: String, paneId: String, slot: Int, cols: Int, rows: Int,
+              terminals: [String: TerminalCells]) {
         guard let parts, model.connection.machine(machineId)?.readOnly != true else { return }
-        parts.views.warm(client: model.client, machineId: machineId, tabId: tabId, paneId: paneId, slot: slot, cols: cols, rows: rows)
+        parts.views.warm(client: model.client, machineId: machineId, tabId: tabId, paneId: paneId, slot: slot, cols: cols, rows: rows,
+                         terminals: terminals)
     }
 
     /// A kept page moved to `slot`: two away, its view stops opening, if it still does (`OnePaneViews.moved`).
@@ -251,7 +253,9 @@ struct TerminalPane: View {
         let cell = env.terminals.cellSize
         let s = PaneGeometry.phoneViewSize(tab.layout, paneId: paneId, width: area.width, height: area.height,
                                            cellWidth: cell.width, cellHeight: cell.height)
-        env.terminals.warm(machineId: machineId, tabId: tab.id, paneId: paneId, slot: slot, cols: s.cols, rows: s.rows)
+        let shown = PaneGeometry.phoneTerminalCells(width: area.width, height: area.height, cellWidth: cell.width, cellHeight: cell.height)
+        env.terminals.warm(machineId: machineId, tabId: tab.id, paneId: paneId, slot: slot, cols: s.cols, rows: s.rows,
+                           terminals: [tid: shown])
     }
 
     @ViewBuilder private func content(tid: String, session: TabTerminalSession?) -> some View {
@@ -304,8 +308,10 @@ struct TerminalPane: View {
         report(area)
     }
 
-    /// The tab size for the pane area (`PaneGeometry.phoneViewSize`): open
-    /// the view with it, or resize; the server pins what it decides. Only
+    /// The tab size for the pane area (`PaneGeometry.phoneViewSize`), and the
+    /// shown terminal's own size, the whole area (`phoneTerminalCells`, for a
+    /// view that sizes each terminal): open the view with them, or resize;
+    /// the server pins what it decides. Only
     /// the area decides the size, never a grid seen earlier (correcting by an
     /// earlier grid counted a shortfall twice and pushed the bottom rows off screen):
     /// the shown pane gets at most the area, and Herdr's pane borders and
@@ -317,9 +323,13 @@ struct TerminalPane: View {
         let s = PaneGeometry.phoneViewSize(tab.layout, paneId: paneId, width: size.width, height: size.height,
                                            cellWidth: cell.width, cellHeight: cell.height)
         env.terminals.lastReport = (size, cell, s.cols, s.rows)
+        var own: [String: TerminalCells] = [:]
+        if let tid = env.model.catalog.catalog(machineId)?.pane(paneId)?.terminalId {
+            own[tid] = PaneGeometry.phoneTerminalCells(width: size.width, height: size.height, cellWidth: cell.width, cellHeight: cell.height)
+        }
         switch session.phase {
-        case .idle: session.open(cols: s.cols, rows: s.rows)
-        case .open, .opening: session.resize(cols: s.cols, rows: s.rows)
+        case .idle: session.open(cols: s.cols, rows: s.rows, terminals: own)
+        case .open, .opening: session.resize(cols: s.cols, rows: s.rows, terminals: own)
         case .ended: break
         }
     }

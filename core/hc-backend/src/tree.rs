@@ -1,7 +1,10 @@
-//! Tree operations on the document's layout nodes, mirroring herdr-app
-//! `src/layout.rs` (`Node::remove`, `remove_inner`, `collapse`, `split`,
-//! `swap`) on the lossless types of `herdr-app-doc`, so that a write keeps
+//! Tree operations on the document's layout nodes (remove, collapse, split,
+//! swap) on the lossless types of `herdr-app-doc`, so that a write keeps
 //! every field this crate does not know.
+//!
+//! Parts of this file are derived from herdr-app
+//! (https://github.com/herdrdev/herdr-app, Apache-2.0) and modified; see
+//! `THIRD_PARTY_NOTICES.md`.
 
 use herdr_app_doc::{Content, ContentKind, Node, Size};
 
@@ -81,7 +84,7 @@ pub fn terminal_of(n: &Node) -> Option<&str> {
     }
 }
 
-/// herdr-app's `is_pane`: a block showing a terminal or a mod. Other block
+/// A pane: a block showing a terminal or a mod. Other block
 /// contents (a tab or agent view) only appear in window layouts.
 pub fn is_pane(n: &Node) -> bool {
     n.kind == BLOCK
@@ -89,6 +92,12 @@ pub fn is_pane(n: &Node) -> bool {
             .content
             .as_ref()
             .is_some_and(|c| matches!(c.kind(), ContentKind::Terminal(_) | ContentKind::Mod(_)))
+}
+
+/// A node marked `hidden`: none of it is drawn, and its row or column shares the space among the
+/// other children. Its blocks stay in the tree: their terminals are in a pane.
+pub fn is_hidden(n: &Node) -> bool {
+    n.hidden == Some(true)
 }
 
 pub fn children_mut(n: &mut Node) -> Option<&mut Vec<Node>> {
@@ -159,7 +168,7 @@ fn set_weight(s: &mut Option<Size>, w: f64) {
     *s = Some(size);
 }
 
-/// layout.rs `Node::remove`: removes node `id`; a row/column left with one
+/// Removes node `id`; a row/column left with one
 /// child gives way to it (which takes its slot's size), emptied rows and
 /// columns vanish, stacks stay even empty.
 pub fn remove(root: &mut Node, id: &str) -> Option<Node> {
@@ -212,11 +221,11 @@ fn collapse(node: &mut Node) {
     }
 }
 
-/// layout.rs `Node::split`: puts `new` beside `target` along `axis` (after
+/// Puts `new` beside `target` along `axis` (after
 /// it), reusing the parent when it runs along that axis, else wrapping the
 /// target in a new container `container_id` that takes the target's slot
-/// size. Upstream halves the target's share; `ratio` (Yahui's share of the
-/// first, i.e. the target) splits it unevenly instead.
+/// size. Without `ratio` the target and `new` each get half the target's
+/// share; `ratio` (the share of the first, i.e. the target) splits it unevenly.
 pub fn split(root: &mut Node, target: &str, axis: Axis, mut new: Node, container_id: &str, ratio: Option<f64>) -> bool {
     let r = ratio.filter(|r| *r > 0.0 && *r < 1.0).unwrap_or(0.5);
     if let Some(parent) = parent_id(root, target)
@@ -246,7 +255,7 @@ pub fn split(root: &mut Node, target: &str, axis: Axis, mut new: Node, container
     true
 }
 
-/// layout.rs `Node::swap`: swaps two nodes' places (sizes stay with the places).
+/// Swaps two nodes' places (sizes stay with the places).
 pub fn swap(root: &mut Node, a: &str, b: &str) -> bool {
     let (Some(na), Some(nb)) = (find(root, a).cloned(), find(root, b).cloned()) else { return false };
     if find(&na, b).is_some() || find(&nb, a).is_some() {

@@ -28,6 +28,8 @@ public struct PhoneRoot: View {
         .overlay(alignment: .top) {
             if width != .regular { NoticeBanner(center: env.model.commands.toasts) }
         }
+        // A live unplaced terminal tapped in Home: the peek, over either layout.
+        .modifier(TerminalPeekHost(env: env))
         // Context and ••• menus show no shortcuts; the iPad's menu bar (the scene's commands) does.
         .environment(\.menuShowsShortcuts, false)
         // The keyboard and a rotation hold the layout: a terminal's size is reported once it is at rest.

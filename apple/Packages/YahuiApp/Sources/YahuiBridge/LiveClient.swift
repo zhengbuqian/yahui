@@ -328,10 +328,18 @@ public final class LiveClient: ClientAPI, @unchecked Sendable {
         return info
     }
 
-    public func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
+    public func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) async throws -> any TerminalViewHandle {
+        try await openView(machineId: machineId, target: .tab(tabId: tabId), cols: cols, rows: rows, terminals: terminals)
+    }
+
+    public func openTerminalView(machineId: String, terminalId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
+        try await openView(machineId: machineId, target: .terminal(terminalId: terminalId), cols: cols, rows: rows, terminals: [:])
+    }
+
+    private func openView(machineId: String, target: ViewTarget, cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) async throws -> any TerminalViewHandle {
         do {
-            let v = try await client.openView(machineId: machineId, target: .tab(tabId: tabId), cols: cols, rows: rows, timeoutMs: 20000,
-                                             trace: TraceScope.id)
+            let v = try await client.openView(machineId: machineId, target: target, cols: cols, rows: rows, timeoutMs: 20000,
+                                             terminals: LiveView.sizes(terminals), trace: TraceScope.id)
             return LiveView(v)
         } catch let e as FfiError {
             // The code only: the plate words it (TabTerminalSession.openFailure).
@@ -388,9 +396,16 @@ public final class LiveClient: ClientAPI, @unchecked Sendable {
     static func layout(_ n: LayoutNode) -> LayoutTree {
         switch n {
         case .leaf(let p): .pane(p)
-        case let .split(axis, ratio, first, second):
+        case let .split(axis, ratio, first, second, _):
             .split(axis == .vertical ? .vertical : .horizontal, ratio: ratio, first: layout(first), second: layout(second))
         }
+    }
+
+    /// The paths of the splits marked `continues` (`TabInfo.continuing`).
+    static func continuing(_ n: LayoutNode, _ path: [SplitStep] = []) -> Set<[SplitStep]> {
+        guard case let .split(_, _, first, second, continues) = n else { return [] }
+        let own: Set<[SplitStep]> = continues ? [path] : []
+        return own.union(continuing(first, path + [.first])).union(continuing(second, path + [.second]))
     }
 
     static func status(_ s: TerminalState) -> String {
@@ -420,6 +435,7 @@ public final class LiveClient: ClientAPI, @unchecked Sendable {
                 var r = RuntimeInfo(id: rt.id, backend: backend(rt.backend), sessionName: rt.sessionName, epoch: rt.epoch,
                                     live: rt.freshness == .live, capabilities: rt.capabilities, backendVersion: rt.backendVersion)
                 r.launchers = rt.launchers.map { LauncherInfo(agent: $0.agent, name: $0.name, yoloArgs: $0.yoloArgs) }
+                r.ratioRange = rt.ratioRange.flatMap { $0.min <= $0.max ? $0.min...$0.max : nil }
                 return r
             },
             workspaces: c.workspaces.map { w in
@@ -438,6 +454,7 @@ public final class LiveClient: ClientAPI, @unchecked Sendable {
             tabs: c.tabs.map { t in
                 var info = TabInfo(id: t.id, workspaceId: t.workspaceId, runtimeId: t.runtimeId, label: t.label, order: Int(t.order),
                                    paneIds: t.paneIds, layout: t.layout.map(layout), zoomedPaneId: t.zoomedPaneId)
+                info.continuing = t.layout.map { continuing($0) } ?? []
                 info.herdrAddress = t.herdrAddress
                 info.muted = t.muted
                 return info
@@ -457,6 +474,13 @@ public final class LiveClient: ClientAPI, @unchecked Sendable {
                                         agentKind: t.agent?.kind, agentName: t.agent?.name, status: t.status.map { status($0.state) },
                                         statusReason: t.status?.reason.map(reason), paneIds: t.placement.map(\.paneId))
                 info.busy = t.busy
+                info.labelSource = switch t.labelSource {
+                case .title: .title
+                case .name: .name
+                case .agent: .agent
+                case .folder: .folder
+                case .empty: .empty
+                }
                 info.muted = t.muted
                 info.alertsMuted = t.alertsMuted
                 info.chatBinding = switch t.chatBinding {
@@ -493,7 +517,7 @@ public final class LiveClient: ClientAPI, @unchecked Sendable {
             upgradeRequired: n.upgradeRequired, linkedWorktree: n.linkedWorktree, attentionCount: Int(n.counts.attention),
             status: n.status.map(rowStatus), ownStatus: n.ownStatus.map(rowStatus), ownAttentionCount: Int(n.ownAttention), muted: n.muted,
             actions: n.actions.map { SidebarRowAction(kind: $0.kind, runtimeId: $0.runtimeId) },
-            collapsed: n.collapsed, children: n.children.map(row))
+            collapsed: n.collapsed, children: n.children.map(row), runtimes: n.runtimes.map(row))
     }
 
     static func rowStatus(_ s: SidebarStatus) -> SidebarRowStatus {
@@ -511,7 +535,12 @@ final class LiveView: TerminalViewHandle, @unchecked Sendable {
         let i = view.info()
         return ViewDescription(viewId: i.viewId, mode: i.mode == .rendered ? .rendered : .stream,
                                members: i.members.map(Self.member), recoveries: Int(i.recoveries),
-                               visibility: i.visibility, readSelection: i.readSelection)
+                               visibility: i.visibility, readSelection: i.readSelection, terminalSizes: i.terminalSizes)
+    }
+
+    /// Each terminal's own size for the library (in a stable order).
+    static func sizes(_ t: [String: TerminalCells]) -> [TerminalSize] {
+        t.sorted { $0.key < $1.key }.map { TerminalSize(terminalId: $0.key, cols: UInt16($0.value.cols), rows: UInt16($0.value.rows)) }
     }
 
     static func member(_ m: ViewMember) -> ViewMemberSize {
@@ -626,8 +655,8 @@ final class LiveView: TerminalViewHandle, @unchecked Sendable {
         return try run { try view.enqueueFocus(focused: focused) }
     }
 
-    func enqueueResize(cols: UInt16, rows: UInt16) throws(ViewInputError) -> UInt64 {
-        try run { try view.enqueueResize(cols: cols, rows: rows) }
+    func enqueueResize(cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) throws(ViewInputError) -> UInt64 {
+        try run { try view.enqueueResize(cols: cols, rows: rows, terminals: Self.sizes(terminals)) }
     }
 
     func enqueueVisibility(_ visible: Bool) throws(ViewInputError) -> UInt64 {

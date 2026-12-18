@@ -145,6 +145,12 @@ pub struct SidebarNode {
     pub actions: Vec<SidebarAction>,
     pub collapsed: bool,
     pub children: Vec<SidebarNode>,
+    /// Machine rows of a machine with more than one runtime: one row per
+    /// runtime (id `<machine row id>#<runtime id>`, no children) with that
+    /// runtime's status, counts, staleness and actions; empty otherwise.
+    /// Control and display: the Mac draws them as the machine's runtime rows
+    /// ("Show backends"), their marks and dimming from these fields.
+    pub runtimes: Vec<SidebarNode>,
 }
 
 impl From<sb::SidebarNode> for SidebarNode {
@@ -184,6 +190,7 @@ impl From<sb::SidebarNode> for SidebarNode {
                 .collect(),
             collapsed: n.collapsed,
             children: n.children.into_iter().map(Into::into).collect(),
+            runtimes: n.runtimes.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -354,6 +361,7 @@ mod tests {
             actions: Vec::new(),
             collapsed: false,
             children: Vec::new(),
+            runtimes: Vec::new(),
         }
     }
 

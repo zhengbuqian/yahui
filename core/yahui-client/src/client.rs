@@ -40,7 +40,9 @@
 
 use crate::conn::{CallError, ConnectOptions, Connection};
 use crate::invite::Invite;
-use crate::terminal::{Handled, Target, View, ViewCore, ViewError, ViewOptions, ViewSink};
+use crate::terminal::{
+    Handled, Target, View, ViewCore, ViewError, ViewOptions, ViewSink, ViewSize,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -2198,17 +2200,25 @@ impl Client {
         rows: u16,
         timeout: Duration,
     ) -> Result<View, ViewError> {
-        self.open_view_with(machine, target, cols, rows, timeout, ViewOptions::default())
-            .await
+        self.open_view_with(
+            machine,
+            target,
+            ViewSize::new(cols, rows),
+            timeout,
+            ViewOptions::default(),
+        )
+        .await
     }
 
-    /// [`Client::open_view`] with [`ViewOptions`] (e.g. without screens).
+    /// [`Client::open_view`] with [`ViewOptions`] (e.g. without screens)
+    /// and each terminal's own size besides the whole view's
+    /// ([`ViewSize::terminals`]: used by a view that says
+    /// `terminal_sizes`, ignored by others).
     pub async fn open_view_with(
         &self,
         machine: &MachineId,
         target: Target,
-        cols: u16,
-        rows: u16,
+        size: ViewSize,
         timeout: Duration,
         opts: ViewOptions,
     ) -> Result<View, ViewError> {
@@ -2230,7 +2240,7 @@ impl Client {
                 })
             }
         };
-        let open = open_request(&conn, machine, &target, &epoch, cols, rows)
+        let open = open_request(&conn, machine, &target, &epoch, &size)
             .await
             .map_err(ViewError::Refused)?;
         let core = ViewCore::new(
@@ -2239,7 +2249,7 @@ impl Client {
             opts,
             Arc::downgrade(&self.inner),
             open.mode.clone(),
-            (cols, rows),
+            size,
         );
         let view = View::new(core.clone(), &open);
         let view_id = open.view_id.0.clone();
@@ -3778,14 +3788,16 @@ async fn open_request(
     machine: &MachineId,
     target: &Target,
     epoch: &str,
-    cols: u16,
-    rows: u16,
+    size: &ViewSize,
 ) -> Result<TerminalViewOpenResult, CallError> {
     let mut params = json!({"machine_id": machine, "runtime_epoch": epoch,
-                            "cols": cols, "rows": rows});
+                            "cols": size.cols, "rows": size.rows});
     match target {
         Target::Tab(t) => params["tab_id"] = json!(t),
         Target::Terminal(t) => params["terminal_id"] = json!(t),
+    }
+    if !size.terminals.is_empty() {
+        params["terminals"] = json!(size.terminals);
     }
     let r = conn.request("terminal.view.open", params).await?;
     serde_json::from_value(r).map_err(|e| {
@@ -3929,8 +3941,8 @@ pub(crate) async fn recover_view(core: Arc<ViewCore>, reason: String, message: S
         }
         match inner.resolve_open(&core.machine, &core.target) {
             Resolve::Ready((epoch, hub, gen, conn)) => {
-                let (cols, rows) = core.size();
-                match open_request(&conn, &core.machine, &core.target, &epoch, cols, rows).await {
+                let size = core.view_size();
+                match open_request(&conn, &core.machine, &core.target, &epoch, &size).await {
                     Ok(open) => {
                         let vid = open.view_id.0.clone();
                         if inner.install_view(&core, open, hub, gen, conn, true) {

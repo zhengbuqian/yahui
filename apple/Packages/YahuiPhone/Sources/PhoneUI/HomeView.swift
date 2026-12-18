@@ -433,6 +433,9 @@ struct HomeRowLink: View {
                 env.nav.openWorkspace(ref)
             case .group:
                 env.nav.setExpanded(row.id, !env.nav.isExpanded(row.id))
+            case let .terminal(m, t):
+                // A live unplaced terminal: the peek; a finished one only has its menu.
+                if env.model.canPeek(terminalId: t, machineId: m) { env.model.showPeek(terminalId: t, machineId: m) }
             }
         } label: { face }
         .buttonStyle(.plain)
@@ -460,12 +463,12 @@ struct HomeRowFace: View {
             icon.frame(width: 24)
             if m.twoLines {
                 VStack(alignment: .leading, spacing: m.cards ? 2 : 0) {
-                    Text(row.title).foregroundStyle(theme.color(.text)).lineLimit(1)
+                    Text(row.title).foregroundStyle(title).lineLimit(1)
                     if let s = row.subtitle { Text(s).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(row.title).foregroundStyle(theme.color(.text)).lineLimit(1).layoutPriority(1)
+                    Text(row.title).foregroundStyle(title).lineLimit(1).layoutPriority(1)
                     if let s = row.subtitle { Text(s).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
                 }
             }
@@ -478,6 +481,9 @@ struct HomeRowFace: View {
         .listRowInsets(.vertical, m.rowInset)
     }
 
+    /// A finished terminal's title is greyed.
+    private var title: Color { theme.color(row.ended ? .nativeTertiary : .text) }
+
     @ViewBuilder private var icon: some View {
         switch row.icon {
         case "dot": Circle().fill(theme.color(.attention)).frame(width: 8, height: 8)
@@ -486,9 +492,10 @@ struct HomeRowFace: View {
             if let k = row.agentKind, AgentBrandIcon.hasMark(k) {
                 AgentBrandIcon(kind: k, size: 20).accessibilityIdentifier("home.icon.agent.\(AgentBrandIcon.canonicalKind(k))")
             } else {
-                Image(systemName: "terminal").foregroundStyle(theme.color(.link))
+                Image(systemName: "terminal").foregroundStyle(theme.color(row.ended ? .nativeTertiary : .link))
             }
         case "machine": Image(systemName: "desktopcomputer").foregroundStyle(theme.color(.link))
+        case "unplaced": Image(systemName: "rectangle.dashed").foregroundStyle(theme.color(.link))
         default:
             if let data = env.model.projectIcons?.image(forRemote: row.remoteURL), let img = UIImage(data: data) {
                 Image(uiImage: img).resizable().aspectRatio(contentMode: .fill)

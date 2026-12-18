@@ -55,7 +55,8 @@ extension AppModel {
             guard c.pane(id) != nil else { return nil }
             let agents = ClosePlanner.busyAgents(panes: [id], in: c)
             return ConfirmContent(title: L10n.t("alert.paneClose.title", paneName(id, machineId: confirmation.machineId)),
-                                  message: ClosePlanner.agentSentence(agents) ?? "", primary: L10n.t("alert.paneClose.confirm"), keep: nil)
+                                  message: ClosePlanner.agentSentence(agents) ?? "", primary: L10n.t("alert.paneClose.confirm"),
+                                  keep: rt?.supports("pane.close:keep") == true ? L10n.t("alert.paneClose.keep") : nil)
         case .otherTabs(let id):
             guard c.tab(id) != nil else { return nil }
             let plan = ClosePlanner.closeOthers(keeping: id, in: c)
@@ -97,7 +98,7 @@ extension AppModel {
         case .tab(let id):
             await closeTab(m, id, keep: keep)
         case .pane(let id):
-            await closePane(m, id, keep: false)
+            await closePane(m, id, keep: keep)
         case .otherTabs(let id):
             await closeOtherTabs(m, id)
         case .endTerminal(let id):
@@ -117,16 +118,28 @@ extension AppModel {
     public var newWorkspaceTargets: [(machine: MachineInfo, runtime: RuntimeInfo)] {
         connection.machines.filter { !$0.readOnly }.flatMap { m in
             // The runtimes alone (observed apart from the catalog's statuses).
-            catalog.runtimes(m.id).filter { $0.supports("workspace.create") }.map { (m, $0) }
+            catalog.runtimes(m.id).filter { $0.live && $0.supports("workspace.create") }.map { (m, $0) }
         }
+    }
+
+    /// How a choice of `newWorkspaceTargets` names itself on iPhone and iPad: the machine, and the runtime
+    /// when the machine gives more than one choice, whatever "Show backends" says (without it the
+    /// choices would read the same and create in different runtimes).
+    public func newWorkspaceLabel(machineId: String, runtime: RuntimeInfo) -> RuntimeLabel {
+        let several = newWorkspaceTargets.filter { $0.machine.id == machineId }.count > 1
+        return RuntimeLabel(machine: machineName(machineId), runtime: several ? runtime.displayName : nil)
     }
 
     public var canNewWorkspace: Availability { newWorkspaceTargets.isEmpty ? .hidden : .enabled }
 
     /// New Workspace… on one machine (its row's menu; `runtimeId`: a runtime's row, that runtime only): hidden
-    /// when none of its runtimes takes `workspace.create`, disabled with the reason while none can carry it out
-    /// now (offline).
+    /// when none of its runtimes takes `workspace.create`, and on a runtime's row when the sheet could not create
+    /// in that runtime (not one of `newWorkspaceTargets`: not running); disabled with the reason while none can
+    /// carry it out now (offline).
     public func canNewWorkspace(on machineId: String, runtimeId: String? = nil) -> Availability {
+        if let runtimeId, !newWorkspaceTargets.contains(where: { $0.machine.id == machineId && $0.runtime.id == runtimeId }) {
+            return .hidden
+        }
         let each = catalog.runtimes(machineId).filter { runtimeId == nil || $0.id == runtimeId }
             .map { availability("workspace.create", machineId: machineId, runtimeId: $0.id) }
         return each.first { $0.isEnabled } ?? each.first { !$0.isHidden } ?? .hidden

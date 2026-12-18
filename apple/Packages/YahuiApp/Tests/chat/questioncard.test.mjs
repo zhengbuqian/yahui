@@ -134,12 +134,16 @@ for (const engine of ['chromium', 'webkit']) {
       assert.equal(await entry.count(), 0);
       await card.locator('[role="radio"][data-opt="o3"]').click(); await t.frame(); await t.frame();
       assert.equal(await entry.inputValue(), 'Teal\nor cyan');
-      // The card drawn again: the text, the keyboard and the caret stay.
+      // The same card again (a refresh that repeats it): not drawn again, the entry is the same node.
+      const kept = () => entry.evaluate(x => ({same: !!x.__before, value: x.value, focused: document.activeElement === x, sel: [x.selectionStart, x.selectionEnd]}));
       await entry.evaluate(x => { x.setSelectionRange(1, 3); x.__before = true; });
       await t.page.evaluate(l => yahuiChat.apply({header: {live: l}}), live(q({types_text: true})));
       await t.frame();
-      assert.deepEqual(await entry.evaluate(x => ({same: !!x.__before, value: x.value, focused: document.activeElement === x, sel: [x.selectionStart, x.selectionEnd]})),
-        {same: false, value: 'Teal\nor cyan', focused: true, sel: [1, 3]});
+      assert.deepEqual(await kept(), {same: true, value: 'Teal\nor cyan', focused: true, sel: [1, 3]});
+      // The card drawn again (the same request, another title): the text, the keyboard and the caret stay.
+      await t.page.evaluate(l => yahuiChat.apply({header: {live: l}}), live(q({types_text: true, title: 'Question again'})));
+      await t.frame();
+      assert.deepEqual(await kept(), {same: false, value: 'Teal\nor cyan', focused: true, sel: [1, 3]});
       // Enter sends: the option and the text, as typed.
       await t.page.keyboard.press('Enter');
       await t.frame();

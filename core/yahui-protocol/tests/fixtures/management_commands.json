@@ -12,6 +12,8 @@
    "result": {"tab_id": "tab-11", "pane_id": "pane-11", "terminal_id": "term-11"}},
   {"kind": "tab.create", "input": {"workspace_id": "ws-1"},
    "result": {"tab_id": "tab-12", "pane_id": "pane-12", "terminal_id": "term-12"}},
+  {"kind": "tab.create", "input": {"workspace_id": "ws-1", "terminal_id": "term-3"},
+   "result": {"tab_id": "tab-13", "pane_id": "pane-13", "terminal_id": "term-3"}},
   {"kind": "tab.rename", "input": {"tab_id": "tab-1", "label": "main"}, "result": {}},
   {"kind": "tab.move", "input": {"tab_id": "tab-1", "before_tab_id": "tab-2"}, "result": {}},
   {"kind": "tab.move", "input": {"tab_id": "tab-1"}, "result": {}},

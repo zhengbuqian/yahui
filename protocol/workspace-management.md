@@ -92,3 +92,52 @@ Whether a runtime accepts a destination in the pane's own tab, `left`/`up`, and 
 The backend checks these entries when it runs the command (whether two panes share a tab depends on the catalog); what it does not accept is `command_not_supported` with the reason in the message. The meaning of each entry and which drops a client may offer: 02.06 "Pane 的移动和交换".
 
 A composed move that stops after it has moved the pane fails with `layout_conflict` and `details.placed`: `right` or `down` (beside the target on that side; the swap did not happen), `own_tab` (back in its own tab, where the runtime placed it), `new_tab` (alone in a new tab of its workspace). GUI use: display (the GUI tells the user where the pane was left). The error carries no IDs; the catalog shows where the pane is. A step sent but not answered ends the command with `outcome_unknown`.
+
+## Moving a divider
+
+`layout.set_ratio` moves the divider of one split of the catalog layout; `path` leads from the root to that split, `ratio` is the new share of its `first`:
+
+```json
+{"kind": "layout.set_ratio", "input": {"tab_id": "tab-3", "path": [], "ratio": 0.4}}
+```
+
+Which parts change depends on the split's `second`. Without `continues` (a split of two parts, or a `second` that is a container of its own), `second` changes as a whole and the splits inside it keep their ratios. With `second.continues` (a row or column of three or more), only the two parts beside the divider change: `first` and `second.first`, their sum kept; the parts after them keep their sizes, so `second.ratio` changes with it. A row of three panes at 0.25, 0.25, 0.5, and the same row after the command above (only the first two panes changed):
+
+```json
+{"kind": "split", "axis": "horizontal", "ratio": 0.25, "first": {"kind": "pane", "pane_id": "pane-5"},
+ "second": {"kind": "split", "axis": "horizontal", "ratio": 0.333, "continues": true,
+            "first": {"kind": "pane", "pane_id": "pane-6"}, "second": {"kind": "pane", "pane_id": "pane-7"}}}
+{"kind": "split", "axis": "horizontal", "ratio": 0.4, "first": {"kind": "pane", "pane_id": "pane-5"},
+ "second": {"kind": "split", "axis": "horizontal", "ratio": 0.167, "continues": true,
+            "first": {"kind": "pane", "pane_id": "pane-6"}, "second": {"kind": "pane", "pane_id": "pane-7"}}}
+```
+
+A `ratio` that leaves `second.first` nothing is `invalid_input`. The catalog has no pixel sizes, so the smallest size a part may be dragged to is the client's (the Apple client keeps 24 pt on each side of the divider). herdr-core marks `continues` (its document keeps rows and columns of any length); Herdr's layout is a binary tree and never does.
+
+A runtime that keeps fewer ratios than (0, 1) says which in `Runtime.ratio_range` (both ends kept); a `ratio` outside it, here or in `pane.split`, is `invalid_input` instead of being moved to the nearest end. Left out, any ratio in (0, 1) is kept. Herdr keeps 0.1 to 0.9; herdr-core leaves it out:
+
+```json
+{"id": "rt-1", "backend": "herdr", "capabilities": ["layout.set_ratio"], "ratio_range": {"min": 0.1, "max": 0.9}}
+```
+
+`ratio_range`: control (a divider is dragged only inside it: the drag range is the tighter of the client's own minimum and this range, for the preview, the snap points, a double click and the sizes shown while dragging; where no ratio is inside both, the divider does not move).
+
+## Placing an unplaced terminal
+
+An unplaced terminal (a catalog terminal in no pane) goes into a pane with `pane.split` beside a pane, or with `tab.create` into a new tab at the end of a workspace, its first and only pane:
+
+```json
+{"kind": "pane.split", "input": {"pane_id": "pane-1", "direction": "down", "terminal": {"terminal_id": "term-5"}}}
+{"kind": "tab.create", "input": {"workspace_id": "ws-1", "terminal_id": "term-5", "label": "logs"}}
+```
+
+`tab.create` with `terminal_id` takes no `folder` (`invalid_input`). Results: `{"pane_id": "pane-9", "terminal_id": "term-5"}` and `{"tab_id": "tab-4", "pane_id": "pane-9", "terminal_id": "term-5"}`; `terminal_id` is the given terminal. A terminal that is in a pane or has finished is `invalid_input`; one no longer in the catalog is refused as any stale target.
+
+A runtime that can do this lists the option entries `pane.split:existing` and `tab.create:existing` beside `pane.split` and `tab.create` in `Runtime.capabilities` (herdr-core while its layout document is understood or missing). Herdr has no unplaced terminals and lists neither. `terminal_id`: control (the GUI sends the terminal of the row the user acted on and offers the actions only where the entry is listed).
+
+A view of one terminal, placed or not, needs no command: `terminal.view.open` with `terminal_id` instead of `tab_id` (docs/01-overview/01.01-architecture.md §11). Its one member is that terminal at the view's `cols` × `rows`; no layout changes, and the result has no `tab_id` while the terminal is in no pane:
+
+```json
+{"jsonrpc":"2.0","id":"req-40","method":"terminal.view.open","params":{"machine_id":"machine-1","runtime_epoch":"run-1","terminal_id":"term-5","cols":100,"rows":30}}
+{"jsonrpc":"2.0","id":"req-40","result":{"view_id":"tv_a1s2d3f4g5h6j7k8l9z0x1c2v3b4","input_seq":"0","source_epoch":"se_ef56_1","mode":"stream","terminals":[{"terminal_id":"term-5","cols":100,"rows":30}]}}
+```

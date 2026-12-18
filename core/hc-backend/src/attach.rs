@@ -481,7 +481,24 @@ pub struct Attachment {
 
 impl Backend {
     /// Opens a viewer on a terminal of this machine.
+    ///
+    /// A caller that stops waiting (its future dropped: a view closed, a
+    /// member stopped) while the core is still answering leaves no viewer
+    /// behind: the attach the core makes then is closed once its answer
+    /// arrives. Left open, nobody would read it, and as the most recently
+    /// active viewer it would keep the terminal at its size.
     pub async fn attach(&self, address: &str, options: AttachOptions) -> Result<Attachment, ApiError> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (backend, address) = (self.clone(), address.to_owned());
+        tokio::spawn(async move {
+            // Not taken (the caller is gone), the attachment is dropped,
+            // which closes it.
+            let _ = tx.send(backend.open_attach(&address, options).await);
+        });
+        rx.await.unwrap_or_else(|_| Err(ApiError::new("backend_error", "the attach ended without an answer", Retry::Never)))
+    }
+
+    async fn open_attach(&self, address: &str, options: AttachOptions) -> Result<Attachment, ApiError> {
         let client = self.client()?;
         let mut params = json!({
             "terminal": address,

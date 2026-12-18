@@ -885,8 +885,7 @@ async fn link_loss_and_hub_loss_reopen_views_without_replay() {
         .open_view_with(
             &MachineId::from(am.as_str()),
             Target::Tab(tab),
-            80,
-            24,
+            yahui_client::ViewSize::new(80, 24),
             TIMEOUT,
             opts,
         )
@@ -1061,7 +1060,7 @@ async fn a_view_without_screens_parses_nothing_and_still_works() {
     };
     let mid = MachineId::from(am.as_str());
     let mut v = cl
-        .open_view_with(&mid, Target::Tab(tab), 80, 24, TIMEOUT, opts)
+        .open_view_with(&mid, Target::Tab(tab), yahui_client::ViewSize::new(80, 24), TIMEOUT, opts)
         .await
         .unwrap();
     let (_, closed) = outputs_until(&mut v, "a full frame", |o| o.kind.as_str() == "full").await;

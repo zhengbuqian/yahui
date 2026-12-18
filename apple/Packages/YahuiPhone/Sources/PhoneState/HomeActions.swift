@@ -10,6 +10,10 @@ public enum HomeRowMenu: Equatable, Sendable {
     case agent(rowId: String, machineId: String, paneId: String)
     /// A project, a machine's Home group or a machine under a project: New Workspace… on its machine.
     case newWorkspace(machineId: String?)
+    /// An unplaced terminal (`HomeActions.terminalItems`).
+    case terminal(machineId: String, terminalId: String)
+    /// An Unplaced group: Remove Finished Terminals on its terminals.
+    case unplaced(machineId: String, terminalIds: [String])
     /// Nothing to act on.
     case empty
 }
@@ -43,6 +47,14 @@ public enum HomeSwipe: Equatable, Sendable {
             return .agent(rowId: sidebarRowId(row), machineId: ref.machineId, paneId: agentPane)
         }
         if case .workspace(let ref) = row.kind { return .workspace(ref) }
+        if case let .terminal(m, t) = row.kind { return .terminal(machineId: m, terminalId: t) }
+        if row.id.hasSuffix(SidebarItem.unplacedId("")) {
+            let ts = row.children.compactMap { r -> (String, String)? in
+                if case let .terminal(m, t) = r.kind { return (m, t) } else { return nil }
+            }
+            guard let m = ts.first?.0 else { return .empty }
+            return .unplaced(machineId: m, terminalIds: ts.map(\.1))
+        }
         guard let sidebar else { return .empty }
         switch sidebar.kind {
         case .workspace:
@@ -81,6 +93,17 @@ public enum HomeSwipe: Equatable, Sendable {
         let closing: [HomeSwipe] = close.isEnabled ? [.close] : []
         if sidebar { return closing + [.more] }
         return closing + (remove.isEnabled ? [.remove] : [])
+    }
+
+    /// What an unplaced terminal's menu holds, in order, before each is asked whether it runs now: a live one
+    /// is placed into a tab (Open in New Tab; beside or below the tab's focused pane, as the pane switcher's
+    /// splits) or ended; a finished one can only be removed.
+    public enum TerminalItem: Equatable, Sendable {
+        case openInNewTab, openBeside, openBelow, end, remove
+    }
+
+    public static func terminalItems(live: Bool) -> [TerminalItem] {
+        live ? [.openInNewTab, .openBeside, .openBelow, .end] : [.remove]
     }
 
     /// The iPhone Home lists with New Workspace… ("+") in the navigation bar: Machines and Projects.

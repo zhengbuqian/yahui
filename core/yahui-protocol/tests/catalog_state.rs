@@ -166,6 +166,48 @@ fn patch_removes_pane() {
 
 use yahui_protocol::PaneId;
 
+/// A row of three: the root split's `second` is the rest of the same row
+/// (`continues`); a split without it re-encodes without the field.
+#[test]
+fn a_line_of_three_marks_its_rest() {
+    let v = fixture("messages/catalog_patch_line_layout.json")["params"].clone();
+    let ev: WatchEvent = serde_json::from_value(v.clone()).unwrap();
+    let WatchEventData::CatalogPatch(p) = ev.typed().unwrap() else {
+        panic!()
+    };
+    let layout = p.upserts.tabs[0].layout.clone().unwrap();
+    let PaneLayout::Split {
+        continues: false,
+        second,
+        ..
+    } = &layout
+    else {
+        panic!("{layout:?}")
+    };
+    assert!(matches!(**second, PaneLayout::Split { continues: true, .. }));
+    let tab = &v["data"]["upserts"]["tabs"][0];
+    assert_eq!(
+        serde_json::to_value(&p.upserts.tabs[0]).unwrap(),
+        *tab,
+        "re-encodes as received"
+    );
+    assert_eq!(
+        layout,
+        PaneLayout::split(
+            Axis::Horizontal,
+            0.25,
+            PaneLayout::leaf("pane-5"),
+            PaneLayout::split(
+                Axis::Horizontal,
+                0.5,
+                PaneLayout::leaf("pane-6"),
+                PaneLayout::leaf("pane-7")
+            )
+            .continuing(true),
+        )
+    );
+}
+
 #[test]
 fn patch_adds_pane_with_new_terminal() {
     let mut s = state();

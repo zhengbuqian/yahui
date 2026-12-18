@@ -50,6 +50,7 @@ impl TerminalView {
             closed: None,
             visibility: view.visibility_supported(),
             read_selection: view.read_selection_supported(),
+            terminal_sizes: view.terminal_sizes_supported(),
         };
         let taken_epoch = Mutex::new(view.source_epoch());
         Arc::new(TerminalView {
@@ -86,6 +87,7 @@ impl TerminalView {
                                 info.recoveries = v.recoveries().count;
                                 info.visibility = v.visibility_supported();
                                 info.read_selection = v.read_selection_supported();
+                                info.terminal_sizes = v.terminal_sizes_supported();
                             }
                         }
                     }
@@ -285,10 +287,25 @@ impl TerminalView {
         self.enqueue(Some(terminal_id), TerminalViewInput::Focus { focused })
     }
 
-    /// Queues a resize; a resize not sent yet takes the newest size (the
-    /// same item id is returned).
-    pub fn enqueue_resize(&self, cols: u16, rows: u16) -> Result<u64, FfiError> {
-        self.enqueue(None, TerminalViewInput::Resize { cols, rows })
+    /// Queues a resize: the whole view's size and, only when
+    /// `info().terminal_sizes`, each shown terminal's own size (a terminal
+    /// not named keeps its last one). A resize not sent yet takes the newest
+    /// size and the newest size of each terminal of both (the same item id
+    /// is returned).
+    pub fn enqueue_resize(
+        &self,
+        cols: u16,
+        rows: u16,
+        terminals: Vec<TerminalSize>,
+    ) -> Result<u64, FfiError> {
+        self.enqueue(
+            None,
+            TerminalViewInput::Resize {
+                cols,
+                rows,
+                terminals: terminal_sizes(terminals),
+            },
+        )
     }
 
     /// Queues hiding (`false`) or showing (`true`) the view; only when
@@ -375,10 +392,23 @@ impl TerminalView {
         self.send(None, TerminalViewInput::Focus { focused }).await
     }
 
-    /// The client surface size of the whole view (2..=500 × 2..=300).
-    pub async fn resize(self: Arc<Self>, cols: u16, rows: u16) -> Result<(), FfiError> {
-        self.send(None, TerminalViewInput::Resize { cols, rows })
-            .await
+    /// The client surface size of the whole view (2..=500 × 2..=300), and
+    /// as `enqueue_resize` each shown terminal's own size.
+    pub async fn resize(
+        self: Arc<Self>,
+        cols: u16,
+        rows: u16,
+        terminals: Vec<TerminalSize>,
+    ) -> Result<(), FfiError> {
+        self.send(
+            None,
+            TerminalViewInput::Resize {
+                cols,
+                rows,
+                terminals: terminal_sizes(terminals),
+            },
+        )
+        .await
     }
 
     pub async fn theme(self: Arc<Self>, theme: Theme) -> Result<(), FfiError> {

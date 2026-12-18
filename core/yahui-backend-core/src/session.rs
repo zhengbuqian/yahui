@@ -81,6 +81,8 @@ fn runtime_info(name: &str, epoch: Option<String>, s: hc_backend::Snapshot) -> R
             c.extend(LAUNCH_CAPABILITIES.iter().map(|k| (*k).to_owned()));
             c
         },
+        // The document keeps any ratio in (0, 1).
+        ratio_range: None,
         liveness,
         backend_version,
     }
@@ -338,6 +340,8 @@ mod tests {
         let rt = runtime_info("default", epoch(), snap(false, "0.1.21"));
         assert_eq!((rt.liveness, rt.backend_version.as_deref()), (Liveness::Stale, Some("0.1.21")));
         assert_eq!(runtime_info("default", epoch(), snap(true, "")).backend_version, None);
+        // No ratio limits beyond (0, 1).
+        assert_eq!(rt.ratio_range, None);
     }
 
     /// Listed once reached; a stop (socket file removed and still gone

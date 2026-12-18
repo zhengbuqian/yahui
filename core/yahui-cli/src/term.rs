@@ -64,7 +64,9 @@ use serde_json::{json, Value};
 use std::process::ExitCode;
 use std::time::Duration;
 use yahui_client::terminal::screens_json;
-use yahui_client::{Client, Key, NotReady, Target, View, ViewError, ViewEvent, ViewOptions};
+use yahui_client::{
+    Client, Key, NotReady, Target, View, ViewError, ViewEvent, ViewOptions, ViewSize,
+};
 use yahui_protocol::catalog::CatalogState;
 use yahui_protocol::{MachineId, TabId, TerminalId};
 
@@ -274,7 +276,7 @@ async fn open(client: &Client, a: &ViewArgs, timeout: Duration) -> Result<View, 
         opts.max_queued_bytes = n;
     }
     Ok(client
-        .open_view_with(&m, target, a.cols, a.rows, timeout, opts)
+        .open_view_with(&m, target, ViewSize::new(a.cols, a.rows), timeout, opts)
         .await?)
 }
 
@@ -702,7 +704,7 @@ async fn run_step(
                 v.key(t, k).await?;
             }
         }
-        Step::Resize(c, r) => v.resize(*c, *r).await?,
+        Step::Resize(c, r) => v.resize(*c, *r, Vec::new()).await?,
         Step::Terminal(id) => {
             let next = match id.strip_prefix('#') {
                 Some(i) => {

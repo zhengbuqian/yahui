@@ -215,6 +215,11 @@ pub async fn run(api: &ApiClient, s: &SessionSnapshot, cmd: M) -> Result<R, ApiE
             Ok(R::Empty)
         }
         M::TabCreate(c) => {
+            if c.terminal_id.is_some() {
+                return Err(not_supported(
+                    "Herdr has no unplaced terminals; tab.create:existing is not supported",
+                ));
+            }
             ws(s, c.workspace_id.as_str())?;
             let (t, p) = api
                 .tab_create(TabCreateParams {

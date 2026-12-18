@@ -176,7 +176,7 @@ public enum MenuGroup: String, CaseIterable, Sendable {
 /// bar, the context menus and Settings › Shortcuts all read this one list.
 public enum ShortcutCommand: String, CaseIterable, Codable, Sendable {
     // File
-    case newWorkspace, newTab, newWorktree, openWorktree, closeTab, closePane, closePaneEndTerminal, closeWindow
+    case newWorkspace, newTab, newWorktree, openWorktree, closeTab, closePane, closeWindow
     // Workspace
     case renameWorkspace, moveWorkspaceUp, moveWorkspaceDown, copyPath, revealInFinder, removeWorktree, closeWorkspace
     // Tab
@@ -198,7 +198,7 @@ public enum ShortcutCommand: String, CaseIterable, Codable, Sendable {
 
     public var menu: MenuGroup {
         switch self {
-        case .newWorkspace, .newTab, .newWorktree, .openWorktree, .closeTab, .closePane, .closePaneEndTerminal, .closeWindow: .file
+        case .newWorkspace, .newTab, .newWorktree, .openWorktree, .closeTab, .closePane, .closeWindow: .file
         case .renameWorkspace, .moveWorkspaceUp, .moveWorkspaceDown, .copyPath, .revealInFinder, .removeWorktree, .closeWorkspace: .workspace
         case .renameTab, .moveTabLeft, .moveTabRight, .toggleMuteTab, .closeOtherTabs: .tab
         case .splitRight, .splitDown, .renamePane, .toggleMaximize, .focusLeft, .focusRight, .focusUp, .focusDown,
@@ -226,7 +226,7 @@ public enum ShortcutCommand: String, CaseIterable, Codable, Sendable {
     public static func tab(_ n: Int) -> ShortcutCommand? { ShortcutCommand(rawValue: "tab\(n)") }
     public static func workspace(_ n: Int) -> ShortcutCommand? { ShortcutCommand(rawValue: "workspace\(n)") }
 
-    /// The default shortcut (herdr-app's macOS keys adjusted to macOS conventions).
+    /// The default shortcut, following macOS conventions.
     public var defaultChord: KeyChord? {
         switch self {
         case .newWorkspace: KeyChord("n", [.command])
@@ -235,7 +235,6 @@ public enum ShortcutCommand: String, CaseIterable, Codable, Sendable {
         case .openWorktree: KeyChord("o", [.option, .command])
         case .closeTab: KeyChord("w", [.command])
         case .closePane: KeyChord("w", [.shift, .command])
-        case .closePaneEndTerminal: KeyChord("w", [.option, .shift, .command])
         case .closeWindow: KeyChord("w", [.control, .option, .command])
         case .renameWorkspace: KeyChord(.f2, [.shift])
         case .renameTab: KeyChord(.f2)

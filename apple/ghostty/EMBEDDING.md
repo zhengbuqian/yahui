@@ -74,8 +74,8 @@ sequenceDiagram
 
 | | stream (herdr-core) | rendered (Herdr) |
 | --- | --- | --- |
-| Grid | Report `ghostty_surface_size` columns/rows as the wanted size; `set_grid` to the member size the server reports | `set_grid` to the frame's cols/rows |
-| `full` | `reset_terminal`, then `feed` | `reset_terminal`, then `feed` (every frame) |
+| Grid | Report `ghostty_surface_size` columns/rows as the wanted size; `set_grid` to the size the output carries (a `full` frame's, a size change's) | `set_grid` to the frame's cols/rows |
+| `full` | `reset_terminal` (the paint brings the history), then `feed` | `reset_terminal`, then `feed` (every frame) |
 | `append` | `feed` in order | none |
 | Keys | `ghostty_surface_key` (Ghostty encodes) | `key_is_binding` true → `ghostty_surface_key`; otherwise build a semantic key/text event from the same `NSEvent` and IME text |
 | Paste | `ghostty_surface_paste_text` | semantic paste |

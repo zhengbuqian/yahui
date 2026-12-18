@@ -23,7 +23,8 @@
     ]}},
     {"jsonrpc":"2.0","method":"terminal.view.event","params":{"view_id":"tv_z9x8c7v6b5n4m3l2k1j0h9g8f7","sequence":"7","source_epoch":"se_cd34_1","reset":false,"events":[
       {"type":"output","terminal_id":"term-2","kind":"append","data":"dG90YWwgMA0K"},
-      {"type":"output","terminal_id":"term-2","kind":"scroll_hint","data":""}
+      {"type":"output","terminal_id":"term-2","kind":"scroll_hint","data":""},
+      {"type":"output","terminal_id":"term-2","kind":"append","data":"","cols":100,"rows":28}
     ]}},
     {"jsonrpc":"2.0","method":"terminal.view.event","params":{"view_id":"tv_k3j4h5g6f7d8s9a0q1w2e3r4t5","sequence":"6","source_epoch":"se_ab12_2","reset":false,"events":[
       {"type":"error","message":"too many effects queued for this view","code":"event_overflow"}

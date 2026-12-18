@@ -513,7 +513,8 @@ for (const engine of ['chromium', 'webkit']) {
       const h2 = await t.entry('q1').evaluate(x => x.getBoundingClientRect().height);
       assert.ok(h2 > h1 + 8, `it grows with its lines: ${h1} → ${h2}`);
       await t.entry('q1').evaluate(x => { x.setSelectionRange(3, 5); x.__before = true; });
-      await t.page.evaluate(l => yahuiChat.apply({header: {live: l}}), live(typing(), 'waiting'));
+      // The same request with another title: its card is drawn again.
+      await t.page.evaluate(l => yahuiChat.apply({header: {live: l}}), live(typing({title: 'Questions again'}), 'waiting'));
       await t.frame();
       const s = await t.entry('q1').evaluate(x => ({same: !!x.__before, value: x.value, focused: document.activeElement === x, sel: [x.selectionStart, x.selectionEnd], h: x.getBoundingClientRect().height}));
       assert.deepEqual(s, {same: false, value: 'hello world\nsecond line', focused: true, sel: [3, 5], h: h2});

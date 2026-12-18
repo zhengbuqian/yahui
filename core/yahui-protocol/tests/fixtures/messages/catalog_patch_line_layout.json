@@ -1,0 +1,46 @@
+{
+  "jsonrpc": "2.0",
+  "method": "watch.event",
+  "params": {
+    "watch_id": "watch-1",
+    "cache_epoch": "cache-1",
+    "seq": "4",
+    "type": "catalog.patch",
+    "data": {
+      "machine_id": "machine-1",
+      "base_revision": "42",
+      "revision": "43",
+      "upserts": {
+        "runtimes": [],
+        "workspaces": [],
+        "tabs": [
+          {
+            "id": "tab-3",
+            "workspace_id": "ws-1",
+            "label": "three",
+            "order": 2,
+            "pane_ids": ["pane-5", "pane-6", "pane-7"],
+            "layout": {
+              "kind": "split",
+              "axis": "horizontal",
+              "ratio": 0.25,
+              "first": {"kind": "pane", "pane_id": "pane-5"},
+              "second": {
+                "kind": "split",
+                "axis": "horizontal",
+                "ratio": 0.5,
+                "first": {"kind": "pane", "pane_id": "pane-6"},
+                "second": {"kind": "pane", "pane_id": "pane-7"},
+                "continues": true
+              }
+            },
+            "revision": "1"
+          }
+        ],
+        "panes": [],
+        "terminals": []
+      },
+      "deletes": []
+    }
+  }
+}

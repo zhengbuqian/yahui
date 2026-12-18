@@ -153,6 +153,14 @@ pub struct Question {
     pub allows_text: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<bool>,
+    /// Whether the answer is secret is not known: the question is read from
+    /// the terminal's screen, where a secret question is drawn as any other.
+    /// A typed answer is then taken as possibly secret: never drawn from
+    /// Yahui's own copy (the card names it "your answer"), and sent to the
+    /// agent only once the agent shows it back as typed (a masked entry is
+    /// left in the terminal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_unknown: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_type: Option<ValueType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

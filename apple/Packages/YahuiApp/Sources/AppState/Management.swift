@@ -22,6 +22,14 @@ public enum FocusArea: String, Equatable, Sendable { case sidebar, panes }
 
 public enum PaneDirection: String, CaseIterable, Sendable { case left, right, up, down }
 
+/// An unplaced terminal shown live over the pane area (`AppModel.peek`).
+public struct TerminalPeek: Equatable, Sendable {
+    public var machineId: String
+    public var terminalId: String
+
+    public init(machineId: String, terminalId: String) { self.machineId = machineId; self.terminalId = terminalId }
+}
+
 /// A pane's neighbour in a direction, from the layout's geometry as drawn: `stacked` are the
 /// left/right splits drawn top/bottom (`PaneFit`), whose sides are then above and below each other.
 public enum PaneNavigation {
@@ -455,7 +463,7 @@ extension AppModel {
             requestCloseWorkspace(WorkspaceRef(machineId: machineId, workspaceId: ws))
         case .confirm:
             present(confirm: CloseConfirmation(machineId: machineId, runtimeId: t.runtimeId, subject: .tab(tabId)))
-        case .direct, .keep:
+        case .direct:
             _ = w
             await closeTab(machineId, tabId, keep: false)
         }
@@ -574,12 +582,6 @@ extension AppModel {
     public func canClosePane(_ machineId: String, _ paneId: String) -> Availability {
         guard let (p, _, _) = paneContext(machineId, paneId) else { return .hidden }
         return availability("pane.close", machineId: machineId, runtimeId: p.runtimeId, target: target(.pane, paneId, machineId))
-    }
-
-    /// The ⌥ alternate "Close Pane and End Terminal": only where the plain close keeps it.
-    public func canClosePaneEndingTerminal(_ machineId: String, _ paneId: String) -> Availability {
-        guard let (p, _, _) = paneContext(machineId, paneId) else { return .hidden }
-        return availability("pane.close:keep", machineId: machineId, runtimeId: p.runtimeId).and(canClosePane(machineId, paneId))
     }
 
     public func canRenamePane(_ machineId: String, _ paneId: String) -> Availability {
@@ -772,12 +774,12 @@ extension AppModel {
         await launchAfterCreate(launch, machineId: machineId, runtimeId: p.runtimeId, r, trace: agentTrace)
     }
 
-    /// The header ×, ⇧⌘W and the pane menu; `endTerminal`: the ⌥ alternate.
-    public func requestClosePane(_ machineId: String, _ paneId: String, endTerminal: Bool = false) async {
+    /// The header ×, ⇧⌘W and the pane menu: closing ends the terminal (Hide Pane keeps it).
+    public func requestClosePane(_ machineId: String, _ paneId: String) async {
         guard canClosePane(machineId, paneId).isEnabled, let (p, t, c) = paneContext(machineId, paneId) else { return }
         let rt = c.runtime(p.runtimeId)
         let plan = ClosePlanner.closePane(paneId, in: c, keepCapable: rt?.supports("pane.close:keep") ?? false,
-                                          tabKeepCapable: rt?.supports("tab.close:keep") ?? false, forceEnd: endTerminal)
+                                          tabKeepCapable: rt?.supports("tab.close:keep") ?? false)
         switch plan {
         case .closeWorkspace(let ws):
             requestCloseWorkspace(WorkspaceRef(machineId: machineId, workspaceId: ws))
@@ -789,8 +791,6 @@ extension AppModel {
             }
         case .direct:
             if t.paneIds.count <= 1 { await closeTab(machineId, t.id, keep: false) } else { await closePane(machineId, paneId, keep: false) }
-        case .keep:
-            await closePane(machineId, paneId, keep: true)
         }
     }
 
@@ -807,7 +807,7 @@ extension AppModel {
         traces.closeAnswered(trace, r)
         routeGroupClose(intent, r, workspaceId: p.workspaceId)
 
-        // The one success toast: the kept terminal is otherwise invisible.
+        // Kept from the alert: a toast with Show, as Hide Pane, since the kept terminal is otherwise invisible.
         guard keep, case .done = r, let terminalId = p.terminalId else { return }
         var actions: [Toast.Action] = []
         if c.runtime(p.runtimeId)?.supports("pane.split:existing") == true {
@@ -819,23 +819,36 @@ extension AppModel {
         _ = commands.toasts.show(.info, L10n.t("toast.keptRunning", name), actions: actions)
     }
 
-    /// Re-places an unplaced terminal beside the tab's focused pane (`pane.split:existing`).
-    public func place(terminalId: String, machineId: String, tabId: String? = nil) async {
-        guard let c = catalog.catalog(machineId), let term = c.terminal(terminalId) else { return }
-        // The catalog's tab: a pending pane is no anchor.
-        let tab = (tabId ?? displayedTab?.id).flatMap { c.tab($0) }
-        guard let tab, let anchor = window.focusedPane(in: tab) ?? tab.paneIds.first else { return }
-        guard availability("pane.split:existing", machineId: machineId, runtimeId: term.runtimeId).isEnabled else { return }
+    /// Places an unplaced terminal beside a pane of `tabId` (nil: the displayed tab): `pane.split` with
+    /// `terminal_id` on `paneId` (nil: the tab's focused pane), on its right or below it. The
+    /// pane shows, focused, once the catalog lists it. Open Beside / Open Below, a drop on a plate's
+    /// side or on a tab, the toast's Show.
+    public func place(terminalId: String, machineId: String, tabId: String? = nil, paneId: String? = nil,
+                      direction: SplitDirection = .right) async {
+        guard canPlace(terminalId: terminalId, machineId: machineId, tabId: tabId).isEnabled,
+              let c = catalog.catalog(machineId), let term = c.terminal(terminalId),
+              let tab = placeTab(term, machineId: machineId, tabId: tabId),
+              let anchor = paneId.flatMap({ tab.paneIds.contains($0) ? $0 : nil }) ?? window.focusedPane(in: tab) ?? tab.paneIds.first
+        else { return }
+        if peek?.machineId == machineId, peek?.terminalId == terminalId { closePeek() }
         let r = await commands.perform(CommandIntent(
             machineId: machineId, runtimeId: term.runtimeId, kind: "pane.split",
-            input: ["pane_id": .string(anchor), "direction": "right", "terminal": ["terminal_id": .string(terminalId)]],
+            input: ["pane_id": .string(anchor), "direction": .string(direction.rawValue), "terminal": ["terminal_id": .string(terminalId)]],
             target: target(.terminal, terminalId, machineId), effect: .created(.pane, resultKey: "pane_id"), verb: .open,
             name: term.label, machineLabel: machineName(machineId)))
         if let id = r.resultField("pane_id") {
-            if let w = c.workspace(tab.workspaceId) { select(workspace: WorkspaceRef(machineId: machineId, workspaceId: w.id)) }
-            window.selectTab(tab.id, in: tab.workspaceId)
-            window.focusPane(id, in: tab.id)
+            showPlaced(WorkspaceRef(machineId: machineId, workspaceId: tab.workspaceId), tabId: tab.id, paneId: id)
         }
+    }
+
+    /// A terminal placed (Open in New Tab, Open Beside / Below, a drop): its workspace opens as any
+    /// workspace the user is taken into (`openWorkspace`), on its tab, its pane focused.
+    func showPlaced(_ ref: WorkspaceRef, tabId: String, paneId: String?) {
+        openWorkspace(ref)
+        window.selectTab(tabId, in: ref.workspaceId)
+        if let paneId { window.focusPane(paneId, in: tabId) }
+        focusArea = .panes
+        if sidebar.terminalCursor != nil { sidebar.terminalCursor = nil }
     }
 
     /// Swap With ▸, ⌥⇧⌘ + arrow and drops; with a pane of another tab where the runtime swaps
@@ -1109,9 +1122,155 @@ extension AppModel {
         return availability("terminal.remove", machineId: machineId, runtimeId: t.runtimeId, target: target(.terminal, terminalId, machineId))
     }
 
-    public func canPlaceTerminal(_ machineId: String, _ terminalId: String) -> Availability {
-        guard let t = catalog.catalog(machineId)?.terminal(terminalId), t.live, t.unplaced, displayedTab != nil else { return .hidden }
-        return availability("pane.split:existing", machineId: machineId, runtimeId: t.runtimeId, target: target(.terminal, terminalId, machineId))
+    /// The terminal while it is live and in no pane (nil: gone, placed or finished).
+    func unplacedLive(_ machineId: String, _ terminalId: String) -> TerminalInfo? {
+        guard let t = catalog.catalog(machineId)?.terminal(terminalId), t.live, t.unplaced else { return nil }
+        return t
+    }
+
+    // MARK: Peek
+
+    /// A click (or Return) on the terminal's row shows it live over the pane area: a live unplaced terminal.
+    public func canPeek(terminalId: String, machineId: String) -> Bool { unplacedLive(machineId, terminalId) != nil }
+
+    /// Shows the terminal live over the pane area, taking the keyboard; no layout changes anywhere.
+    /// The keyboard's place in the sidebar, when it is on another terminal's line, moves to this one's.
+    public func showPeek(terminalId: String, machineId: String) {
+        guard canPeek(terminalId: terminalId, machineId: machineId) else { return }
+        let p = TerminalPeek(machineId: machineId, terminalId: terminalId)
+        if peek != p { peek = p }
+        if let c = sidebar.terminalCursor, c.terminal != p {
+            sidebar.terminalCursor = SidebarTerminalCursor(line: SidebarItem.terminalId(machineId, terminalId), terminal: p)
+        }
+        focusArea = .panes
+    }
+
+    /// Return in the sidebar on the line the keyboard is on: its terminal shown. False when the
+    /// keyboard is on no terminal's line, or on one no longer live and unplaced (the line is then
+    /// left); Return then goes to the selected row.
+    public func showPeekAtCursor() -> Bool {
+        guard let c = sidebar.terminalCursor else { return false }
+        guard canPeek(terminalId: c.terminal.terminalId, machineId: c.terminal.machineId) else {
+            sidebar.terminalCursor = nil
+            return false
+        }
+        showPeek(terminalId: c.terminal.terminalId, machineId: c.terminal.machineId)
+        return true
+    }
+
+    /// The peek goes (its close control, a click outside it, its terminal placed).
+    public func closePeek() { if peek != nil { peek = nil } }
+
+    /// The peeked terminal while it is still live and unplaced: once it is placed or ends, nothing is peeked.
+    public var peekedTerminal: TerminalInfo? { peek.flatMap { unplacedLive($0.machineId, $0.terminalId) } }
+
+    // MARK: Open in New Tab
+
+    /// The workspace Open in New Tab puts the terminal in: the one it is grouped under (its label),
+    /// else the displayed workspace when that is on the terminal's machine and runtime, else the
+    /// runtime's first workspace as the sidebar draws them (`SidebarTree.allRows`); nil: the runtime
+    /// has no workspace.
+    public func newTabWorkspace(terminalId: String, machineId: String) -> WorkspaceRef? {
+        guard let c = catalog.catalog(machineId), let t = c.terminal(terminalId) else { return nil }
+        if let w = t.workspaceId.flatMap({ c.workspace($0) }), w.runtimeId == t.runtimeId {
+            return WorkspaceRef(machineId: machineId, workspaceId: w.id)
+        }
+        if let shown = window.selectedWorkspace, shown.machineId == machineId, c.workspace(shown.workspaceId)?.runtimeId == t.runtimeId {
+            return shown
+        }
+        let first = sidebar.tree.allRows.lazy.compactMap { r in r.kind == .workspace && r.machineId == machineId ? r.workspaceId : nil }
+            .first { c.workspace($0)?.runtimeId == t.runtimeId }
+        return first.map { WorkspaceRef(machineId: machineId, workspaceId: $0) }
+    }
+
+    /// Open in New Tab (`tab.create` with `terminal_id`, the runtime's `tab.create:existing`) into `ws`,
+    /// or (nil) into `newTabWorkspace`: hidden off a live unplaced terminal, where the runtime cannot,
+    /// and for a workspace of another machine or runtime (a drop there is refused); greyed when the
+    /// runtime has no workspace.
+    public func canOpenInNewTab(terminalId: String, machineId: String, in ws: WorkspaceRef? = nil) -> Availability {
+        guard let t = unplacedLive(machineId, terminalId) else { return .hidden }
+        if let ws, ws.machineId != machineId || workspace(ws)?.runtimeId != t.runtimeId { return .hidden }
+        let a = availability("tab.create:existing", machineId: machineId, runtimeId: t.runtimeId, target: target(.terminal, terminalId, machineId))
+        guard a.isEnabled else { return a }
+        guard let dest = ws ?? newTabWorkspace(terminalId: terminalId, machineId: machineId) else {
+            return .disabled(L10n.t("availability.noWorkspaceForTerminal"))
+        }
+        if let r = commands.blockedReason(target(.workspace, dest.workspaceId, machineId)) { return .disabled(r) }
+        return .enabled
+    }
+
+    /// Open in New Tab: a new tab of `ws` (nil: `newTabWorkspace`) holding the terminal; the new tab
+    /// shows, its pane focused, once the catalog lists it.
+    public func openInNewTab(terminalId: String, machineId: String, in ws: WorkspaceRef? = nil) async {
+        guard canOpenInNewTab(terminalId: terminalId, machineId: machineId, in: ws).isEnabled,
+              let t = unplacedLive(machineId, terminalId),
+              let dest = ws ?? newTabWorkspace(terminalId: terminalId, machineId: machineId) else { return }
+        if peek?.machineId == machineId, peek?.terminalId == terminalId { closePeek() }
+        let r = await commands.perform(CommandIntent(
+            machineId: machineId, runtimeId: t.runtimeId, kind: "tab.create",
+            input: ["workspace_id": .string(dest.workspaceId), "terminal_id": .string(terminalId)],
+            target: target(.terminal, terminalId, machineId), effect: .created(.tab, resultKey: "tab_id"), verb: .open,
+            name: t.label, machineLabel: machineName(machineId)))
+        guard case .done = r, let tab = r.resultField("tab_id") else { return }
+        showPlaced(dest, tabId: tab, paneId: r.resultField("pane_id") ?? catalog.catalog(machineId)?.tab(tab)?.paneIds.first)
+    }
+
+    // MARK: Open Beside / Open Below, drops on plates
+
+    /// The tab a placement splits: `tabId` (nil: the displayed tab) when it is on the terminal's machine and runtime.
+    func placeTab(_ t: TerminalInfo, machineId: String, tabId: String?) -> TabInfo? {
+        if tabId == nil, window.selectedWorkspace?.machineId != machineId { return nil }
+        // The catalog's tab: a pending pane is no anchor.
+        guard let tab = (tabId ?? displayedTab?.id).flatMap({ catalog.catalog(machineId)?.tab($0) }),
+              tab.runtimeId == t.runtimeId, !tab.paneIds.isEmpty else { return nil }
+        return tab
+    }
+
+    /// Open Beside / Open Below and a drop beside a plate of `tabId` (nil: the displayed tab):
+    /// `pane.split` with `terminal_id` (the runtime's `pane.split:existing`). Hidden off a live unplaced
+    /// terminal and where the runtime cannot; greyed when the tab is not on its machine and runtime.
+    public func canPlace(terminalId: String, machineId: String, tabId: String? = nil) -> Availability {
+        guard let t = unplacedLive(machineId, terminalId) else { return .hidden }
+        let a = availability("pane.split:existing", machineId: machineId, runtimeId: t.runtimeId, target: target(.terminal, terminalId, machineId))
+        guard a.isEnabled else { return a }
+        guard let tab = placeTab(t, machineId: machineId, tabId: tabId) else { return .disabled(L10n.t("availability.noTabForTerminal")) }
+        if let r = commands.blockedReason(target(.tab, tab.id, machineId)) { return .disabled(r) }
+        return .enabled
+    }
+
+    /// A live unplaced terminal dragged over a plate of `tabId`: its right and bottom sides take it
+    /// (`pane.split` takes `right` and `down` only, protocol/workspace-management.md), its centre
+    /// nothing; whether the split can run now. The pointer's drop and touch's both ask this.
+    public func terminalDropTarget(terminalId: String, machineId: String, overTab tabId: String) -> PaneDropTarget {
+        let a = canPlace(terminalId: terminalId, machineId: machineId, tabId: tabId)
+        guard !a.isHidden else { return .none }
+        return PaneDropTarget(offer: PaneDropOffer(swap: false, sides: [.right, .down]), swap: .hidden, move: a)
+    }
+
+    /// The split a drop on side `d` of a plate makes (nil: a side `pane.split` does not take).
+    public nonisolated static func splitDirection(_ d: PaneDirection) -> SplitDirection? {
+        switch d {
+        case .right: .right
+        case .down: .down
+        case .left, .up: nil
+        }
+    }
+
+    // MARK: Remove Finished Terminals
+
+    /// The Unplaced group's Remove Finished Terminals (`terminals`: the group's): offered while one of
+    /// them is finished and its runtime removes terminals (`terminal.remove`).
+    public func canRemoveFinishedTerminals(_ terminals: [TerminalInfo], machineId: String) -> Availability {
+        let each = terminals.filter { !$0.live }.map { canRemoveTerminal(machineId, $0.id) }.filter { !$0.isHidden }
+        guard let first = each.first else { return .hidden }
+        return each.contains(.enabled) ? .enabled : first
+    }
+
+    /// `terminal.remove` for each finished terminal of the group that can be removed now, at once.
+    public func removeFinishedTerminals(_ terminals: [TerminalInfo], machineId: String) async {
+        let ids = terminals.filter { !$0.live && canRemoveTerminal(machineId, $0.id).isEnabled }.map(\.id)
+        let removals = ids.map { id in Task { await removeTerminal(machineId, id) } }
+        for r in removals { await r.value }
     }
 
     /// End Terminal: an alert only when an agent works in it.
@@ -1134,6 +1293,7 @@ extension AppModel {
     /// Remove (ended terminals only; no confirmation).
     public func removeTerminal(_ machineId: String, _ terminalId: String) async {
         guard canRemoveTerminal(machineId, terminalId).isEnabled, let t = catalog.catalog(machineId)?.terminal(terminalId) else { return }
+        if sidebar.terminalCursor?.terminal == TerminalPeek(machineId: machineId, terminalId: terminalId) { sidebar.terminalCursor = nil }
         await commands.perform(CommandIntent(machineId: machineId, runtimeId: t.runtimeId, kind: "terminal.remove",
                                              input: ["terminal_id": .string(terminalId)], target: target(.terminal, terminalId, machineId),
                                              effect: .gone(.terminal, terminalId), verb: .remove, name: t.label,

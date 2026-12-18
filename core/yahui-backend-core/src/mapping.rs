@@ -75,12 +75,19 @@ fn origin_word(o: Origin) -> &'static str {
     }
 }
 
-/// A ratio the catalog accepts: finite and inside (0, 1).
+/// The smallest share a catalog ratio gives a side (the precision
+/// `layout.set_ratio` keeps).
+const MIN_SHARE: f64 = 0.001;
+
+/// A ratio the catalog accepts (inside (0, 1)). A side that weighs nothing
+/// (ratio 0 or 1: it has no size) gets the smallest share,
+/// so it is drawn as small as the geometry allows, never as half. Not a
+/// number: even.
 fn ratio(r: f64) -> f64 {
-    if r.is_finite() && r > 0.0 && r < 1.0 {
-        r
-    } else {
+    if r.is_nan() {
         0.5
+    } else {
+        r.clamp(MIN_SHARE, 1.0 - MIN_SHARE)
     }
 }
 
@@ -92,6 +99,7 @@ fn layout_of(t: &SplitTree) -> PaneLayout {
             ratio: r,
             first,
             second,
+            continues,
         } => PaneLayout::split(
             match axis {
                 HcAxis::Row => Axis::Horizontal,
@@ -100,7 +108,8 @@ fn layout_of(t: &SplitTree) -> PaneLayout {
             ratio(*r),
             layout_of(first),
             layout_of(second),
-        ),
+        )
+        .continuing(*continues),
     }
 }
 
@@ -274,8 +283,8 @@ pub fn view(snap: &hc_backend::Snapshot, home: &str) -> Arrangement {
 ///   `doc` is the real document state.
 /// - Every local terminal is listed, placed or not, live or finished.
 /// - Tabs show the binary form of their tiling (`to_split_tree`); panes
-///   outside it (floating, inactive stack children) are not catalog panes
-///   and are counted in the tab's `untiled_panes`.
+///   outside it (floating, hidden, inactive stack children) are not catalog
+///   panes and are counted in the tab's `untiled_panes`.
 pub fn map_arrangement(a: &Arrangement, doc: &DocKind, statuses: &Statuses) -> NativeSnapshot {
     let mut out = NativeSnapshot::default();
     let from_doc = matches!(doc, DocKind::Understood);
@@ -436,13 +445,14 @@ pub fn map_arrangement(a: &Arrangement, doc: &DocKind, statuses: &Statuses) -> N
     for t in a.terminals.values() {
         out.terminals.push(terminal_of(t, statuses));
     }
-    // herdr-app closes one space at a time; groups close whole only on
+    // One space closes at a time; groups close whole only on
     // request.
     yahui_source::worktrees::annotate_groups(&mut out.workspaces, false);
     out
 }
 
-/// Removes leaves not in `keep`; a split left with one side gives way to it.
+/// Removes leaves not in `keep`; a split left with one side gives way to it
+/// (that side continues the line only where both did).
 fn prune(l: PaneLayout, keep: &[String]) -> Option<PaneLayout> {
     match l {
         PaneLayout::Pane { pane_id } => keep
@@ -454,9 +464,13 @@ fn prune(l: PaneLayout, keep: &[String]) -> Option<PaneLayout> {
             ratio,
             first,
             second,
+            continues,
         } => match (prune(*first, keep), prune(*second, keep)) {
-            (Some(a), Some(b)) => Some(PaneLayout::split(axis, ratio, a, b)),
-            (Some(a), None) | (None, Some(a)) => Some(a),
+            (Some(a), Some(b)) => Some(PaneLayout::split(axis, ratio, a, b).continuing(continues)),
+            (Some(a), None) | (None, Some(a)) => {
+                let own = matches!(a, PaneLayout::Split { continues: true, .. });
+                Some(a.continuing(continues && own))
+            }
             (None, None) => None,
         },
     }

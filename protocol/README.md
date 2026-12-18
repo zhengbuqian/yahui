@@ -21,6 +21,8 @@ Latency traces add three envelope members, set only while a device traces an act
 
 Copying a rendered terminal's selection as the terminal holds it, wrapped lines joined (`terminal.view.read_selection`, the frame facts `top_row` and `content_revision`), is in [terminal-selection.md](terminal-selection.md).
 
+A size per terminal of a tab view (`terminal_sizes` in the open result, `terminals` in the open and in `resize`; stream size changes in order with the bytes, and what a stream `full` frame holds) is in [terminal-sizes.md](terminal-sizes.md).
+
 User-made workspace groups (`groups.watch`, `groups.create` and the other writes, routed to the machine that holds them) are in [workspace-groups.md](workspace-groups.md).
 
 The agents' account usage read by tokscale on one chosen machine per agent (`account_usage.watch`, `account_usage.configure`, `account_usage.check`; the settings copied to every machine) is in [account-usage.md](account-usage.md).

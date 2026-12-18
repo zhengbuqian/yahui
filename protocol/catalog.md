@@ -52,9 +52,12 @@ A snapshot replaces everything the receiver held for that machine.
 | `observed_at` | string | RFC 3339 time the runtime's own fields last changed |
 | `capabilities` | string[] | command kinds this runtime supports, some with an `:option` suffix (02.06) |
 | `launchers?` | Launcher[] | agents `agent.launch` can start here; left out when none ([agent-launch.md](agent-launch.md)) |
+| `ratio_range?` | RatioRange | the ratios the runtime keeps for `layout.set_ratio` and `pane.split`'s `ratio`, when they are fewer than (0, 1); a ratio outside is `invalid_input`; left out when the runtime keeps any ratio in (0, 1); control: the GUI's drag range of a divider ([workspace-management.md](workspace-management.md#moving-a-divider)) |
 | `backend_version?` | string | the version the backend reports of itself: Herdr's `ping`, herdr-core's `hello` (`0.9.5`); the last one while the runtime is stale; left out until reported; display only |
 
 Launcher (keeps unknown fields): `agent` (the agent kind), `name` (display name), `yolo_args?` (what `yolo: true` adds to the command line; left out when the agent has no such mode).
+
+RatioRange (keeps unknown fields): `min`, `max` (numbers, both ends kept).
 
 ### Workspace (keeps unknown fields)
 
@@ -90,7 +93,7 @@ WorktreeGroup: `parent_workspace_id` (the main checkout's workspace), `member_wo
 | `muted?` | bool | the user muted the status alerts of every terminal this tab's panes show, also of panes added later (`tab.mute`); kept by the source, not the backend; left out when false. GUI: display (the tab's `bell.slash`) and control (02.05 "Tab 与 Terminal 的静音") |
 | `revision` | decimal | |
 
-Layout: `{kind: "pane", pane_id}` or `{kind: "split", axis, ratio, first, second}`. `axis`: `horizontal` (left and right) or `vertical` (top and bottom); `ratio`: the share of `first`, in (0, 1).
+Layout: `{kind: "pane", pane_id}` or `{kind: "split", axis, ratio, first, second, continues?}`. `axis`: `horizontal` (left and right) or `vertical` (top and bottom); `ratio`: the share of `first`, in (0, 1). `continues: true` (absent: false) marks a split that is the rest of its parent's row or column: the backend keeps a line of three or more parts, shown as its first part split from the rest, so a row of three is `split(a, split(b, c, continues))`. It appears only on the `second` of a split along the same axis. GUI use: control (which parts a divider drag moves, [workspace management](workspace-management.md#moving-a-divider)).
 
 ### Pane (keeps unknown fields)
 
@@ -169,7 +172,7 @@ Fields one backend adds to the objects above (kept as unknown fields by readers 
 | Herdr | Terminal | `foreground_cwd` | directory of the foreground process |
 | herdr-core | Workspace | `folder` | the folder the space was made in |
 | herdr-core | Workspace, Tab | `origin` | `document`: from herdr-app's layout document; `labels`: rebuilt from terminal labels |
-| herdr-core | Tab | `untiled_panes` | panes not in the tiling (floating, or not the shown one of a stack): `[{floating, title, content}]`, `content` being `terminal` or the panel's type |
+| herdr-core | Tab | `untiled_panes` | panes not in the tiling (floating, marked `hidden` in the document, or not the shown one of a stack): `[{floating, title, content}]`, `content` being `terminal` or the panel's type |
 | herdr-core | Pane | `content_kind`, `content_name` | the document's content kind (`mod`, `tab`, `agent`, `unknown`) and a mod's name, for `other` content |
 | herdr-core | Pane | `missing_terminal` | the address of a terminal the document references but the core does not list |
 | herdr-core | Terminal | `remote_parent` | the parent's address when it is on another machine (`parent_terminal_id` is then `null`) |
@@ -187,7 +190,8 @@ A snapshot of a machine with one Herdr runtime, one workspace and a tab of two p
  "runtimes": [{"id": "rt-1", "machine_id": "machine-a", "backend": "herdr", "session_name": "default",
    "epoch": "run-4", "revision": "40", "freshness": "live", "observed_at": "2026-12-01T09:00:00Z",
    "capabilities": ["workspace.create", "tab.create", "tab.mute", "pane.split", "pane.close", "pane.zoom",
-     "terminal.mute", "terminal.seen", "terminal.view"],
+     "layout.set_ratio", "terminal.mute", "terminal.seen", "terminal.view"],
+   "ratio_range": {"min": 0.1, "max": 0.9},
    "backend_version": "0.9.5"}],
  "workspaces": [{"id": "ws-1", "runtime_id": "rt-1", "label": "app", "order": 0, "active_tab_id": "tab-1",
    "worktree": {"repo_key": "/Users/example/src/app/.git", "repo_name": "app",

@@ -301,6 +301,7 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
             allows_text: d.options.iter().any(|o| o.takes_text).then_some(true),
             secret: None,
             value_type: None,
+            secret_unknown: None,
             required: None,
         }]
     } else {
@@ -425,10 +426,9 @@ pub(super) fn pending_async(p: &yahui_agents::Projection) -> Vec<(ItemId, Questi
 /// Codex's queue first; Codex keeps the rest in their order, so the last
 /// ones the screen counts are taken. Answering checks the opened editor
 /// shows that very question (`opened_matches`) before any choice is made.
-/// The record can hold fewer (the panel can be drawn before the record
-/// line is written): nothing is filled, `question_not_in_record`, and the
-/// next read (every [`DIALOG_EVERY`] while a dialog is shown) fills it once
-/// the record has caught up.
+/// The record can hold fewer (the screen can be read before the record
+/// line is): nothing is filled, `question_not_in_record`, and the record's
+/// next read fills it ([`recheck`]), as does the next screen read.
 pub(super) fn fill_collapsed(d: &mut Dialog, record: Option<&yahui_agents::Projection>) {
     let n: usize = d.progress.as_deref().and_then(|p| p.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
     let pending = record.map(pending_async).unwrap_or_default();
@@ -521,17 +521,22 @@ pub(super) fn check_pages(d: &mut Dialog, record: Option<&yahui_agents::Projecti
     };
 }
 
-/// A question form read before its call was in the record
+/// A question read before its call was in the record
 /// (`question_not_in_record`: a new watch reads the screen before it reads
-/// the record) checked again against the record as it is now, each time
-/// the record is brought up to date ([`check_pages`], `scr::ask::check`);
-/// any other state as it is.
+/// the record; the terminal's status changes the moment the agent shows
+/// the question, while its record line may not be read yet) checked again
+/// against the record as it is now, each time the record is brought up to
+/// date: a form ([`check_pages`], `scr::ask::check`), a collapsed question
+/// filled ([`fill_collapsed`]); any other state as it is.
 pub(super) fn recheck(state: &mut ScreenState, record: Option<&yahui_agents::Projection>) {
     let ScreenState::Dialog { dialog } = state else { return };
     if dialog.answer_in_terminal != Some("question_not_in_record") || record.is_none() {
         return;
     }
-    if scr::pages::answered_together(dialog) {
+    if is_collapsed(dialog) {
+        dialog.answer_in_terminal = None;
+        fill_collapsed(dialog, record);
+    } else if scr::pages::answered_together(dialog) {
         dialog.answer_in_terminal = None;
         check_pages(dialog, record);
     } else if dialog.form.is_some() {
@@ -2296,6 +2301,77 @@ mod tests {
         assert_eq!(state.dialog().unwrap().answer_in_terminal, Some("selection_unreadable"));
     }
 
+    /// A Codex 0.177.3 record in Default mode (shapes as observed in a test
+    /// session, text invented), its first `upto` lines: the prompt, the
+    /// asynchronous question's direct call, the `AgentMessage` Codex
+    /// writes with it (`delivery: "async"`, the questions again, hidden),
+    /// the call's output; the turn still running.
+    fn async_record_177(upto: usize) -> (tempfile::TempDir, yahui_agents::Follower) {
+        use serde_json::json;
+        let id = "0199c0c0-0000-7000-8000-0000000000e1";
+        let turn = "0199c0c0-0000-7000-8000-0000000000e2";
+        let r = |s: u32, t: &str, p: serde_json::Value| json!({"timestamp": format!("2026-01-03T05:00:{s:02}.000Z"), "type": t, "payload": p}).to_string();
+        let m = json!({"turn_id": turn, "create_time": 1_767_416_400.0});
+        let qs = json!([{"title": "Which color for the fence?", "options": ["Red", "Green", "Blue"]}]);
+        let lines = [
+            r(0, "session_meta", json!({"session_id": id, "id": id, "timestamp": "2026-01-03T05:00:00.000Z", "cwd": "/Users/example/fence", "originator": "codex-tui", "cli_version": "0.177.3", "source": "cli", "model_provider": "provider"})),
+            r(0, "event_msg", json!({"type": "task_started", "turn_id": turn, "root_turn_id": turn, "started_at": 1_767_416_400, "collaboration_mode_kind": "default"})),
+            r(0, "response_item", json!({"type": "message", "id": "msg_1", "role": "user", "content": [{"type": "input_text", "text": "Ask me which color the fence should be."}], "internal_chat_message_metadata_passthrough": m})),
+            r(0, "event_msg", json!({"type": "item_completed", "thread_id": id, "turn_id": turn, "item": {"type": "UserMessage", "id": "u1", "client_id": "c1", "content": [{"type": "text", "text": "Ask me which color the fence should be.", "text_elements": []}]}})),
+            r(35, "response_item", json!({"type": "function_call", "status": "completed", "id": "fc_1", "name": "request_user_input_async", "arguments": json!({"questions": qs}).to_string(), "call_id": "call_fence", "internal_chat_message_metadata_passthrough": m})),
+            r(35, "event_msg", json!({"type": "item_completed", "thread_id": id, "turn_id": turn, "item": {"type": "AgentMessage", "id": "am_1", "content": [{"type": "Text", "text": "Which color for the fence? Red, Green or Blue."}], "phase": "final_answer", "delivery": "async", "questions": qs}})),
+            r(35, "response_item", json!({"type": "function_call_output", "id": "fco_1", "call_id": "call_fence", "output": "{\"accepted\":true}", "internal_chat_message_metadata_passthrough": m})),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("rollout-2026-01-03T05-00-00-{id}.jsonl"));
+        std::fs::write(&path, lines[..upto.min(lines.len())].join("\n") + "\n").unwrap();
+        let f = yahui_agents::read_all(&path, yahui_agents::codex::factory).unwrap();
+        (dir, f)
+    }
+
+    /// Codex 0.177.3's queued question (Default mode, the model's direct
+    /// call): the terminal's status changes the moment the panel is drawn,
+    /// so the screen can be read before the record's call line is. Read
+    /// then, it is `question_not_in_record`; once the record is read the
+    /// card has the question and its options, answerable, without another
+    /// screen read (a new watch's snapshot is built before any other read
+    /// of the screen).
+    #[test]
+    fn a_collapsed_question_read_before_its_call_is_filled_with_the_record() {
+        let (_before, early) = async_record_177(4);
+        let (_after, f) = async_record_177(usize::MAX);
+        let screen = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yahui-agents/tests/fixtures/screens/codex/v177-async-collapsed.txt");
+        let mut d = match scr::codex::read(&scr::Screen::from_text(&std::fs::read_to_string(screen).unwrap())) {
+            ScreenState::Dialog { dialog } => dialog,
+            other => panic!("{other:?}"),
+        };
+        assert!(is_collapsed(&d));
+        fill_collapsed(&mut d, Some(early.projection()));
+        assert_eq!(d.answer_in_terminal, Some("question_not_in_record"));
+        let unread = d.fingerprint();
+        let mut state = ScreenState::Dialog { dialog: d };
+        // The record still without the call: still in the terminal.
+        recheck(&mut state, Some(early.projection()));
+        recheck(&mut state, None);
+        assert_eq!(state.dialog().unwrap().answer_in_terminal, Some("question_not_in_record"));
+        recheck(&mut state, Some(f.projection()));
+        let d = state.dialog().unwrap();
+        assert_eq!((d.answer_in_terminal, d.question.as_deref()), (None, Some("Which color for the fence?")));
+        assert_eq!(d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Red", "Green", "Blue", "Other"]);
+        // Another request than the one without text.
+        assert_ne!(d.fingerprint(), unread);
+        let req = request_of(RequestId::from("rq_1"), "now", d, Some(f.projection()));
+        assert_eq!((req.kind, req.unavailable, req.unavailable_detail.as_deref()), (RequestKind::Question, None, None));
+        assert_eq!(req.questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["Which color for the fence?"]);
+        assert_eq!(req.options.iter().map(|o| (o.id.as_str(), o.takes_text)).collect::<Vec<_>>(), [("o1", None), ("o2", None), ("o3", None), ("o4", Some(true))]);
+        assert_eq!((req.types_text, req.blocking), (Some(true), Some(false)));
+        assert_eq!(req.tool_call.as_ref().map(|i| i.as_str()), Some("t:call_fence"));
+        // Filled once, it stays as it is.
+        let before = state.clone();
+        recheck(&mut state, Some(f.projection()));
+        assert_eq!(state, before);
+    }
+
     /// A Claude Code record whose running turn holds the AskUserQuestion
     /// calls `calls` (each its questions as the call writes them), the
     /// ones named in `answered` with their results (hand-written).
@@ -2603,9 +2679,10 @@ mod tests {
     /// Codex 0.177 asks from the model's code: the record has the open
     /// `exec` call and no question, the screen a form of one question drawn
     /// whole (`v177-ask-whole`, a test session). The request: the screen's
-    /// question with its options, Submit, typed answers in the terminal,
-    /// about the open call, its identity the call's with the screen's.
-    /// Before: `question_not_in_record`.
+    /// question with its options, Submit, typed answers from the card (the
+    /// question's secrecy not known), about the open call, its identity the
+    /// call's with the screen's. Before: `question_not_in_record`; then
+    /// typed answers in the terminal (no `types_text`).
     #[test]
     fn a_codex_question_asked_from_code_is_read_from_the_screen() {
         let (_d, f) = codex_exec_record(&[("call_ask", false)]);
@@ -2619,8 +2696,10 @@ mod tests {
         assert_eq!((q.id.as_str(), q.text.as_str(), q.allows_text), ("q1", "Which trail should the test hike take?", Some(true)));
         assert_eq!(q.options.iter().map(|o| (o.id.as_str(), o.label.as_str())).collect::<Vec<_>>(), [("q1.o1", "Harbor"), ("q1.o2", "Meadow"), ("q1.o3", "Summit"), ("q1.o4", "Valley")]);
         assert_eq!(q.options[3].description.as_deref(), Some("A sheltered route through a quiet green valley."));
-        // "None of the above" takes notes: typed in the terminal.
-        assert_eq!(req.types_text, None);
+        // "None of the above" takes notes: typed from the card where the
+        // terminal's runtime pastes (the source checks it when it reads the
+        // screen); a secret question is drawn as any other.
+        assert_eq!((req.types_text, q.secret, q.secret_unknown), (Some(true), None, Some(true)));
         assert_eq!(req.tool_call.as_ref().map(|i| i.as_str()), Some("t:call_ask"));
         // Another call, the same screen: another request.
         let (_o, other) = codex_exec_record(&[("call_two", false)]);

@@ -94,7 +94,6 @@ public struct ShellCommands: Commands {
         CommandGroup(replacing: .saveItem) {
             item(.closeTab)
             item(.closePane)
-            if model.focusedPaneId != nil { item(.closePaneEndTerminal) }
             item(.closeWindow)
         }
         CommandMenu(L10n.t("menu.workspace")) {
@@ -364,6 +363,8 @@ extension Shell {
         if chord == KeyChord(.return) {
             DebugFrames.shared.event("return inList=\(inList) area=\(model.focusArea.rawValue) responder=\(responderName)")
         }
+        // Return on a live unplaced terminal's line the arrow keys reached: the terminal shown.
+        if chord == KeyChord(.return), inList, model.dialogs.rename == nil, model.showPeekAtCursor() { return true }
         if chord == KeyChord(.return), inList, model.dialogs.rename == nil, let row = model.selectedRow, row.kind == .workspace,
            let m = row.machineId, let w = row.workspaceId,
            model.canRenameWorkspace(WorkspaceRef(machineId: m, workspaceId: w)).isEnabled {

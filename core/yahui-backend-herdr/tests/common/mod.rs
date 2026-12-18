@@ -415,6 +415,7 @@ fn yahui_layout(st: &CatalogState, l: &PaneLayout) -> String {
             ratio,
             first,
             second,
+            ..
         } => format!(
             "({} {:.2} {} {})",
             if axis.as_str() == "horizontal" {

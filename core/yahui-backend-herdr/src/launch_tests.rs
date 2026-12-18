@@ -346,6 +346,8 @@ fn the_runtime_reports_the_version_of_herdrs_pong() {
         s.on_probe_ok(inst.clone(), version);
         let info = s.info().await;
         assert_eq!((info.liveness, info.backend_version.as_deref()), (Liveness::Online, Some("0.9.5")));
+        // The ratios Herdr keeps as sent.
+        assert_eq!(info.ratio_range, Some(yahui_protocol::catalog::RatioRange::new(0.1, 0.9)));
         assert!(sink.take().runtimes);
 
         s.on_probe_ok(inst.clone(), Some("0.9.5".into()));

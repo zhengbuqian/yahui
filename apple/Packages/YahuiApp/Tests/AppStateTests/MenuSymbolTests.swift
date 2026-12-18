@@ -12,7 +12,7 @@ struct MenuSymbolTests {
     static let touchMenuCommands: [ShortcutCommand] = [
         // Pane
         .splitRight, .splitDown, .renamePane, .toggleMaximize, .toggleChatTerminal, .toggleComposer, .toggleMutePane,
-        .copyWorkingDirectory, .closePane, .closePaneEndTerminal,
+        .copyWorkingDirectory, .closePane,
         // Tab
         .newTab, .renameTab, .moveTabLeft, .moveTabRight, .toggleMuteTab, .closeTab, .closeOtherTabs,
         // Workspace

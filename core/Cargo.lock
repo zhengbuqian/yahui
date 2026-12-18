@@ -668,6 +668,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "vt100",
  "yahui-protocol",
 ]

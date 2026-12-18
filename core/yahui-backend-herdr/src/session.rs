@@ -235,6 +235,7 @@ impl Session {
             session_name: self.cfg.name.clone(),
             epoch: st.epoch.clone(),
             capabilities: mapping::capabilities(),
+            ratio_range: Some(mapping::ratio_range()),
             liveness: st.liveness,
             backend_version: st.version.clone(),
         }

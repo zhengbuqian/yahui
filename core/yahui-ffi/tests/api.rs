@@ -341,6 +341,7 @@ async fn discovery_catalog_commands_and_views() {
             80,
             24,
             20_000,
+            vec![],
             None,
         )
         .await
@@ -415,11 +416,18 @@ async fn discovery_catalog_commands_and_views() {
             80,
             24,
             20_000,
+            vec![TerminalSize {
+                terminal_id: st.clone(),
+                cols: 60,
+                rows: 20,
+            }],
             None,
         )
         .await
         .unwrap();
     assert_eq!(sv.info().mode, ViewMode::Stream);
+    // The fake stream view sizes each terminal by the client's size for it.
+    assert!(sv.info().terminal_sizes);
     view_until(&sv, "a full frame", |e| {
         matches!(e, ViewEvent::Output { terminal_id, kind: OutputKind::Full, .. } if *terminal_id == st)
     })
@@ -440,9 +448,23 @@ async fn discovery_catalog_commands_and_views() {
         .unwrap();
     let e = sv.clone().text(st.clone(), "x".into()).await.unwrap_err();
     assert!(matches!(e, FfiError::InvalidInput { .. }), "{e:?}");
-    sv.clone().resize(100, 30).await.unwrap();
-    let e = sv.clone().resize(1, 1).await.unwrap_err();
+    sv.clone().resize(100, 30, vec![]).await.unwrap();
+    let e = sv.clone().resize(1, 1, vec![]).await.unwrap_err();
     assert!(matches!(e, FfiError::InvalidInput { .. }), "{e:?}");
+    let sized = |cols| TerminalSize {
+        terminal_id: st.clone(),
+        cols,
+        rows: 20,
+    };
+    sv.clone().resize(100, 30, vec![sized(70)]).await.unwrap();
+    let e = sv.clone().resize(100, 30, vec![sized(1)]).await.unwrap_err();
+    assert!(matches!(e, FfiError::InvalidInput { .. }), "{e:?}");
+    let e = sv
+        .clone()
+        .resize(100, 30, vec![sized(70), sized(80)])
+        .await
+        .unwrap_err();
+    assert!(matches!(e, FfiError::InvalidInput { .. }), "a terminal named twice: {e:?}");
     // (The source's view id differs from the client's.)
     let views = fake_views(&a);
     let source_view = views.iter().find(|v| v["mode"] == "stream").unwrap();
@@ -485,6 +507,7 @@ async fn discovery_catalog_commands_and_views() {
             80,
             24,
             20_000,
+            vec![],
             None,
         )
         .await
@@ -551,6 +574,7 @@ async fn a_consumer_that_takes_no_events_is_bounded() {
             80,
             24,
             20_000,
+            vec![],
             None,
         )
         .await
@@ -619,6 +643,7 @@ async fn a_consumer_that_takes_no_events_is_bounded() {
             80,
             24,
             20_000,
+            vec![],
             None,
         )
         .await
@@ -720,6 +745,7 @@ async fn enqueued_input_is_ordered_and_failures_name_the_item() {
             80,
             24,
             20_000,
+            vec![],
             None,
         )
         .await
@@ -790,7 +816,7 @@ async fn enqueued_input_is_ordered_and_failures_name_the_item() {
         other => panic!("{other:?}"),
     }
     // Resize and focus go through the same queue.
-    sv.enqueue_resize(100, 30).unwrap();
+    sv.enqueue_resize(100, 30, vec![]).unwrap();
     sv.enqueue_focus(true).unwrap();
     sv.clone().focus(false).await.unwrap();
     let v = a.call("fake.view_inputs", json!({"view_id": vid}));

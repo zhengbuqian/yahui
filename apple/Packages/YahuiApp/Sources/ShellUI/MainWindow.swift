@@ -537,6 +537,20 @@ private struct DetailContent: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if os(macOS)
+        // An unplaced terminal shown live over the pane area (`AppModel.peek`).
+        .overlay {
+            if let p = model.peek, let t = model.peekedTerminal {
+                TerminalPeekOverlay(model: model, terminal: t, machineId: p.machineId, surfaces: shell.surfaces)
+                    .id("\(p.machineId)/\(p.terminalId)")
+            }
+        }
+        // The peek ends by itself once its terminal is placed or ends, and with a click outside it that
+        // shows another workspace or tab.
+        .onChange(of: model.peekedTerminal == nil) { _, gone in if gone { model.closePeek() } }
+        .onChange(of: model.window.selectedWorkspace) { _, _ in model.closePeek() }
+        .onChange(of: model.displayedTab?.id) { _, _ in model.closePeek() }
+        #endif
         .debugFrame("detail")
     }
 

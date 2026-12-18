@@ -18,7 +18,7 @@ enum KeyboardLayoutID {
 /// One terminal drawn by Ghostty and fed by the host (manual IO).
 ///
 /// Threads (see `GhosttySurfaceCore`): UI calls on the main thread;
-/// `feed`, `resetTerminal` and `setGrid` run on this view's serial `ioQueue`,
+/// `feed`, `prepareRepaint` and `setGrid` run on this view's serial `ioQueue`,
 /// never on the main thread. `onWrite` is called on Ghostty's threads: copy and
 /// return, never call back into the view synchronously.
 public final class TerminalSurfaceView: NSView, NSTextInputClient, TerminalSurfaceHosting, PaneKeyboardView {

@@ -24,7 +24,7 @@ struct PaneMenuContentTests {
             ["renamePane", "clearName", "swapWith", "moveToTab", "toggleMaximize"],
             ["toggleChatTerminal", "toggleComposer", "toggleMutePane", "copyRemedyCommand", "copyHerdrAddress", "copyWorkingDirectory",
              "hidePane"],
-            ["closePane", "closePaneEndTerminal"]
+            ["closePane"]
         ])
         #expect(Self.find(s, "renamePane")?.title == "Rename")
         #expect(Self.find(s, "renamePane")?.command == .renamePane)
@@ -164,6 +164,6 @@ struct PaneMenuContentTests {
 
     @Test func onlyClosingIsDestructive() {
         let s = PaneMenuContent.sections(Self.full)
-        #expect(s.joined().filter(\.destructive).map(\.id) == ["closePane", "closePaneEndTerminal"])
+        #expect(s.joined().filter(\.destructive).map(\.id) == ["closePane"])
     }
 }

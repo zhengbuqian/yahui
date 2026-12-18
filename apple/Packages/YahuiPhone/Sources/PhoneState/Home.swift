@@ -7,8 +7,12 @@ public struct HomeRow: Equatable, Sendable, Identifiable {
     public enum Kind: Equatable, Sendable {
         /// Opens a workspace's panes.
         case workspace(WorkspaceRef)
-        /// Opens a list of workspaces (a project, or a workspace with linked worktrees).
+        /// Opens a list of workspaces (a project, or a workspace with linked worktrees or unplaced
+        /// terminals); a machine's or a workspace's Unplaced group (`SidebarItem.unplacedId`).
         case group
+        /// A terminal shown in no pane (herdr-core, `TerminalInfo.unplaced`), in an Unplaced group: a live one
+        /// opens in the peek.
+        case terminal(machineId: String, terminalId: String)
     }
 
     public var id: String
@@ -29,6 +33,8 @@ public struct HomeRow: Equatable, Sendable, Identifiable {
     public var remoteURL: String? = nil
     /// An agent row's agent (`icon` "agent": its own mark).
     public var agentKind: String? = nil
+    /// A terminal that has finished (it can only be removed): drawn greyed.
+    public var ended = false
 
     /// The row opens in place, its rows indented under it (a project, a
     /// machine under a project, a repository with its worktrees): the only
@@ -46,7 +52,8 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
     /// A machine's section (Machines tab): its machine, for New Workspace… on its header.
     public var machineId: String? = nil
     /// A machine's section of one runtime (Machines tab, a machine with more than one): the runtime
-    /// and its instance, drawn with the machine's name (`title`).
+    /// and its instance, drawn with the machine's name (`title`); nil while "Show backends" is off
+    /// (`AppPreferences.shownRuntime`), the section still its runtime's.
     public var detail: String? = nil
 }
 
@@ -94,7 +101,7 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
         let rows: [HomeRow] = g.members.compactMap { r in
             var leaf = r
             leaf.children = []
-            guard var h = row(leaf, model: model) else { return nil }
+            guard var h = row(leaf, model: model, unplaced: false) else { return nil }
             let machine = r.machineId.map { model.machineName($0) }
             h.subtitle = line([machine, SidebarCaption.branch(of: r)])
             return h
@@ -122,26 +129,32 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
     public static func machines(model: AppModel, search: String = "") -> [HomeSection] {
         let q = query(search)
         var out: [HomeSection] = []
-        let lifted = q.isEmpty && model.sidebar.tree.sharedProjects.contains { project($0, model: model) != nil }
+        let inProjects = model.sidebar.tree.projectWorkspaceOwners()
         for m in model.sidebar.tree.machines where m.kind == .machine {
             let machine = m.machineId.flatMap { model.connection.machine($0) }
             var footer: String?
             if let machine, !machine.reachable { footer = L10n.t("common.offline", model.machineName(machine.id)) }
             else if m.upgradeRequired { footer = L10n.t("common.needsUpgrade", m.title) }
             // A machine with more than one runtime (Herdr and herdr-core may both
-            // have `tb-alpha`): one section per runtime, as the Mac's subheaders.
+            // have `tb-alpha`): one section per runtime, as the Mac's subheaders. The machine's own unplaced
+            // terminals (in no workspace) are each runtime's Unplaced group, last in its section.
             let runtimes = m.machineId.flatMap { model.catalog.catalog($0)?.runtimes } ?? []
-            let groups = SidebarGrouping.groups(of: m, runtimes: runtimes)
-            let parts: [(id: String, header: String?, rows: [SidebarRow])] =
-                groups.isEmpty ? [(m.id, nil, m.children)] : groups.map { ($0.id, $0.header, $0.rows) }
+            let loose = m.machineId.map { model.catalog.unplacedTerminals($0)[String?.none] ?? [] } ?? []
+            let groups = SidebarGrouping.groups(of: m, runtimes: runtimes, unplaced: loose)
+            let parts: [(id: String, header: String?, runtimeId: String?, rows: [SidebarRow], unplaced: [TerminalInfo])] =
+                groups.isEmpty ? [(m.id, nil, nil, m.children, [])] : groups.map { ($0.id, $0.header, $0.runtimeId, $0.rows, $0.unplaced) }
             for (i, g) in parts.enumerated() {
                 var rows = g.rows.compactMap { row($0, model: model) }
+                if let m = m.machineId, let u = unplacedGroup(g.id, machineId: m, g.unplaced, disabled: false, model: model) {
+                    rows.append(u)
+                }
                 if !q.isEmpty { rows = rows.compactMap { filter($0, q) } }
                 // A machine whose workspaces are all in Projects shows no empty section
                 // (still shown when it says why it cannot be reached).
-                guard !rows.isEmpty || (q.isEmpty && parts.count == 1 && !(lifted && footer == nil)) else { continue }
+                let owner = [m.machineId, g.runtimeId].compactMap { $0 }.joined(separator: "#")
+                guard !rows.isEmpty || (q.isEmpty && parts.count == 1 && (footer != nil || !inProjects.contains(owner))) else { continue }
                 out.append(HomeSection(id: g.id, title: m.title, rows: rows, footer: i == parts.count - 1 ? footer : nil,
-                                       machineId: m.machineId, detail: g.header))
+                                       machineId: m.machineId, detail: model.preferences.shownRuntime(g.header)))
             }
         }
         return out
@@ -160,16 +173,21 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
     }
 
     /// A sidebar row as a Home row: workspaces open their panes; a row with
-    /// children (a project, a workspace with linked worktrees) opens a list.
-    static func row(_ r: SidebarRow, model: AppModel) -> HomeRow? {
+    /// children (a project, a workspace with linked worktrees) opens a list, and so does a workspace
+    /// with unplaced terminals (`unplaced`: not in a group's flat list), its Unplaced group last.
+    static func row(_ r: SidebarRow, model: AppModel, unplaced: Bool = true) -> HomeRow? {
         switch r.kind {
         case .workspace, .project, .home:
-            let kids = r.children.compactMap { row($0, model: model) }
+            let kids = r.children.compactMap { row($0, model: model, unplaced: unplaced) }
             let ref = r.kind == .workspace ? r.machineId.flatMap { m in r.workspaceId.map { WorkspaceRef(machineId: m, workspaceId: $0) } } : nil
             let terminals = terminals(of: r, model: model)
+            // The workspace's unplaced terminals (their `herdr.space` label names it): its Unplaced group, last under it.
+            let loose = unplaced ? ref.flatMap { unplacedGroup(r.id, machineId: $0.machineId,
+                                                               model.catalog.unplacedTerminals($0.machineId)[$0.workspaceId] ?? [],
+                                                               disabled: r.disabled, model: model) } : nil
             // A group opens a list, so its row stands for everything in it (collapsed).
-            let attention = Self.attention(r, expanded: false, model: model)
-            if kids.isEmpty, let ref {
+            let attention = Self.attention(r, expanded: false, model: model) || loose?.attention == true
+            if kids.isEmpty, loose == nil, let ref {
                 return HomeRow(id: r.id, kind: .workspace(ref), title: r.title, subtitle: subtitle(r, workspace: ref, model: model),
                                icon: r.linkedWorktree ? "branch" : "folder", attention: attention, disabled: r.disabled, children: [],
                                remoteURL: model.projectIconRemote(r))
@@ -187,12 +205,40 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
             let n = children.count
             var parts = [L10n.count("workspaces", n)]
             if let s = agentLine(terminals.map(\.1), model: model, machineId: r.machineId) { parts.append(s) }
-            return HomeRow(id: r.id, kind: .group, title: r.title, subtitle: parts.joined(separator: " · "), icon: "folder",
+            // A workspace that opens a list for its unplaced terminals alone keeps its own line.
+            let line2 = kids.isEmpty ? ref.flatMap { Self.subtitle(r, workspace: $0, model: model) } : parts.joined(separator: " · ")
+            if let loose { children.append(loose) }
+            return HomeRow(id: r.id, kind: .group, title: r.title, subtitle: line2, icon: "folder",
                            attention: attention, disabled: r.disabled, children: children,
                            remoteURL: model.projectIconRemote(r))
         case .machine, .agent:
             return nil
         }
+    }
+
+    /// An Unplaced group (`parentId`: the section's or the workspace's row) of `terminals` in the catalog's order
+    /// (`CatalogStore`: live first, then finished, each by name), a sub-agent right after the terminal that
+    /// started it, as the Mac sidebar lists them; nil without any.
+    static func unplacedGroup(_ parentId: String, machineId: String, _ terminals: [TerminalInfo], disabled: Bool,
+                              model: AppModel) -> HomeRow? {
+        guard !terminals.isEmpty else { return nil }
+        let ids = Set(terminals.map(\.id))
+        var rows: [HomeRow] = []
+        for t in terminals where t.parentTerminalId.map({ !ids.contains($0) }) ?? true {
+            rows.append(terminal(t, machineId: machineId, model: model))
+            for c in terminals where c.parentTerminalId == t.id { rows.append(terminal(c, machineId: machineId, model: model)) }
+        }
+        return HomeRow(id: SidebarItem.unplacedId(parentId), kind: .group, title: L10n.t("sidebar.unplaced"), subtitle: nil,
+                       icon: "unplaced", attention: rows.contains(where: \.attention), disabled: disabled, children: rows)
+    }
+
+    /// An unplaced terminal's row: its agent's mark, its label, its agent's state while it runs; a finished one greyed.
+    static func terminal(_ t: TerminalInfo, machineId: String, model: AppModel) -> HomeRow {
+        HomeRow(id: "terminal:\(machineId):\(t.id)", kind: .terminal(machineId: machineId, terminalId: t.id),
+                title: t.label.isEmpty ? L10n.t("common.untitled") : t.label,
+                subtitle: t.live ? agentLine([t], model: model, machineId: machineId) : nil, icon: "agent",
+                attention: t.live && model.withRequests(t, machineId: machineId).needsAttention, disabled: false, children: [],
+                agentKind: t.agentKind, ended: !t.live)
     }
 
     /// A project on several machines: project → machine → its workspaces

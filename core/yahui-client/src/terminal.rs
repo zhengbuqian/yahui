@@ -63,8 +63,8 @@ use tokio::sync::{oneshot, Notify};
 use yahui_protocol::terminal::{
     Base64Bytes, ClipboardEvent, InputError, InputEvent, InputModeEvent, KeyEvent, MouseEvent,
     CellPoint, OptionalEvent, OutputFrame, OutputKind, TerminalViewEvent, TerminalViewEventParams,
-    TerminalViewInput, TerminalViewOpenResult, TerminalViewReadSelectionParams,
-    TerminalViewReadSelectionResult, Theme, ViewMode, ViewTerminal,
+    TerminalSize, TerminalViewInput, TerminalViewOpenResult, TerminalViewReadSelectionParams,
+    TerminalViewReadSelectionResult, Theme, ViewMode, ViewTerminal, MAX_TERMINAL_SIZES,
 };
 use yahui_protocol::{MachineId, TabId, TerminalId};
 
@@ -545,10 +545,62 @@ struct InputItem {
     retried: bool,
 }
 
+/// The size a view asks for: the whole view's, and each terminal's own for
+/// a view whose open result says `terminal_sizes`
+/// (protocol/terminal-sizes.md).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ViewSize {
+    pub cols: u16,
+    pub rows: u16,
+    pub terminals: Vec<TerminalSize>,
+}
+
+impl ViewSize {
+    /// One size for the whole view, none per terminal.
+    pub fn new(cols: u16, rows: u16) -> ViewSize {
+        ViewSize {
+            cols,
+            rows,
+            terminals: Vec::new(),
+        }
+    }
+}
+
+/// The sizes a view holds after `older` and then `newer` were given: a
+/// terminal keeps the last size given for it, so `newer`'s entries first,
+/// then `older`'s for terminals `newer` does not name, the oldest dropped
+/// beyond [`MAX_TERMINAL_SIZES`]. Sending the result is the same as sending
+/// both in order.
+pub(crate) fn merge_sizes(older: &[TerminalSize], newer: &[TerminalSize]) -> Vec<TerminalSize> {
+    let mut out = newer.to_vec();
+    for t in older {
+        if out.len() >= MAX_TERMINAL_SIZES {
+            break;
+        }
+        if !out.iter().any(|n| n.terminal_id == t.terminal_id) {
+            out.push(t.clone());
+        }
+    }
+    out
+}
+
+/// Keeps the sizes of the view's members only. The source forgets a
+/// terminal's size when the terminal leaves the view, and the caller gives it
+/// again when it joins (protocol/terminal-sizes.md), so a reopen sends no
+/// size the view no longer holds and departed terminals never crowd out a
+/// member's size.
+pub(crate) fn keep_members<'a>(sizes: &mut Vec<TerminalSize>, members: impl IntoIterator<Item = &'a str>) {
+    let members: HashSet<&str> = members.into_iter().collect();
+    sizes.retain(|t| members.contains(t.terminal_id.as_str()));
+}
+
 struct CoreState {
     phase: Phase,
     mode: ViewMode,
-    size: (u16, u16),
+    /// The latest size of the whole view, and each member's last own size
+    /// (merged over all resizes, kept for the current members only: what the
+    /// view holds; a reopen sends it).
+    size: ViewSize,
     next_sid: u64,
     queue: VecDeque<InputItem>,
     next_item: u64,
@@ -640,7 +692,7 @@ impl ViewCore {
         opts: ViewOptions,
         client: Weak<crate::client::Inner>,
         mode: ViewMode,
-        size: (u16, u16),
+        size: ViewSize,
     ) -> Arc<ViewCore> {
         let q = Arc::new(EventQueue {
             inner: Mutex::new(QInner::default()),
@@ -687,6 +739,7 @@ impl ViewCore {
         let sid = st.next_sid;
         st.next_sid += 1;
         st.mode = open.mode.clone();
+        keep_members(&mut st.size.terminals, open.terminals.iter().map(|t| t.terminal_id.as_str()));
         if reopened {
             self.q.push(ViewEvent::Reset {
                 source_epoch: open.source_epoch.clone(),
@@ -736,6 +789,10 @@ impl ViewCore {
         matches!(&self.st.lock().unwrap().phase, Phase::Open(s) if s.open.read_selection)
     }
 
+    fn terminal_sizes_supported(&self) -> bool {
+        matches!(&self.st.lock().unwrap().phase, Phase::Open(s) if s.open.terminal_sizes)
+    }
+
     fn session_is(&self, sid: u64) -> bool {
         matches!(&self.st.lock().unwrap().phase, Phase::Open(s) if s.sid == sid)
     }
@@ -749,7 +806,13 @@ impl ViewCore {
     }
 
     pub(crate) fn size(&self) -> (u16, u16) {
-        self.st.lock().unwrap().size
+        let st = self.st.lock().unwrap();
+        (st.size.cols, st.size.rows)
+    }
+
+    /// The whole size a reopen asks for (every terminal's last own size).
+    pub(crate) fn view_size(&self) -> ViewSize {
+        self.st.lock().unwrap().size.clone()
     }
 
     /// How long a recovery that starts now waits first (pacing of repeated
@@ -877,6 +940,8 @@ impl ViewCore {
             });
         }
         let mut closed: Option<(String, String)> = None;
+        // The latest membership in these events.
+        let mut members: Option<Vec<String>> = None;
         for e in p.events {
             let ev = match e {
                 TerminalViewEvent::Output(o) => {
@@ -893,6 +958,7 @@ impl ViewCore {
                         .retain(|t| v.terminals.iter().any(|x| x.terminal_id.as_str() == t));
                     s.frames
                         .retain(|t, _| v.terminals.iter().any(|x| x.terminal_id.as_str() == t));
+                    members = Some(v.terminals.iter().map(|x| x.terminal_id.as_str().to_owned()).collect());
                     ViewEvent::Members {
                         tab_id: v.tab_id,
                         terminals: v.terminals,
@@ -920,6 +986,9 @@ impl ViewCore {
                 overflow = true;
                 break;
             }
+        }
+        if let Some(m) = &members {
+            keep_members(&mut st.size.terminals, m.iter().map(String::as_str));
         }
         if overflow {
             self.end_locked(
@@ -956,7 +1025,15 @@ impl ViewCore {
             return Err(ViewError::Invalid("this input needs a terminal_id".into()));
         }
         let resize = match &input {
-            TerminalViewInput::Resize { cols, rows } => Some((*cols, *rows)),
+            TerminalViewInput::Resize {
+                cols,
+                rows,
+                terminals,
+            } => Some(ViewSize {
+                cols: *cols,
+                rows: *rows,
+                terminals: terminals.clone(),
+            }),
             _ => None,
         };
         match &st.phase {
@@ -969,7 +1046,10 @@ impl ViewCore {
             Phase::Recovering => {
                 if let Some(size) = resize {
                     // A size is state: the reopen uses it.
-                    st.size = size;
+                    st.size = ViewSize {
+                        terminals: merge_sizes(&st.size.terminals, &size.terminals),
+                        ..size
+                    };
                     let id = st.next_item;
                     st.next_item += 1;
                     if let Some(w) = waiter {
@@ -1004,14 +1084,25 @@ impl ViewCore {
             st.hidden = !visible;
         }
         if let Some(size) = resize {
-            st.size = size;
-            // Coalescing: a resize not sent yet takes the newest size.
+            st.size = ViewSize {
+                terminals: merge_sizes(&st.size.terminals, &size.terminals),
+                ..size.clone()
+            };
+            // Coalescing: a resize not sent yet takes the newest size, and
+            // the terminal sizes of both (the newest for each terminal).
             if let Some(it) = st
                 .queue
                 .iter_mut()
                 .find(|i| matches!(i.input, TerminalViewInput::Resize { .. }))
             {
-                it.input = input;
+                let TerminalViewInput::Resize { terminals: older, .. } = &it.input else {
+                    unreachable!()
+                };
+                it.input = TerminalViewInput::Resize {
+                    cols: size.cols,
+                    rows: size.rows,
+                    terminals: merge_sizes(older, &size.terminals),
+                };
                 it.report |= waiter.is_none();
                 it.waiters.extend(waiter);
                 return Ok(it.id);
@@ -1418,9 +1509,10 @@ fn finish_drain(s: &mut Session, inflight: &VecDeque<InFlight>) {
 ///   moment are not sent ([`NotReady::AfterFailure`]); an input that was
 ///   already sent behind it gets its own outcome. A failed [`Self::enqueue`]d
 ///   input is reported as [`ViewEvent::InputFailed`] naming its item id.
-/// - **Resize coalesces**: a resize not sent yet takes the newest size (the
-///   same item id is returned). During a reopen a resize only sets the size
-///   the reopen uses.
+/// - **Resize coalesces**: a resize not sent yet takes the newest size, and
+///   for each terminal its newest own size (the same item id is returned).
+///   During a reopen a resize only sets the size the reopen uses. A reopen
+///   asks for every terminal's last own size, as the view held them.
 #[derive(Clone)]
 pub struct ViewInputs {
     core: Arc<ViewCore>,
@@ -1465,6 +1557,11 @@ impl ViewInputs {
     /// [`View::read_selection_supported`], from any task.
     pub fn read_selection_supported(&self) -> bool {
         self.core.read_selection_supported()
+    }
+
+    /// [`View::terminal_sizes_supported`], from any task.
+    pub fn terminal_sizes_supported(&self) -> bool {
+        self.core.terminal_sizes_supported()
     }
 }
 
@@ -1798,6 +1895,14 @@ impl View {
         self.core.read_selection_supported()
     }
 
+    /// Whether the view sizes each terminal by the size given for it
+    /// ([`Self::resize`]'s `terminals`; its open result says
+    /// `terminal_sizes`). Without it one size is for the whole view and a
+    /// caller sends no terminal sizes.
+    pub fn terminal_sizes_supported(&self) -> bool {
+        self.core.terminal_sizes_supported()
+    }
+
     /// The facts of `terminal`'s latest frame that carried them, in the
     /// current epoch, as received (events not taken yet included): a
     /// caller that draws frames itself keeps the facts of the frame it drew
@@ -1828,10 +1933,24 @@ impl View {
             .await
     }
 
-    /// The client surface size of the whole view.
-    pub async fn resize(&self, cols: u16, rows: u16) -> Result<(), ViewError> {
-        self.send(None, TerminalViewInput::Resize { cols, rows })
-            .await
+    /// The client surface size of the whole view, and for a view that
+    /// takes them ([`Self::terminal_sizes_supported`]) each shown terminal's
+    /// own size (empty otherwise; a terminal not named keeps its last one).
+    pub async fn resize(
+        &self,
+        cols: u16,
+        rows: u16,
+        terminals: Vec<TerminalSize>,
+    ) -> Result<(), ViewError> {
+        self.send(
+            None,
+            TerminalViewInput::Resize {
+                cols,
+                rows,
+                terminals,
+            },
+        )
+        .await
     }
 
     pub async fn theme(&self, theme: Theme) -> Result<(), ViewError> {
@@ -2123,6 +2242,112 @@ mod tests {
         }
     }
 
+    fn sizes(list: &[(&str, u16, u16)]) -> Vec<TerminalSize> {
+        list.iter()
+            .map(|(t, cols, rows)| TerminalSize {
+                terminal_id: TerminalId::from(*t),
+                cols: *cols,
+                rows: *rows,
+            })
+            .collect()
+    }
+
+    /// A terminal keeps the last size given for it: the newest list first,
+    /// then the older sizes of terminals it does not name, at most 64 (the
+    /// oldest dropped).
+    #[test]
+    fn terminal_sizes_merge_newest_first_and_bounded() {
+        let older = sizes(&[("a", 10, 5), ("b", 20, 5)]);
+        let newer = sizes(&[("b", 30, 6), ("c", 40, 7)]);
+        assert_eq!(
+            merge_sizes(&older, &newer),
+            sizes(&[("b", 30, 6), ("c", 40, 7), ("a", 10, 5)])
+        );
+        let many = |p: &str| -> Vec<TerminalSize> {
+            (0..64)
+                .map(|i| TerminalSize {
+                    terminal_id: TerminalId::from(format!("{p}{i}")),
+                    cols: 10,
+                    rows: 5,
+                })
+                .collect()
+        };
+        let merged = merge_sizes(&many("old"), &many("new"));
+        assert_eq!(merged, many("new"));
+    }
+
+    /// Sizes are state: a resize during a reopen keeps each terminal's
+    /// earlier size where it names none, and the reopen asks for all.
+    #[tokio::test]
+    async fn a_reopen_asks_for_every_terminals_last_size() {
+        let core = ViewCore::new(
+            MachineId::from("m_1"),
+            Target::Tab(TabId::from("tab-1")),
+            ViewOptions::default(),
+            Weak::new(),
+            ViewMode::Stream,
+            ViewSize {
+                cols: 80,
+                rows: 24,
+                terminals: sizes(&[("t1", 40, 24), ("t2", 39, 24)]),
+            },
+        );
+        let resize = |cols, rows, t: &[(&str, u16, u16)]| TerminalViewInput::Resize {
+            cols,
+            rows,
+            terminals: sizes(t),
+        };
+        core.enqueue(None, resize(120, 30, &[("t1", 120, 14)]), None)
+            .unwrap();
+        assert_eq!(
+            core.view_size(),
+            ViewSize {
+                cols: 120,
+                rows: 30,
+                terminals: sizes(&[("t1", 120, 14), ("t2", 39, 24)]),
+            }
+        );
+        assert_eq!(core.size(), (120, 30));
+    }
+
+    /// The view holds sizes of its members only, as the source does: one
+    /// for a terminal that never joined, or that left, is forgotten (the
+    /// caller gives it again when the terminal joins), so a reopen does not
+    /// send it.
+    #[tokio::test]
+    async fn sizes_are_kept_for_the_members_only() {
+        let (conn, _seen) = hub_conn(|_| json!({"result": {}})).await;
+        let core = ViewCore::new(
+            MachineId::from("m_1"),
+            Target::Tab(TabId::from("tab-1")),
+            ViewOptions::default(),
+            Weak::new(),
+            ViewMode::Stream,
+            ViewSize {
+                cols: 80,
+                rows: 24,
+                terminals: sizes(&[("t1", 40, 24), ("t2", 39, 24), ("t3", 30, 10)]),
+            },
+        );
+        let open: TerminalViewOpenResult = serde_json::from_value(json!({
+            "view_id": "tv_1", "input_seq": "1", "source_epoch": "se_1", "mode": "stream",
+            "tab_id": "tab-1", "terminal_sizes": true,
+            "terminals": [{"terminal_id": "t1", "cols": 40, "rows": 24},
+                          {"terminal_id": "t2", "cols": 39, "rows": 24}],
+        }))
+        .unwrap();
+        let sink = core.install(open, 0, 1, conn, false).unwrap();
+        assert_eq!(core.view_size().terminals, sizes(&[("t1", 40, 24), ("t2", 39, 24)]));
+        let left: TerminalViewEventParams = serde_json::from_value(json!({
+            "view_id": "tv_1", "sequence": "1", "source_epoch": "se_1", "reset": false,
+            "events": [{"type": "view", "tab_id": "tab-1",
+                        "terminals": [{"terminal_id": "t1", "cols": 40, "rows": 24}]}],
+        }))
+        .unwrap();
+        assert!(matches!(sink.on_event(left), Handled::Continue));
+        assert_eq!(core.view_size().terminals, sizes(&[("t1", 40, 24)]));
+    }
+
     /// A rendered view keeps each terminal's latest frame facts and reads a
     /// selection with `terminal.view.read_selection` on the view's own
     /// connection: view id, terminal, the epoch, both cells and the
@@ -2136,7 +2361,7 @@ mod tests {
             ViewOptions::default(),
             Weak::new(),
             ViewMode::Rendered,
-            (20, 4),
+            ViewSize::new(20, 4),
         );
         let sink = core.install(opened(true), 0, 1, conn, false).unwrap();
         let inputs = ViewInputs { core: core.clone() };
@@ -2191,7 +2416,7 @@ mod tests {
             ViewOptions::default(),
             Weak::new(),
             ViewMode::Rendered,
-            (20, 4),
+            ViewSize::new(20, 4),
         );
         let sink = core.install(opened(true), 0, 1, conn, false).unwrap();
         sink.on_event(rendered_frame(0, 7));
@@ -2214,7 +2439,7 @@ mod tests {
             ViewOptions::default(),
             Weak::new(),
             ViewMode::Rendered,
-            (20, 4),
+            ViewSize::new(20, 4),
         );
         let sink = core.install(opened(false), 0, 1, conn, false).unwrap();
         sink.on_event(rendered_frame(0, 1));

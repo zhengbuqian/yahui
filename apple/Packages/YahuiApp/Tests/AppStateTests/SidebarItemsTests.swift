@@ -12,8 +12,8 @@ struct SidebarItemsTests {
     }
 
     /// A shared project on A and B; A with Home (one runtime's, as the client library gives it), a
-    /// repository with two worktrees and a plain workspace; B reachable and empty; C unreachable
-    /// and empty; two agents.
+    /// repository with two worktrees and a plain workspace; B reachable, its one workspace in the
+    /// project; C unreachable and empty; two agents.
     static let tree: SidebarTree = {
         let project = SidebarRow(id: "project:alpha", kind: .project, title: "alpha", children: [
             SidebarRow(id: "project:alpha/machine:A", kind: .machine, title: "A", machineId: "A",
@@ -57,7 +57,6 @@ struct SidebarItemsTests {
             "2 workspace:r1-wt1", "2 workspace:r1-wt2",
             "1 workspace:l1",
             "0 machine:B",
-            "1 empty:machine:B",
             "0 machine:C",
             "0 section:agents",
             "0 agent:t1", "0 agent:t2",
@@ -154,6 +153,53 @@ struct SidebarItemsTests {
         #expect(found.map(\.id) == ["section:machines", "machine:A#rt-b", "machine:A#rt-b#unplaced", "terminal:A:x2"])
     }
 
+    /// A runtime's row is the library's row of that runtime (`SidebarRow.runtimes`): its own status
+    /// and attention, and stale while its runtime is offline and its sibling live, then without the
+    /// "No workspaces" line.
+    @Test func aRuntimesRowIsTheLibrarysRowOfItsRuntime() {
+        var t = Self.tree
+        var a = SidebarRow(id: "machine:A#rt-a", kind: .machine, title: "A", machineId: "A", runtimeId: "rt-a")
+        a.status = SidebarRowStatus(state: "working", attention: false, terminalId: "t1")
+        let b = SidebarRow(id: "machine:A#rt-b", kind: .machine, title: "A", machineId: "A", runtimeId: "rt-b", stale: true)
+        t.machines[0].status = SidebarRowStatus(state: "blocked", attention: true, terminalId: "t9")
+        t.machines[0].attentionCount = 1
+        t.machines[0].runtimes = [a, b]
+        let items = Self.machineA(Self.flat(t, runtimes: ["A": Self.twoRuntimes]))
+        #expect(items.filter { $0.row?.kind == .machine }.compactMap(\.row) == [a, b])
+        #expect(!items.contains { $0.id == "empty:machine:A#rt-b" })
+        #expect(t.row("machine:A#rt-b") == b && t.row("machine:A#rt-a")?.status == a.status)
+    }
+
+    /// A runtime that is not online: with nothing to show it has no row (one row for the machine
+    /// beside an online one); with known workspaces it keeps its row, offline, without "No
+    /// workspaces"; with no runtime online the machine is one row.
+    @Test func anOfflineRuntimeHasARowOnlyWithSomethingToShow() {
+        var offline = Self.twoRuntimes
+        offline[1].live = false
+        var t = Self.tree
+        t.machines[0].runtimes = [SidebarRow(id: "machine:A#rt-a", kind: .machine, title: "A", machineId: "A", runtimeId: "rt-a"),
+                                  SidebarRow(id: "machine:A#rt-b", kind: .machine, title: "A", machineId: "A", runtimeId: "rt-b",
+                                             stale: true)]
+        let empty = Self.machineA(Self.flat(t, runtimes: ["A": offline]))
+        #expect(empty.filter { $0.row?.kind == .machine }.map(\.id) == ["machine:A"])
+        #expect(!empty.contains { $0.kind == .noWorkspaces })
+
+        var known = t
+        known.machines[0].children.append(Self.ws("core1", "A", rt: "rt-b"))
+        let kept = Self.machineA(Self.flat(known, runtimes: ["A": offline]))
+        #expect(kept.filter { $0.row?.kind == .machine }.map(\.id) == ["machine:A#rt-a", "machine:A#rt-b"])
+        #expect(kept.first { $0.id == "machine:A#rt-b" }?.row?.disabled == true)
+        #expect(!kept.contains { $0.kind == .noWorkspaces })
+
+        var none = offline
+        none[0].live = false
+        var down = known
+        down.machines[0].stale = true
+        let one = Self.machineA(Self.flat(down, runtimes: ["A": none]))
+        #expect(one.filter { $0.row?.kind == .machine }.map(\.id) == ["machine:A"])
+        #expect(one.first?.row?.disabled == true && !one.contains { $0.kind == .noWorkspaces })
+    }
+
     /// Every runtime has its row: one with nothing has the "No workspaces" line of an empty
     /// machine (reachable, not stale) for that runtime; one with only unplaced terminals has it
     /// too, above its Unplaced group.
@@ -178,6 +224,38 @@ struct SidebarItemsTests {
         t.machines[0].reachable = true
         t.machines[0].stale = true
         #expect(!Self.flat(t, runtimes: ["A": Self.twoRuntimes]).contains { $0.id == "empty:machine:A#rt-b" })
+    }
+
+    /// A runtime or machine whose workspaces are all in Projects (a project on two machines) keeps
+    /// its row, without the "No workspaces" line: it is not empty. Projects not grouped, the
+    /// workspace is under its runtime's row. A runtime with no workspace anywhere keeps the line.
+    @Test func aRuntimeWhoseWorkspacesAreInProjectsHasNoEmptyLine() {
+        var t = Self.tree
+        t.sharedProjects[0].children[0].children.append(Self.ws("p2", "A", rt: "rt-b"))
+        let items = Self.flat(t, runtimes: ["A": Self.twoRuntimes])
+        let ids = items.map(\.id)
+        #expect(ids.contains("project:alpha/machine:A#rt-b") && ids.contains("workspace:p2"))
+        #expect(items.first { $0.id == "machine:A#rt-b" }?.expanded == true)
+        #expect(ids.contains("machine:B"))
+        #expect(!items.contains { $0.kind == .noWorkspaces }, "\(ids.filter { $0.hasPrefix("empty:") })")
+
+        // Not grouped: the library puts each workspace under its machine and runtime.
+        var off = Self.tree
+        off.sharedProjects = []
+        off.machines[0].children.append(Self.ws("p2", "A", rt: "rt-b"))
+        off.machines[1].children = [Self.ws("b1", "B")]
+        let flat = Self.lines(Self.flat(off, runtimes: ["A": Self.twoRuntimes]))
+        let rtb = flat.firstIndex(of: "0 machine:A#rt-b")!
+        #expect(flat[rtb + 1] == "1 workspace:p2")
+        #expect(flat[flat.firstIndex(of: "0 machine:B")! + 1] == "1 workspace:b1")
+        #expect(!flat.contains { $0.contains("empty:machine") })
+
+        // No workspace at all: the line stays, for a runtime and for a machine.
+        let none = Self.flat(runtimes: ["A": Self.twoRuntimes]).map(\.id)
+        #expect(none.contains("empty:machine:A#rt-b"))
+        var bare = Self.tree
+        bare.sharedProjects = []
+        #expect(Self.flat(bare).map(\.id).contains("empty:machine:B"))
     }
 
     /// One runtime: one machine row, no runtime text.
@@ -321,9 +399,20 @@ struct RuntimeRowModelTests {
             rt.backend = "herdr-core"
             cat.runtimes.append(rt)
         }
-        // The machine's status and counts, of all its runtimes, as the library rolls them up.
-        c.tree.machines[0].status = SidebarRowStatus(state: "blocked", attention: true, terminalId: "x2")
-        c.tree.machines[0].attentionCount = 1
+        // The machine's status and counts, of all its runtimes, and each runtime's own, as the library
+        // rolls them up: the blocked agent is in r1.
+        let blocked = SidebarRowStatus(state: "blocked", attention: true, terminalId: "x2")
+        var m = c.tree.machines[0]
+        m.status = blocked
+        m.attentionCount = 1
+        var r1 = SidebarRow(id: "\(m.id)#r1", kind: .machine, title: m.title, machineId: m.machineId, runtimeId: "r1",
+                            actions: m.actions.filter { $0.runtimeId == "r1" })
+        r1.status = blocked
+        r1.attentionCount = 1
+        let r2 = SidebarRow(id: "\(m.id)#r2", kind: .machine, title: m.title, machineId: m.machineId, runtimeId: "r2",
+                            actions: m.actions.filter { $0.runtimeId == "r2" })
+        m.runtimes = [r1, r2]
+        c.tree.machines[0] = m
         return await startedModel(c)
     }
 
@@ -344,17 +433,17 @@ struct RuntimeRowModelTests {
         #expect(!AppPreferences(storage: storage).showBackends)
     }
 
-    /// A runtime's row is selected as itself, shows no status or counts of its own (the library's
-    /// machine node has only the machine's), and its New Workspace goes to its runtime.
-    @Test func aRuntimesRowSelectsShowsNoMachineStatusAndCreatesOnItsRuntime() async {
+    /// A runtime's row is selected as itself, shows its own runtime's status and attention (not its
+    /// sibling's, nor the machine's), and its New Workspace goes to its runtime.
+    @Test func aRuntimesRowSelectsShowsItsOwnStatusAndCreatesOnItsRuntime() async {
         let m = await Self.twoRuntimeModel()
         m.select(rowId: "n-m1#r2")
         #expect(m.window.selectedRowId == "n-m1#r2")
         #expect(m.selectedRow?.kind == .machine && m.selectedRow?.runtimeId == "r2" && m.selectedRow?.machineId == "m1")
-        let row = m.sidebarItems.first { $0.id == "n-m1#r2" }?.row
-        let live = row.map { m.sidebar.live($0) }
+        let live = { (id: String) in m.sidebarItems.first { $0.id == id }?.row.map { m.sidebar.live($0) } }
         #expect(m.sidebar.live(m.sidebar.shape.machines[0]).attentionCount == 1)
-        #expect(live?.status == nil && live?.attentionCount == 0)
+        #expect(live("n-m1#r2")?.status == nil && live("n-m1#r2")?.attentionCount == 0)
+        #expect(live("n-m1#r1")?.status?.state == "blocked" && live("n-m1#r1")?.attentionCount == 1)
         #expect(m.selectedRow?.status == nil && m.selectedRow?.attentionCount == 0)
 
         #expect(m.canNewWorkspace(on: "m1", runtimeId: "r2") == .enabled)
@@ -362,5 +451,38 @@ struct RuntimeRowModelTests {
         #expect(m.dialogs.newWorkspace?.runtimeId == "r2")
         m.openNewWorkspace(machineId: "m1", runtimeId: "r1")
         #expect(m.dialogs.newWorkspace?.runtimeId == "r1")
+    }
+
+    /// A runtime that is not running keeps its row, but its menu offers no New Workspace: the sheet lists only
+    /// the runtimes it can create in (`newWorkspaceTargets`). Its running sibling and the machine's row still do.
+    @Test func aRuntimeThatIsNotRunningOffersNoNewWorkspace() async {
+        let c = managedClient { cat in
+            var rt = cat.runtimes[0]
+            rt.id = "r2"
+            rt.backend = "herdr-core"
+            rt.live = false
+            cat.runtimes.append(rt)
+        }
+        let m = await startedModel(c)
+        #expect(m.newWorkspaceTargets.map(\.runtime.id) == ["r1"])
+        #expect(m.canNewWorkspace(on: "m1", runtimeId: "r2") == .hidden)
+        #expect(m.canNewWorkspace(on: "m1", runtimeId: "r1") == .enabled)
+        #expect(m.canNewWorkspace(on: "m1") == .enabled)
+    }
+}
+
+/// Where a terminal row cuts its label (`TerminalInfo.labelCut`).
+@Suite("Sidebar: terminal labels")
+struct TerminalLabelCutTests {
+    /// A title (a shell's `user@machine-a: /Users/example/…/meadow`) or a folder is cut in the
+    /// middle, so its end tells rows apart; a name or an agent's name at its end.
+    @Test func aTitleOrFolderIsCutInTheMiddleANameOrAgentAtTheEnd() {
+        var t = TerminalInfo(id: "t1", runtimeId: "rt-a", label: "user@machine-a: /Users/example/src/meadow")
+        let sources: [TerminalInfo.LabelSource] = [.title, .folder, .name, .agent, .empty]
+        let cuts = sources.map { s -> TerminalInfo.LabelCut in
+            t.labelSource = s
+            return t.labelCut
+        }
+        #expect(cuts == [.middle, .middle, .end, .end, .end])
     }
 }

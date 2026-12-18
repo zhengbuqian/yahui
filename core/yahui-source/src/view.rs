@@ -25,11 +25,16 @@
 //!     segment; segments are separated by ordered items, so replacement never
 //!     crosses an effect barrier (except under the total frame-bytes bound,
 //!     see [`ViewLimits::max_frame_bytes`]);
-//!   - appended bytes queue in order per terminal, bounded by
-//!     [`ViewLimits::max_stream_bytes`]; on overflow the terminal's backlog is
-//!     discarded, [`ViewSender::append`] returns [`Appended::Overflow`] (the
-//!     backend must then push a new `full` repaint of that terminal) and
-//!     further appends are dropped until that `full` arrives;
+//!   - appended bytes queue in order per terminal. A terminal's paint is its
+//!     `full` frame and the bytes appended after it up to
+//!     [`ViewLimits::max_paint_bytes`] in all (a paint may continue past its
+//!     first frame); the bytes past it are bounded by
+//!     [`ViewLimits::max_stream_bytes`], so one paint is always deliverable,
+//!     however slowly the consumer takes it. On overflow the terminal's
+//!     backlog is discarded, [`ViewSender::append`] returns
+//!     [`Appended::Overflow`] (the backend must then push a new `full` repaint
+//!     of that terminal) and further appends are dropped until that `full`
+//!     arrives;
 //!   - ordered items (effects, reset, connected) are a FIFO bounded by
 //!     [`ViewLimits::max_ordered`] and [`ViewLimits::max_effect_bytes`];
 //!     overflow closes the view with `event_overflow` (an effect is never
@@ -80,9 +85,21 @@ pub struct ViewRequest {
     pub target: ViewTarget,
     pub cols: u16,
     pub rows: u16,
+    /// Each terminal's own size as the client draws it (native IDs; only
+    /// terminals of this runtime). A backend that sizes terminals one by one
+    /// ([`ViewHandle::terminal_sizes`]) attaches them at these sizes.
+    pub terminals: Vec<SizedTerminal>,
     /// Stable per client (the hub's `caller.client_id`, or the local
     /// connection). Backends may use it to name or group native clients.
     pub client_key: String,
+}
+
+/// A terminal's own size (native ID) asked for by the client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SizedTerminal {
+    pub terminal: String,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 /// One terminal of a view (native ID) and its content-area size if known.
@@ -183,6 +200,9 @@ pub enum ViewItem {
     Append {
         terminal: String,
         data: Vec<u8>,
+        /// The terminal's new size, taking effect before `data` (`cols`,
+        /// `rows`): set by [`ViewSender::resized`], `None` for plain bytes.
+        size: Option<(u16, u16)>,
     },
     Effect(Effect),
     Members(Membership),
@@ -206,8 +226,13 @@ pub struct ViewLimits {
     pub max_ordered: usize,
     /// Bytes of queued effects.
     pub max_effect_bytes: usize,
-    /// Pending stream bytes per terminal (its unsent `full` included).
+    /// Pending stream bytes per terminal past its paint.
     pub max_stream_bytes: usize,
+    /// A terminal's paint: its `full` frame and the bytes appended after it
+    /// up to this many in all, not counted in `max_stream_bytes`. herdr-core
+    /// keeps at most 4 MiB for a viewer (wire.rs `MAX_PENDING`; a larger
+    /// paint it drops), so its paint, history included, fits.
+    pub max_paint_bytes: usize,
     /// Largest `append` item; longer appends are split.
     pub max_chunk: usize,
     /// Largest `full` frame; a larger one closes the view (`resource_limit`).
@@ -223,6 +248,7 @@ impl Default for ViewLimits {
             max_ordered: 256,
             max_effect_bytes: 2 * 1024 * 1024,
             max_stream_bytes: 1024 * 1024,
+            max_paint_bytes: 4 * 1024 * 1024,
             max_chunk: 128 * 1024,
             // Base64 of this plus the envelope stays under the 4 MiB frame.
             max_full_bytes: 2_621_440,
@@ -255,16 +281,25 @@ pub enum Appended {
     Overflow,
 }
 
+/// Appended bytes, after a size change when `size` is set.
+#[derive(Debug)]
+struct Chunk {
+    size: Option<(u16, u16)>,
+    data: Vec<u8>,
+    /// Bytes of `data` past the terminal's paint (counted in `stream_bytes`).
+    counted: usize,
+}
+
 #[derive(Debug, Default)]
 struct Entry {
     full: Option<FullFrame>,
-    appends: VecDeque<Vec<u8>>,
+    appends: VecDeque<Chunk>,
 }
 
 impl Entry {
     fn bytes(&self) -> usize {
         self.full.as_ref().map_or(0, |f| f.data.len())
-            + self.appends.iter().map(Vec::len).sum::<usize>()
+            + self.appends.iter().map(|c| c.data.len()).sum::<usize>()
     }
     fn is_empty(&self) -> bool {
         self.full.is_none() && self.appends.is_empty()
@@ -289,8 +324,10 @@ struct Inner {
     members: Option<Membership>,
     ordered: usize,
     effect_bytes: usize,
-    /// Pending frame bytes per terminal.
-    terminal_bytes: HashMap<String, usize>,
+    /// Pending appended bytes per terminal past its paint.
+    stream_bytes: HashMap<String, usize>,
+    /// Bytes still to come of each terminal's paint (since its last `full`).
+    paint_left: HashMap<String, usize>,
     frame_bytes: usize,
     awaiting_full: HashSet<String>,
     /// No more pushes are accepted (a `Closed` item may still be queued).
@@ -362,7 +399,8 @@ impl Shared {
     /// Drops every queued frame (all terminals).
     fn drop_frames(inner: &mut Inner) {
         inner.segments.retain(|s| matches!(s, Segment::Ordered(_)));
-        inner.terminal_bytes.clear();
+        inner.stream_bytes.clear();
+        inner.paint_left.clear();
         inner.frame_bytes = 0;
     }
 
@@ -379,7 +417,8 @@ impl Shared {
         inner
             .segments
             .retain(|s| !matches!(s, Segment::Frames(f) if f.entries.is_empty()));
-        inner.terminal_bytes.remove(terminal);
+        inner.stream_bytes.remove(terminal);
+        inner.paint_left.remove(terminal);
     }
 
     /// Queues the final `Closed` item and stops accepting pushes.
@@ -454,7 +493,7 @@ impl ViewSender {
     }
 
     /// A `full` frame: replaces the terminal's unsent output in the current
-    /// segment.
+    /// segment, and starts its paint (see [`ViewLimits::max_paint_bytes`]).
     pub fn full(&self, frame: FullFrame) -> Result<(), SendError> {
         self.count(frame.data.len());
         let s = &*self.shared;
@@ -480,29 +519,39 @@ impl ViewSender {
             Shared::drop_terminal(&mut inner, &t);
         }
         let inner = &mut *inner;
-        let (old, replaced) = {
+        let (old, counted, replaced) = {
             let set = Shared::last_frames(inner);
             let entry = set.entries.entry(t.clone()).or_default();
             let old = entry.bytes();
+            let counted: usize = entry.appends.iter().map(|c| c.counted).sum();
             let replaced = entry.full.is_some();
             entry.full = Some(frame);
             entry.appends.clear();
             if !set.order.contains(&t) {
                 set.order.push_back(t.clone());
             }
-            (old, replaced)
+            (old, counted, replaced)
         };
         if replaced {
             inner.stats.fulls_replaced += 1;
         }
         inner.frame_bytes = inner.frame_bytes + size - old;
-        let tb = inner.terminal_bytes.entry(t).or_default();
-        *tb = *tb + size - old;
+        if counted > 0 {
+            let sb = inner.stream_bytes.get_mut(&t).expect("counted bytes are pending");
+            *sb -= counted;
+            if *sb == 0 {
+                inner.stream_bytes.remove(&t);
+            }
+        }
+        inner
+            .paint_left
+            .insert(t, s.limits.max_paint_bytes.saturating_sub(size));
         s.wake();
         Ok(())
     }
 
-    /// Stream mode: bytes that follow the terminal's previous output.
+    /// Stream mode: bytes that follow the terminal's previous output (the
+    /// rest of its paint first, then backlog).
     pub fn append(&self, terminal: &str, data: &[u8]) -> Result<Appended, SendError> {
         self.count(data.len());
         let s = &*self.shared;
@@ -517,36 +566,83 @@ impl ViewSender {
             inner.stats.appends_discarded += 1;
             return Ok(Appended::Discarded);
         }
-        let pending = inner.terminal_bytes.get(terminal).copied().unwrap_or(0);
-        if pending + data.len() > s.limits.max_stream_bytes {
+        // The first bytes continue the terminal's paint; the rest is backlog.
+        let paint_left = inner.paint_left.get(terminal).copied().unwrap_or(0);
+        let paint = data.len().min(paint_left);
+        let pending = inner.stream_bytes.get(terminal).copied().unwrap_or(0);
+        if pending + (data.len() - paint) > s.limits.max_stream_bytes {
             Shared::drop_terminal(&mut inner, terminal);
             inner.awaiting_full.insert(terminal.to_owned());
             inner.stats.stream_overflows += 1;
             return Ok(Appended::Overflow);
         }
+        if paint > 0 {
+            inner
+                .paint_left
+                .insert(terminal.to_owned(), paint_left - paint);
+        }
+        // Bytes of `data[at..at + n]` past the paint.
+        let past = |at: usize, n: usize| (at + n).max(paint) - at.max(paint);
         let chunk = s.limits.max_chunk.max(1);
         let inner = &mut *inner;
         {
             let set = Shared::last_frames(inner);
             let entry = set.entries.entry(terminal.to_owned()).or_default();
-            let mut rest = data;
-            // Coalesce into the last chunk while it has room.
+            let mut at = 0;
+            // Coalesce into the last chunk while it has room (bytes after a
+            // size change stay after it).
             if let Some(last) = entry.appends.back_mut() {
-                let room = chunk.saturating_sub(last.len()).min(rest.len());
-                last.extend_from_slice(&rest[..room]);
-                rest = &rest[room..];
+                let room = chunk.saturating_sub(last.data.len()).min(data.len());
+                last.data.extend_from_slice(&data[..room]);
+                last.counted += past(0, room);
+                at = room;
             }
-            while !rest.is_empty() {
-                let n = rest.len().min(chunk);
-                entry.appends.push_back(rest[..n].to_vec());
-                rest = &rest[n..];
+            while at < data.len() {
+                let n = (data.len() - at).min(chunk);
+                entry.appends.push_back(Chunk {
+                    size: None,
+                    data: data[at..at + n].to_vec(),
+                    counted: past(at, n),
+                });
+                at += n;
             }
             if !set.order.iter().any(|t| t == terminal) {
                 set.order.push_back(terminal.to_owned());
             }
         }
         inner.frame_bytes += data.len();
-        *inner.terminal_bytes.entry(terminal.to_owned()).or_default() += data.len();
+        if data.len() > paint {
+            *inner.stream_bytes.entry(terminal.to_owned()).or_default() += data.len() - paint;
+        }
+        s.wake();
+        Ok(Appended::Queued)
+    }
+
+    /// Stream mode: the terminal's size changed here, between its previous
+    /// bytes and the next (an `append` with `cols`/`rows` and no bytes). A
+    /// `full` pushed later replaces it with the rest of the backlog; one
+    /// pushed earlier stays before it. `Discarded` while the terminal awaits
+    /// a `full` after an overflow (that `full` carries its size).
+    pub fn resized(&self, terminal: &str, cols: u16, rows: u16) -> Result<Appended, SendError> {
+        let s = &*self.shared;
+        let mut inner = s.inner.lock().unwrap();
+        if inner.closed {
+            return Err(SendError::Closed);
+        }
+        if inner.awaiting_full.contains(terminal) {
+            return Ok(Appended::Discarded);
+        }
+        let set = Shared::last_frames(&mut inner);
+        let entry = set.entries.entry(terminal.to_owned()).or_default();
+        entry.appends.push_back(Chunk {
+            size: Some((cols, rows)),
+            data: Vec::new(),
+            counted: 0,
+        });
+        if !set.order.iter().any(|t| t == terminal) {
+            set.order.push_back(terminal.to_owned());
+        }
+        drop(inner);
         s.wake();
         Ok(Appended::Queued)
     }
@@ -564,9 +660,18 @@ impl ViewSender {
         if inner.closed {
             return Err(SendError::Closed);
         }
-        let gone: Vec<String> = inner
-            .terminal_bytes
-            .keys()
+        // Every terminal with queued frames, also one whose only item is a
+        // size change (no bytes, so not in `stream_bytes`).
+        let gone: HashSet<String> = inner
+            .segments
+            .iter()
+            .filter_map(|s| match s {
+                Segment::Frames(set) => Some(set.entries.keys()),
+                Segment::Ordered(_) => None,
+            })
+            .flatten()
+            .chain(inner.stream_bytes.keys())
+            .chain(inner.paint_left.keys())
             .filter(|t| !m.contains(t))
             .cloned()
             .collect();
@@ -662,12 +767,15 @@ impl ViewEvents {
                     let Some(entry) = set.entries.get_mut(&t) else {
                         continue;
                     };
+                    let mut counted = 0;
                     let item = if let Some(f) = entry.full.take() {
                         ViewItem::Full(f)
-                    } else if let Some(d) = entry.appends.pop_front() {
+                    } else if let Some(c) = entry.appends.pop_front() {
+                        counted = c.counted;
                         ViewItem::Append {
                             terminal: t.clone(),
-                            data: d,
+                            data: c.data,
+                            size: c.size,
                         }
                     } else {
                         set.entries.remove(&t);
@@ -685,10 +793,11 @@ impl ViewEvents {
                         _ => 0,
                     };
                     inner.frame_bytes -= n;
-                    if let Some(b) = inner.terminal_bytes.get_mut(&t) {
-                        *b -= n;
+                    if counted > 0 {
+                        let b = inner.stream_bytes.get_mut(&t).expect("counted bytes are pending");
+                        *b -= counted;
                         if *b == 0 {
-                            inner.terminal_bytes.remove(&t);
+                            inner.stream_bytes.remove(&t);
                         }
                     }
                     return Some(item);
@@ -736,9 +845,13 @@ pub enum ViewInput {
         focused: bool,
         terminal: Option<String>,
     },
+    /// The whole view's size, and for a view with
+    /// [`ViewHandle::terminal_sizes`] each shown terminal's own size (only
+    /// terminals in the view; empty for other views).
     Resize {
         cols: u16,
         rows: u16,
+        terminals: Vec<SizedTerminal>,
     },
     Theme(Theme),
     /// The client shows or hides the view (only sent to a view whose
@@ -857,6 +970,10 @@ pub struct ViewHandle {
     /// The view answers [`ViewControl::read_selection`] (reported to the
     /// client as the open result's `read_selection`).
     pub read_selection: bool,
+    /// The view sizes each terminal by the client's size for it
+    /// ([`ViewRequest::terminals`], [`ViewInput::Resize`]); reported to the
+    /// client as the open result's `terminal_sizes`.
+    pub terminal_sizes: bool,
 }
 
 #[cfg(test)]
@@ -884,9 +1001,16 @@ mod tests {
     fn text(i: &ViewItem) -> String {
         match i {
             ViewItem::Full(f) => format!("F:{}:{}", f.terminal, String::from_utf8_lossy(&f.data)),
-            ViewItem::Append { terminal, data } => {
-                format!("A:{terminal}:{}", String::from_utf8_lossy(data))
-            }
+            ViewItem::Append {
+                terminal,
+                data,
+                size: None,
+            } => format!("A:{terminal}:{}", String::from_utf8_lossy(data)),
+            ViewItem::Append {
+                terminal,
+                data,
+                size: Some((c, r)),
+            } => format!("A:{terminal}:{c}x{r}:{}", String::from_utf8_lossy(data)),
             ViewItem::Effect(Effect::Bell { count, .. }) => format!("bell{count}"),
             ViewItem::Effect(_) => "effect".into(),
             ViewItem::Members(m) => format!("M{}", m.members.len()),
@@ -938,6 +1062,56 @@ mod tests {
         assert_eq!(got, ["F:a:G", "A:a:yy"]);
     }
 
+    /// A size change keeps its place among the terminal's output: after a
+    /// `full` pushed before it and the bytes before it, before the bytes
+    /// after it; a `full` pushed later replaces it.
+    #[test]
+    fn a_size_change_stays_in_order_with_the_output() {
+        let (tx, rx) = chan(ViewLimits {
+            max_chunk: 4,
+            ..ViewLimits::default()
+        });
+        tx.full(full("a", "F")).unwrap();
+        tx.append("a", b"ab").unwrap();
+        assert_eq!(tx.resized("a", 100, 28).unwrap(), Appended::Queued);
+        tx.append("a", b"cd").unwrap();
+        let got: Vec<String> = drain(&rx).iter().map(text).collect();
+        assert_eq!(got, ["F:a:F", "A:a:ab", "A:a:100x28:cd"]);
+        tx.append("a", b"x").unwrap();
+        tx.resized("a", 90, 28).unwrap();
+        tx.full(full("a", "G")).unwrap();
+        let got: Vec<String> = drain(&rx).iter().map(text).collect();
+        assert_eq!(got, ["F:a:G"]);
+    }
+
+    /// A size change is output of its terminal: once the terminal is no
+    /// longer a member it goes with the rest of its output, also when it is
+    /// the only item left (no bytes).
+    #[test]
+    fn a_size_change_leaves_with_its_terminal() {
+        let only_b = || Membership {
+            tab: None,
+            members: vec![ViewMember {
+                terminal: "b".into(),
+                cols: None,
+                rows: None,
+            }],
+        };
+        let (tx, rx) = chan(ViewLimits::default());
+        tx.resized("a", 100, 28).unwrap();
+        tx.members(only_b()).unwrap();
+        let got: Vec<String> = drain(&rx).iter().map(text).collect();
+        assert_eq!(got, ["M1"]);
+        // Its bytes were taken already; the size change after them is left.
+        let (tx, rx) = chan(ViewLimits::default());
+        tx.append("a", b"ab").unwrap();
+        tx.resized("a", 100, 28).unwrap();
+        assert_eq!(rx.pop().map(|i| text(&i)).as_deref(), Some("A:a:ab"));
+        tx.members(only_b()).unwrap();
+        let got: Vec<String> = drain(&rx).iter().map(text).collect();
+        assert_eq!(got, ["M1"]);
+    }
+
     #[test]
     fn stream_overflow_discards_backlog_until_a_full() {
         let (tx, rx) = chan(ViewLimits {
@@ -949,10 +1123,46 @@ mod tests {
         assert_eq!(tx.append("a", b"123456").unwrap(), Appended::Overflow);
         assert!(tx.awaiting_full("a"));
         assert_eq!(tx.append("a", b"x").unwrap(), Appended::Discarded);
+        assert_eq!(tx.resized("a", 90, 28).unwrap(), Appended::Discarded);
         tx.full(full("a", "repaint")).unwrap();
         tx.append("a", b"z").unwrap();
         let got: Vec<String> = drain(&rx).iter().map(text).collect();
         assert_eq!(got, ["A:b:b", "F:a:repaint", "A:a:z"]);
+        assert_eq!(tx.stats().stream_overflows, 1);
+    }
+
+    /// A paint longer than the stream bound (the core's paint with history
+    /// continues past its first frame as appended bytes) is queued whole,
+    /// however slowly the consumer takes it; only the bytes past it count
+    /// against the bound, until the consumer takes them.
+    #[test]
+    fn a_paint_longer_than_the_stream_bound_is_delivered() {
+        let (tx, rx) = chan(ViewLimits {
+            max_stream_bytes: 10,
+            max_paint_bytes: 100,
+            max_chunk: 16,
+            ..ViewLimits::default()
+        });
+        tx.full(full("a", "F")).unwrap();
+        assert_eq!(tx.append("a", &[b'p'; 98]).unwrap(), Appended::Queued);
+        // One byte ends the paint, nine are backlog.
+        assert_eq!(tx.append("a", &[b'q'; 10]).unwrap(), Appended::Queued);
+        assert_eq!(tx.append("a", b"rr").unwrap(), Appended::Overflow);
+        assert_eq!(tx.stats().stream_overflows, 1);
+        // The repaint: its whole paint, then the backlog taken frees the bound.
+        tx.full(full("a", "G")).unwrap();
+        assert_eq!(tx.append("a", &[b'p'; 99]).unwrap(), Appended::Queued);
+        assert_eq!(tx.append("a", &[b'q'; 10]).unwrap(), Appended::Queued);
+        let got: Vec<u8> = drain(&rx)
+            .into_iter()
+            .flat_map(|i| match i {
+                ViewItem::Full(f) => f.data,
+                ViewItem::Append { data, .. } => data,
+                i => panic!("{i:?}"),
+            })
+            .collect();
+        assert_eq!(got, [&b"G"[..], &[b'p'; 99], &[b'q'; 10]].concat());
+        assert_eq!(tx.append("a", &[b'r'; 10]).unwrap(), Appended::Queued);
         assert_eq!(tx.stats().stream_overflows, 1);
     }
 

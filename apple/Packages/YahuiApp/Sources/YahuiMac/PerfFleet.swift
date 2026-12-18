@@ -301,12 +301,21 @@ final class PerfFleetClient: ClientAPI, @unchecked Sendable {
         CommandRecordInfo(id: commandId, kind: "", state: .submitted)
     }
 
-    func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
-        let terminals: [String] = lock.withLock {
+    func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) async throws -> any TerminalViewHandle {
+        let members: [String] = lock.withLock {
             guard let c = catalogs[machineId], let t = c.tab(tabId) else { return [] }
             return t.paneIds.compactMap { c.pane($0)?.terminalId }
         }
-        let v = PerfView(terminals: terminals, cols: Int(cols), rows: Int(rows))
+        let v = PerfView(terminals: members, cols: Int(cols), rows: Int(rows))
+        lock.withLock {
+            views.removeAll { $0.closed }
+            views.append(v)
+        }
+        return v
+    }
+
+    func openTerminalView(machineId: String, terminalId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
+        let v = PerfView(terminals: [terminalId], cols: Int(cols), rows: Int(rows))
         lock.withLock {
             views.removeAll { $0.closed }
             views.append(v)
@@ -434,7 +443,7 @@ final class PerfView: TerminalViewHandle, @unchecked Sendable {
     func enqueueAutomatic(terminalId: String, data: Data) throws(ViewInputError) -> UInt64 { next() }
     func enqueueMouse(terminalId: String, mouse: SemanticMouse) throws(ViewInputError) -> UInt64 { next() }
     func enqueueFocus(_ focused: Bool, terminalId: String?) throws(ViewInputError) -> UInt64 { next() }
-    func enqueueResize(cols: UInt16, rows: UInt16) throws(ViewInputError) -> UInt64 {
+    func enqueueResize(cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) throws(ViewInputError) -> UInt64 {
         lock.withLock { self.cols = Int(cols); self.rows = Int(rows) }
         PerfCounters.resizes += 1
         return next()

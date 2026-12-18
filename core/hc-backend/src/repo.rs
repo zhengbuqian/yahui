@@ -1,6 +1,5 @@
 //! Repository facts and worktree operations, by running `git` on this
-//! machine. Paths and naming follow herdr-app's `worktree` mod
-//! (`defaults/mods/worktree/main.js`) where Yahui's docs are silent.
+//! machine.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,7 +14,7 @@ pub struct RepoInfo {
     /// the same key Herdr and the source give it (02.05 `repo_key`). Git
     /// commands for the whole repository run in it.
     pub repo_key: String,
-    /// The main checkout folder's name (worktree mod `repoOf`).
+    /// The main checkout folder's name.
     pub repo_name: String,
     /// The checked-out branch; `None` when detached.
     pub branch: Option<String>,
@@ -102,15 +101,14 @@ pub struct Checkout {
 }
 
 impl Checkout {
-    /// Can be opened as a workspace (the worktree mod lists only these).
+    /// Can be opened as a workspace.
     pub fn usable(&self) -> bool {
         !self.bare && !self.prunable
     }
 }
 
-/// Every checkout, the main one first (worktree mod `checkouts`, without
-/// its recency sort). Bare and prunable entries are kept and flagged (the
-/// mod leaves them out; see [`Checkout::usable`]). `repo_key`: see
+/// Every checkout, the main one first. Bare and prunable entries are kept
+/// and flagged (see [`Checkout::usable`]). `repo_key`: see
 /// [`RepoInfo::repo_key`].
 pub async fn checkouts(repo_key: &str) -> std::io::Result<Vec<Checkout>> {
     let out = git(Path::new(repo_key), &["worktree", "list", "--porcelain"], QUICK).await?;
@@ -157,10 +155,10 @@ pub fn name_conflict(stderr: &str) -> Option<&'static str> {
     }
 }
 
-/// A branch name as a folder name (worktree mod `slug`): runs of characters
+/// A branch name as a folder name: runs of characters
 /// other than letters, marks, digits, `.`, `_`, `-` become `-`; a name with
-/// none of those gets a hash of the original. (Upstream normalizes to NFC
-/// first; this does not.)
+/// none of those gets a hash of the original. The name is not normalized
+/// to NFC first.
 pub fn slug(branch: &str) -> String {
     let mut out = String::new();
     let mut dash = false;
@@ -186,7 +184,7 @@ pub fn slug(branch: &str) -> String {
 
 /// Where new worktrees go: herdr-app's `settings.json` `worktrees.directory`
 /// (in `$HERDR_APP_HOME`, else `$XDG_CONFIG_HOME/herdr-app`, else
-/// `~/.config/herdr-app`), default `~/.herdr/worktrees` (worktree mod `root`).
+/// `~/.config/herdr-app`), default `~/.herdr/worktrees`.
 pub fn default_worktree_root(home: &Path) -> PathBuf {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let app = env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")).join("herdr-app"));
@@ -202,7 +200,7 @@ pub fn default_worktree_root(home: &Path) -> PathBuf {
     PathBuf::from(dir.trim_end_matches('/'))
 }
 
-/// Whether a checkout has uncommitted changes (worktree mod `remove`).
+/// Whether a checkout has uncommitted changes.
 pub async fn is_dirty(top: &str) -> std::io::Result<bool> {
     let out = git(Path::new(top), &["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], QUICK).await?;
     if !out.ok {

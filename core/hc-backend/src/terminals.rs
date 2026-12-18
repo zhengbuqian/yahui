@@ -1,6 +1,6 @@
 //! The core's local terminals, kept current from `events.subscribe`
 //! (herdr-core `schema/README.md`, "Events": how each event applies to a
-//! snapshot; herdr-app `src/hc.rs` `EventLines::apply` does the same).
+//! snapshot).
 //!
 //! Only this machine's terminals are kept: the core also streams those of
 //! machines it added, addressed `machine/t7` and/or marked with `machine`;
@@ -8,8 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use hc_client::events::{Event, EventData, Notification};
+use hc_client::events::{Event, EventData, Notification, decode_records};
 use hc_client::types::Terminal;
+use serde_json::Value;
 
 pub use hc_client::types::Terminal as Record;
 
@@ -53,6 +54,10 @@ pub struct Applied {
     /// Terminals whose foreground program or folder changed (created,
     /// restarted, or a `foreground` event): their repository may have changed.
     pub moved: Vec<String>,
+    /// An event about this machine's terminals or documents did not decode:
+    /// the store no longer follows the core, and only a fresh snapshot
+    /// (`events.subscribe` again) repairs it. Nothing after it was applied.
+    pub resubscribe: bool,
 }
 
 /// The local terminals and the event sequence they are current at.
@@ -63,18 +68,27 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn from_snapshot(seq: u64, records: Vec<Terminal>) -> Self {
+    /// From a snapshot's raw records (`events.subscribe`, `missed`): a
+    /// record that does not decode is logged and left out, the rest kept.
+    pub fn from_snapshot(seq: u64, records: Vec<Value>) -> Self {
         let mut s = Store { seq, terminals: Terminals::new() };
         s.replace(records);
         s
     }
 
-    fn replace(&mut self, records: Vec<Terminal>) {
+    fn replace(&mut self, records: Vec<Value>) {
+        let (records, skipped) = decode_records(records);
+        for s in skipped.iter().filter(|s| s.address.as_deref().is_none_or(is_local)) {
+            tracing::warn!(terminal = s.address.as_deref().unwrap_or("?"), error = %s.error, "left out a terminal record that does not decode");
+        }
         self.terminals = records.into_iter().filter(|t| is_local(&t.address)).map(|t| (t.address.clone(), t)).collect();
     }
 
     /// Applies one notification. Events at or below the current sequence
     /// were already in the snapshot and are dropped.
+    ///
+    /// The caller stops applying once `resubscribe` is set: the events after
+    /// it are covered by the fresh snapshot.
     pub fn apply(&mut self, note: Notification, doc_name: &str) -> Applied {
         let mut out = Applied::default();
         match note {
@@ -99,6 +113,14 @@ impl Store {
 
     fn apply_event(&mut self, e: Event, doc_name: &str, out: &mut Applied) {
         if e.machine.is_some() {
+            return;
+        }
+        if let EventData::Undecodable { kind, error } = &e.data {
+            if e.terminal.as_deref().is_none_or(is_local) {
+                tracing::warn!(terminal = e.terminal.as_deref().unwrap_or("-"), event = %kind, %error,
+                    "an event does not decode; subscribing again");
+                out.resubscribe = true;
+            }
             return;
         }
         if let EventData::Doc { name, .. } = &e.data {
@@ -172,12 +194,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    pub fn record(address: &str, labels: serde_json::Value) -> Terminal {
-        serde_json::from_value(json!({
+    pub fn raw(address: &str, labels: serde_json::Value) -> Value {
+        json!({
             "address": address, "argv": ["sh"], "cols": 80, "rows": 24, "created_ms": 1,
             "cwd": "/w", "labels": labels, "pid": 10, "screen": "exact", "state": "live"
-        }))
-        .unwrap()
+        })
     }
 
     fn note(v: serde_json::Value) -> Notification {
@@ -186,7 +207,7 @@ mod tests {
 
     #[test]
     fn events_apply_like_the_schema_says() {
-        let mut s = Store::from_snapshot(5, vec![record("t1", json!({})), record("mac/t2", json!({}))]);
+        let mut s = Store::from_snapshot(5, vec![raw("t1", json!({})), raw("mac/t2", json!({}))]);
         assert_eq!(s.terminals.len(), 1, "remote terminals are not kept");
         let a = s.apply(note(json!({"jsonrpc":"2.0","method":"event","params":{"seq":5,"type":"title","terminal":"t1","data":{"title":"old"}}})), "herdr-app");
         assert!(!a.terminals, "already in the snapshot");
@@ -206,6 +227,43 @@ mod tests {
         let a = s.apply(note(json!({"jsonrpc":"2.0","method":"missed","params":{"seq":40,"terminals":[]}})), "herdr-app");
         assert!(a.resynced && a.document);
         assert_eq!(s.seq, 40);
+    }
+
+    /// A record with a field of the wrong type, as a core of another release
+    /// might send it.
+    fn malformed(address: &str) -> Value {
+        let mut r = raw(address, json!({}));
+        r["cols"] = json!("wide");
+        r
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_records_that_decode() {
+        let s = Store::from_snapshot(5, vec![raw("t1", json!({})), malformed("t2"), raw("t3", json!({}))]);
+        assert_eq!(s.terminals.keys().collect::<Vec<_>>(), ["t1", "t3"]);
+    }
+
+    #[test]
+    fn a_missed_with_one_bad_record_applies_the_rest_and_advances() {
+        let mut s = Store::from_snapshot(5, vec![raw("t1", json!({}))]);
+        let a = s.apply(note(json!({"jsonrpc":"2.0","method":"missed","params":{"seq":30,
+            "terminals":[raw("t1", json!({})), malformed("t2"), raw("t4", json!({}))]}})), "herdr-app");
+        assert!(a.terminals && a.document && !a.resubscribe);
+        assert_eq!(s.seq, 30);
+        assert_eq!(s.terminals.keys().collect::<Vec<_>>(), ["t1", "t4"]);
+    }
+
+    #[test]
+    fn a_known_event_that_does_not_decode_asks_for_a_fresh_snapshot() {
+        let mut s = Store::from_snapshot(5, vec![raw("t1", json!({}))]);
+        let a = s.apply(note(json!({"jsonrpc":"2.0","method":"event","params":{"seq":6,"type":"created","terminal":"t2","data": malformed("t2")}})), "herdr-app");
+        assert!(a.resubscribe && !a.terminals);
+        assert!(!s.terminals.contains_key("t2"));
+        let a = s.apply(note(json!({"jsonrpc":"2.0","method":"event","params":{"seq":7,"type":"created","terminal":"mac/t2","data": malformed("mac/t2")}})), "herdr-app");
+        assert!(!a.resubscribe, "another machine's terminals are not followed");
+        // The fresh snapshot repairs the store; its bad records cost only themselves.
+        let s = Store::from_snapshot(9, vec![raw("t1", json!({})), raw("t2", json!({}))]);
+        assert!(s.terminals.contains_key("t2"));
     }
 
     #[test]

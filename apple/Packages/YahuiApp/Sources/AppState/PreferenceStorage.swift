@@ -229,7 +229,8 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
     /// Set by AppModel: passes `showHomeFirst` on to the sidebar store.
     @ObservationIgnored public var onShowHomeFirst: ((Bool) -> Void)?
     /// "Show backends": in the Mac sidebar a machine with more than one runtime is one row per runtime,
-    /// the runtime after the machine's name; off, one row holding every runtime's rows. On by default.
+    /// the runtime after the machine's name; off, one row holding every runtime's rows. On iPhone and iPad it
+    /// says only whether the runtime is written after the machine's name (`shownRuntime`). On by default.
     public var showBackends: Bool { didSet { save() } }
     /// "Group matching projects across machines": a project on several machines is one
     /// Projects entry (the sidebar's Projects filter and section, the iPhone's Projects

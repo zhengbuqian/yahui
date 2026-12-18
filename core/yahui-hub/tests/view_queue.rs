@@ -10,8 +10,8 @@ use common::*;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use yahui_client::{NotReady, Target, View, ViewError, ViewEvent, ViewOptions};
-use yahui_protocol::terminal::{Base64Bytes, TerminalViewInput};
+use yahui_client::{NotReady, Target, View, ViewError, ViewEvent, ViewOptions, ViewSize};
+use yahui_protocol::terminal::{Base64Bytes, TerminalSize, TerminalViewInput};
 use yahui_protocol::{MachineId, TerminalId};
 
 fn bytes(s: &str) -> TerminalViewInput {
@@ -286,6 +286,9 @@ async fn input_does_not_pile_up_while_the_link_stalls() {
     assert_eq!(failed, rest);
 }
 
+/// A resize waiting to be sent takes the newest view size and, per
+/// terminal, the newest own size of both (a terminal keeps the last size
+/// given for it, so the merged one is the same as both in order).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_resize_waiting_to_be_sent_takes_the_newest_size() {
     let w = World::new();
@@ -294,28 +297,37 @@ async fn a_resize_waiting_to_be_sent_takes_the_newest_size() {
     let am = a.machine_id();
     let cl = client(vec![ha.device("phone", "control")]);
     wait_machines(&cl, std::slice::from_ref(&am)).await;
-    let (v, _) = stream_view(&cl, &am).await;
+    let (v, t) = stream_view(&cl, &am).await;
+    assert!(v.terminal_sizes_supported());
     let conn = cl.hub_connection(0).unwrap();
     conn.pause_reading(true);
     // Fill the in-flight window, so the resizes wait in the queue.
     for i in 0..16 {
         v.enqueue(None, focus(i % 2 == 0)).unwrap();
     }
+    let size = |id: &TerminalId, cols, rows| TerminalSize {
+        terminal_id: id.clone(),
+        cols,
+        rows,
+    };
     let r1 = v
         .enqueue(
             None,
             TerminalViewInput::Resize {
                 cols: 100,
                 rows: 30,
+                terminals: vec![size(&t, 50, 30)],
             },
         )
         .unwrap();
+    // Names only a terminal that is not in the view: `t` keeps 50x30.
     let r2 = v
         .enqueue(
             None,
             TerminalViewInput::Resize {
                 cols: 120,
                 rows: 40,
+                terminals: vec![size(&TerminalId::from("term-9"), 60, 40)],
             },
         )
         .unwrap();
@@ -327,10 +339,12 @@ async fn a_resize_waiting_to_be_sent_takes_the_newest_size() {
         .into_iter()
         .filter(|i| i["type"] == "resize")
         .collect();
-    assert_eq!(
-        resizes,
-        [json!({"type": "resize", "cols": 120, "rows": 40})]
-    );
+    assert_eq!(resizes.len(), 1, "{resizes:?}");
+    assert_eq!((&resizes[0]["cols"], &resizes[0]["rows"]), (&json!(120), &json!(40)));
+    // The source skips the terminal that is not in the view.
+    let sized = resizes[0]["terminals"].as_array().unwrap();
+    assert_eq!(sized.len(), 1, "{resizes:?}");
+    assert_eq!((&sized[0]["cols"], &sized[0]["rows"]), (&json!(50), &json!(30)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -353,8 +367,7 @@ async fn a_view_that_keeps_overflowing_is_reopened_at_a_bounded_pace() {
         .open_view_with(
             &MachineId::from(am.as_str()),
             Target::Tab(tab),
-            80,
-            24,
+            ViewSize::new(80, 24),
             TIMEOUT,
             opts,
         )

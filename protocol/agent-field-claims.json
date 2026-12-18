@@ -245,6 +245,7 @@
     "Question.multi_select": {"use": "control", "note": "true (questions answered together): its options are checkbox rows, any number ticked; its answers entry has every option ticked (severalquestions.test.mjs)."},
     "Question.allows_text": {"use": "control", "note": "Free text (Other) is accepted. Questions answered together: with the request's types_text a text entry ends the question (one choice: the text is the answer in place of an option once chosen or typed into; several: one more choice, ticked while not blank), without it one line says a typed answer goes in the terminal. false: the card offers no option that takes text (fieldgaps.test.mjs)."},
     "Question.secret": {"use": "unused", "note": "Form questions are answered in the terminal."},
+    "Question.secret_unknown": {"use": "control", "note": "true: the answer may be secret (a question read from the screen): a typed answer is named 'your answer' on the pending line and the tray, and the page drops its copy once sent, so the entry is emptied (otherentry.test.mjs)."},
     "Question.value_type": {"use": "unused", "note": "Form questions are answered in the terminal."},
     "Question.required": {"use": "unused", "note": "Form questions are answered in the terminal."},
     "QuestionOption.id": {"use": "control", "note": "The answer names it."},

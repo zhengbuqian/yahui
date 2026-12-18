@@ -1,7 +1,6 @@
-//! Compatibility with herdr-app itself: its `layout.rs`, `model.rs` and
-//! `mirror.rs` are compiled here from the pinned submodule (they are plain
-//! data code; the rest of herdr-app is the GPUI app). Their own unit tests
-//! are compiled and run as part of this test binary as well.
+//! Compatibility with herdr-app: its document reader and writer are compiled
+//! here from the pinned submodule, and their own unit tests run as part of
+//! this test binary as well.
 
 #![allow(dead_code, unused_imports, clippy::all)]
 
@@ -49,7 +48,7 @@ fn upstream_written_document_round_trips() {
     assert_eq!(terminals, ["t1", "t2"]);
 }
 
-/// The fixture from herdr-app's own `unknown_space_and_tab_fields_survive_a_read_and_write`.
+/// Unknown fields on spaces and tabs survive a read and a write.
 #[test]
 fn upstream_fixture_round_trips() {
     let text = json!({"spaces":[{"id":"s","name":"work","folder":"/w","color":"teal","tabs":[{"id":"t","name":"","root":
@@ -59,10 +58,10 @@ fn upstream_fixture_round_trips() {
     assert_eq!(serde_json::to_value(ours).unwrap(), text);
 }
 
-/// Why the types are hand-written: herdr-app's own types drop unknown fields
-/// on nodes and on the document (only spaces and tabs keep theirs).
+/// Why this crate keeps unknown fields on every object: a document read and
+/// written back by herdr-app keeps them only on spaces and tabs.
 #[test]
-fn upstream_types_drop_unknown_node_and_document_fields() {
+fn herdr_app_round_trip_keeps_unknown_fields_only_on_spaces_and_tabs() {
     let text = json!({"x_document": 1, "spaces":[{"id":"s","name":"","folder":"","x_space": 2,"tabs":[{"id":"t","name":"","x_tab": 3,
         "root":{"id":"t","type":"row","x_node": 4,"children":[{"id":"p","type":"block","content":{"terminal":"t1","x_content":5}}]}}]}]});
     let upstream: mirror::Document = serde_json::from_value(text.clone()).unwrap();

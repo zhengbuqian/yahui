@@ -11,7 +11,7 @@ struct SessionLinkTests {
     @MainActor final class LinkingSurface: TerminalSurface {
         var handler: TerminalLinkHandler?
         func setLinkHandler(_ handler: TerminalLinkHandler?) { self.handler = handler }
-        func reset() {}
+        func prepareRepaint() {}
         func feed(_ data: Data) {}
         func pinGrid(cols: Int, rows: Int) {}
         func close() {}

@@ -8,8 +8,8 @@ import YahuiKit
 /// own or its tab's), and an Agents row's.
 @Suite("Mute fields from the library")
 struct MuteMappingTests {
-    static func terminal(_ id: String, muted: Bool, alertsMuted: Bool) -> Terminal {
-        Terminal(id: id, runtimeId: "r1", label: id, title: nil, cwd: nil, lifecycle: .live, agent: nil, status: nil,
+    static func terminal(_ id: String, muted: Bool, alertsMuted: Bool, labelSource: TerminalLabelSource = .name) -> Terminal {
+        Terminal(id: id, runtimeId: "r1", label: id, labelSource: labelSource, title: nil, cwd: nil, lifecycle: .live, agent: nil, status: nil,
                  placement: [], parentTerminalId: nil, capabilities: [], busy: nil,
                  chatBinding: .unavailable(revision: "1", reason: "no_agent", remedies: []), launch: nil,
                  muted: muted, alertsMuted: alertsMuted, revision: "1")
@@ -24,7 +24,7 @@ struct MuteMappingTests {
         SidebarNode(id: id, kind: .agent, title: id, subtitle: nil, machineId: "machine-a", runtimeId: "r1", workspaceId: "w1",
                     terminalId: id, backend: nil, reachable: true, stale: false, upgradeRequired: false, linkedWorktree: false,
                     counts: SidebarCounts(workspaces: 0, tabs: 0, terminals: 1, agents: 1, attention: 0), status: nil,
-                    ownStatus: nil, ownAttention: 0, muted: muted, actions: [], collapsed: false, children: children)
+                    ownStatus: nil, ownAttention: 0, muted: muted, actions: [], collapsed: false, children: children, runtimes: [])
     }
 
     /// The tab's `muted`; the terminal's own `muted` and its `alertsMuted`, which a muted tab sets without the own flag.
@@ -45,5 +45,26 @@ struct MuteMappingTests {
         let row = LiveClient.row(Self.agentRow("a1", muted: true, children: [Self.agentRow("a2", muted: false)]))
         #expect(row.muted && row.children.map(\.muted) == [false])
         #expect(!LiveClient.row(Self.agentRow("a3", muted: false)).muted)
+    }
+
+    /// A machine's rows of its runtimes cross with their own status.
+    @Test func aMachinesRuntimeRowsCross() {
+        var rt = Self.agentRow("machine:A#r2", muted: false)
+        rt.kind = .machine
+        rt.status = SidebarStatus(state: "blocked", reason: nil, attention: true, terminalId: "x1")
+        var m = Self.agentRow("machine:A", muted: false)
+        m.kind = .machine
+        m.runtimes = [rt]
+        let row = LiveClient.row(m)
+        #expect(row.runtimes.map(\.id) == ["machine:A#r2"] && row.runtimes.first?.status?.state == "blocked")
+    }
+
+    /// Where a terminal's label comes from crosses (the row's cut, `TerminalInfo.labelCut`).
+    @Test func theLabelSourceCrosses() {
+        let c = LiveClient.catalog(Catalog(
+            machineId: "machine-a", revision: "1", home: nil, stale: false, hub: 0, runtimes: [], workspaces: [], tabs: [],
+            panes: [], terminals: [Self.terminal("x1", muted: false, alertsMuted: false, labelSource: .title),
+                                   Self.terminal("x2", muted: false, alertsMuted: false, labelSource: .agent)]))
+        #expect(c.terminal("x1")?.labelSource == .title && c.terminal("x2")?.labelSource == .agent)
     }
 }

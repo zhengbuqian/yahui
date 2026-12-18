@@ -128,6 +128,7 @@ fn record(qs: &[&Q]) -> Vec<Question> {
             allows_text: Some(true),
             secret: None,
             value_type: None,
+            secret_unknown: None,
             required: None,
         })
         .collect()

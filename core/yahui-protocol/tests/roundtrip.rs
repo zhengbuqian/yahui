@@ -264,6 +264,15 @@ fn catalog_snapshot_roundtrip_preserves_unknowns() {
         .unwrap()
         .get("backend_version")
         .is_none());
+    // The ratios a runtime keeps; none beyond (0, 1): absent, and written back without it.
+    assert_eq!(herdr.ratio_range, Some(RatioRange::new(0.1, 0.9)));
+    assert!(!herdr.extra.contains_key("ratio_range"));
+    assert!(herdr.ratio_range.as_ref().is_some_and(|r| r.contains(0.1) && r.contains(0.9) && !r.contains(0.05)));
+    assert_eq!(core.ratio_range, None);
+    assert!(serde_json::to_value(core)
+        .unwrap()
+        .get("ratio_range")
+        .is_none());
     let pane4 = snap
         .panes
         .iter()
@@ -464,6 +473,17 @@ fn terminal_view_open_close() {
     let mut small = req.params.clone();
     small.cols = 1;
     assert!(!small.geometry_valid());
+    // Each terminal's own size, for a view that takes sizes per terminal.
+    let req: Request<TerminalViewOpenParams> = exact(&v["request_sized"]);
+    assert!(req.params.geometry_valid());
+    assert_eq!(req.params.terminals.len(), 3);
+    assert_eq!(
+        (req.params.terminals[2].terminal_id.as_str(), req.params.terminals[2].cols, req.params.terminals[2].rows),
+        ("term-5", 40, 11)
+    );
+    let mut tiny = req.params.clone();
+    tiny.terminals[0].rows = 1;
+    assert!(!tiny.geometry_valid(), "every terminal's size is inside the bounds");
 
     let resp: Response<TerminalViewOpenResult> = exact(&v["response"]);
     let r = resp.outcome.unwrap();
@@ -480,6 +500,11 @@ fn terminal_view_open_close() {
     assert_eq!(r.terminals[0].cols, None);
     assert!(!r.visibility, "absent: an older source, or a backend without hidden views");
     assert!(!r.read_selection, "absent: a stream view, or a backend without it");
+    assert!(!r.terminal_sizes, "absent: one size for the whole view");
+    let resp: Response<TerminalViewOpenResult> = exact(&v["response_sized"]);
+    let r = resp.outcome.unwrap();
+    assert!(r.terminal_sizes, "the view takes a size per terminal");
+    assert_eq!(r.terminals[0].cols, Some(120));
     // An unknown mode is kept.
     let mut raw = v["response_stream"]["result"].clone();
     raw["mode"] = json!("braille");
@@ -539,7 +564,10 @@ fn terminal_view_send_inputs() {
         );
         kinds.push(match &req.params.input {
             TerminalViewInput::Focus { .. } => "focus",
-            TerminalViewInput::Resize { .. } => "resize",
+            TerminalViewInput::Resize { terminals, .. } => {
+                assert!(terminals.is_empty() || terminals.len() == 2, "{terminals:?}");
+                "resize"
+            }
             TerminalViewInput::Theme(_) => "theme",
             TerminalViewInput::Visibility { visible } => {
                 assert!(!visible);
@@ -580,6 +608,7 @@ fn terminal_view_send_inputs() {
             "semantic",
             "bytes",
             "automatic",
+            "resize",
             "visibility"
         ]
     );
@@ -664,6 +693,15 @@ fn terminal_view_events() {
         matches!(&ns[5].params.events[1], TerminalViewEvent::Output(o) if o.kind == OutputKind::Unknown("scroll_hint".into()))
     );
     assert!(ns[5].params.events[1].is_barrier());
+    // A stream size change: an append with the new size and no bytes, in
+    // order with the terminal's other output.
+    let TerminalViewEvent::Output(sized) = &ns[5].params.events[2] else {
+        panic!()
+    };
+    assert_eq!(sized.kind, OutputKind::Append);
+    assert_eq!((sized.cols, sized.rows), (Some(100), Some(28)));
+    assert!(sized.data.0.is_empty());
+    assert!(!ns[5].params.events[2].is_replaceable() && ns[5].params.events[2].is_barrier());
     // 7: fatal close with a reason.
     assert_eq!(ns[6].params.closed, Some(true));
     assert!(

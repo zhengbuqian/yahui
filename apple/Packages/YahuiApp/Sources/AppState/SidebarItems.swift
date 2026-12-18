@@ -58,6 +58,8 @@ public struct SidebarItem: Identifiable, Equatable, Sendable {
     public var runtimeId: String?
     /// `.terminal`.
     public var terminal: TerminalInfo?
+    /// `.unplaced`: the group's terminals (also while it is closed: Remove Finished Terminals).
+    public var terminals: [TerminalInfo] = []
     /// `.needsYou`.
     public var needs: NeedsYouEntry?
     /// `.groupUnavailable`: how many members.
@@ -75,6 +77,9 @@ public struct SidebarItem: Identifiable, Equatable, Sendable {
 
     /// The id of the line that opens and closes an Unplaced group (session-only state).
     public static func unplacedId(_ parentRowId: String) -> String { "\(parentRowId)#unplaced" }
+
+    /// The id of an unplaced terminal's line.
+    public static func terminalId(_ machineId: String, _ terminalId: String) -> String { "terminal:\(machineId):\(terminalId)" }
 }
 
 /// The sidebar tree flattened into the lines shown (pure; tested).
@@ -123,8 +128,9 @@ public enum SidebarItems {
         let searching = !query.isEmpty
         let isOpen: (String) -> Bool = { searching || !collapsed.contains($0) }
         let isUnplacedOpen: (String) -> Bool = { searching || expandedUnplaced.contains($0) }
+        let inProjects = tree.projectWorkspaceOwners()
         var b = Builder(isOpen: isOpen, isUnplacedOpen: isUnplacedOpen, runtimes: runtimes, unplaced: unplaced,
-                        backends: backends, everyRuntime: true)
+                        backends: backends, everyRuntime: true, inProjects: inProjects)
         switch filter.resolved(in: tree) {
         case .all:
             b.projects(tree, always: false)
@@ -138,7 +144,8 @@ public enum SidebarItems {
                 // A machine's own terminals are no workspace: its Unplaced group is left out; so is
                 // a runtime's row with no workspace kept.
                 var r = Builder(isOpen: isOpen, isUnplacedOpen: isUnplacedOpen, runtimes: runtimes,
-                                unplaced: { unplaced($0).filter { $0.key != nil } }, backends: backends, everyRuntime: false)
+                                unplaced: { unplaced($0).filter { $0.key != nil } }, backends: backends, everyRuntime: false,
+                                inProjects: inProjects)
                 r.projects(kept, always: false)
                 r.machines(kept)
                 b = r
@@ -167,6 +174,8 @@ public enum SidebarItems {
         let backends: Bool
         /// Machines: every runtime of a machine has its row, also one without workspaces (not under Recent).
         let everyRuntime: Bool
+        /// The machines and runtimes with a workspace in the Projects section (`projectWorkspaceOwners`).
+        let inProjects: Set<String>
         var out: [SidebarItem] = []
         var seen: [String: Int] = [:]
 
@@ -194,14 +203,16 @@ public enum SidebarItems {
             guard !terminals.isEmpty else { return }
             let gid = SidebarItem.unplacedId(parentId)
             let open = isUnplacedOpen(gid)
-            add(SidebarItem(id: gid, kind: .unplaced, section: section, depth: depth, expanded: open, machineId: machineId))
+            var group = SidebarItem(id: gid, kind: .unplaced, section: section, depth: depth, expanded: open, machineId: machineId)
+            group.terminals = terminals
+            add(group)
             guard open else { return }
             let ids = Set(terminals.map(\.id))
             for t in terminals where t.parentTerminalId.map({ !ids.contains($0) }) ?? true {
-                add(SidebarItem(id: "terminal:\(machineId):\(t.id)", kind: .terminal, section: section, depth: depth + 1,
+                add(SidebarItem(id: SidebarItem.terminalId(machineId, t.id), kind: .terminal, section: section, depth: depth + 1,
                                 machineId: machineId, terminal: t))
                 for c in terminals where c.parentTerminalId == t.id {
-                    add(SidebarItem(id: "terminal:\(machineId):\(c.id)", kind: .terminal, section: section, depth: depth + 2,
+                    add(SidebarItem(id: SidebarItem.terminalId(machineId, c.id), kind: .terminal, section: section, depth: depth + 2,
                                     machineId: machineId, terminal: c))
                 }
             }
@@ -240,8 +251,9 @@ public enum SidebarItems {
         /// A machine's row; with more than one runtime and "Show backends" on, one row per runtime
         /// (`SidebarGrouping`), the runtime after the machine's name. Each opens and closes on its own
         /// and holds its rows. `own` (the Machines section): every runtime has its row (not under
-        /// Recent), reachable and empty it has the "No workspaces" line, and the machine's own
-        /// terminals are its Unplaced group; else (a project's machine) only the runtimes with rows.
+        /// Recent), reachable and without any workspace (none here and none in Projects) it has the
+        /// "No workspaces" line, and the machine's own terminals are its Unplaced group; else (a
+        /// project's machine) only the runtimes with rows.
         /// One row for several runtimes holds their rows in the runtimes' order.
         mutating func machine(_ machine: SidebarRow, _ section: SidebarItem.Section, _ depth: Int, own: Bool) {
             let m = machine.machineId
@@ -254,9 +266,13 @@ public enum SidebarItems {
             for g in groups {
                 // A row always opens and closes, with or without workspaces.
                 let open = isOpen(g.id)
-                line(g.header == nil ? machine : SidebarGrouping.row(of: machine, g), section, depth, expanded: open, runtime: g.header)
+                let row = g.header == nil ? machine : SidebarGrouping.row(of: machine, g)
+                line(row, section, depth, expanded: open, runtime: g.header)
                 guard open else { continue }
-                if own, g.rows.isEmpty, machine.reachable, !machine.stale {
+                // A runtime's row: its runtime offline, no "No workspaces" line under it. Its
+                // workspaces all in Projects: none either (it is not empty).
+                let owner = [m, g.runtimeId].compactMap { $0 }.joined(separator: "#")
+                if own, g.rows.isEmpty, row.reachable, !row.stale, !inProjects.contains(owner) {
                     add(SidebarItem(id: "empty:\(g.id)", kind: .noWorkspaces, section: section, depth: depth + 1, machineId: m,
                                     runtimeId: g.runtimeId))
                 }
@@ -335,9 +351,12 @@ public enum SidebarItems {
         return items.indices.filter(keep.contains).map { items[$0] }
     }
 
-    /// The lines a keyboard move steps through: tree rows and Needs You's agents (headers, empty
-    /// lines and terminals select nothing).
-    public static func selectable(_ items: [SidebarItem]) -> [SidebarItem] { items.filter { $0.kind == .row || $0.kind == .needsYou } }
+    /// The lines a keyboard move steps through: tree rows, Needs You's agents and live unplaced
+    /// terminals (headers, empty lines and ended terminals select nothing). A terminal's line is the
+    /// keyboard's place only (`SidebarStore.terminalCursor`), never the selection.
+    public static func selectable(_ items: [SidebarItem]) -> [SidebarItem] {
+        items.filter { $0.kind == .row || $0.kind == .needsYou || ($0.kind == .terminal && $0.terminal?.live == true) }
+    }
 
     /// The row `offset` lines from `current` among the selectable ones (the first or last when nothing is selected).
     public static func step(_ items: [SidebarItem], from current: String?, by offset: Int) -> SidebarItem? {
@@ -349,6 +368,21 @@ public enum SidebarItems {
 }
 
 extension SidebarTree {
+    /// Who has a workspace in the Projects section (left out of its machine's rows): each such
+    /// workspace's machine id, and its machine and runtime ids as `<machine>#<runtime>`.
+    public func projectWorkspaceOwners() -> Set<String> {
+        var out: Set<String> = []
+        func visit(_ r: SidebarRow) {
+            if r.kind == .workspace, let m = r.machineId {
+                out.insert(m)
+                if let rt = r.runtimeId { out.insert("\(m)#\(rt)") }
+            }
+            r.children.forEach(visit)
+        }
+        sharedProjects.forEach(visit)
+        return out
+    }
+
     /// The tree with only the workspaces in `workspaces` and the rows that lead to them, in their
     /// places and order (the Recent filter). A kept workspace keeps its rows that are not
     /// workspaces; a workspace not kept stays only to lead to a kept one below it (a linked

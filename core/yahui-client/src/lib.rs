@@ -89,7 +89,7 @@ pub use pair::{
 pub use screen::{Key, Screen};
 pub use terminal::{
     FrameFacts, NotReady, RecoveryOptions, RecoveryStats, SelectionRead, Target, View, ViewError,
-    ViewEvent, ViewEvents, ViewInputs, ViewOptions,
+    ViewEvent, ViewEvents, ViewInputs, ViewOptions, ViewSize,
 };
 pub use trace::Tracer;
 pub use usage::ProviderUsage;

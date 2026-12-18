@@ -718,9 +718,10 @@ fn stream_overflow_discards_backlog_and_continues_with_a_full_frame() {
     t.c.pause_reading();
     let mut other = env.bridge();
     hello_machine(&mut other);
-    // 64 x 64 KiB = 4 MiB, four times the per-terminal bound, paced so the
-    // writer is blocked on the transport while the backlog grows.
-    let n = 64;
+    // 160 x 64 KiB = 10 MiB, twice what follows a full frame before the
+    // per-terminal bound applies (its paint, 4 MiB, then the 1 MiB bound),
+    // paced so the writer is blocked on the transport while the backlog grows.
+    let n = 160;
     let r = flood_and_wait(
         &mut other,
         json!({"session": "main", "terminal_id": "term-3", "count": n, "size": 65536,

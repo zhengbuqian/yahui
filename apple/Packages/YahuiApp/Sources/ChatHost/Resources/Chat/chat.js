@@ -1381,12 +1381,14 @@
   function onAnswer(ev) {
     answerState = Q.reduce(answerState, Object.assign({ now: Date.now() }, ev));
     if (ev.type !== 'live') answerState = Q.reduce(answerState, { type: 'live', requests: liveRequests(), now: Date.now() });
-    lastDock = null; schedule(true);
-    // Time-based changes (held buttons release, "not confirmed") need a redraw of their own.
+    // The dock is drawn again only where what it draws changed (renderDock): a refresh that repeats the same
+    // requests leaves their cards as they are (a press on a choice stays a click).
+    schedule(true);
+    // Time-based changes (held buttons release, "not confirmed") need a projection of their own.
     clearTimeout(answerTimer);
     const f = answerState.inflight;
     const at = Math.max(answerState.holdUntil || 0, f && f.delivered ? f.deliveredAt + Q.CONFIRM_WAIT : 0);
-    if (at > Date.now()) answerTimer = setTimeout(() => { lastDock = null; schedule(true); }, at - Date.now() + 50);
+    if (at > Date.now()) answerTimer = setTimeout(() => schedule(true), at - Date.now() + 50);
   }
   function answer(requestId, optionId) {
     const r = liveRequest(requestId);
@@ -1401,8 +1403,10 @@
     if (co.entry) {
       const s = c.submit;
       if (!s || s.disabled || s.option !== optionId || s.text == null) return;
-      onAnswer({ type: 'send', requestId, optionId, label: Q.firstLine(s.text) });
+      onAnswer({ type: 'send', requestId, optionId, label: s.said });
       post({ type: 'answer', requestId, optionId, text: s.text });
+      // Text that may be secret (`secret_unknown`): this page's copy goes once it is sent.
+      if (c.question && c.question.secret_unknown === true) ptexts.set(requestId, Object.assign({}, ptexts.get(requestId), { [optionId]: '' }));
       return;
     }
     onAnswer({ type: 'send', requestId, optionId, label: o.label });
@@ -1417,6 +1421,12 @@
     if (!s || s.disabled || !s.answers) return;
     onAnswer({ type: 'send', requestId, optionId: s.option, label: s.summary });
     post({ type: 'answer', requestId, optionId: s.option, answers: s.answers });
+    // A typed answer that may be secret (`secret_unknown`): this page's copy goes once it is sent, so neither
+    // the entry nor the pending line draws it again (only what the agent's record shows is drawn).
+    const mine = qpicks.get(requestId);
+    for (const q of r.questions || []) {
+      if (q.secret_unknown === true && mine && mine[q.id] && mine[q.id].text) mine[q.id] = Object.assign({}, mine[q.id], { text: '' });
+    }
   }
   /** The requests a card is drawn for: the conversation's, or while there is a launch its ask alone. */
   function liveRequests() {
@@ -1925,6 +1935,31 @@
     return h;
   }
 
+  /** Draws the dock's parts (a pin, the strips, a banner, each request's card, the queue): a part whose HTML is
+   *  the same as when it was drawn keeps its nodes where they are, so a press that began on a card's choice ends
+   *  on the same node and is a click. A part that changed is drawn new, whole: a node of a card is never kept for
+   *  another request or other choices (a press begun on the old card answers nothing on the new one). */
+  function drawDock(el, html) {
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    const next = [...t.content.childNodes], old = [...el.childNodes];
+    let i = 0;
+    for (const n of next) {
+      const src = n.nodeType === 1 ? n.outerHTML : n.textContent;
+      let k = i;
+      while (k < old.length && old[k].__src !== src) k++;
+      if (k < old.length) { for (; i < k; i++) old[i].remove(); i = k + 1; continue; }
+      n.__src = src;
+      el.insertBefore(n, old[i] || null);
+    }
+    for (; i < old.length; i++) old[i].remove();
+  }
+  /** A dock control the page changed in place (disabled while its action is on its way): its part is drawn
+   *  again from the data at the next draw. */
+  function dockTouched(c) {
+    const p = c.closest('#dock-activity > *');
+    if (p) { p.__src = null; lastDock = null; }
+  }
   function renderDock(html) {
     const a = document.activeElement;
     // A card's text entry in the middle of an input method's composition: drawn again once it ends
@@ -1943,7 +1978,7 @@
     const sf = st ? { strip: st.dataset.strip, act: a.dataset.act, target: a.dataset.target } : null;
     // The goal's ✕ reached by keyboard: the composer once the goal is gone.
     const gx = !fk && !sf && a && a.matches && a.matches('#dock-activity .goal-x:focus-visible');
-    $('#dock-activity').innerHTML = html;
+    drawDock($('#dock-activity'), html);
     tickElapsed($('#dock-activity'));
     fillEntries();
     if (keepFocus) $('#composer-input').focus();
@@ -1970,7 +2005,8 @@
     return (ptexts.get(rid) || {})[ta.dataset.opt] || '';
   }
   function fitEntry(ta) { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + ta.offsetHeight - ta.clientHeight + 'px'; }
-  function fillEntries() { for (const ta of document.querySelectorAll(':is(#dock-activity, #launch) .yq-text')) { ta.value = entryText(ta); fitEntry(ta); } }
+  // An entry kept as it was (its card not drawn again) already holds its text: not set again (its caret stays).
+  function fillEntries() { for (const ta of document.querySelectorAll(':is(#dock-activity, #launch) .yq-text')) { const v = entryText(ta); if (ta.value !== v) ta.value = v; fitEntry(ta); } }
   /** What a card shows that typing can change: whether each question is answered and its entry chosen, and Submit. */
   function entryLook(r) {
     const c = Q.card(r, cardEnv(r));
@@ -4090,13 +4126,13 @@
       if (isNaN(t)) continue;
       el.textContent = R.fmtClock(Math.max(0, t - now));
       // A countdown whose end changes what the dock says (the limit banner's "about to continue"): drawn again.
-      if (t <= now && el.dataset.redraw != null) { lastDock = null; schedule(true); }
+      if (t <= now && el.dataset.redraw != null) schedule(true);
     }
     // Words drawn once a time had passed (the limit banner's "about to continue"): the device's clock gone back
     // before it, drawn again (the countdown comes back).
     for (const el of root.querySelectorAll('[data-passed]')) {
       const t = Date.parse(el.dataset.passed);
-      if (!isNaN(t) && t > now) { lastDock = null; schedule(true); }
+      if (!isNaN(t) && t > now) schedule(true);
     }
   }
   // Message times say the time alone for today's messages and add the date for older ones; a row
@@ -4190,7 +4226,6 @@
     if (!ids.length) return;
     for (const id of ids) dismissedHere.add(id);
     post({ type: 'dismissTasks', ids });
-    lastDock = null;
     schedule(true);
   }
   // Settings › Chat › Dismiss finished tasks automatically (meta.autoDismissTasks): a finished task
@@ -4577,7 +4612,7 @@
     const inCard = ev.target.closest && ev.target.closest('.yx-card.req');
     if (inCard && cardKey(ev, inCard)) return;
     if (ev.key === 'Escape' && iv.open) { closeImage(); return; }
-    if (ev.key === 'Escape') { if (viewer) closeViewer(); else if (child.open) closeChild(); else if (inCard) focusComposer(); else if (dockOpen.card) { dockOpen.card = null; lastDock = null; schedule(true); } }
+    if (ev.key === 'Escape') { if (viewer) closeViewer(); else if (child.open) closeChild(); else if (inCard) focusComposer(); else if (dockOpen.card) { dockOpen.card = null; schedule(true); } }
   });
   function caretKeyIsTheFields(ev) {
     const f = ev.target;
@@ -4706,7 +4741,7 @@
     else if (how === 'enter' && !q.answered) next = { ids: [...q.chosen, oid] };
     if (next) {
       qpicks.set(target, Object.assign({}, qpicks.get(target), { [qid]: Object.assign({}, (qpicks.get(target) || {})[qid], next) }));
-      lastDock = null; schedule(true);
+      schedule(true);
     }
     const fk = oid != null ? 'q:' + qid + ':' + oid : 't:' + qid;
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -4801,7 +4836,7 @@
       // A Herdr address in a message (render.js herdrText): the host finds the pane and jumps there.
       case 'herdr': post({ type: 'herdrAddress', address: target }); break;
       // A task's ↑ in the open work card: the card closes and the fold that launched it opens at the top.
-      case 'jump-task': dockOpen.card = null; lastDock = null; schedule(true); showLaunch(target, el && el.dataset.call); break;
+      case 'jump-task': dockOpen.card = null; schedule(true); showLaunch(target, el && el.dataset.call); break;
       case 'tool': ui.toggle('tool:' + target); openWork(null, inChild, target); redraw(); break;
       case 'peer': ui.toggle('peer:' + target); openWork(null, inChild, target); redraw(); break;
       case 'think': ui.toggle('think:' + target); openWork(null, inChild, target); redraw(); break;
@@ -4893,7 +4928,7 @@
       case 'open-child': openChild(target, el.dataset.title); break;
       case 'close-child': closeChild(); break;
       case 'retry-child': if (child.open) { child.error = null; child.loaded = false; child.store = new Store(); renderChild(); post({ type: 'openChild', conversationId: child.id }); } break;
-      case 'strip': dockOpen.card = dockOpen.card === target ? null : target; lastDock = null; schedule(true); break;
+      case 'strip': dockOpen.card = dockOpen.card === target ? null : target; schedule(true); break;
       case 'check': post({ type: 'check', commandId: target }); break;
       // Let go here: drawn nowhere again (the composer's own send: its text is the user's again, not sent).
       case 'resolve': letGo.add(target); unblocked = hostComposer.sendReason === 'outcome_unknown'; gateLetGo = target; post({ type: 'resolve', commandId: target }); break;
@@ -4932,11 +4967,11 @@
         break;
       }
       // "Send now": the agent's own steer gesture; it sends every held message (agy: at its turn's next opening; Claude Code: at once).
-      case 'steer': if (canSteer()) { post({ type: 'steer' }); el.disabled = true; } break;
+      case 'steer': if (canSteer()) { post({ type: 'steer' }); el.disabled = true; dockTouched(el); } break;
       // "Edit": the agent's own take-back gesture; the host answers with takenBack (the texts, its chips).
       case 'edit-queued': if (editQueuedState() === 'on') {
         for (const o of outbox) if (heldWord(o)) takingBack.add(cid(o));
-        post({ type: 'editQueued', commandId: target || null, text: el.dataset.text || '' }); el.disabled = true; } break;
+        post({ type: 'editQueued', commandId: target || null, text: el.dataset.text || '' }); el.disabled = true; dockTouched(el); } break;
       // A prompt never typed into the terminal: taken back here alone.
       case 'edit-local': post({ type: 'editQueued', commandId: target, text: (outbox.find(o => (o.command_id || o.commandId) === target) || {}).text || '', local: true }); break;
       case 'dismiss-receipt': receipt = null; renderOutbox(); break;
@@ -4947,7 +4982,7 @@
         // Only a choice that can be answered from here is chosen (never on a card answered in the terminal).
         const co = Q.card(r, cardEnv(r)).options.find(x => x.id === el.dataset.opt);
         if (!co || co.disabled) break;
-        picks.set(target, el.dataset.opt); lastDock = null; schedule(true);
+        picks.set(target, el.dataset.opt); schedule(true);
         // Keep the keyboard on the chosen row once the dock is drawn again; a choice typed on the card: in its text entry.
         requestAnimationFrame(() => requestAnimationFrame(() => {
           const c2 = $(':is(#dock-activity, #launch) .yx-card.req[data-req="' + CSS.escape(target) + '"]');
@@ -4963,7 +4998,7 @@
         if (r && r.answer_by === 'questions') { answerTogether(target); break; }
         const o = picks.get(target); if (o) answer(target, o); break;
       }
-      case 'plan': ui.toggle('plan:' + target); lastDock = null; schedule(true); break;
+      case 'plan': ui.toggle('plan:' + target); schedule(true); break;
     }
   }
 
@@ -5420,7 +5455,7 @@
       layoutChildBeside();
       autoDismiss();
       syncComposer();
-      list.invalidateAll(); lastDock = null; schedule(true); renderComposer();
+      list.invalidateAll(); schedule(true); renderComposer();
     },
     setTheme(t) { const was = document.documentElement.dataset.theme; document.documentElement.dataset.theme = t; if (was !== t) redrawDiagrams(); },
     setComposer(c) {
@@ -5585,7 +5620,7 @@
       for (const id of [...takingBack]) if (!ids.has(id)) takingBack.delete(id);
       for (const id of [...sentAfter.keys()]) if (!ids.has(id) && !handoff.has(id)) sentAfter.delete(id);
       // The dock leaves held messages the outbox shows to their rows; the transcript draws the sends.
-      lastDock = null; schedule(true);
+      schedule(true);
       // A session check whose submission returned pending: its final record leaves the outbox (the state says what
       // it bound), a refusal is said on the warning, an unknown result by its line in the tray.
       if (verify && verify.busy && verify.commandId && !verify.moving) {
@@ -5645,7 +5680,7 @@
     sendResult(r) {
       if (typeof r === 'string') r = JSON.parse(r);
       const failed = r.receipt === 'refused' || !!r.error;
-      if (r.anyway) { anywayEntry = null; lastDock = null; schedule(true); }
+      if (r.anyway) { anywayEntry = null; schedule(true); }
       if (!own || r.stop || r.steer || r.anyway || !!r.retry !== !!own.retry) {
         // A stop's, a steer's, a Retry's or a Send anyway's of a message in the transcript: only a refusal is
         // said. After a switch to another conversation: nothing.
@@ -5659,7 +5694,7 @@
       // A held message sent by its own Send: it leaves the held rows (unknown: the transcript says it); the composer's draft stays.
       else if (!id || r.receipt === 'delivered' || (own.held && r.receipt === 'unknown')) ownDone(false, r.receipt === 'unknown');
       else { own.state = r.receipt === 'unknown' ? 'unknown' : 'pending'; followOwn(); }
-      lastDock = null; schedule(true);
+      schedule(true);
       renderComposer();
       pump();
     },

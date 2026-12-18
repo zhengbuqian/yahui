@@ -16,10 +16,12 @@ import TerminalSession
 @MainActor public final class DebugFrames {
     public static let shared = DebugFrames()
     /// Every `debugFrame` records (a walkthrough's control socket reads them); otherwise only
-    /// the frames the app itself reads (`tab:` and `new-tab`, dropping a pane on a tab or ＋). Set
-    /// before the window's views are made.
+    /// the frames the app itself reads (`tab:` and `new-tab`, dropping a pane on a tab or ＋;
+    /// `plate:`, dropping an unplaced terminal beside a plate). Set before the window's views are made.
     public nonisolated(unsafe) static var recordsAll = false
-    static func records(_ id: String) -> Bool { recordsAll || id.hasPrefix("tab:") || id == "new-tab" }
+    static func records(_ id: String, all: Bool = recordsAll) -> Bool {
+        all || id.hasPrefix("tab:") || id.hasPrefix("plate:") || id == "new-tab"
+    }
     /// Each id's frame: that of the view that showed last under it among those still shown.
     public private(set) var frames: [String: CGRect] = [:]
 
@@ -192,6 +194,9 @@ public struct PaneGrid: View {
                     }
                 }
                 let sizeFit = sizeZoom == nil ? fit : .none
+                // A maximize or restore is a size change too: the pane shown alone gets its plate's size.
+                let sizeKey = SizeKey(layout: sizeLayout, size: size, fit: sizeFit, header: metrics.header, crease: creaseX,
+                                      terminals: Self.paneTerminals(sizeLayout, model.displayedCatalog), maximized: shown)
                 let arrange = { (alone: String?) in
                     PaneGeometry.visiblePlates(layout, maximized: alone, width: size.width, height: size.height, gap: gap,
                                                folded: fit.folded, line: Double(metrics.header), stacked: fit.stacked,
@@ -262,16 +267,22 @@ public struct PaneGrid: View {
                     }
                     // A gap on the crease is Yahui's own: drawn, never dragged; none while the keyboard or a pinch moves the plates.
                     ForEach(moved || pinching ? [] : plates.gaps.filter { !$0.fixed }, id: \.path) { g in
-                        GapHandle(gap: g, enabled: model.canSetRatio, gapWidth: gap, touch: metrics.touch) { ratio, ended in
-                            if ended { ratioDrag.ended(tabId: tab.id, path: g.path, ratio: ratio, catalog: catalogRatio(layout, g.path)) }
-                            else { ratioDrag.preview(tabId: tab.id, path: g.path, ratio: ratio) }
+                        // A gap of a line of three or more moves only the two parts beside it.
+                        let line = lineGap(layout, g.path)
+                        // Inside the ratios the runtime keeps, so a release is not moved by it afterwards.
+                        let limits = g.limits(in: plates.gaps, line: line != nil, gapWidth: Double(Layout.macSidebarInset),
+                                              kept: model.displayedCatalog?.runtime(tab.runtimeId)?.ratioRange)
+                        GapHandle(gap: g, enabled: model.canSetRatio, gapWidth: gap, touch: metrics.touch,
+                                  range: limits.range, half: limits.half) { ratio, ended in
+                            if ended { ratioDrag.ended(tabId: tab.id, path: g.path, ratio: ratio, catalog: catalogRatio(layout, g.path), line: line) }
+                            else { ratioDrag.preview(tabId: tab.id, path: g.path, ratio: ratio, line: line) }
                         } held: { ratio in
                             if heldGap != g.path { heldGap = g.path }
-                            ratioDrag.preview(tabId: tab.id, path: g.path, ratio: ratio)
+                            ratioDrag.preview(tabId: tab.id, path: g.path, ratio: ratio, line: line)
                         } released: { ratio in
                             // The panes it takes under the threshold fold by the fit, at the new ratio.
                             heldGap = nil
-                            ratioDrag.ended(tabId: tab.id, path: g.path, ratio: ratio, catalog: catalogRatio(layout, g.path))
+                            ratioDrag.ended(tabId: tab.id, path: g.path, ratio: ratio, catalog: catalogRatio(layout, g.path), line: line)
                         } flicked: { side in
                             heldGap = nil
                             ratioDrag.cancel()
@@ -281,7 +292,7 @@ public struct PaneGrid: View {
                             heldGap = nil
                             PlateMotion.holdLayout(reduceMotion: reduceMotion)
                             withAnimation(PlateMotion.spring(reduceMotion: reduceMotion)) {
-                                ratioDrag.ended(tabId: tab.id, path: g.path, ratio: 0.5, catalog: catalogRatio(layout, g.path))
+                                ratioDrag.ended(tabId: tab.id, path: g.path, ratio: limits.half, catalog: catalogRatio(layout, g.path), line: line)
                             }
                         } abandoned: {
                             heldGap = nil
@@ -343,17 +354,12 @@ public struct PaneGrid: View {
                 .onChange(of: tab.id, initial: true) { _, t in shownTab = t }
                 // A new grid size reports once it has stayed (the frames of a motion that sends no end).
                 .onChange(of: size) { _, _ in LayoutRest.shared.areaChanged() }
-                .onChange(of: SizeKey(layout: sizeLayout, size: size, fit: sizeFit, header: metrics.header, crease: creaseX),
-                          initial: true) { _, key in
+                .onChange(of: sizeKey, initial: true) { _, key in
                     onArea?(key.size); report(key)
                 }
-                .onChange(of: session?.phase) { _, _ in
-                    report(SizeKey(layout: sizeLayout, size: size, fit: sizeFit, header: metrics.header, crease: creaseX))
-                }
+                .onChange(of: session?.phase) { _, _ in report(sizeKey) }
                 // The tab's session may be created after the grid got its size.
-                .onChange(of: session.map { ObjectIdentifier($0) }) { _, _ in
-                    report(SizeKey(layout: sizeLayout, size: size, fit: sizeFit, header: metrics.header, crease: creaseX))
-                }
+                .onChange(of: session.map { ObjectIdentifier($0) }) { _, _ in report(sizeKey) }
             } else {
                 ContentUnavailableView(L10n.t("empty.detail.emptyTab"), systemImage: "rectangle.dashed",
                                        description: Text(L10n.t("empty.detail.emptyTabMessage")))
@@ -406,7 +412,8 @@ public struct PaneGrid: View {
         let after = fitting(layout, size: area, focused: focused, crease: creaseX) { p, r in
             p == path ? g.ratio : ratioDrag.ratio(tabId: tab.id, path: p, catalog: r)
         }
-        let tree = layout.setting(ratio: g.ratio, at: path)
+        // A gap of a line moves the split after it too (`LineGap`).
+        let tree = ratioDrag.previewLayout(tabId: tab.id, layout.setting(ratio: g.ratio, at: path))
         let tabCells = PaneGeometry.viewSize(tree, areaWidth: area.width, areaHeight: area.height, gap: Double(Layout.macSidebarInset),
                                              header: header, inset: Self.contentInset, side: Self.terminalInset,
                                              cellWidth: cell.width, cellHeight: cell.height,
@@ -441,6 +448,10 @@ public struct PaneGrid: View {
         var header: CGFloat = DesignTokens.Layout.macPlateHeaderHeight
         /// A foldable screen's crease in the grid's space (the root columns are drawn on it).
         var crease: Double?
+        /// Each pane's terminal (pane id → terminal id): a new terminal in a pane is sized too.
+        var terminals: [String: String] = [:]
+        /// The pane shown alone (`AppModel.shownAlone`).
+        var maximized: String?
     }
 
     /// What the plates' spring follows: a pane maximized or restored, folded or unfolded, a split stacked.
@@ -453,13 +464,21 @@ public struct PaneGrid: View {
     /// The whole tab area in cells: the largest size whose layout fits every plate.
     private func report(_ key: SizeKey) {
         guard let session else { return }
-        Self.size(session, layout: key.layout, area: key.size, cell: surfaces.runtime.cellSize, fit: key.fit, crease: key.crease)
+        Self.size(session, layout: key.layout, area: key.size, cell: surfaces.runtime.cellSize, fit: key.fit, crease: key.crease,
+                  terminals: key.terminals, maximized: key.maximized)
     }
 
     /// The ratio Herdr has for the split at `path`.
     private func catalogRatio(_ layout: LayoutTree, _ path: [SplitStep]) -> Double? {
         if case .split(_, let ratio, _, _)? = layout.node(at: path) { return ratio }
         return nil
+    }
+
+    /// The gap at `path` when its split's `second` is the rest of the same line (`TabInfo.continuing`).
+    private func lineGap(_ layout: LayoutTree, _ path: [SplitStep]) -> LineGap? {
+        guard tab.continuing.contains(path + [.second]), let r = catalogRatio(layout, path),
+              let next = catalogRatio(layout, path + [.second]) else { return nil }
+        return LineGap(ratio: r, next: next)
     }
 
     /// The plates not drawn while a drop on this tab lands (`TouchLift.Landing.hides`): their snapshots slide over
@@ -477,21 +496,38 @@ public struct PaneGrid: View {
     /// pane (`AppModel.sizeZoom`) the whole tab surface.
     static func sizeLayout(_ zoom: String?, _ layout: LayoutTree) -> LayoutTree { zoom.map { .pane($0) } ?? layout }
 
+    /// The terminal of each pane of `layout` (pane id → terminal id).
+    static func paneTerminals(_ layout: LayoutTree, _ catalog: CatalogSnapshot?) -> [String: String] {
+        var out: [String: String] = [:]
+        for id in layout.paneIds { if let t = catalog?.pane(id)?.terminalId { out[id] = t } }
+        return out
+    }
+
     /// Opens an idle session at the tab's size in cells (`PaneGeometry.viewSize`:
     /// the largest size at which every shown terminal fits the plate `fit` and
     /// the `crease` draw it in; folded panes keep theirs), or sends an open one
-    /// that size.
+    /// that size; with each shown terminal's own size, its plate's content
+    /// (`PaneGeometry.paneCells`; `terminals`: pane id → terminal id), for a
+    /// view that sizes each terminal: a `maximized` pane's as large as the
+    /// plate area, the panes hidden behind it not listed.
     static func size(_ session: TabTerminalSession, layout: LayoutTree, area: CGSize, cell: CGSize, fit: PaneFit = .none,
-                     crease: Double? = nil) {
+                     crease: Double? = nil, terminals: [String: String] = [:], maximized: String? = nil) {
         // Transient layouts (a window or column animating in) are not a size to send.
         guard area.width > 200, area.height > 120 else { return }
         let s = PaneGeometry.viewSize(layout, areaWidth: area.width, areaHeight: area.height,
                                       gap: Double(Layout.macSidebarInset), header: Double(PlateMetrics.current.header),
                                       inset: Self.contentInset, side: Self.terminalInset, cellWidth: cell.width, cellHeight: cell.height,
                                       folded: fit.folded, stacked: fit.stacked, crease: crease)
+        let plates = PaneGeometry.paneCells(layout, areaWidth: area.width, areaHeight: area.height,
+                                            gap: Double(Layout.macSidebarInset), header: Double(PlateMetrics.current.header),
+                                            inset: Self.contentInset, side: Self.terminalInset, cellWidth: cell.width,
+                                            cellHeight: cell.height, folded: fit.folded, stacked: fit.stacked, crease: crease,
+                                            maximized: maximized)
+        var own: [String: TerminalCells] = [:]
+        for (pane, c) in plates { if let t = terminals[pane] { own[t] = c } }
         switch session.phase {
-        case .idle: session.open(cols: s.cols, rows: s.rows)
-        case .open, .opening: session.resize(cols: s.cols, rows: s.rows)
+        case .idle: session.open(cols: s.cols, rows: s.rows, terminals: own)
+        case .open, .opening: session.resize(cols: s.cols, rows: s.rows, terminals: own)
         case .ended: break
         }
     }
@@ -512,8 +548,10 @@ public struct PaneGrid: View {
                             area: CGSize, cell: CGSize) {
         guard session.tabId == tab.id, let layout = tab.layout else { return }
         let zoom = model.sizeZoom(in: tab)
-        size(session, layout: sizeLayout(zoom, ratioDrag.sizeLayout(tabId: tab.id, layout)), area: area, cell: cell,
-             fit: zoom == nil ? model.window.paneFit(in: tab.id) ?? .none : .none)
+        let sized = sizeLayout(zoom, ratioDrag.sizeLayout(tabId: tab.id, layout))
+        size(session, layout: sized, area: area, cell: cell,
+             fit: zoom == nil ? model.window.paneFit(in: tab.id) ?? .none : .none,
+             terminals: paneTerminals(sized, model.displayedCatalog), maximized: model.shownAlone(in: tab))
     }
 }
 
@@ -597,6 +635,9 @@ private struct GapHandle: View {
     let enabled: Bool
     let gapWidth: Double
     let touch: Bool
+    /// The ratios the drag may reach, and the half-and-half one (`PaneGeometry.Gap.limits`).
+    let range: ClosedRange<Double>
+    let half: Double
     let changed: (Double, Bool) -> Void
     let held: (Double) -> Void
     let released: (Double) -> Void
@@ -642,7 +683,7 @@ private struct GapHandle: View {
             // Double-click a gap: back to half and half.
             .onTapGesture(count: 2) {
                 guard enabled else { return }
-                changed(0.5, true)
+                changed(half, true)
             }
             // In the window's space (the gap moves with the drag): the ratio follows the
             // pointer from where it was grabbed, and the release commits the last ratio shown.
@@ -651,7 +692,7 @@ private struct GapHandle: View {
                 .onChanged { v in
                     guard enabled else { return }
                     let horizontal = gap.axis == .horizontal
-                    var d = dragging ?? gap.drag(from: horizontal ? v.startLocation.x : v.startLocation.y, gap: gapWidth)
+                    var d = dragging ?? gap.drag(from: horizontal ? v.startLocation.x : v.startLocation.y, gap: gapWidth, range: range)
                     changed(d.move(to: horizontal ? v.location.x : v.location.y), false)
                     dragging = d
                 }
@@ -698,12 +739,13 @@ private struct GapHandle: View {
                     .updating($pressing) { _, p, _ in p = true }
                     .onChanged { v in
                         guard enabled else { return }
-                        var d = dragging ?? gap.drag(from: horizontal ? v.startLocation.x : v.startLocation.y, gap: gapWidth)
+                        var d = dragging ?? gap.drag(from: horizontal ? v.startLocation.x : v.startLocation.y, gap: gapWidth, range: range)
                         var s = snap ?? TouchLayout.GapSnap(catchDistance: Double(Layout.touchSnapCatch))
                         let raw = d.move(to: horizontal ? v.location.x : v.location.y)
                         let caughtBefore = s.caught
                         let extent = (horizontal ? gap.frame.width : gap.frame.height) - gapWidth
-                        let ratio = s.apply(raw, extent: extent, time: v.time.timeIntervalSinceReferenceDate)
+                        // A snap stays inside the range too.
+                        let ratio = min(range.upperBound, max(range.lowerBound, s.apply(raw, extent: extent, time: v.time.timeIntervalSinceReferenceDate)))
                         if s.caught != nil, s.caught != caughtBefore { Platform.tick() }
                         dragging = d; snap = s; shown = ratio
                         held(ratio)
@@ -766,7 +808,8 @@ struct PanePlate: View {
     private var stillWants: @MainActor () -> Bool {
         { [weak model, tab, paneId] in
             guard let model else { return false }
-            return model.focusArea == .panes && model.window.focusedPane(in: model.displayedTab ?? tab) == paneId
+            // A terminal peeked over the panes has the keyboard.
+            return model.focusArea == .panes && model.peek == nil && model.window.focusedPane(in: model.displayedTab ?? tab) == paneId
         }
     }
 
@@ -934,7 +977,7 @@ struct PanePlate: View {
                                 clipTop: keyboardClip, linkOwner: TerminalLinkOwner(model: model, machineId: machineId))
                 .debugFrame("terminal:\(paneId)")
             #else
-            TerminalPaneContent(surface: surfaces.surface(tid), focused: focused && model.focusArea == .panes,
+            TerminalPaneContent(surface: surfaces.surface(tid), focused: focused && model.focusArea == .panes && model.peek == nil,
                                 stillWants: stillWants, contextMenu: paneMenu)
                 .debugFrame("terminal:\(paneId)")
             #endif

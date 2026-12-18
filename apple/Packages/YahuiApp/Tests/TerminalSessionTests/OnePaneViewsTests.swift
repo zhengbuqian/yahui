@@ -46,8 +46,11 @@ private final class ChatTabClient: ClientAPI, @unchecked Sendable {
     func command(machineId: String, commandId: String) async throws -> CommandRecordInfo {
         CommandRecordInfo(id: commandId, kind: "", state: .submitted)
     }
-    func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
-        try await fake.openView(machineId: machineId, tabId: tabId, cols: cols, rows: rows)
+    func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) async throws -> any TerminalViewHandle {
+        try await fake.openView(machineId: machineId, tabId: tabId, cols: cols, rows: rows, terminals: terminals)
+    }
+    func openTerminalView(machineId: String, terminalId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
+        try await fake.openTerminalView(machineId: machineId, terminalId: terminalId, cols: cols, rows: rows)
     }
     func shutdown() {}
 }

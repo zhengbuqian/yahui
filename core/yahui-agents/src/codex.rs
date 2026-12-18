@@ -659,6 +659,7 @@ fn tool_meta(name: &str, namespace: Option<&str>, args: &Value) -> (ToolKind, Op
                         allows_text: Some(true),
                         secret: q.get("is_secret").and_then(Value::as_bool),
                         value_type: None,
+                        secret_unknown: None,
                         required: None,
                     })
                 })
@@ -706,6 +707,7 @@ fn tool_meta(name: &str, namespace: Option<&str>, args: &Value) -> (ToolKind, Op
                         allows_text: Some(true),
                         secret: None,
                         value_type: None,
+                        secret_unknown: None,
                         required: None,
                     })
                 })

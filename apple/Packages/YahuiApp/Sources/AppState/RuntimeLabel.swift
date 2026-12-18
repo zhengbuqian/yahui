@@ -70,3 +70,10 @@ public struct RuntimeLabel: Equatable, Sendable {
         return out
     }
 }
+
+extension AppPreferences {
+    /// A machine's runtime as iPhone and iPad write it after the machine's name (`RuntimeLabel.runtime`), by
+    /// "Show backends" (`showBackends`): itself while on; nil while off, the machine's name alone. Off changes only
+    /// the words: a machine's runtimes keep their own sections and rows, also when two then read the same.
+    public func shownRuntime(_ runtime: String?) -> String? { showBackends ? runtime : nil }
+}

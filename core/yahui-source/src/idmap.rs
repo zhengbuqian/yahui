@@ -143,11 +143,13 @@ fn map_layout(pane: &impl Fn(&str) -> yahui_protocol::PaneId, l: PaneLayout) -> 
             ratio,
             first,
             second,
+            continues,
         } => PaneLayout::Split {
             axis,
             ratio,
             first: Box::new(map_layout(pane, *first)),
             second: Box::new(map_layout(pane, *second)),
+            continues,
         },
     }
 }
@@ -172,7 +174,12 @@ fn rewrite_command(
             }
         }
         M::WorkspaceClose(c) => tr(W, &mut c.workspace_id.0)?,
-        M::TabCreate(c) => tr(W, &mut c.workspace_id.0)?,
+        M::TabCreate(c) => {
+            tr(W, &mut c.workspace_id.0)?;
+            if let Some(t) = &mut c.terminal_id {
+                tr(Te, &mut t.0)?;
+            }
+        }
         M::TabRename(c) => tr(T, &mut c.tab_id.0)?,
         M::TabMove(c) => {
             tr(T, &mut c.tab_id.0)?;

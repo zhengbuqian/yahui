@@ -483,6 +483,19 @@ fn layout_paths_and_directions() {
     assert_eq!(check_ratio(0.25).unwrap(), 0.25f32);
 }
 
+/// A ratio Herdr would clamp is refused (`invalid_input`) instead of kept
+/// at the clamp; its ends are kept as they are.
+#[test]
+fn a_ratio_outside_the_range_herdr_keeps_is_refused() {
+    for r in [0.05, 0.099, 0.901, 0.95] {
+        let e = check_ratio(r).unwrap_err();
+        assert_eq!(e.code.as_str(), "invalid_input", "{r}");
+    }
+    assert_eq!(check_ratio(0.1).unwrap(), 0.1f32);
+    assert_eq!(check_ratio(0.9).unwrap(), 0.9f32);
+    assert_eq!(ratio_range(), RatioRange::new(0.1, 0.9));
+}
+
 #[test]
 fn herdr_errors_map_to_yahui_codes() {
     let c = |code: &str, msg: &str| map_herdr_error(code, msg).code.as_str().to_owned();
@@ -550,6 +563,7 @@ fn capability_list_has_no_unsupported_options() {
         "tab.close:keep",
         "workspace.close:keep",
         "pane.split:existing",
+        "tab.create:existing",
         "terminal.create:unplaced",
         "terminal.unplace",
         "terminal.remove",

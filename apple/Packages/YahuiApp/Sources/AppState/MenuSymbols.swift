@@ -10,7 +10,6 @@ extension ShortcutCommand {
         case .newWorktree: "arrow.triangle.branch"
         case .openWorktree: "arrow.up.forward.square"
         case .closeTab, .closePane: "xmark"
-        case .closePaneEndTerminal: "xmark.square"
         case .closeWindow: "macwindow"
         case .renameWorkspace, .renameTab, .renamePane: "pencil"
         case .moveWorkspaceUp: "arrow.up"

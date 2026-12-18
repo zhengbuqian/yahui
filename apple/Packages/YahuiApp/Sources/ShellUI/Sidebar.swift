@@ -139,13 +139,15 @@ private struct SidebarContent: View {
         let search = floating ? "" : shell.sidebarSearch
         let items = model.sidebarItems(filter: filter, search: search)
         let listKey = SidebarFilterRow.listKey(filter: filter, search: search)
+        let cursorLine = SidebarPick.cursorLine(items, cursor: model.sidebar.terminalCursor)
         VStack(spacing: 0) {
             SidebarHeader(shell: shell, floating: floating)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(items) { item in
-                            SidebarLine(model: model, item: item, floating: floating, rowDrag: rowDrag) { row in pick(row, clicked: true) }
+                            SidebarLine(model: model, item: item, floating: floating, rowDrag: rowDrag,
+                                        cursorLine: cursorLine) { row in pick(row, clicked: true) }
                         }
                     }
                     .padding(.horizontal, SidebarMetrics.listInset)
@@ -192,8 +194,10 @@ private struct SidebarContent: View {
                 .onKeyPress(.downArrow) { step(items, by: 1) }
                 .onKeyPress(.leftArrow) { open(items, false) }
                 .onKeyPress(.rightArrow) { open(items, true) }
-                // Return on a selected workspace row renames it inline (the Mac's key monitor takes it first).
+                // Return on a live unplaced terminal's line shows it; on a selected workspace row it renames
+                // the row inline (the Mac's key monitor takes it first: `ShortcutAliases.handle`).
                 .onKeyPress(.return) {
+                    if model.showPeekAtCursor() { return .handled }
                     guard model.dialogs.rename == nil, let row = model.selectedRow, row.kind == .workspace,
                           let m = row.machineId, let w = row.workspaceId,
                           model.canRenameWorkspace(WorkspaceRef(machineId: m, workspaceId: w)).isEnabled else { return .ignored }
@@ -246,8 +250,14 @@ private struct SidebarContent: View {
     }
 
     private func step(_ items: [SidebarItem], by offset: Int) -> KeyPress.Result {
-        guard let next = SidebarItems.step(items, from: SidebarPick.line(items, selectedRowId: model.window.selectedRowId), by: offset),
-              let row = SidebarPick.row(next) else { return .ignored }
+        let from = SidebarPick.cursorLine(items, cursor: model.sidebar.terminalCursor) ?? SidebarPick.line(items, selectedRowId: model.window.selectedRowId)
+        guard let next = SidebarItems.step(items, from: from, by: offset) else { return .ignored }
+        // A live unplaced terminal's line: the keyboard's place only; the selection stays.
+        if let cursor = SidebarPick.cursor(next) {
+            model.sidebar.terminalCursor = cursor
+            return .handled
+        }
+        guard let row = SidebarPick.row(next) else { return .ignored }
         pick(row, clicked: false)
         return .handled
     }
@@ -324,6 +334,25 @@ enum SidebarPick {
         guard let selectedRowId else { return nil }
         return items.first { row($0)?.id == selectedRowId }?.id
     }
+
+    /// The keyboard's place an arrow key gives the line: a live unplaced terminal's (nil: the line selects a row).
+    static func cursor(_ item: SidebarItem) -> SidebarTerminalCursor? {
+        guard item.kind == .terminal, let t = item.terminal, t.live, let m = item.machineId else { return nil }
+        return SidebarTerminalCursor(line: item.id, terminal: TerminalPeek(machineId: m, terminalId: t.id))
+    }
+
+    /// The line of the keyboard's place in this list; nil when it shows no such line.
+    static func cursorLine(_ items: [SidebarItem], cursor: SidebarTerminalCursor?) -> String? {
+        guard let cursor else { return nil }
+        return items.first { $0.id == cursor.line }?.id
+    }
+
+    /// Whether the line (`row`: the row it selects) is drawn as the selected one: while the list shows the
+    /// keyboard's place on a terminal's line (`cursorLine`), that line and no other; otherwise the selected row's.
+    static func marks(line: String, row: String?, cursorLine: String?, selectedRowId: String?) -> Bool {
+        if let cursorLine { return line == cursorLine }
+        return row != nil && row == selectedRowId
+    }
 }
 
 /// One line of the list.
@@ -333,6 +362,8 @@ private struct SidebarLine: View {
     let floating: Bool
     /// The workspace rows' drag on the Mac: their drop line is its.
     let rowDrag: SidebarRowDrag
+    /// The line of the keyboard's place the list shows (`SidebarPick.cursorLine`): drawn as the selection.
+    let cursorLine: String?
     let pick: (SidebarRow) -> Void
     /// The iPad's drop line (`WorkspaceDropDelegate`): above this row (true), below it (false), none (nil).
     @State private var dropBefore: Bool?
@@ -453,7 +484,7 @@ private struct SidebarLine: View {
     }
 
     private func rowLine(_ row: SidebarRow) -> some View {
-        let selected = model.window.selectedRowId == row.id
+        let selected = SidebarPick.marks(line: item.id, row: row.id, cursorLine: cursorLine, selectedRowId: model.window.selectedRowId)
         // A group's list is not ordered by the catalog: nothing is dragged or dropped there.
         let ref = item.section == .group ? nil : workspaceRef(row)
         let drop = dropLine(ref)
@@ -503,7 +534,7 @@ private struct SidebarLine: View {
     /// A Needs You line: "pane · tab", then the workspace (when it is not the project's own) and
     /// what the agent waits for. A click opens the agent's workspace on its tab and pane.
     private func needsLine(_ e: NeedsYouEntry, row: SidebarRow?) -> some View {
-        let selected = row.map { model.window.selectedRowId == $0.id } ?? false
+        let selected = SidebarPick.marks(line: item.id, row: row?.id, cursorLine: cursorLine, selectedRowId: model.window.selectedRowId)
         return indented {
             HStack(spacing: 8) {
                 AgentMark(kind: e.agentKind, size: 15)
@@ -545,14 +576,25 @@ private struct SidebarLine: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
         .accessibilityAddTraits(.isButton)
+        .contextMenu {
+            if let m = item.machineId {
+                let terminals = item.terminals
+                ActionItem(L10n.t("menu.removeFinishedTerminals"), model.canRemoveFinishedTerminals(terminals, machineId: m), role: .destructive) {
+                    Task { await model.removeFinishedTerminals(terminals, machineId: m) }
+                }
+            }
+        }
         .debugFrame("unplaced-group:\(item.id)")
     }
 
     private func terminalLine(_ t: TerminalInfo, machineId: String) -> some View {
-        indented {
+        // The keyboard's place (arrow keys) is drawn as the selection: the list's capsule goes under it.
+        let selected = SidebarPick.marks(line: item.id, row: nil, cursorLine: cursorLine, selectedRowId: nil)
+        return indented {
             HStack(spacing: 6) {
                 AgentMark(kind: t.agentKind, size: 14)
                 Text(t.label.isEmpty ? L10n.t("common.untitled") : t.label).font(.yahui(.macBody)).lineLimit(1)
+                    .truncationMode(t.labelCut == .middle ? .middle : .tail)
                     .foregroundStyle(theme.color(t.live ? .nativeText : .nativeTertiary))
                 Spacer(minLength: 0)
                 // A muted terminal: the muted glyph.
@@ -561,10 +603,25 @@ private struct SidebarLine: View {
                             unconfirmed: model.isUnconfirmed(.terminal, t.id, machineId: machineId))
             }
         }
+        .anchorPreference(key: SidebarSelectionAnchorKey.self, value: .bounds) {
+            selected ? SidebarSelectionAnchor(rowId: item.id, bounds: $0) : nil
+        }
         .contentShape(Rectangle())
+        // A live terminal's click (and its default action) shows it live over the pane area; on the Mac
+        // its press that moves is its drag (a workspace row, a plate's side, a tab).
+        .modifier(UnplacedRowPress(model: model, terminal: t, machineId: machineId, rowDrag: rowDrag))
+        .accessibilityAddTraits(t.live ? .isButton : [])
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAction { model.showPeek(terminalId: t.id, machineId: machineId) }
         .contextMenu {
-            ActionItem(L10n.t("menu.openBeside"), model.canPlaceTerminal(machineId, t.id)) {
-                Task { await model.place(terminalId: t.id, machineId: machineId) }
+            ActionItem(L10n.t("menu.terminal.openInNewTab"), model.canOpenInNewTab(terminalId: t.id, machineId: machineId)) {
+                Task { await model.openInNewTab(terminalId: t.id, machineId: machineId) }
+            }
+            ActionItem(L10n.t("menu.terminal.openBeside"), model.canPlace(terminalId: t.id, machineId: machineId)) {
+                Task { await model.place(terminalId: t.id, machineId: machineId, direction: .right) }
+            }
+            ActionItem(L10n.t("menu.terminal.openBelow"), model.canPlace(terminalId: t.id, machineId: machineId)) {
+                Task { await model.place(terminalId: t.id, machineId: machineId, direction: .down) }
             }
             Divider()
             ActionItem(L10n.t("menu.endTerminal"), model.canEndTerminal(machineId, t.id), role: .destructive) {
@@ -574,7 +631,7 @@ private struct SidebarLine: View {
                 Task { await model.removeTerminal(machineId, t.id) }
             }
         }
-        .modifier(SidebarRowHover(lineId: item.id, selected: false))
+        .modifier(SidebarRowHover(lineId: item.id, selected: selected))
         .debugFrame("unplaced:\(t.id)")
     }
 

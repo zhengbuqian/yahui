@@ -46,17 +46,18 @@ public struct TabSlide: Equatable, Sendable {
 
     public var tab: String { ids[from] }
 
-    /// The finger is `dx` along the strip: the capsule follows it, the slot follows the capsule. True
-    /// when the slot changed (a selection tick).
+    /// The finger is `dx` along the strip: the capsule follows it, the slot follows the capsule; with the
+    /// finger off the strip (`inside` false), the slot it started in, so a release there sends nothing.
+    /// True when the slot changed (a selection tick).
     @discardableResult
-    public mutating func move(_ dx: Double) -> Bool {
+    public mutating func move(_ dx: Double, inside: Bool = true) -> Bool {
         guard movable else {
             offset = max(-Self.maxGive, min(Self.maxGive, dx * Self.give))
             return false
         }
         let lo = -widths[..<from].reduce(0, +), hi = widths[(from + 1)...].reduce(0, +)
         offset = dx < lo ? lo + (dx - lo) * Self.rubber : dx > hi ? hi + (dx - hi) * Self.rubber : dx
-        let slot = Self.slot(from: from, dx: offset, widths: widths)
+        let slot = inside ? Self.slot(from: from, dx: offset, widths: widths) : from
         guard slot != to else { return false }
         to = slot
         return true

@@ -57,12 +57,12 @@ import Observation
     /// A recent workspace as an entry shows it: its name, and its machine's as the rest of the app
     /// names that machine (`AppModel.machineName`: the name this device showed last when the connection does
     /// not list it, never its id), and its runtime's (backend and session) when the machine runs more than
-    /// one, as Home's sections do.
+    /// one and "Show backends" is on, as Home's sections do.
     public struct Entry: Equatable, Sendable {
         public var workspace: WorkspaceRef
         public var name: String
         public var machine: String
-        /// nil: the machine runs one runtime.
+        /// nil: the machine runs one runtime, or "Show backends" is off.
         public var runtime: String? = nil
         /// The machine and its runtime as every list writes them: the runtime whole, the machine's name gives way.
         public var label: RuntimeLabel { RuntimeLabel(machine: machine, runtime: runtime) }
@@ -74,7 +74,7 @@ import Observation
         let c = model.catalog.catalog(workspace.machineId)
         let runtime = (c?.runtimes.count ?? 0) > 1 ? w.flatMap { c?.runtime($0.runtimeId)?.displayName } : nil
         return Entry(workspace: workspace, name: model.workspaceName(w), machine: model.machineName(workspace.machineId),
-                     runtime: runtime)
+                     runtime: model.preferences.shownRuntime(runtime))
     }
 
     /// The recent workspaces under the pane switcher's layout and the tab list's tabs: every

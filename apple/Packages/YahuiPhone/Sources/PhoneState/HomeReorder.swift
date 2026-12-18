@@ -64,11 +64,12 @@ public struct HomeReorderRow: Equatable, Sendable, Identifiable {
                 groups.isEmpty ? [(m.id, nil, m.children)] : groups.map { ($0.id, $0.header, $0.rows) }
             var under: [HomeReorderSet] = []
             for p in parts {
-                out += sets(p.rows, id: p.id, label: RuntimeLabel(machine: m.title, runtime: p.header),
+                let runtime = model.preferences.shownRuntime(p.header)
+                out += sets(p.rows, id: p.id, label: RuntimeLabel(machine: m.title, runtime: runtime),
                             runtimes: runtimes, model: model)
                 // A group in one runtime's section (each runtime has its own Home) names that runtime too.
                 for g in p.rows where g.kind != .workspace {
-                    under += sets(g.children, id: g.id, label: RuntimeLabel(machine: m.title, runtime: p.header, after: g.title),
+                    under += sets(g.children, id: g.id, label: RuntimeLabel(machine: m.title, runtime: runtime, after: g.title),
                                   runtimes: runtimes, model: model)
                 }
             }
@@ -105,7 +106,8 @@ public struct HomeReorderRow: Equatable, Sendable, Identifiable {
         }
         let several = parts.count > 1
         return parts.map { part in
-            let runtime = several ? part.runtime.map { rt in runtimes.first { $0.id == rt }?.displayName ?? rt } : nil
+            let runtime = several ? model.preferences.shownRuntime(part.runtime.map { rt in runtimes.first { $0.id == rt }?.displayName ?? rt })
+                : nil
             let rows = part.rows.map { r in
                 var r = r
                 r.movable = part.rows.count > 1 && !r.row.disabled && model.canMoveWorkspace(r.ref).isEnabled

@@ -234,7 +234,7 @@ import TerminalSession
         endLinkHover()
     }
 
-    public func reset() { view.resetTerminal() }
+    public func prepareRepaint() { view.prepareRepaint() }
 
     public func noteFrame(_ facts: TerminalFrameFacts?) {
         frameFacts = facts

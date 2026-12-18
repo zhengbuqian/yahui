@@ -1,7 +1,6 @@
 //! Every structural command as a pure document transformation: what it
 //! changes, that unknown fields survive at every level, and that herdr-app's
-//! own reader (its `layout.rs`, `model.rs`, `mirror.rs`, compiled here from the
-//! pinned submodule) reads the result.
+//! reader (compiled here from the pinned submodule) reads the result.
 
 #![allow(dead_code, unused_imports, clippy::all)]
 
@@ -82,9 +81,9 @@ fn assert_unknowns(d: &Document) {
     if let Some(p1) = find("p1") {
         assert_eq!(p1["content"]["x_content"], 5);
     }
-    // A size belongs to its slot (herdr-app: "sizes stay with the places"; a
+    // A size belongs to its slot (sizes stay with the places; a
     // split's wrapper takes the target's slot size). Only moving p1 itself
-    // drops its old slot, as herdr-app's `move_pane` resets the moved size.
+    // drops its old slot: a moved pane's size is reset.
     if find("p1").is_some() && !MOVED_P1.with(|m| m.get()) {
         assert!(v.to_string().contains(r#""x_size":6"#), "the size slot of p1 survives: {v}");
     }
@@ -197,7 +196,7 @@ fn edit_details() {
     assert!(matches!(edit::set_ratio(&mut d, "t1", &[false], 0.5), Err(EditError::NotFound(_))), "p1 is a pane, not a split");
     assert!(matches!(edit::set_ratio(&mut d, "t1", &[], 1.5), Err(EditError::Invalid(_))));
 
-    // Rename to empty: named Herdr's way again; a pane title clears.
+    // Rename to empty: named after its first terminal's folder again; a pane title clears.
     let mut d = parse(rich());
     edit::rename_space(&mut d, "s1", "").unwrap();
     edit::rename_pane(&mut d, "p1", "x").unwrap();
@@ -262,7 +261,7 @@ fn the_reconcile_fold_writes_what_the_view_shows() {
     // Into an empty document: what a missing document becomes on its first write.
     let mut d = Document::default();
     edit::fold_reconcile(&mut d, &terms, &HashSet::new(), "/home/u");
-    assert_eq!(outline(&d), ["s2/t3: p-t7", "sN/tb-t8: p-t8", "s1/t1: p-t9"], "adopted in address order, as herdr-app");
+    assert_eq!(outline(&d), ["s2/t3: p-t7", "sN/tb-t8: p-t8", "s1/t1: p-t9"], "adopted in address order");
     upstream_reads(&d);
 }
 
@@ -273,7 +272,7 @@ fn the_reconcile_fold_writes_what_the_view_shows() {
 #[test]
 fn a_terminal_the_command_places_is_taken_out_of_a_peers_adoption() {
     let terms = terminals(vec![term("t1"), term("t2"), term("t4"), term("t5"), term("t9").space("sN").tab("tN")]);
-    // What herdr-app's own `adopt` (window.rs) made of t9: a new unnamed space under
+    // What herdr-app writes when it adopts t9: a new unnamed space under
     // the label's id, its own random pane id.
     let mut d = parse(rich());
     let mut adopted = json_of(&d);
@@ -315,7 +314,7 @@ fn a_terminal_the_command_places_is_taken_out_of_a_peers_adoption() {
 }
 
 /// A terminal a command adds by labels while the document is understood is
-/// written where the reconcile would put it, under the command's own (herdr-app
+/// written where the reconcile would put it, under the command's own (document
 /// form) ids: the view does not move, and the result's pane id is in the
 /// document.
 #[test]
@@ -378,4 +377,252 @@ fn kill_trees_spare_labeled_children() {
     let mut doomed = edit::kill_tree(&terms, &["t1".to_owned()]);
     doomed.sort();
     assert_eq!(doomed, ["t1", "t2", "t3"]);
+}
+
+/// Split right, split the new pane right again, drag each divider far
+/// toward either end: every sibling keeps a weight above 0, and a ratio that
+/// would leave the part after the divider nothing is refused. The splits
+/// give the target and the new pane each half of the target's share.
+#[test]
+fn splits_and_drags_never_write_a_zero_weight() {
+    let weights = |d: &Document| -> Vec<f64> {
+        json_of(d)["spaces"][0]["tabs"][1]["root"]["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["size"]["weight"].as_f64().unwrap())
+            .collect()
+    };
+    let mut d = parse(rich());
+    edit::split_pane(&mut d, "p4", Axis::Row, None, edit::terminal_pane("pH", "tH"), "sa").unwrap();
+    assert_eq!(weights(&d), [0.5, 0.5]);
+    edit::split_pane(&mut d, "pH", Axis::Row, None, edit::terminal_pane("pG", "tG"), "sb").unwrap();
+    assert_eq!(weights(&d), [0.5, 0.25, 0.25]);
+    for (path, ratio) in [(&[true][..], 0.95), (&[][..], 0.05), (&[true][..], 0.05), (&[][..], 0.09)] {
+        edit::set_ratio(&mut d, "t2", path, ratio).unwrap();
+        let w = weights(&d);
+        assert!(w.iter().all(|w| *w > 0.0), "{path:?} {ratio}: {w:?}");
+        assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-9, "the total stays: {w:?}");
+    }
+    let before = weights(&d);
+    assert!(matches!(edit::set_ratio(&mut d, "t2", &[], 0.95), Err(EditError::Invalid(_))), "past the next pane");
+    assert_eq!(weights(&d), before);
+    upstream_reads(&d);
+}
+
+/// One tab `t1` whose root is `root`.
+fn one_tab(root: Value) -> Document {
+    parse(json!({"spaces": [{"id": "s1", "name": "", "folder": "/a", "tabs": [{"id": "t1", "name": "", "root": root}]}]}))
+}
+
+/// A terminal pane; `weight` written as its size when given.
+fn pane(id: &str, weight: Option<f64>) -> Value {
+    let mut p = json!({"id": id, "type": "block", "content": {"terminal": format!("term-{id}")}});
+    if let Some(w) = weight {
+        p["size"] = json!({ "weight": w });
+    }
+    p
+}
+
+fn line(kind: &str, id: &str, children: Vec<Value>) -> Value {
+    json!({"id": id, "type": kind, "children": children})
+}
+
+/// The weights written on the children of the container at `at` (child
+/// indexes from the tab's root); `None`: no size.
+fn sizes(d: &Document, at: &[usize]) -> Vec<Option<f64>> {
+    let mut n = json_of(d)["spaces"][0]["tabs"][0]["root"].clone();
+    for i in at {
+        n = n["children"][*i].clone();
+    }
+    n["children"].as_array().unwrap().iter().map(|c| c["size"]["weight"].as_f64()).collect()
+}
+
+/// The weights a divider drag writes in a row of
+/// `weights` (unset: 1): the children
+/// share the row's length by weight; the divider after child `i` is dragged
+/// so child `i` takes `r` of the length from its start to the row's end (the
+/// catalog's ratio at that divider); the two children beside it share their
+/// old sum in proportion to their new lengths; nobody else changes.
+fn dragged(weights: &[Option<f64>], i: usize, r: f64) -> Vec<Option<f64>> {
+    let w = |k: usize| weights[k].unwrap_or(1.0);
+    let length = 1000.0;
+    let rest: f64 = (i..weights.len()).map(w).sum();
+    let (la, lb) = (w(i) / rest * length, w(i + 1) / rest * length);
+    let new_a = r * length;
+    let sum = w(i) + w(i + 1);
+    let mut out = weights.to_vec();
+    out[i] = Some(sum * new_a / (la + lb));
+    out[i + 1] = Some(sum * (la + lb - new_a) / (la + lb));
+    out
+}
+
+fn assert_close(got: &[Option<f64>], want: &[Option<f64>], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: {got:?} {want:?}");
+    for (g, w) in got.iter().zip(want) {
+        match (g, w) {
+            (Some(g), Some(w)) => assert!((g - w).abs() < 1e-9, "{what}: {got:?} {want:?}"),
+            _ => assert_eq!(g, w, "{what}: {got:?} {want:?}"),
+        }
+    }
+}
+
+/// A divider in a row of three or four moves only the two parts beside it;
+/// the rest keep their weights (an
+/// unset one stays unset).
+#[test]
+fn a_divider_moves_only_its_two_neighbours() {
+    let three = || one_tab(line("row", "t1", vec![pane("a", None), pane("b", None), pane("c", None)]));
+    // The first divider: the catalog's root ratio is a's share of the whole row.
+    let mut d = three();
+    edit::set_ratio(&mut d, "t1", &[], 0.5).unwrap();
+    assert_close(&sizes(&d, &[]), &dragged(&[None, None, None], 0, 0.5), "three, first divider");
+    assert_close(&sizes(&d, &[]), &[Some(1.5), Some(0.5), None], "three, first divider");
+    // The second divider: the ratio of the rest (b | c).
+    let mut d = three();
+    edit::set_ratio(&mut d, "t1", &[true], 0.25).unwrap();
+    assert_close(&sizes(&d, &[]), &dragged(&[None, None, None], 1, 0.25), "three, second divider");
+    upstream_reads(&d);
+
+    let q = Some(0.25);
+    let four = || one_tab(line("row", "t1", vec![pane("a", q), pane("b", q), pane("c", q), pane("d", q)]));
+    for (path, i, r) in [(&[][..], 0, 0.1), (&[true][..], 1, 0.5), (&[true][..], 1, 0.6), (&[true, true][..], 2, 0.3)] {
+        let mut d = four();
+        edit::set_ratio(&mut d, "t1", path, r).unwrap();
+        assert_close(&sizes(&d, &[]), &dragged(&[q, q, q, q], i, r), &format!("four, divider {i} to {r}"));
+        upstream_reads(&d);
+    }
+}
+
+/// Nested lines: a divider beside a container moves the container as one
+/// part (its children keep their weights); a divider inside it moves only its
+/// two children there; a row nested in a row is its own line.
+#[test]
+fn a_divider_beside_a_container_moves_it_whole() {
+    let nested = || {
+        one_tab(line("row", "t1", vec![
+            pane("a", None),
+            line("column", "c1", vec![pane("x", Some(0.5)), pane("y", Some(0.25)), pane("z", Some(0.25))]),
+            pane("d", Some(2.0)),
+        ]))
+    };
+    let mut d = nested();
+    edit::set_ratio(&mut d, "t1", &[], 0.4).unwrap();
+    assert_close(&sizes(&d, &[]), &dragged(&[None, None, Some(2.0)], 0, 0.4), "row");
+    assert_close(&sizes(&d, &[]), &[Some(1.6), Some(0.4), Some(2.0)], "row");
+    assert_close(&sizes(&d, &[1]), &[Some(0.5), Some(0.25), Some(0.25)], "the column's children");
+    // The column's first divider: [true, false] is the column (first of the row's rest).
+    let mut d = nested();
+    edit::set_ratio(&mut d, "t1", &[true, false], 0.25).unwrap();
+    assert_close(&sizes(&d, &[]), &[None, None, Some(2.0)], "row");
+    assert_close(&sizes(&d, &[1]), &dragged(&[Some(0.5), Some(0.25), Some(0.25)], 0, 0.25), "column");
+    upstream_reads(&d);
+
+    // A row inside a row (left by closing the other half of a column): the inner row is one part.
+    let mut d = one_tab(line("row", "t1", vec![pane("a", None), line("row", "r2", vec![pane("b", None), pane("c", None)])]));
+    edit::set_ratio(&mut d, "t1", &[], 0.75).unwrap();
+    assert_close(&sizes(&d, &[]), &[Some(1.5), Some(0.5)], "outer row");
+    assert_close(&sizes(&d, &[1]), &[None, None], "inner row");
+
+    // A fixed pixel size beside the divider: refused; one further along: kept as it is.
+    let mut d = one_tab(line("row", "t1", vec![pane("a", None), json!({"id": "b", "type": "block", "content": {"terminal": "tb"}, "size": {"px": 120.0}}), pane("c", None)]));
+    assert!(matches!(edit::set_ratio(&mut d, "t1", &[], 0.5), Err(EditError::Invalid(_))));
+    let mut d = one_tab(line("row", "t1", vec![pane("a", None), pane("b", None), json!({"id": "c", "type": "block", "content": {"terminal": "tc"}, "size": {"px": 120.0}})]));
+    edit::set_ratio(&mut d, "t1", &[], 0.5).unwrap();
+    assert_close(&sizes(&d, &[])[..2], &[Some(1.5), Some(0.5)], "px after");
+    assert_eq!(json_of(&d)["spaces"][0]["tabs"][0]["root"]["children"][2]["size"], json!({"px": 120.0}));
+}
+
+/// Children the catalog does not show are not parts of its splits: a stack
+/// whose tabs all closed (stacks stay even empty) sits in a row of a, b, c, and the
+/// catalog shows a | b | c; each divider moves the two shown parts beside it and
+/// the stack keeps its size. A stack shows its active tab: a row there is the
+/// catalog's root split.
+#[test]
+fn a_divider_skips_children_the_catalog_does_not_show() {
+    let mut empty = line("stack", "s", vec![]);
+    empty["size"] = json!({"weight": 2.0});
+    let row = || one_tab(line("row", "t1", vec![pane("a", None), empty.clone(), pane("b", None), pane("c", None)]));
+    let mut d = row();
+    edit::set_ratio(&mut d, "t1", &[], 0.5).unwrap();
+    let want = dragged(&[None, None, None], 0, 0.5);
+    assert_close(&sizes(&d, &[]), &[want[0], Some(2.0), want[1], want[2]], "first divider");
+    let mut d = row();
+    edit::set_ratio(&mut d, "t1", &[true], 0.25).unwrap();
+    let want = dragged(&[None, None, None], 1, 0.25);
+    assert_close(&sizes(&d, &[]), &[want[0], Some(2.0), want[1], want[2]], "second divider");
+    upstream_reads(&d);
+
+    let mut stack = line("stack", "st", vec![line("row", "ta", vec![pane("x", None)]), line("row", "tb", vec![pane("b", None), pane("c", None)])]);
+    stack["active"] = json!("tb");
+    let mut d = one_tab(stack);
+    edit::set_ratio(&mut d, "t1", &[], 0.25).unwrap();
+    assert_close(&sizes(&d, &[1]), &[Some(0.5), Some(1.5)], "the active tab's row");
+    assert_close(&sizes(&d, &[0]), &[None], "the other tab");
+    upstream_reads(&d);
+}
+
+/// The fields of a layout tree that splits, closes and drags decide: ids,
+/// weights and `hidden`, written the same way for this crate's document and
+/// herdr-app's reader of it.
+fn shape(v: &Value) -> Value {
+    let children: Vec<Value> = v["children"].as_array().map(|c| c.iter().map(shape).collect()).unwrap_or_default();
+    json!({"id": v["id"], "weight": v["size"]["weight"], "hidden": v["hidden"].as_bool().unwrap_or(false), "children": children})
+}
+
+fn root_of(d: &Document) -> Value {
+    json_of(d)["spaces"][0]["tabs"][0]["root"].clone()
+}
+
+fn upstream_root(d: &Document) -> layout::Node {
+    serde_json::from_value(root_of(d)).unwrap()
+}
+
+/// A hidden block (`hidden: true`) in a row of three: the catalog shows
+/// a | c, the panes herdr-app's reader shows for the same document; a divider
+/// moves the two shown parts beside it and the hidden one keeps its weight;
+/// a split or a close beside it gives the same tree in both. Closing the last
+/// shown pane leaves the tab with its hidden pane (it still counts as a
+/// pane), drawn empty.
+#[test]
+fn hidden_blocks_keep_their_place_through_drags_splits_and_closes() {
+    let mut b = pane("b", Some(2.0));
+    b["hidden"] = json!(true);
+    let row = || one_tab(line("row", "t1", vec![pane("a", None), b.clone(), pane("c", None)]));
+
+    let up = upstream_root(&row());
+    let drawn: Vec<&str> = up.visible_blocks().iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(drawn, ["a", "c"]);
+    let terms = terminals(["a", "b", "c", "n"].iter().map(|p| term(&format!("term-{p}"))).collect());
+    let view = hc_backend::arrange::arrange(&hc_backend::document::classify(json_of(&row())), &terms, &Default::default());
+    assert_eq!(view.workspaces[0].tabs[0].layout.as_ref().unwrap().pane_ids(), drawn, "the catalog shows the panes herdr-app's reader shows");
+
+    let mut d = row();
+    edit::set_ratio(&mut d, "t1", &[], 0.25).unwrap();
+    let want = dragged(&[None, None], 0, 0.25);
+    assert_close(&sizes(&d, &[]), &[want[0], Some(2.0), want[1]], "the divider between a and c");
+    assert_eq!(root_of(&d)["children"][1]["hidden"], json!(true));
+    assert!(matches!(edit::set_ratio(&mut row(), "t1", &[true], 0.5), Err(EditError::NotFound(_))), "a | c has one divider");
+    upstream_reads(&d);
+
+    let mut d = row();
+    edit::split_pane(&mut d, "a", Axis::Row, None, edit::terminal_pane("n", "term-n"), "s-n").unwrap();
+    let mut up = upstream_root(&row());
+    assert!(up.split("a", layout::Axis::Row, serde_json::from_value(pane("n", None)).unwrap(), "s-n".into()));
+    assert_eq!(shape(&root_of(&d)), shape(&serde_json::to_value(&up).unwrap()), "split a");
+    upstream_reads(&d);
+
+    let mut d = row();
+    let mut up = upstream_root(&d);
+    for p in ["c", "a"] {
+        let gone = edit::remove_pane(&mut d, p).unwrap();
+        assert!(!gone.tab_closed, "closing {p}");
+        up.remove(p);
+        assert_eq!(shape(&root_of(&d)), shape(&serde_json::to_value(&up).unwrap()), "close {p}");
+        upstream_reads(&d);
+    }
+    assert_eq!(shape(&root_of(&d))["children"], json!([{"id": "b", "weight": 4.0, "hidden": true, "children": []}]));
+    let view = hc_backend::arrange::arrange(&hc_backend::document::classify(json_of(&d)), &terms, &Default::default());
+    assert_eq!(view.workspaces[0].tabs[0].layout, None);
+    assert_eq!(view.workspaces[0].tabs[0].panes.len(), 1);
 }

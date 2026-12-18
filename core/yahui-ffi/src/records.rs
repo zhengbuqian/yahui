@@ -566,6 +566,35 @@ mod version_tests {
         got.sort();
         assert_eq!(got, [("rt-1".to_owned(), Some("0.9.5".to_owned())), ("rt-2".to_owned(), None)]);
     }
+
+    /// Each runtime carries the ratios it keeps, none when it keeps any in
+    /// (0, 1).
+    #[test]
+    fn a_runtime_carries_its_ratio_range() {
+        let rt = |id: &str, range: Option<(f64, f64)>| {
+            let mut v = json!({"id": id, "machine_id": "machine-a", "backend": "herdr",
+                "session_name": "default", "epoch": "e", "revision": "1", "freshness": "live",
+                "observed_at": "x", "capabilities": ["layout.set_ratio"]});
+            if let Some((min, max)) = range {
+                v["ratio_range"] = json!({"min": min, "max": max});
+            }
+            v
+        };
+        let snap = json!({"machine_id": "machine-a", "revision": "1",
+            "runtimes": [rt("rt-1", Some((0.1, 0.9))), rt("rt-2", None)],
+            "workspaces": [], "tabs": [], "panes": [], "terminals": []});
+        let st = pc::CatalogState::from_snapshot(serde_json::from_value(snap).unwrap()).unwrap();
+        let mut got: Vec<(String, Option<RatioRange>)> = Catalog::of(&st, 0, false)
+            .runtimes
+            .into_iter()
+            .map(|r| (r.id, r.ratio_range))
+            .collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            got,
+            [("rt-1".to_owned(), Some(RatioRange { min: 0.1, max: 0.9 })), ("rt-2".to_owned(), None)]
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -601,7 +630,7 @@ open_vocabulary! {
 }
 
 /// One backend instance on a machine.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Runtime {
     pub id: String,
     pub backend: Backend,
@@ -618,10 +647,20 @@ pub struct Runtime {
     /// The agents `agent.launch` can start here (installed on the machine),
     /// in the source's order; empty when none or not reported.
     pub launchers: Vec<Launcher>,
+    /// The ratios the runtime keeps for `layout.set_ratio` (a divider is
+    /// dragged only inside them); none: any ratio in (0, 1).
+    pub ratio_range: Option<RatioRange>,
     /// The version the backend reports of itself (`0.9.5`); while the
     /// runtime is stale, the last one it reported; none until it has
     /// reported one. Display only.
     pub backend_version: Option<String>,
+}
+
+/// The ratios a runtime keeps (`Runtime.ratio_range`), both ends included.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RatioRange {
+    pub min: f64,
+    pub max: f64,
 }
 
 /// An agent a runtime can start (`Runtime.launchers`,
@@ -696,6 +735,9 @@ pub enum LayoutNode {
         ratio: f64,
         first: Box<LayoutNode>,
         second: Box<LayoutNode>,
+        /// The rest of the parent split's row or column (catalog `continues`):
+        /// the parent's divider moves only the two parts beside it.
+        continues: bool,
     },
 }
 
@@ -710,11 +752,13 @@ impl From<&pc::PaneLayout> for LayoutNode {
                 ratio,
                 first,
                 second,
+                continues,
             } => LayoutNode::Split {
                 axis: axis.into(),
                 ratio: *ratio,
                 first: Box::new(first.as_ref().into()),
                 second: Box::new(second.as_ref().into()),
+                continues: *continues,
             },
         }
     }
@@ -869,6 +913,9 @@ pub struct Terminal {
     /// terminal, else the agent's name or kind, else the last component of
     /// the working directory, else empty.
     pub label: String,
+    /// Which of those `label` is. Control: a row cuts a title or folder
+    /// label in the middle (its end tells rows apart), others at the end.
+    pub label_source: TerminalLabelSource,
     pub title: Option<String>,
     pub cwd: Option<String>,
     pub lifecycle: Lifecycle,
@@ -975,14 +1022,27 @@ pub struct Catalog {
     pub terminals: Vec<Terminal>,
 }
 
-fn terminal_label(t: &pc::Terminal) -> String {
+/// Where a terminal's `label` comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TerminalLabelSource {
+    Title,
+    Name,
+    Agent,
+    Folder,
+    /// No label.
+    Empty,
+}
+
+fn terminal_label(t: &pc::Terminal) -> (String, TerminalLabelSource) {
+    use TerminalLabelSource as S;
     let nonempty = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
     nonempty(&t.title)
-        .or_else(|| nonempty(&t.name))
+        .map(|l| (l, S::Title))
+        .or_else(|| nonempty(&t.name).map(|l| (l, S::Name)))
         .or_else(|| {
             t.agent
                 .as_ref()
-                .map(|a| nonempty(&a.name).unwrap_or_else(|| a.kind.clone()))
+                .map(|a| (nonempty(&a.name).unwrap_or_else(|| a.kind.clone()), S::Agent))
         })
         .or_else(|| {
             t.cwd.as_deref().and_then(|c| {
@@ -990,10 +1050,10 @@ fn terminal_label(t: &pc::Terminal) -> String {
                     .rsplit('/')
                     .next()
                     .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
+                    .map(|l| (l.to_owned(), S::Folder))
             })
         })
-        .unwrap_or_default()
+        .unwrap_or((String::new(), S::Empty))
 }
 
 impl From<&yahui_client::CatalogView> for Catalog {
@@ -1044,6 +1104,10 @@ impl Catalog {
                             yolo_args: l.yolo_args.clone(),
                         })
                         .collect(),
+                    ratio_range: r
+                        .ratio_range
+                        .as_ref()
+                        .map(|k| RatioRange { min: k.min, max: k.max }),
                     backend_version: r.backend_version.clone(),
                 })
                 .collect(),
@@ -1137,53 +1201,57 @@ impl Catalog {
                 .collect(),
             terminals: s
                 .terminals()
-                .map(|t| Terminal {
-                    id: t.id.to_string(),
-                    runtime_id: t.runtime_id.to_string(),
-                    label: terminal_label(t),
-                    title: t.title.clone(),
-                    cwd: t.cwd.clone(),
-                    lifecycle: (&t.lifecycle).into(),
-                    agent: t.agent.as_ref().map(|a| AgentInfo {
-                        kind: a.kind.clone(),
-                        name: a.name.clone(),
-                        identified_by: (&a.identified_by).into(),
-                    }),
-                    status: t.status.as_ref().map(|st| TerminalStatus {
-                        state: match st.state.as_str() {
-                            "idle" => TerminalState::Idle,
-                            "working" => TerminalState::Working,
-                            "blocked" => TerminalState::Blocked,
-                            "done" => TerminalState::Done,
-                            "error" => TerminalState::Error,
-                            other => TerminalState::Unknown(other.to_owned()),
-                        },
-                        reason: st.reason.as_deref().map(|r| match r {
-                            "permission" => BlockReason::Permission,
-                            "question" => BlockReason::Question,
-                            "auth" => BlockReason::Auth,
-                            other => BlockReason::Unknown(other.to_owned()),
+                .map(|t| {
+                    let (label, label_source) = terminal_label(t);
+                    Terminal {
+                        id: t.id.to_string(),
+                        runtime_id: t.runtime_id.to_string(),
+                        label,
+                        label_source,
+                        title: t.title.clone(),
+                        cwd: t.cwd.clone(),
+                        lifecycle: (&t.lifecycle).into(),
+                        agent: t.agent.as_ref().map(|a| AgentInfo {
+                            kind: a.kind.clone(),
+                            name: a.name.clone(),
+                            identified_by: (&a.identified_by).into(),
                         }),
-                        source: (&st.source).into(),
-                        observed_at: st.observed_at.clone(),
-                    }),
-                    placement: s
-                        .panes_of_terminal(t.id.as_str())
-                        .into_iter()
-                        .map(|p| TerminalPlacement {
-                            pane_id: p.id.to_string(),
-                            tab_id: p.tab_id.to_string(),
-                            workspace_id: p.workspace_id.to_string(),
-                        })
-                        .collect(),
-                    parent_terminal_id: t.parent_terminal_id.as_ref().map(|p| p.to_string()),
-                    capabilities: t.capabilities.clone(),
-                    busy: t.busy,
-                    chat_binding: (&t.chat_binding).into(),
-                    launch: t.launch.as_ref().map(TerminalLaunch::from),
-                    muted: t.muted,
-                    alerts_muted: s.alerts_muted(t.id.as_str()),
-                    revision: t.revision.to_string(),
+                        status: t.status.as_ref().map(|st| TerminalStatus {
+                            state: match st.state.as_str() {
+                                "idle" => TerminalState::Idle,
+                                "working" => TerminalState::Working,
+                                "blocked" => TerminalState::Blocked,
+                                "done" => TerminalState::Done,
+                                "error" => TerminalState::Error,
+                                other => TerminalState::Unknown(other.to_owned()),
+                            },
+                            reason: st.reason.as_deref().map(|r| match r {
+                                "permission" => BlockReason::Permission,
+                                "question" => BlockReason::Question,
+                                "auth" => BlockReason::Auth,
+                                other => BlockReason::Unknown(other.to_owned()),
+                            }),
+                            source: (&st.source).into(),
+                            observed_at: st.observed_at.clone(),
+                        }),
+                        placement: s
+                            .panes_of_terminal(t.id.as_str())
+                            .into_iter()
+                            .map(|p| TerminalPlacement {
+                                pane_id: p.id.to_string(),
+                                tab_id: p.tab_id.to_string(),
+                                workspace_id: p.workspace_id.to_string(),
+                            })
+                            .collect(),
+                        parent_terminal_id: t.parent_terminal_id.as_ref().map(|p| p.to_string()),
+                        capabilities: t.capabilities.clone(),
+                        busy: t.busy,
+                        chat_binding: (&t.chat_binding).into(),
+                        launch: t.launch.as_ref().map(TerminalLaunch::from),
+                        muted: t.muted,
+                        alerts_muted: s.alerts_muted(t.id.as_str()),
+                        revision: t.revision.to_string(),
+                    }
                 })
                 .collect(),
         }
@@ -1524,6 +1592,34 @@ pub struct ViewInfo {
     /// The view answers `read_selection` (the text between two cells as the
     /// terminal holds it, wrapped lines joined). False: copy the drawn text.
     pub read_selection: bool,
+    /// The view sizes each terminal by the size given for it
+    /// (`terminals` of `enqueue_resize` and `open_view`). False: one size
+    /// for the whole view; send no terminal sizes.
+    pub terminal_sizes: bool,
+}
+
+/// One terminal's own size: its content area in cells as the client draws
+/// it (2..=500 × 2..=300).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalSize {
+    pub terminal_id: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl From<TerminalSize> for pt::TerminalSize {
+    fn from(t: TerminalSize) -> Self {
+        pt::TerminalSize {
+            terminal_id: t.terminal_id.into(),
+            cols: t.cols,
+            rows: t.rows,
+        }
+    }
+}
+
+/// `TerminalSize`s for the protocol.
+pub(crate) fn terminal_sizes(t: Vec<TerminalSize>) -> Vec<pt::TerminalSize> {
+    t.into_iter().map(Into::into).collect()
 }
 
 /// One cell for `TerminalView::read_selection`: `row` counts the terminal's
@@ -2449,6 +2545,10 @@ mod label_tests {
     use serde_json::json;
 
     fn label(title: Option<&str>, name: Option<&str>, agent: bool) -> String {
+        labelled(title, name, agent).0
+    }
+
+    fn labelled(title: Option<&str>, name: Option<&str>, agent: bool) -> (String, TerminalLabelSource) {
         let mut t = json!({"id": "t1", "runtime_id": "rt", "lifecycle": "live", "parent_terminal_id": null,
             "cwd": "/Users/example/src/meadow", "title": title,
             "status": null, "agent": if agent { json!({"kind": "codex", "name": null, "identified_by": "self_reported"}) } else { json!(null) },
@@ -2468,5 +2568,17 @@ mod label_tests {
         assert_eq!(label(Some("vim notes.md"), Some("build watcher"), true), "vim notes.md");
         assert_eq!(label(None, Some("  "), true), "codex");
         assert_eq!(label(None, None, false), "meadow");
+    }
+
+    /// The record says which of them the label is (rows cut a title or
+    /// folder in the middle, a name or agent at the end).
+    #[test]
+    fn the_label_says_where_it_comes_from() {
+        use TerminalLabelSource as S;
+        let title = "user@machine-a: /Users/example/src/meadow";
+        assert_eq!(labelled(Some(title), Some("watcher"), true), (title.into(), S::Title));
+        assert_eq!(labelled(None, Some("watcher"), true), ("watcher".into(), S::Name));
+        assert_eq!(labelled(None, None, true), ("codex".into(), S::Agent));
+        assert_eq!(labelled(None, None, false), ("meadow".into(), S::Folder));
     }
 }

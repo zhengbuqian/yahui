@@ -22,7 +22,9 @@ use crate::ids::IdKind;
 use crate::journal::{digest, Begin, Journal};
 use crate::terminal_view::{forwarded, refused_error, InputJob, TerminalView};
 use crate::trace::{Concern, TraceCtx, Traces};
-use crate::view::{view_channel, SelectionRead, ViewLimits, ViewRequest, ViewTarget};
+use crate::view::{
+    view_channel, SelectionRead, SizedTerminal, ViewLimits, ViewRequest, ViewTarget,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -2022,6 +2024,20 @@ impl Source {
                     },
                     cols: p.cols,
                     rows: p.rows,
+                    // Only this runtime's terminals; others are skipped.
+                    terminals: p
+                        .terminals
+                        .iter()
+                        .filter_map(|t| {
+                            let (trt, native) =
+                                self.engine.locate(IdKind::Terminal, t.terminal_id.as_str())?;
+                            (trt.runtime_id == rt.runtime_id).then_some(SizedTerminal {
+                                terminal: native,
+                                cols: t.cols,
+                                rows: t.rows,
+                            })
+                        })
+                        .collect(),
                     client_key: client_key.to_owned(),
                 },
                 tx,
@@ -2084,6 +2100,7 @@ impl Source {
                 terminals,
                 visibility: view.visibility,
                 read_selection: view.read_selection,
+                terminal_sizes: view.terminal_sizes,
             }),
             view,
         ))
@@ -3060,11 +3077,11 @@ mod tests {
         assert_eq!(created["result"]["state"], "submitted", "{created}");
         let ws = created["result"]["result"]["workspace_id"].as_str().unwrap().to_owned();
         assert!(engine.snapshot().workspaces.iter().all(|w| w.id.as_str() != ws), "the catalog has not followed yet");
-        let tab = c.call("command.submit", submit(ManagementCommand::TabCreate(TabCreate { workspace_id: WorkspaceId::from(ws), label: None, folder: None }))).await;
+        let tab = c.call("command.submit", submit(ManagementCommand::TabCreate(TabCreate { workspace_id: WorkspaceId::from(ws), label: None, folder: None, terminal_id: None }))).await;
         assert_eq!(tab["result"]["state"], "submitted", "{tab}");
 
         // An ID no catalog will hold is still refused (after the wait).
-        let gone = c.call("command.submit", submit(ManagementCommand::TabCreate(TabCreate { workspace_id: WorkspaceId::from("w_gone"), label: None, folder: None }))).await;
+        let gone = c.call("command.submit", submit(ManagementCommand::TabCreate(TabCreate { workspace_id: WorkspaceId::from("w_gone"), label: None, folder: None, terminal_id: None }))).await;
         assert_eq!(gone["result"]["state"], "failed", "{gone}");
         assert_eq!(gone["result"]["error"]["code"], "target_stale", "{gone}");
     }
@@ -3359,7 +3376,7 @@ mod trace_tests {
             command_id: CommandId::from(format!("cmd_{n:032x}")),
             runtime_id: rt.id.clone(),
             runtime_epoch: rt.epoch.clone(),
-            command: ManagementCommand::TabCreate(TabCreate { workspace_id: ws, label: None, folder: None }),
+            command: ManagementCommand::TabCreate(TabCreate { workspace_id: ws, label: None, folder: None, terminal_id: None }),
         };
         serde_json::to_value(sub.to_params()).unwrap()
     }

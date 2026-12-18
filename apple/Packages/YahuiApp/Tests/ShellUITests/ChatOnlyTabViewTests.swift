@@ -52,7 +52,7 @@ struct ChatOnlyTabViewTests {
         func enqueueAutomatic(terminalId: String, data: Data) throws(ViewInputError) -> UInt64 { record("automatic") }
         func enqueueMouse(terminalId: String, mouse: SemanticMouse) throws(ViewInputError) -> UInt64 { record("mouse") }
         func enqueueFocus(_ focused: Bool, terminalId: String?) throws(ViewInputError) -> UInt64 { record("focus \(focused)") }
-        func enqueueResize(cols: UInt16, rows: UInt16) throws(ViewInputError) -> UInt64 { record("resize \(cols)x\(rows)") }
+        func enqueueResize(cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) throws(ViewInputError) -> UInt64 { record("resize \(cols)x\(rows)") }
         func enqueueVisibility(_ visible: Bool) throws(ViewInputError) -> UInt64 { record("visibility \(visible)") }
         func setTheme(_ theme: TerminalThemeValue) async {}
     }
@@ -101,13 +101,16 @@ struct ChatOnlyTabViewTests {
         func command(machineId: String, commandId: String) async throws -> CommandRecordInfo {
             CommandRecordInfo(id: commandId, kind: "", state: .accepted)
         }
-        func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
+        func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) async throws -> any TerminalViewHandle {
             lock.withLock {
                 let v = RecordingView()
                 opened.append(tabId)
                 made.append(v)
                 return v
             }
+        }
+        func openTerminalView(machineId: String, terminalId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
+            throw ViewInputError.closed(code: "unreachable")
         }
         func shutdown() {}
     }

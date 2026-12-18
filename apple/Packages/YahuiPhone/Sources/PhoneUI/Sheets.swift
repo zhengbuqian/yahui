@@ -459,7 +459,7 @@ struct DeviceNameRow: View {
 }
 
 /// Settings › Appearance: the theme (System or a named one), shared with the
-/// Mac's storage key; Sidebar: Row density and the Home list's grouping (and, in
+/// Mac's storage key; Sidebar: Row density, the Home list's grouping, Show backends (and, in
 /// the iPad's window, whether the inspector opens with it); Chat: the chat's
 /// toggles (the shared `AppPreferences`, the Mac's wording).
 struct AppearanceView: View {
@@ -488,6 +488,10 @@ struct AppearanceView: View {
                 Toggle(L10n.t("settings.showHomeFirst"), isOn: Binding(get: { preferences.showHomeFirst },
                                                                      set: { preferences.showHomeFirst = $0 }))
                     .accessibilityIdentifier("settings.showHomeFirst")
+                // A machine's runtime after its name (`AppPreferences.shownRuntime`).
+                Toggle(L10n.t("settings.showBackends"), isOn: Binding(get: { preferences.showBackends },
+                                                                    set: { preferences.showBackends = $0 }))
+                    .accessibilityIdentifier("settings.showBackends")
                 Toggle(isOn: Binding(get: { preferences.groupProjects }, set: { preferences.groupProjects = $0 })) {
                     Text(L10n.t("settings.groupProjects"))
                     Text(L10n.t("settings.groupProjectsDetail"))

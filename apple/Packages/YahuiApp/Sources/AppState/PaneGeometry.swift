@@ -40,14 +40,6 @@ public enum PaneGeometry {
         /// Yahui's own display, not one of Herdr's ratios (the crease of a
         /// foldable screen, a left/right split drawn stacked): drawn, never dragged.
         public var fixed = false
-
-        /// A drag of this gap starting with the pointer at `pointer` (x for
-        /// horizontal, y for vertical splits, in any space that does not move
-        /// with the gap): the ratio follows the pointer point for point.
-        public func drag(from pointer: Double, gap: Double) -> DividerDrag {
-            let extent = (axis == .horizontal ? frame.width : frame.height) - gap
-            return DividerDrag(value: ratio, pointer: pointer, scale: extent > 0 ? 1 / extent : 0, range: 0.05...0.95)
-        }
     }
 
     /// The plate area: the whole pane area less the edge inset.
@@ -304,5 +296,25 @@ public enum PaneGeometry {
             return fit.allSatisfy { f in (s[f.id]?.rows ?? 0) <= f.cells.rows }
         }
         return (cols, rows)
+    }
+
+    /// Each shown pane's own size in cells, for a view that sizes each terminal
+    /// (`terminal_sizes`): the content of the plate the grid draws it in, with
+    /// `viewSize`'s parameters (`TouchLayout.cells`: the plate less its header,
+    /// `side` at each side, `inset` at the bottom), 2...`maxCols` × 2...`maxRows`.
+    /// Folded panes are not listed (they keep their size). A `maximized` pane (`visiblePlates`) is listed alone,
+    /// at the plate area; the panes hidden behind it keep their sizes.
+    public static func paneCells(_ tree: LayoutTree, areaWidth: Double, areaHeight: Double, gap: Double,
+                                 header: Double, inset: Double = 0, side: Double? = nil, cellWidth: Double, cellHeight: Double,
+                                 folded: Set<String> = [], stacked: Set<[SplitStep]> = [],
+                                 crease: Double? = nil, maximized: String? = nil) -> [String: TerminalCells] {
+        guard cellWidth > 0, cellHeight > 0 else { return [:] }
+        var out: [String: TerminalCells] = [:]
+        for p in visiblePlates(tree, maximized: maximized, width: areaWidth, height: areaHeight, gap: gap, folded: folded,
+                               line: header, stacked: stacked, crease: crease).panes where !p.folded {
+            let c = TouchLayout.cells(plate: p.rect, header: header, inset: inset, side: side, cellWidth: cellWidth, cellHeight: cellHeight)
+            out[p.id] = TerminalCells(cols: min(maxCols, max(2, c.cols)), rows: min(maxRows, max(2, c.rows)))
+        }
+        return out
     }
 }

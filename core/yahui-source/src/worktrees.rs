@@ -124,8 +124,7 @@ pub fn count_porcelain_z(out: &str) -> u32 {
 }
 
 /// Status of one checkout, each read within `limit` (read-only: no index
-/// refresh is written, `core.fsmonitor` is off, as herdr-app's worktree mod
-/// does). A missing folder is unknown.
+/// refresh is written, `core.fsmonitor` is off). A missing folder is unknown.
 pub async fn checkout_status(path: &str, bare: bool, limit: Duration) -> CheckoutStatus {
     let dir = Path::new(path);
     if !dir.is_dir() {

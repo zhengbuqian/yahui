@@ -1,21 +1,19 @@
 //! The herdr-core backend of the Yahui source (docs/02-gateway/02.05
 //! "herdr-core", 02.06 herdr-core column).
 //!
-//! An adapter over `hc-backend`, which already behaves as a peer herdr-app
-//! instance (document, labels, reconcile, commands, worktrees): one runtime
+//! An adapter over `hc-backend`, which already shares the core with herdr-app
+//! as a peer (document, labels, reconcile, commands, worktrees): one runtime
 //! per configured core session, listed once the source has reached that
 //! core and until the core stops ([`session`]), its catalog mapped from hc-backend's
 //! arrangement ([`mapping`]), its changes taken from hc-backend's change
 //! channel, its commands delegated with native IDs ([`session`]).
 //!
 //! Terminal views are stream mode ([`view`]): one core attach per viewed
-//! terminal, sized by the published layout ([`geometry`]), repaints told
-//! apart by their mark ([`paint`]).
+//! terminal, sized by the published layout ([`geometry`]).
 
 pub mod geometry;
 pub mod input;
 pub mod mapping;
-pub mod paint;
 pub mod session;
 pub mod view;
 

@@ -31,8 +31,8 @@
 
 use crate::ids::IdDeriver;
 use crate::view::{
-    Effect, FullFrame, InputRefused, Membership, RefusedReason, ViewControl, ViewEvents,
-    ViewHandle, ViewInput, ViewItem,
+    Effect, FullFrame, InputRefused, Membership, RefusedReason, SizedTerminal, ViewControl,
+    ViewEvents, ViewHandle, ViewInput, ViewItem,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -89,6 +89,8 @@ pub struct TerminalView {
     pub visibility: bool,
     /// The backend reads selections (`terminal.view.read_selection`).
     pub read_selection: bool,
+    /// The backend sizes each terminal by the client's size for it.
+    pub terminal_sizes: bool,
     epoch_base: String,
     deriver: Arc<IdDeriver>,
     events: ViewEvents,
@@ -148,6 +150,7 @@ impl TerminalView {
             control,
             visibility,
             read_selection,
+            terminal_sizes,
         } = handle;
         let control: Arc<dyn ViewControl> = Arc::from(control);
         let mut v = TerminalView {
@@ -156,6 +159,7 @@ impl TerminalView {
             mode,
             visibility,
             read_selection,
+            terminal_sizes,
             epoch_base: crate::store::random_token("se"),
             deriver,
             events,
@@ -341,7 +345,11 @@ impl TerminalView {
                         }
                         break vec![self.output(f)];
                     }
-                    ViewItem::Append { terminal, data } => {
+                    ViewItem::Append {
+                        terminal,
+                        data,
+                        size,
+                    } => {
                         if self.mode != ViewMode::Stream {
                             tracing::warn!(view = %self.view_id, "dropping appended bytes of a rendered view");
                             continue;
@@ -350,8 +358,8 @@ impl TerminalView {
                             terminal_id: self.term(&terminal),
                             kind: OutputKind::Append,
                             data: Base64Bytes(data),
-                            cols: None,
-                            rows: None,
+                            cols: size.map(|s| s.0),
+                            rows: size.map(|s| s.1),
                             cursor: None,
                             focused: None,
                             mouse: None,
@@ -512,7 +520,28 @@ impl TerminalView {
                 focused,
                 terminal: terminal.and_then(|t| st.by_public.get(t.as_str()).cloned()),
             },
-            TerminalViewInput::Resize { cols, rows } => ViewInput::Resize { cols, rows },
+            // Each size goes to its terminal's native id; a terminal not (or
+            // no longer) in the view is skipped, and a view with one size
+            // for all its terminals gets none.
+            TerminalViewInput::Resize {
+                cols,
+                rows,
+                terminals,
+            } => ViewInput::Resize {
+                cols,
+                rows,
+                terminals: terminals
+                    .into_iter()
+                    .filter(|_| self.terminal_sizes)
+                    .filter_map(|t| {
+                        Some(SizedTerminal {
+                            terminal: st.by_public.get(t.terminal_id.as_str())?.clone(),
+                            cols: t.cols,
+                            rows: t.rows,
+                        })
+                    })
+                    .collect(),
+            },
             TerminalViewInput::Theme(t) => ViewInput::Theme(t),
             TerminalViewInput::Visibility { .. } if !self.visibility => {
                 return Err(invalid_input(

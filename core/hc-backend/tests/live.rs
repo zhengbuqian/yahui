@@ -95,6 +95,12 @@ impl Core {
         Backend::connect(self.config()).await.expect("connect")
     }
 
+    /// A backend that adopts labeled terminals once they have been shown in
+    /// no pane for `after`.
+    async fn adopting(&self, after: Duration) -> Backend {
+        Backend::connect(Config { adopt_after: after, ..self.config() }).await.expect("connect")
+    }
+
     /// A second client, plain mode, for doing things behind the backend's back.
     async fn other(&self) -> Client {
         connect_unix(&self.socket).await.unwrap()
@@ -155,7 +161,7 @@ async fn doc_get(c: &Client) -> (Value, u64) {
     (r["value"].clone(), r["version"].as_u64().unwrap())
 }
 
-/// The core's document read by herdr-app's own reader: every pane we see
+/// The core's document read by herdr-app's reader: every pane we see
 /// shows the terminal herdr-app would show there.
 async fn upstream_agrees(c: &Client, a: &Arrangement) {
     let (value, _) = doc_get(c).await;
@@ -276,6 +282,53 @@ async fn structural_commands_on_an_empty_core() {
     b.shutdown().await;
 }
 
+/// A row of three panes: the first divider moves the first two; the third
+/// keeps its weight in the document the core holds, and the catalog marks the
+/// rest of the row `continues`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a built hc (HC_BIN)"]
+async fn a_divider_in_a_row_of_three_moves_only_its_neighbours() {
+    use hc_backend::arrange::SplitTree;
+    let core = Core::start();
+    let b = core.backend().await;
+    let other = core.other().await;
+    let proj = mkdir(&core.home().join("proj"));
+    let r = val(&exec(&b, "workspace.create", json!({"folder": proj})).await);
+    let (t1, p1) = (r["tab_id"].as_str().unwrap().to_owned(), r["pane_id"].as_str().unwrap().to_owned());
+    until(&b, "the workspace", |a, _| a.pane(&p1).map(|_| ())).await;
+    let r = val(&exec(&b, "pane.split", json!({"pane_id": p1, "direction": "right", "terminal": {}})).await);
+    let p2 = r["pane_id"].as_str().unwrap().to_owned();
+    until(&b, "the second pane", |a, _| a.pane(&p2).map(|_| ())).await;
+    let r = val(&exec(&b, "pane.split", json!({"pane_id": p2, "direction": "right", "terminal": {}})).await);
+    let p3 = r["pane_id"].as_str().unwrap().to_owned();
+    until(&b, "the third pane", |a, _| a.pane(&p3).map(|_| ())).await;
+
+    // (id, weight) of the children of the tab's root in the core's document.
+    let row = |v: &Value| -> Vec<(String, Option<f64>)> {
+        let tab = v["spaces"].as_array().into_iter().flatten().flat_map(|s| s["tabs"].as_array().into_iter().flatten()).find(|t| t["id"] == t1.as_str()).unwrap();
+        tab["root"]["children"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap_or("").to_owned(), c["size"]["weight"].as_f64())).collect()
+    };
+    let before = row(&doc_get(&other).await.0);
+    assert_eq!(before.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), [p1.as_str(), p2.as_str(), p3.as_str()], "one row of three: {before:?}");
+    let w = |c: &(String, Option<f64>)| c.1.unwrap_or(1.0);
+    let total: f64 = before.iter().map(w).sum();
+
+    exec(&b, "layout.set_ratio", json!({"tab_id": t1, "path": [], "ratio": 0.4})).await;
+    let a = until(&b, "the ratio", |a, _| {
+        let SplitTree::Split { ratio, .. } = a.tab(&t1)?.1.layout.as_ref()?.to_split_tree() else { return None };
+        ((ratio - 0.4).abs() < 1e-9).then(|| a.clone())
+    })
+    .await;
+    let after = row(&doc_get(&other).await.0);
+    assert_eq!(after[2], before[2], "the third pane keeps its weight: {before:?} {after:?}");
+    assert!((w(&after[0]) - 0.4 * total).abs() < 1e-9, "{after:?}");
+    assert!((w(&after[0]) + w(&after[1]) - w(&before[0]) - w(&before[1])).abs() < 1e-9, "the two keep their sum: {before:?} {after:?}");
+    let SplitTree::Split { second, .. } = a.tab(&t1).unwrap().1.layout.as_ref().unwrap().to_split_tree() else { panic!() };
+    assert!(matches!(*second, SplitTree::Split { continues: true, .. }), "{second:?}");
+    upstream_agrees(&other, &a).await;
+    b.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a built hc (HC_BIN)"]
 async fn labels_rebuild_the_arrangement_without_the_document() {
@@ -313,9 +366,36 @@ async fn labels_rebuild_the_arrangement_without_the_document() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a built hc (HC_BIN)"]
-async fn terminals_started_outside_are_adopted_unplaced_or_children() {
+async fn a_tab_for_an_unplaced_terminal_without_a_document_is_placed_by_labels() {
     let core = Core::start();
     let b = core.backend().await;
+    let other = core.other().await;
+    let dir = mkdir(&core.home().join("w"));
+    let r = val(&exec(&b, "workspace.create", json!({"folder": dir, "label": "Named"})).await);
+    let ws = r["workspace_id"].as_str().unwrap().to_owned();
+    let (_, version) = doc_get(&other).await;
+    other.call_raw("doc.set", json!({"name": "herdr-app", "value": null, "version": version})).await.unwrap();
+    until(&b, "the label-only view", |a, _| (a.document == DocKind::Missing).then_some(())).await;
+    let r = val(&exec(&b, "terminal.create", json!({"folder": dir})).await);
+    let loose = r["terminal_id"].as_str().unwrap().to_owned();
+    until(&b, "unplaced", |a, _| a.unplaced.contains(&loose).then_some(())).await;
+
+    let r = val(&exec(&b, "tab.create", json!({"workspace_id": ws, "terminal_id": loose})).await);
+    let tab = r["tab_id"].as_str().unwrap().to_owned();
+    assert_eq!(r["pane_id"].as_str(), Some(format!("p-{loose}").as_str()), "the id its adoption gives: {r}");
+    let a = until(&b, "placed by labels", |a, _| (a.tab(&tab)?.1.panes.len() == 1).then(|| a.clone())).await;
+    assert_eq!(a.pane_of(&loose).map(|p| p.2.id.clone()), Some(format!("p-{loose}")));
+    assert_eq!(a.document, DocKind::Missing);
+    tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+    assert_eq!(doc_get(&other).await.0, Value::Null, "neither the command nor the adoption created the document");
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a built hc (HC_BIN)"]
+async fn terminals_started_outside_are_adopted_unplaced_or_children() {
+    let core = Core::start();
+    let b = core.adopting(Duration::from_millis(300)).await;
     let dir = mkdir(&core.home().join("w"));
     let r = val(&exec(&b, "workspace.create", json!({"folder": dir, "label": "W"})).await);
     let (ws, t1) = (r["workspace_id"].as_str().unwrap().to_owned(), r["tab_id"].as_str().unwrap().to_owned());
@@ -333,19 +413,114 @@ async fn terminals_started_outside_are_adopted_unplaced_or_children() {
     let child = other.call_raw("terminal.run", json!({"argv": ["sleep", "300"], "parent": parent})).await.unwrap();
     let child = child["address"].as_str().unwrap().to_owned();
 
-    let a = until(&b, "adoption", |a, _| (a.terminals.len() == 5 && a.children_of.contains_key(&parent)).then(|| a.clone())).await;
+    // Shown placed at once; written into the document (and kept) by itself
+    // once shown nowhere for `adopt_after`. The
+    // keep is a call after the write: its event can reach the snapshot after
+    // the written document does.
+    let a = until(&b, "adoption written and kept", |a, s| {
+        let seen = a.terminals.len() == 5 && a.children_of.contains_key(&parent);
+        let tabs = s.document.state.document().and_then(|d| d.spaces().first().and_then(|sp| sp.tabs.as_ref()).map(|t| t.len()));
+        let kept = a.terminals.iter().filter(|(x, t)| **x != parent && t.labels.get("herdr.space") == Some(&ws)).all(|(_, t)| t.keep);
+        (seen && a.pending.adoptions.is_empty() && tabs == Some(2) && kept).then(|| a.clone())
+    })
+    .await;
     let addrs: Vec<String> = a.terminals.keys().cloned().collect();
-    let new_tab = a.pending.adoptions.iter().find(|x| x.new_tab).expect("a new tab for the label without a tab");
-    assert_eq!(new_tab.workspace, ws);
-    let into_t1 = a.pending.adoptions.iter().find(|x| x.tab == t1).expect("adopted into t1");
+    let labeled: Vec<String> =
+        addrs.iter().filter(|x| **x != parent && a.terminals[*x].labels.get("herdr.space") == Some(&ws)).cloned().collect();
+    assert_eq!(labeled.len(), 2, "{addrs:?}");
+    let into_t1 = labeled.iter().find(|x| a.terminals[*x].labels.get("herdr.tab") == Some(&t1)).expect("labeled into t1");
+    let alone = labeled.iter().find(|x| *x != into_t1).unwrap();
     assert_eq!(a.tab(&t1).unwrap().1.panes.len(), 2, "split into the labeled tab");
-    assert_eq!(a.pane_of(&into_t1.terminal).unwrap().0.id, ws);
+    assert_eq!(a.pane_of(into_t1).unwrap().1.id, t1);
+    let (w, t, _) = a.pane_of(alone).unwrap();
+    assert_eq!((w.id.as_str(), t.panes.len()), (ws.as_str(), 1), "a new tab for the label without a tab");
+    assert_ne!(t.id, t1);
+    for x in &labeled {
+        assert!(a.terminals[x].keep, "adopted terminals are kept: {x}");
+    }
     assert_eq!(a.unplaced.len(), 1, "the unlabeled one: {:?} of {addrs:?}", a.unplaced);
     assert_eq!(a.children_of[&parent], [child.clone()]);
     assert_eq!(a.terminals[&child].parent.as_deref(), Some(parent.as_str()));
-    // Not written by itself.
     let (v, _) = doc_get(&other).await;
-    assert_eq!(v["spaces"][0]["tabs"].as_array().unwrap().len(), 1);
+    let blocks = doc_blocks(&v);
+    for x in &labeled {
+        assert_eq!(blocks.iter().filter(|(_, t)| t == x).count(), 1, "{x} once: {v}");
+    }
+    assert!(!blocks.iter().any(|(_, t)| *t == child || a.unplaced.contains(t)), "{v}");
+    upstream_agrees(&other, &a).await;
+    b.shutdown().await;
+}
+
+/// herdr-app adopts the labeled terminal between this backend's read and its
+/// write: the write conflicts, the re-read finds the terminal placed, and
+/// nothing more is written. The terminal is in one pane, the peer's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a built hc (HC_BIN)"]
+async fn a_peer_adopting_first_is_never_adopted_again() {
+    let core = Core::start();
+    let b = core.adopting(Duration::from_millis(300)).await;
+    let dir = mkdir(&core.home().join("w"));
+    let r = val(&exec(&b, "workspace.create", json!({"folder": dir, "label": "W"})).await);
+    let (ws, own) = (r["workspace_id"].as_str().unwrap().to_owned(), r["terminal_id"].as_str().unwrap().to_owned());
+    let other = core.other().await;
+    let (_, before) = doc_get(&other).await;
+    let passes = Arc::new(AtomicUsize::new(0));
+    let peer = peer_adopts(core.socket.clone());
+    let n = passes.clone();
+    b.set_write_hook(Some(Arc::new(move |attempt| {
+        n.fetch_add(1, Ordering::SeqCst);
+        peer(attempt)
+    })));
+    let labels = [format!("herdr.space={ws}"), "herdr.tab=tbx".to_owned()];
+    let out = core.hc(&["run", "--bg", "--label", &labels[0], "--label", &labels[1], "sleep", "300"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let addr = until(&b, "the peer's pane", |a, _| {
+        let p = a.workspaces.iter().flat_map(|w| w.tabs.iter()).flat_map(|t| t.panes.iter()).find(|p| p.id.starts_with("pfeed"))?;
+        p.content.terminal().filter(|t| *t != own).map(str::to_owned)
+    })
+    .await;
+    // Past another adoption delay: nothing more is written.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    b.set_write_hook(None);
+    assert!(passes.load(Ordering::SeqCst) >= 1, "an adoption pass ran");
+    let (v, version) = doc_get(&other).await;
+    let blocks: Vec<(String, String)> = doc_blocks(&v).into_iter().filter(|(_, t)| *t == addr).collect();
+    assert_eq!(blocks, [(format!("pfeed{addr}"), addr.clone())], "{v}");
+    assert_eq!(version, before + 1, "only the peer wrote: {v}");
+    let a = b.arrangement();
+    assert!(a.pending.is_empty(), "{:?}", a.pending);
+    upstream_agrees(&other, &a).await;
+    b.shutdown().await;
+}
+
+/// A terminal parked by `terminal.unplace` or a kept `pane.close` has its
+/// labels cleared (the core drops a label set to empty), so adoption never
+/// places it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a built hc (HC_BIN)"]
+async fn parked_terminals_stay_unplaced() {
+    let core = Core::start();
+    let b = core.adopting(Duration::from_millis(300)).await;
+    let dir = mkdir(&core.home().join("w"));
+    let r = val(&exec(&b, "workspace.create", json!({"folder": dir, "label": "W"})).await);
+    let p1 = r["pane_id"].as_str().unwrap().to_owned();
+    let r = val(&exec(&b, "pane.split", json!({"pane_id": p1, "direction": "right", "terminal": {}})).await);
+    let x = r["terminal_id"].as_str().unwrap().to_owned();
+    let r = val(&exec(&b, "pane.split", json!({"pane_id": p1, "direction": "down", "terminal": {}})).await);
+    let (p3, y) = (r["pane_id"].as_str().unwrap().to_owned(), r["terminal_id"].as_str().unwrap().to_owned());
+    exec(&b, "terminal.unplace", json!({"terminal_id": x})).await;
+    exec(&b, "pane.close", json!({"pane_id": p3, "terminal": "keep"})).await;
+    until(&b, "both unplaced", |a, _| (a.unplaced.contains(&x) && a.unplaced.contains(&y)).then_some(())).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let a = b.arrangement();
+    for t in [&x, &y] {
+        assert!(a.unplaced.contains(t), "{t} stays unplaced: {:?}", a.unplaced);
+        assert_eq!(a.terminals[t].lifecycle, Lifecycle::Live);
+        assert_eq!(a.terminals[t].labels.get("herdr.space"), None, "{t}: {:?}", a.terminals[t].labels);
+        assert_eq!(a.terminals[t].labels.get("herdr.tab"), None, "{t}: {:?}", a.terminals[t].labels);
+    }
+    let (v, _) = doc_get(&core.other().await).await;
+    assert!(!doc_blocks(&v).iter().any(|(_, t)| *t == x || *t == y), "{v}");
     b.shutdown().await;
 }
 
@@ -392,8 +567,7 @@ async fn a_second_writer_between_read_and_write() {
     assert_eq!(s0["tabs"][0]["root"]["children"][0]["content"]["x_content"], 5);
 
     // The other writer closes workspace B: its terminal is still labeled B,
-    // so the reconcile brings B back (unnamed) and the rename applies, as
-    // herdr-app's own reconcile would.
+    // so the reconcile brings B back (unnamed) and the rename applies.
     let socket = core.socket.clone();
     let target = ws_b.clone();
     b.set_write_hook(Some(Arc::new(move |attempt| {
@@ -412,7 +586,7 @@ async fn a_second_writer_between_read_and_write() {
     until(&b, "B back, renamed", |a, _| (a.workspace(&ws_b)?.display_name == "B2").then_some(())).await;
 
     // The other writer takes the terminal out of the pane we are renaming
-    // (herdr-app's "park": labels cleared, pane removed): no longer applicable.
+    // (labels cleared, pane removed): no longer applicable.
     let a = b.arrangement();
     let pane = &a.workspace(&ws_b).unwrap().tabs[0].panes[0];
     let (pane_b, term_b) = (pane.id.clone(), pane.content.terminal().unwrap().to_owned());
@@ -454,7 +628,7 @@ async fn a_second_writer_between_read_and_write() {
     b.shutdown().await;
 }
 
-/// A write hook playing herdr-app's `adopt` (window.rs), on the first attempt
+/// A write hook standing in for herdr-app adopting terminals, on the first attempt
 /// only: place every live labeled terminal the document does not show, under
 /// the label's space and tab ids (made if unknown), with a pane id of its own
 /// (`pfeed<address>`).
@@ -514,7 +688,7 @@ fn doc_blocks(v: &Value) -> Vec<(String, String)> {
     out
 }
 
-/// A pane id in herdr-app's form (`Model::fresh_id`: `p` + 32 hex).
+/// A pane id in the document's form (`p` + 32 hex).
 fn herdr_pane_id(id: &str) -> bool {
     id.len() == 33 && id.starts_with('p') && id[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -629,7 +803,7 @@ async fn unnamed_creates_write_the_document_when_there_is_one() {
     let (p, t) = pane_term(&r);
     let (v, v1) = doc_get(&other).await;
     assert_eq!(v1, v0 + 1, "one write");
-    assert!(herdr_pane_id(&p), "herdr-app's id form: {p}");
+    assert!(herdr_pane_id(&p), "the document's id form: {p}");
     assert!(doc_blocks(&v).contains(&(p.clone(), t.clone())), "{p} in {v}");
     let s = v["spaces"].as_array().unwrap().iter().find(|s| s["id"] == ws.as_str()).unwrap();
     assert_eq!((s["name"].clone(), s["folder"].clone(), s["tabs"][0]["id"].clone()), (json!(""), json!(dir), json!(tab)));
@@ -766,6 +940,93 @@ async fn terminal_lifecycle() {
     let a = until(&b, "unplaced again", |a, _| (a.pane(&p4).is_none() && a.unplaced.contains(&loose)).then(|| a.clone())).await;
     assert_eq!(a.terminals[&loose].lifecycle, Lifecycle::Live);
     assert!(!a.terminals[&loose].keep);
+    b.shutdown().await;
+}
+
+/// `tab.create` with an unplaced terminal: a new tab at the end of the
+/// workspace whose one pane shows it, labeled into that tab, kept and
+/// written; refused for a placed or finished terminal and with a folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a built hc (HC_BIN)"]
+async fn a_new_tab_shows_an_unplaced_terminal() {
+    let core = Core::start();
+    let b = core.backend().await;
+    let dir = mkdir(&core.home().join("w"));
+    let r = val(&exec(&b, "workspace.create", json!({"folder": dir, "label": "W"})).await);
+    let (ws, t1) = (r["workspace_id"].as_str().unwrap().to_owned(), r["tab_id"].as_str().unwrap().to_owned());
+    let r = val(&exec(&b, "terminal.create", json!({"folder": dir})).await);
+    let loose = r["terminal_id"].as_str().unwrap().to_owned();
+    until(&b, "unplaced", |a, _| a.unplaced.contains(&loose).then_some(())).await;
+
+    let r = val(&exec(&b, "tab.create", json!({"workspace_id": ws, "terminal_id": loose, "label": "L"})).await);
+    assert_eq!(r["terminal_id"].as_str(), Some(loose.as_str()), "{r}");
+    let (tab, pane) = (r["tab_id"].as_str().unwrap().to_owned(), r["pane_id"].as_str().unwrap().to_owned());
+    let a = until(&b, "placed", |a, _| (a.pane(&pane)?.2.content.terminal() == Some(loose.as_str())).then(|| a.clone())).await;
+    let w = a.workspace(&ws).unwrap();
+    assert_eq!(w.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), [t1.as_str(), tab.as_str()], "at the end");
+    assert_eq!((w.tabs[1].display_name.as_str(), w.tabs[1].panes.len()), ("L", 1));
+    let t = &a.terminals[&loose];
+    assert_eq!((t.labels["herdr.space"].as_str(), t.labels["herdr.tab"].as_str()), (ws.as_str(), tab.as_str()));
+    assert!(t.keep);
+    let other = core.other().await;
+    let (v, _) = doc_get(&other).await;
+    assert_eq!(doc_blocks(&v).into_iter().filter(|(_, x)| *x == loose).collect::<Vec<_>>(), [(pane.clone(), loose.clone())], "{v}");
+    upstream_agrees(&other, &a).await;
+
+    let e = exec_err(&b, "tab.create", json!({"workspace_id": ws, "terminal_id": loose})).await;
+    assert_eq!(e.code.as_str(), "invalid_input", "already in a pane: {e:?}");
+    let p1 = a.workspace(&ws).unwrap().tabs[0].panes[0].id.clone();
+    let r = val(&exec(&b, "pane.split", json!({"pane_id": p1, "direction": "right", "terminal": {"argv": ["sh", "-c", "sleep 1"]}})).await);
+    let done = r["terminal_id"].as_str().unwrap().to_owned();
+    until(&b, "finished", |a, _| (a.terminals.get(&done)?.lifecycle == Lifecycle::Finished).then_some(())).await;
+    let e = exec_err(&b, "tab.create", json!({"workspace_id": ws, "terminal_id": done})).await;
+    assert_eq!(e.code.as_str(), "invalid_input", "finished: {e:?}");
+    let r = val(&exec(&b, "terminal.create", json!({"folder": dir})).await);
+    let second = r["terminal_id"].as_str().unwrap().to_owned();
+    let e = exec_err(&b, "tab.create", json!({"workspace_id": ws, "terminal_id": second, "folder": dir})).await;
+    assert_eq!(e.code.as_str(), "invalid_input", "a folder too: {e:?}");
+    b.shutdown().await;
+}
+
+/// A named tab for an unplaced terminal whose document write conflicts
+/// twice: the name is only in the document, so the command fails and puts
+/// the labels and keep back; the adoption never makes it an unnamed tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a built hc (HC_BIN)"]
+async fn a_named_tab_whose_document_write_fails_leaves_the_terminal_unplaced() {
+    let core = Core::start();
+    let b = core.adopting(Duration::from_millis(300)).await;
+    let dir = mkdir(&core.home().join("w"));
+    let r = val(&exec(&b, "workspace.create", json!({"folder": dir, "label": "W"})).await);
+    let ws = r["workspace_id"].as_str().unwrap().to_owned();
+    let r = val(&exec(&b, "terminal.create", json!({"folder": dir})).await);
+    let loose = r["terminal_id"].as_str().unwrap().to_owned();
+    let kept = until(&b, "unplaced", |a, _| a.unplaced.contains(&loose).then(|| a.terminals[&loose].keep)).await;
+
+    // Another writer bumps the document between every read and write.
+    let socket = core.socket.clone();
+    b.set_write_hook(Some(Arc::new(move |_| {
+        let socket = socket.clone();
+        Box::pin(async move {
+            let c = connect_unix(&socket).await.unwrap();
+            let (mut v, version) = doc_get(&c).await;
+            v["x_other"] = json!(version);
+            c.call_raw("doc.set", json!({"name": "herdr-app", "value": v, "version": version})).await.unwrap();
+        })
+    })));
+    let e = exec_err(&b, "tab.create", json!({"workspace_id": ws, "terminal_id": loose, "label": "L"})).await;
+    b.set_write_hook(None);
+    assert_eq!(e.code.as_str(), "layout_conflict", "{e:?}");
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let a = b.arrangement();
+    assert!(a.unplaced.contains(&loose), "{:?}", outline(&a));
+    assert_eq!(a.workspace(&ws).unwrap().tabs.len(), 1, "{:?}", outline(&a));
+    let t = &a.terminals[&loose];
+    assert!(t.labels.get("herdr.space").is_none_or(|s| s.is_empty()), "{:?}", t.labels);
+    assert_eq!(t.keep, kept, "the keep as it was");
+    let (v, _) = doc_get(&core.other().await).await;
+    assert!(!doc_blocks(&v).iter().any(|(_, x)| *x == loose), "{v}");
     b.shutdown().await;
 }
 

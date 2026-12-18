@@ -3,8 +3,9 @@
 //! other fields, known or not, stay as they were (they live in the `rest` maps
 //! of herdr-app-doc's types and in nodes that are moved whole).
 //!
-//! Upstream references are herdr-app `src/model.rs` (spaces/tabs/panes),
-//! `src/layout.rs` (tree) and `src/window.rs` (`reconcile`, `adopt`).
+//! Parts of this file are derived from herdr-app
+//! (https://github.com/herdrdev/herdr-app, Apache-2.0) and modified; see
+//! `THIRD_PARTY_NOTICES.md`.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -31,7 +32,7 @@ fn not_found(what: &str, id: &str) -> EditError {
     EditError::NotFound(format!("no {what} {id:?} in the layout"))
 }
 
-/// A random id like herdr-app's `Model::fresh_id` (`p`, `tb`, `sp`, `s` + 32 hex).
+/// A random id: `p`, `tb`, `sp` or `s` and 32 hex digits.
 pub fn fresh_id(prefix: &str) -> String {
     use std::hash::{BuildHasher, Hasher};
     let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
@@ -74,13 +75,13 @@ fn tid(t: &Tab) -> &str {
     t.id.as_deref().unwrap_or("")
 }
 
-/// An empty tab root, as herdr-app reads a missing one (`mirror.rs` `empty_root`).
+/// The tab's root; a missing one becomes an empty row, which is how it reads.
 fn root_mut(tab: &mut Tab) -> &mut Node {
     let id = tab.id.clone().unwrap_or_default();
     tab.root.get_or_insert_with(|| tree::container(&id, Axis::Row, vec![]))
 }
 
-/// herdr-app `Tab::new`: a row (id = the tab's) holding one pane.
+/// A new tab: a row (id = the tab's) holding one pane.
 pub fn new_tab(id: &str, name: &str, pane: Node) -> Tab {
     Tab {
         id: Some(id.to_owned()),
@@ -132,9 +133,10 @@ pub fn ids_at(doc: &Document, (si, ti): (usize, usize)) -> (String, String) {
     (sid(s).to_owned(), tid(&tabs(s)[ti]).to_owned())
 }
 
-/// Floating blocks a newer herdr-app keeps in a tab's `floating` field
-/// (#718, see herdr-app `mirror.rs` test `unknown_space_and_tab_fields_survive`):
+/// Floating blocks a newer herdr-app keeps in a tab's `floating` field:
 /// each entry's `pane` is a node. Read only: this crate never edits them.
+/// A document with one that does not decode is not understood
+/// (`document::check`), so none is left out here of one this crate writes.
 pub fn rest_floating(tab: &Tab) -> Vec<Node> {
     tab.rest
         .get("floating")
@@ -164,11 +166,10 @@ pub fn placed(doc: &Document) -> HashSet<String> {
     doc.spaces().iter().flat_map(|s| tabs(s).iter()).flat_map(tab_terminals).map(|(_, a)| a).collect()
 }
 
-/// Whether a pane's terminal is gone for good, as herdr-app decides it
-/// (`window.rs` `checked_closed`): no record (removed, or never here), or a
+/// Whether a pane's terminal is gone for good: no record (removed, or never here), or a
 /// finished record that ended on its own or was killed. A terminal that
 /// finished for another reason (server stop, holder lost, host shutdown,
-/// stopped by restart) keeps its pane, as upstream does.
+/// stopped by restart) keeps its pane.
 pub fn is_gone(terminals: &Terminals, address: &str) -> bool {
     match terminals.get(address) {
         None => true,
@@ -224,9 +225,8 @@ impl Reconciled {
     }
 }
 
-/// herdr-app's `reconcile` + `adopt` (window.rs ~2262–2370) applied to a
-/// document: drops panes whose terminal is gone (closing a tab and space left
-/// without panes, as `Model::remove_pane` does), then places every live
+/// The reconcile applied to a document: drops panes whose terminal is gone (closing a tab and space left
+/// without panes, as [`remove_pane`] does), then places every live
 /// terminal labeled `herdr.space` that no pane shows. `skip`: terminals a
 /// command is about to place itself; a pane another client already gave one
 /// (herdr-app adopts a labeled terminal as soon as it sees it, possibly
@@ -284,7 +284,7 @@ pub fn fold_reconcile(doc: &mut Document, terminals: &Terminals, skip: &HashSet<
         }
     }
 
-    // Orphans: live, labeled, shown nowhere. Upstream sorts them by address.
+    // Orphans: live, labeled, shown nowhere, sorted by address.
     let shown = placed(doc);
     let mut orphans: Vec<_> = terminals
         .values()
@@ -325,7 +325,7 @@ fn unused_pane_id(doc: &Document, address: &str) -> String {
     (2..).map(|n| format!("{base}-{n}")).find(|id| !used(id)).unwrap()
 }
 
-/// herdr-app `adopt` (window.rs ~2330): puts a live terminal where its labels
+/// Puts a live terminal where its labels
 /// say. An unknown space is made under the label's id, unnamed, in the
 /// terminal's folder; an unknown tab is made in the space (at the end: there
 /// is no selected tab here); a known tab gets the terminal split to the right
@@ -392,7 +392,7 @@ pub struct RemovedPane {
     pub space_closed: bool,
 }
 
-/// herdr-app `Model::remove_pane`: removes a pane; a tab left without panes
+/// Removes a pane; a tab left without panes
 /// closes, and a space left without tabs closes.
 pub fn remove_pane(doc: &mut Document, pane: &str) -> EditResult<RemovedPane> {
     let at = pane_index(doc, pane).ok_or_else(|| not_found("pane", pane))?;
@@ -408,7 +408,7 @@ pub fn remove_pane(doc: &mut Document, pane: &str) -> EditResult<RemovedPane> {
     Ok(out)
 }
 
-/// herdr-app `Model::remove_tab`: returns the tab's terminals and whether its
+/// Removes a tab: returns the tab's terminals and whether its
 /// space closed with it (a space without tabs closes).
 pub fn remove_tab(doc: &mut Document, tab: &str) -> EditResult<(Vec<String>, bool)> {
     let (si, ti) = tab_index(doc, tab).ok_or_else(|| not_found("tab", tab))?;
@@ -422,7 +422,7 @@ pub fn remove_tab(doc: &mut Document, tab: &str) -> EditResult<(Vec<String>, boo
     Ok((addresses, closed))
 }
 
-/// herdr-app `Model::remove_space`: returns its terminals.
+/// Removes a space: returns its terminals.
 pub fn remove_space(doc: &mut Document, space: &str) -> EditResult<Vec<String>> {
     let si = space_index(doc, space).ok_or_else(|| not_found("workspace", space))?;
     let s = spaces_mut(doc).remove(si);
@@ -433,7 +433,7 @@ pub fn add_space(doc: &mut Document, space: Space) {
     spaces_mut(doc).push(space);
 }
 
-/// Adds a tab at the end of its space (herdr-app `add_tab_unselected`: there
+/// Adds a tab at the end of its space (there
 /// is no selected tab to put it after).
 pub fn add_tab(doc: &mut Document, space: &str, tab: Tab) -> EditResult<()> {
     let si = space_index(doc, space).ok_or_else(|| not_found("workspace", space))?;
@@ -441,7 +441,7 @@ pub fn add_tab(doc: &mut Document, space: &str, tab: Tab) -> EditResult<()> {
     Ok(())
 }
 
-/// Empty name: named Herdr's way again (after its first terminal's folder).
+/// Empty name: named after its first terminal's folder again.
 pub fn rename_space(doc: &mut Document, space: &str, name: &str) -> EditResult<()> {
     let si = space_index(doc, space).ok_or_else(|| not_found("workspace", space))?;
     spaces_mut(doc)[si].name = Some(name.trim().to_owned());
@@ -509,8 +509,7 @@ pub fn split_pane(doc: &mut Document, target: &str, axis: Axis, ratio: Option<f6
     Ok(ids)
 }
 
-/// Swaps two panes. In one tab this is herdr-app `Model::swap_panes` (sizes
-/// stay with the places); across tabs the two blocks trade places the same
+/// Swaps two panes. In one tab the sizes stay with the places; across tabs the two blocks trade places the same
 /// way. Returns the (space, tab) each pane ends up in: `(a's new place, b's
 /// new place)`.
 pub fn swap_panes(doc: &mut Document, a: &str, b: &str) -> EditResult<((String, String), (String, String))> {
@@ -577,7 +576,7 @@ pub enum Destination {
 
 /// Moves a pane (same id, the whole node with every field) to `dest`.
 /// Removing it from its place closes a tab or space it leaves empty, as
-/// `Model::remove_pane` does. Returns the (space, tab) it lands in.
+/// [`remove_pane`] does. Returns the (space, tab) it lands in.
 pub fn move_pane(doc: &mut Document, pane: &str, dest: &Destination, container_id: &str) -> EditResult<(String, String)> {
     pane_index(doc, pane).ok_or_else(|| not_found("pane", pane))?;
     match dest {
@@ -612,7 +611,7 @@ pub fn move_pane(doc: &mut Document, pane: &str, dest: &Destination, container_i
             let side = if beside.is_some() { *side } else { Side::Right };
             match target {
                 Some(t) => {
-                    // herdr-app `Model::move_pane`: placed after the target,
+                    // Placed after the target,
                     // then the two swap places for left and above.
                     tree::split(root, &t, side.axis(), node, container_id, None);
                     if side.before() {
@@ -641,76 +640,109 @@ pub fn move_pane(doc: &mut Document, pane: &str, dest: &Destination, container_i
 
 /// `layout.set_ratio`: `path` walks the tab's layout as the binary tree
 /// [`crate::arrange::SplitTree`] shows it (a row of n children is the first
-/// child, then the rest). Sets the first part's share of that split, keeping
-/// the other children's proportions.
+/// child, then the rest). Moves the divider after the split's first part:
+/// that part gets `ratio` of the
+/// split's weight, the one part after the divider gives or takes the
+/// difference (their sum stays), every other child keeps its weight.
+/// Children the catalog does not show (hidden nodes, containers without a
+/// block, a stack's other children) are skipped and keep their sizes.
 pub fn set_ratio(doc: &mut Document, tab: &str, path: &[bool], ratio: f64) -> EditResult<()> {
     if !(ratio > 0.0 && ratio < 1.0) {
         return Err(EditError::Invalid(format!("ratio {ratio} is not between 0 and 1")));
     }
     let at = tab_index(doc, tab).ok_or_else(|| not_found("tab", tab))?;
     let root = root_mut(tab_mut(doc, at));
-    let mut node = root;
-    // Skip containers with one child (they show as that child).
+    if !shown(root) {
+        return Err(EditError::NotFound(format!("no split at {path:?} in tab {tab:?}")));
+    }
+    // Child indexes from the root to the line, and that line's shown children.
+    let mut route = Vec::new();
+    let mut node: &Node = root;
     let mut start = 0usize;
     let mut steps = path.iter();
-    loop {
-        node = descend_single(node);
-        let line = tree::axis(node).is_some();
-        let n = node.children().len();
-        if !line || n < 2 {
+    let shown = loop {
+        while let Some(i) = shows_as(node) {
+            route.push(i);
+            node = &node.children()[i];
+        }
+        let shown = shown_children(node);
+        if tree::axis(node).is_none() || shown.len() < 2 {
             return Err(EditError::NotFound(format!("no split at {path:?} in tab {tab:?}")));
         }
-        // The split covers children[start..]; `first` is children[start].
-        match steps.next() {
-            None => break,
-            Some(false) => {
-                let c = &mut node.children.as_mut().unwrap()[start];
-                node = c;
-                start = 0;
+        // The split covers shown[start..]; `first` is shown[start].
+        let next = match steps.next() {
+            None => break shown,
+            Some(false) => shown[start],
+            Some(true) if shown.len() - start > 2 => {
+                start += 1;
+                continue;
             }
-            Some(true) => {
-                if n - start > 2 {
-                    start += 1;
-                } else {
-                    let c = &mut node.children.as_mut().unwrap()[n - 1];
-                    node = c;
-                    start = 0;
-                }
-            }
-        }
+            Some(true) => shown[shown.len() - 1],
+        };
+        route.push(next);
+        node = &node.children()[next];
+        start = 0;
+    };
+    let mut node = root;
+    for i in route {
+        node = &mut node.children.as_mut().unwrap()[i];
     }
     let children = node.children.as_mut().unwrap();
-    let part = &mut children[start..];
-    if part.iter().any(|c| c.size.as_ref().is_some_and(|s| s.px.is_some())) {
-        return Err(EditError::Invalid("that split has a fixed pixel size".into()));
+    let part = &shown[start..];
+    let (a, b) = (part[0], part[1]);
+    // The catalog's ratio is over the weights the catalog shows (`arrange`'s `weight`).
+    let w = |c: &Node| match c.size.as_ref() {
+        Some(s) if s.px.is_some() => 1.0,
+        Some(s) => s.weight.map_or(1.0, |w| if w > 0.0 { w } else { 0.0 }),
+        None => 1.0,
+    };
+    if [a, b].iter().any(|&i| children[i].size.as_ref().is_some_and(|s| s.px.is_some())) {
+        return Err(EditError::Invalid("a part beside that divider has a fixed pixel size".into()));
     }
-    let w = |c: &Node| c.size.as_ref().and_then(|s| s.weight).unwrap_or(1.0);
-    let total: f64 = part.iter().map(w).sum();
-    let rest: f64 = part[1..].iter().map(w).sum();
+    let total: f64 = part.iter().map(|&i| w(&children[i])).sum();
+    let pair = w(&children[a]) + w(&children[b]);
     let first = ratio * total;
-    let scale = if rest > 0.0 { (total - first) / rest } else { 0.0 };
+    if !(first < pair) {
+        return Err(EditError::Invalid(format!("ratio {ratio} leaves nothing to the part after the divider")));
+    }
     let set = |c: &mut Node, v: f64| {
         let mut s = c.size.take().unwrap_or_default();
         s.weight = Some(v);
         c.size = Some(s);
     };
-    let others: Vec<f64> = part[1..].iter().map(|c| w(c) * scale).collect();
-    set(&mut part[0], first);
-    for (c, v) in part[1..].iter_mut().zip(others) {
-        set(c, v);
-    }
+    set(&mut children[a], first);
+    set(&mut children[b], pair - first);
     Ok(())
 }
 
-fn descend_single(mut node: &mut Node) -> &mut Node {
-    while tree::is_container(node) && node.children().len() == 1 {
-        node = &mut node.children.as_mut().unwrap()[0];
+/// Whether the catalog shows `n` (`arrange`'s `layout_of`): a block, or a
+/// container holding one, and not hidden.
+fn shown(n: &Node) -> bool {
+    !tree::is_hidden(n) && (n.kind == tree::BLOCK || n.children().iter().any(shown))
+}
+
+/// The indexes of the children of `n` that the catalog shows.
+fn shown_children(n: &Node) -> Vec<usize> {
+    n.children().iter().enumerate().filter(|(_, c)| shown(c)).map(|(i, _)| i).collect()
+}
+
+/// The child the catalog draws in place of `n` (`arrange`'s `to_split_tree`):
+/// for a stack (any container that is not a row or column) its active shown
+/// child, else its first shown one; for a row or column its only shown child.
+fn shows_as(n: &Node) -> Option<usize> {
+    if n.kind == tree::BLOCK {
+        return None;
     }
-    node
+    let shown = shown_children(n);
+    if tree::axis(n).is_none() {
+        let active = n.active.as_deref();
+        return shown.iter().copied().find(|&i| active == Some(tree::id(&n.children()[i]))).or(shown.first().copied());
+    }
+    (shown.len() == 1).then(|| shown[0])
 }
 
 /// The terminals of a set of tabs and their sub-agents that would be lost
-/// with them: herdr-app `kill` (window.rs ~2836) ends a terminal's whole
+/// with them: ending a terminal ends its whole
 /// tree, sparing children that have their own `herdr.space` label.
 pub fn kill_tree(terminals: &Terminals, roots: &[String]) -> Vec<String> {
     let mut doomed: Vec<String> = roots.to_vec();

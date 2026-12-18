@@ -66,6 +66,14 @@ struct HomeRowActions: ViewModifier {
             }
         case .newWorkspace(let machineId):
             CommandItem(.newWorkspace, model, on: MenuTarget(machineId: machineId))
+        case let .terminal(m, t):
+            UnplacedTerminalMenu(model: model, machineId: m, terminalId: t)
+        case let .unplaced(m, ids):
+            let ts = ids.compactMap { model.catalog.catalog(m)?.terminal($0) }
+            ActionItem(L10n.t("menu.removeFinishedTerminals"), model.canRemoveFinishedTerminals(ts, machineId: m),
+                       symbol: "trash", role: .destructive) {
+                Task { await model.removeFinishedTerminals(ts, machineId: m) }
+            }
         case .empty:
             EmptyView()
         }
@@ -124,6 +132,46 @@ struct HomeRowActions: ViewModifier {
         case .moveWorkspaceUp where group: L10n.t("menu.moveGroupUp")
         case .moveWorkspaceDown where group: L10n.t("menu.moveGroupDown")
         default: c.title
+        }
+    }
+}
+
+/// An unplaced terminal's long-press menu (`HomeActions.terminalItems`), through the Mac's placement commands:
+/// a live one goes into a new tab of its workspace, or beside or below the shown tab's focused pane (the pane
+/// switcher's splits), or is ended; a finished one is removed. The peek's own controls are its row's tap.
+struct UnplacedTerminalMenu: View {
+    let model: AppModel
+    let machineId: String
+    let terminalId: String
+
+    var body: some View {
+        let (m, t) = (machineId, terminalId)
+        let live = model.catalog.catalog(m)?.terminal(t)?.live ?? false
+        ForEach(HomeActions.terminalItems(live: live), id: \.self) { item in
+            switch item {
+            case .openInNewTab:
+                ActionItem(L10n.t("menu.terminal.openInNewTab"), model.canOpenInNewTab(terminalId: t, machineId: m),
+                           symbol: "plus.rectangle.on.rectangle") {
+                    Task { await model.openInNewTab(terminalId: t, machineId: m) }
+                }
+            case .openBeside:
+                ActionItem(L10n.t("menu.terminal.openBeside"), model.canPlace(terminalId: t, machineId: m), symbol: "rectangle.split.2x1") {
+                    Task { await model.place(terminalId: t, machineId: m, direction: .right) }
+                }
+            case .openBelow:
+                ActionItem(L10n.t("menu.terminal.openBelow"), model.canPlace(terminalId: t, machineId: m), symbol: "rectangle.split.1x2") {
+                    Task { await model.place(terminalId: t, machineId: m, direction: .down) }
+                }
+            case .end:
+                Divider()
+                ActionItem(L10n.t("menu.endTerminal"), model.canEndTerminal(m, t), symbol: "xmark", role: .destructive) {
+                    Task { await model.requestEndTerminal(m, t) }
+                }
+            case .remove:
+                ActionItem(L10n.t("menu.removeTerminal"), model.canRemoveTerminal(m, t), symbol: "trash", role: .destructive) {
+                    Task { await model.removeTerminal(m, t) }
+                }
+            }
         }
     }
 }

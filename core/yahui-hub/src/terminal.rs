@@ -30,8 +30,12 @@
 //!   accept). Under the total bound ([`TermLimits::max_frame_bytes`]) every
 //!   older unsent output of T is dropped even across ordered items (the
 //!   source's rule); if that is not enough the view is closed.
-//! - **Appended bytes** are kept in order, bounded per terminal
-//!   ([`TermLimits::max_stream_bytes`]). The protocol gives the hub no way to
+//! - **Appended bytes** are kept in order. Those that follow a terminal's
+//!   `full` up to [`TermLimits::max_paint_bytes`] in all are its paint (a
+//!   stream paint continues past its first frame as `append`s) and are not
+//!   counted; the rest are bounded per terminal
+//!   ([`TermLimits::max_stream_bytes`]), so one paint is always deliverable
+//!   however slowly the client reads. The protocol gives the hub no way to
 //!   ask the source for a repaint (`terminal.view.send` inputs are the client's;
 //!   a hub-made `resize` or `focus` would change shared geometry and focus,
 //!   §11.3, and still promise no repaint), and dropping appended bytes would
@@ -70,8 +74,11 @@ pub struct TermLimits {
     pub max_ordered: usize,
     /// Bytes of queued ordered notifications.
     pub max_ordered_bytes: usize,
-    /// Bytes of queued `append` notifications per terminal.
+    /// Bytes of queued `append` notifications per terminal past its paint.
     pub max_stream_bytes: usize,
+    /// A terminal's paint: its `full` notification and the `append`
+    /// notifications after it up to this many bytes in all.
+    pub max_paint_bytes: usize,
     /// Bytes of queued output notifications of the view.
     pub max_frame_bytes: usize,
     /// Views per client connection (arch §11.3: eight).
@@ -87,6 +94,8 @@ impl Default for TermLimits {
             // The source bounds pending stream bytes at 1 MiB raw per
             // terminal; base64 makes that about 1.4 MiB of notifications.
             max_stream_bytes: 2 * 1024 * 1024,
+            // The source's paint bound (4 MiB raw) in base64 notifications.
+            max_paint_bytes: 6 * 1024 * 1024,
             max_frame_bytes: 16 * 1024 * 1024,
             max_views: MAX_VIEWS_PER_CONNECTION,
         }
@@ -147,6 +156,8 @@ pub fn classify(params: &Value) -> Kind {
 struct Item {
     bytes: Vec<u8>,
     kind: Kind,
+    /// Bytes counted in `append_bytes` (an `append` past its terminal's paint).
+    counted: usize,
 }
 
 impl Item {
@@ -168,6 +179,8 @@ struct QInner {
     ordered_bytes: usize,
     frame_bytes: usize,
     append_bytes: HashMap<String, usize>,
+    /// Bytes still to come of each terminal's paint (since its last `full`).
+    paint_left: HashMap<String, usize>,
     last_seq: u64,
     epoch: String,
     /// No more pushes (a final notification is queued or the view was cancelled).
@@ -231,8 +244,8 @@ impl ViewQueue {
             Kind::Full(_) => q.frame_bytes -= n,
             Kind::Append(t) => {
                 q.frame_bytes -= n;
-                if let Some(b) = q.append_bytes.get_mut(t) {
-                    *b -= n;
+                if let Some(b) = q.append_bytes.get_mut(t).filter(|_| it.counted > 0) {
+                    *b -= it.counted;
                     if *b == 0 {
                         q.append_bytes.remove(t);
                     }
@@ -294,6 +307,7 @@ impl ViewQueue {
         q.items.push_back(Item {
             bytes,
             kind: Kind::Final,
+            counted: 0,
         });
         q.closed = true;
     }
@@ -337,7 +351,7 @@ impl ViewQueue {
         };
         match &kind {
             Kind::Final => {
-                q.items.push_back(Item { bytes, kind });
+                q.items.push_back(Item { bytes, kind, counted: 0 });
                 q.closed = true;
                 Pushed::Final
             }
@@ -362,17 +376,26 @@ impl ViewQueue {
                     }
                 }
                 q.frame_bytes += size;
-                q.items.push_back(Item { bytes, kind });
+                q.paint_left.insert(t.clone(), l.max_paint_bytes.saturating_sub(size));
+                q.items.push_back(Item { bytes, kind, counted: 0 });
                 Pushed::Queued
             }
             Kind::Append(t) => {
+                // The first bytes continue the terminal's paint.
+                let paint_left = q.paint_left.get(t).copied().unwrap_or(0);
+                let counted = size - size.min(paint_left);
                 let pending = q.append_bytes.get(t).copied().unwrap_or(0);
-                if pending + size > l.max_stream_bytes || q.frame_bytes + size > l.max_frame_bytes {
+                if pending + counted > l.max_stream_bytes || q.frame_bytes + size > l.max_frame_bytes {
                     return overflow(&mut q, "terminal stream backlog");
                 }
-                *q.append_bytes.entry(t.clone()).or_default() += size;
+                if size > counted {
+                    q.paint_left.insert(t.clone(), paint_left - (size - counted));
+                }
+                if counted > 0 {
+                    *q.append_bytes.entry(t.clone()).or_default() += counted;
+                }
                 q.frame_bytes += size;
-                q.items.push_back(Item { bytes, kind });
+                q.items.push_back(Item { bytes, kind, counted });
                 Pushed::Queued
             }
             Kind::Ordered | Kind::InputMode => {
@@ -380,7 +403,9 @@ impl ViewQueue {
                     return overflow(&mut q, "ordered events");
                 }
                 if params.get("reset").and_then(Value::as_bool) == Some(true) {
-                    // Outputs before a reset belong to the old epoch.
+                    // Outputs before a reset belong to the old epoch, and
+                    // so do their paints.
+                    q.paint_left.clear();
                     let mut i = 0;
                     while i < q.items.len() {
                         if q.items[i].is_output() {
@@ -393,7 +418,7 @@ impl ViewQueue {
                 }
                 q.ordered += 1;
                 q.ordered_bytes += size;
-                q.items.push_back(Item { bytes, kind });
+                q.items.push_back(Item { bytes, kind, counted: 0 });
                 Pushed::Queued
             }
         }
@@ -424,6 +449,7 @@ impl ViewQueue {
         q.ordered_bytes = 0;
         q.frame_bytes = 0;
         q.append_bytes.clear();
+        q.paint_left.clear();
         q.finished = true;
         items
     }
@@ -720,6 +746,8 @@ mod tests {
         let unit = append(2, "a", 200).1.len();
         let v = q(TermLimits {
             max_stream_bytes: 2 * unit + 10,
+            // The paint is the `full` alone: every append is backlog.
+            max_paint_bytes: 0,
             ..TermLimits::default()
         });
         push(&v, full(1, "a"));
@@ -741,6 +769,29 @@ mod tests {
         assert_eq!(last["source_epoch"], "e1");
         assert!(v.is_finished());
         assert!(v.pop().is_none());
+    }
+
+    /// A paint longer than the stream bound (a `full`, then the `append`s
+    /// that continue it) is queued whole however slowly the client reads;
+    /// only what follows it counts against the bound, until it is written.
+    #[test]
+    fn a_paint_longer_than_the_stream_bound_is_delivered() {
+        let unit = append(2, "a", 200).1.len();
+        let first = full(1, "a").1.len();
+        let v = q(TermLimits {
+            max_stream_bytes: unit + 10,
+            max_paint_bytes: first + 4 * unit,
+            ..TermLimits::default()
+        });
+        push(&v, full(1, "a"));
+        for seq in 2..=5 {
+            assert_eq!(push(&v, append(seq, "a", 200)), Pushed::Queued, "paint {seq}");
+        }
+        // Past the paint: one unit of backlog fits, the next does not yet.
+        assert_eq!(push(&v, append(6, "a", 200)), Pushed::Queued);
+        assert_eq!(seqs(&v), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(push(&v, append(7, "a", 200)), Pushed::Queued, "the backlog was written");
+        assert_eq!(push(&v, append(8, "a", 200)), Pushed::ClosedByHub("event_overflow".into()));
     }
 
     #[test]

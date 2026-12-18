@@ -27,6 +27,78 @@ public struct DividerDrag: Equatable, Sendable {
     }
 }
 
+/// A gap whose split's `second` is the rest of the same row or column (a line of three or more parts,
+/// `TabInfo.continuing`): moving it changes only the two parts beside it, their sum kept, as the runtime
+/// applies `layout.set_ratio` there; the parts after them keep their share of the split.
+public struct LineGap: Equatable, Sendable {
+    /// The catalog's ratio of the split and of its `second`.
+    public var ratio: Double
+    public var next: Double
+
+    /// Points each part beside a gap (of a line or not) keeps while it is dragged.
+    public static let minimum = 24.0
+
+    public init(ratio: Double, next: Double) {
+        self.ratio = ratio; self.next = next
+    }
+
+    /// The ratio of `second` once the split's is `to`: the parts after `second`'s first keep their share
+    /// of the split, `(1 - next) × (1 - ratio)`.
+    public func next(at to: Double) -> Double {
+        guard to < 1 else { return next }
+        let after = (1 - next) * (1 - ratio)
+        return min(1, max(0, 1 - after / (1 - to)))
+    }
+
+    /// For a drag: the ratios the split may take, `minimum` left to its first part and to the part after
+    /// the gap, and the ratio that gives the two the same length. `first`, `neighbour`: their lengths now;
+    /// `extent`: the split's length less its gap. Two parts together no longer than two minimums stay put.
+    public static func limits(first: Double, neighbour: Double, extent: Double) -> (range: ClosedRange<Double>, half: Double) {
+        guard extent > 0 else { return (0.5...0.5, 0.5) }
+        let pair = first + neighbour
+        guard pair > 2 * minimum else { let now = first / extent; return (now...now, now) }
+        return ((minimum / extent)...((pair - minimum) / extent), pair / 2 / extent)
+    }
+
+    /// `limits` for `gap`, from the gap of its `second` (`next`, the split after it, drawn along the same axis).
+    public static func limits(_ gap: PaneGeometry.Gap, next: PaneGeometry.Gap, gapWidth: Double) -> (range: ClosedRange<Double>, half: Double) {
+        limits(first: gap.ratio * gap.extent(gapWidth), neighbour: next.ratio * next.extent(gapWidth), extent: gap.extent(gapWidth))
+    }
+}
+
+extension PaneGeometry.Gap {
+    /// The split's length less the gap.
+    func extent(_ gapWidth: Double) -> Double { max(0, (axis == .horizontal ? frame.width : frame.height) - gapWidth) }
+
+    /// The ratios a drag of this gap may reach and the one that makes the two parts beside it equal
+    /// (`LineGap.limits`): the split's two sides, or for a gap of a line (`line`) its first part and the
+    /// first part of its `second` (whose gap is in `gaps`). `kept`: the ratios the runtime keeps
+    /// (`RuntimeInfo.ratioRange`); the drag stays inside them too, and where no ratio is inside both
+    /// the gap stays where it is.
+    public func limits(in gaps: [PaneGeometry.Gap], line: Bool, gapWidth: Double,
+                       kept: ClosedRange<Double>? = nil) -> (range: ClosedRange<Double>, half: Double) {
+        let own: (range: ClosedRange<Double>, half: Double)
+        if line, let next = gaps.first(where: { $0.path == path + [.second] }), next.axis == axis {
+            own = LineGap.limits(self, next: next, gapWidth: gapWidth)
+        } else {
+            let e = extent(gapWidth)
+            own = LineGap.limits(first: ratio * e, neighbour: (1 - ratio) * e, extent: e)
+        }
+        guard let kept else { return own }
+        let low = max(own.range.lowerBound, kept.lowerBound), high = min(own.range.upperBound, kept.upperBound)
+        guard low <= high else { return (ratio...ratio, ratio) }
+        return (low...high, min(high, max(low, own.half)))
+    }
+
+    /// A drag of this gap starting with the pointer at `pointer` (x for horizontal, y for vertical splits,
+    /// in any space that does not move with the gap): the ratio follows the pointer point for point,
+    /// within `range` (`limits`).
+    public func drag(from pointer: Double, gap: Double, range: ClosedRange<Double>) -> DividerDrag {
+        let extent = (axis == .horizontal ? frame.width : frame.height) - gap
+        return DividerDrag(value: ratio, pointer: pointer, scale: extent > 0 ? 1 / extent : 0, range: range)
+    }
+}
+
 /// Dragging a gap between plates: a local preview of the ratio while
 /// the drag lasts, nothing sent; `layout.set_ratio` once, after the release,
 /// as one motion with the size it gives (`LayoutChange`): it goes when the
@@ -45,6 +117,15 @@ public struct DividerDrag: Equatable, Sendable {
         public var tabId: String
         public var path: [SplitStep]
         public var ratio: Double
+        /// A gap of a line (`LineGap`): the ratio drawn for `path + [.second]`.
+        public var next: Double? = nil
+
+        /// `layout` with this preview's ratios.
+        public func applied(to layout: LayoutTree) -> LayoutTree {
+            let moved = layout.settingRatio(ratio, at: path)
+            guard let next else { return moved }
+            return moved.settingRatio(next, at: path + [.second])
+        }
     }
 
     public private(set) var preview: Preview?
@@ -72,27 +153,37 @@ public struct DividerDrag: Equatable, Sendable {
         self.send = send
     }
 
-    /// A ratio as the runtime keeps it (`layout.set_ratio` rounds to 0.001).
+    /// A ratio as the runtime keeps it (`layout.set_ratio` rounds to 0.001). The gap's drag keeps it in
+    /// its range (`PaneGeometry.Gap.limits`).
     public nonisolated static func rounded(_ ratio: Double) -> Double {
-        (min(0.95, max(0.05, ratio)) * 1000).rounded() / 1000
+        (clamped(ratio) * 1000).rounded() / 1000
     }
 
-    /// The ratio to draw for a split: the preview while dragging it and
+    /// Inside (0, 1) at the runtime's precision.
+    nonisolated static func clamped(_ ratio: Double) -> Double { min(0.999, max(0.001, ratio)) }
+
+    /// The ratio to draw for a split: the preview while dragging it (or the gap before it, of a line) and
     /// until the catalog has the released ratio, else the catalog's.
     public func ratio(tabId: String, path: [SplitStep], catalog: Double) -> Double {
-        if let p = preview, p.tabId == tabId, p.path == path {
-            // The command rounds to 0.001: that echo is the released ratio.
-            if released, abs(catalog - p.ratio) < 0.002 { return catalog }
-            return p.ratio
-        }
-        return catalog
+        guard let p = preview, p.tabId == tabId else { return catalog }
+        let shown: Double
+        if p.path == path { shown = p.ratio } else if let next = p.next, path == p.path + [.second] { shown = next } else { return catalog }
+        // The command rounds to 0.001: that echo is the released ratio.
+        if released, abs(catalog - shown) < 0.002 { return catalog }
+        return shown
     }
 
     /// `layout` with the released ratio the runtime accepted and the catalog does not show yet: the
     /// layout the tab's size is computed for.
     public func sizeLayout(tabId: String, _ layout: LayoutTree) -> LayoutTree {
         guard let a = accepted, a.tabId == tabId else { return layout }
-        return layout.settingRatio(a.ratio, at: a.path)
+        return a.applied(to: layout)
+    }
+
+    /// `layout` as drawn while the tab's gap is held or released and not yet shown by the catalog.
+    public func previewLayout(tabId: String, _ layout: LayoutTree) -> LayoutTree {
+        guard let p = preview, p.tabId == tabId else { return layout }
+        return p.applied(to: layout)
     }
 
     /// A gap of the tab is held (pointer or finger): previewed, not released.
@@ -117,15 +208,20 @@ public struct DividerDrag: Equatable, Sendable {
 
     /// The ratio drawn while the gap is held (pointer or finger), nothing sent; Herdr gets
     /// the ratio once, after the release (`ended`), so a terminal is resized once.
-    public func preview(tabId: String, path: [SplitStep], ratio: Double) {
+    /// `line`: the gap is one of a line (`LineGap`): the split after it is drawn as the runtime will
+    /// have it.
+    public func preview(tabId: String, path: [SplitStep], ratio: Double, line: LineGap? = nil) {
         released = false
-        preview = Preview(tabId: tabId, path: path, ratio: min(0.95, max(0.05, ratio)))
+        let r = Self.clamped(ratio)
+        preview = Preview(tabId: tabId, path: path, ratio: r, next: line?.next(at: r))
     }
 
     /// The gap let go at `ratio`: sent once the layout is at rest; nothing when it is the
     /// catalog's (`catalog`: the drag ended where it started).
-    public func ended(tabId: String, path: [SplitStep], ratio: Double, catalog: Double? = nil) {
-        let p = Preview(tabId: tabId, path: path, ratio: min(0.95, max(0.05, ratio)))
+    public func ended(tabId: String, path: [SplitStep], ratio: Double, catalog: Double? = nil, line: LineGap? = nil) {
+        let r = Self.clamped(ratio)
+        // The split after a line's gap as the runtime computes it, from the ratio it gets (rounded).
+        let p = Preview(tabId: tabId, path: path, ratio: r, next: line?.next(at: Self.rounded(r)))
         // The command rounds to 0.001.
         if let catalog, abs(catalog - p.ratio) < 0.0005 {
             cancel()
@@ -144,7 +240,7 @@ public struct DividerDrag: Equatable, Sendable {
             },
             accepted: { [weak self] in
                 guard let self, self.change === c else { return }
-                self.accepted = Preview(tabId: p.tabId, path: p.path, ratio: Self.rounded(p.ratio))
+                self.accepted = Preview(tabId: p.tabId, path: p.path, ratio: Self.rounded(p.ratio), next: p.next)
                 self.sizeTab(p.tabId)
             },
             shows: { [weak self] in

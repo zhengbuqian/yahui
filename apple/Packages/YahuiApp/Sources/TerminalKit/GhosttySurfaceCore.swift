@@ -4,21 +4,22 @@ import GhosttyKit
 import TerminalSession
 
 /// The platform-neutral half of a host-fed Ghostty surface: the surface
-/// handle, its IO queue and write bridge, the host data calls (feed, reset,
-/// grid pin), reading back, and keys that are not platform events (the
+/// handle, its IO queue and write bridge, the host data calls (feed, the
+/// reset before a repaint, grid pin), reading back, and keys that are not platform events (the
 /// iPhone/iPad key bar, software keyboard text). Owned by the Mac's AppKit
 /// `TerminalSurfaceView` and the UIKit one, which add the view, its events
 /// and IME (apple/ghostty/EMBEDDING.md).
 ///
-/// Threads: `feed`, `resetTerminal` and `setGrid` run on `ioQueue`, never on
+/// Threads: `feed`, `prepareRepaint` and `setGrid` run on `ioQueue`, never on
 /// the main thread (parsing can block until the main thread's app tick
 /// drains the surface's mailbox); everything else on the main thread.
 public final class GhosttySurfaceCore {
     public private(set) var surface: ghostty_surface_t?
     public let ioQueue: DispatchQueue
     let bridge = TerminalIOBridge()
-    /// Full resets asked for (diagnostics: a reset blanks the screen until the next feed).
-    public private(set) var resetCount = 0
+    /// Repaints started, each with a full reset (diagnostics: a reset blanks the screen until
+    /// the paint is fed).
+    public private(set) var repaintCount = 0
 
     init(label: String) {
         ioQueue = DispatchQueue(label: "yahui.terminal.io.\(label)")
@@ -67,8 +68,11 @@ public final class GhosttySurfaceCore {
         }
     }
 
-    func resetTerminal() {
-        resetCount += 1
+    /// Before the backend's paint (`TerminalSurface.prepareRepaint`): a full reset, the parser
+    /// included, so the emulator starts as a new one does: main screen, default modes, nothing
+    /// above the screen. The paint brings the history itself.
+    func prepareRepaint() {
+        repaintCount += 1
         ioQueue.async { [weak self] in
             if let s = self?.surface { ghostty_surface_reset_terminal(s) }
         }
@@ -251,7 +255,7 @@ public protocol TerminalSurfaceHosting: AnyObject {
 extension TerminalSurfaceHosting {
     public var surface: ghostty_surface_t? { core.surface }
     public var ioQueue: DispatchQueue { core.ioQueue }
-    public var resetCount: Int { core.resetCount }
+    public var repaintCount: Int { core.repaintCount }
 
     /// Bytes the terminal writes (Ghostty's threads).
     public var onWrite: ((TerminalWriteSource, Data) -> Void)? {
@@ -265,8 +269,9 @@ extension TerminalSurfaceHosting {
     /// Output bytes, as if from a pty. Runs on `ioQueue`.
     public func feed(_ data: Data, completion: (() -> Void)? = nil) { core.feed(data, completion: completion) }
 
-    /// Full reset (parser included) before a complete new screen. Runs on `ioQueue`.
-    public func resetTerminal() { core.resetTerminal() }
+    /// Before the backend's paint, at the grid pinned for it: a full reset, the lines above the
+    /// screen included. Runs on `ioQueue`, ordered with `feed`.
+    public func prepareRepaint() { core.prepareRepaint() }
 
     /// Pin the terminal grid (0 x 0 follows the view). Runs on `ioQueue`, ordered with `feed`.
     public func setGrid(cols: Int, rows: Int) { core.setGrid(cols: cols, rows: rows) }

@@ -235,6 +235,7 @@ pub async fn open(
         control: Box::new(HerdrViewControl { shared }),
         visibility: true,
         read_selection,
+        terminal_sizes: false,
     })
 }
 
@@ -795,7 +796,8 @@ impl Shared {
                     _ => Ok(()),
                 }
             }
-            ViewInput::Resize { cols, rows } => {
+            // One size for the whole tab: Herdr sizes its panes itself.
+            ViewInput::Resize { cols, rows, .. } => {
                 {
                     let mut st = self.st.lock().unwrap();
                     st.cols = cols;
@@ -920,7 +922,7 @@ impl Shared {
             ViewInput::Focus { focused: true, .. } => Err(hidden()),
             // A resize would claim nothing for a non-controller but applies
             // at once for the controller: kept for when the view is shown.
-            ViewInput::Resize { cols, rows } => {
+            ViewInput::Resize { cols, rows, .. } => {
                 let mut st = self.st.lock().unwrap();
                 st.cols = cols;
                 st.rows = rows;

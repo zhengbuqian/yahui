@@ -19,8 +19,8 @@ final class FakeView: TerminalViewHandle, @unchecked Sendable {
     var selectionAnswer: String?
     var selectionReads: [(String, TerminalSelectionRequest)] = []
 
-    init(mode: ViewMode, members: [ViewMemberSize], visibility: Bool = false) {
-        description = ViewDescription(viewId: "v1", mode: mode, members: members, visibility: visibility)
+    init(mode: ViewMode, members: [ViewMemberSize], visibility: Bool = false, terminalSizes: Bool = false) {
+        description = ViewDescription(viewId: "v1", mode: mode, members: members, visibility: visibility, terminalSizes: terminalSizes)
     }
 
     func push(_ events: ViewEventValue...) {
@@ -77,7 +77,10 @@ final class FakeView: TerminalViewHandle, @unchecked Sendable {
     func enqueueFocus(_ focused: Bool, terminalId: String?) throws(ViewInputError) -> UInt64 {
         try record("focus \(focused)" + (terminalId.map { " \($0)" } ?? ""))
     }
-    func enqueueResize(cols: UInt16, rows: UInt16) throws(ViewInputError) -> UInt64 { try record("resize \(cols)x\(rows)") }
+    func enqueueResize(cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) throws(ViewInputError) -> UInt64 {
+        try record((["resize \(cols)x\(rows)"] + terminals.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.cols)x\($0.value.rows)" })
+            .joined(separator: " "))
+    }
     func enqueueVisibility(_ visible: Bool) throws(ViewInputError) -> UInt64 {
         guard describe().visibility else { throw .invalid("no visibility") }
         return try record("visibility \(visible)")
@@ -96,6 +99,10 @@ final class FakeViewClient: ClientAPI, @unchecked Sendable {
     let lock = NSLock()
     var views: [FakeView] = []
     var opened: [(tab: String, cols: UInt16, rows: UInt16)] = []
+    /// Each open's terminal sizes.
+    var openedTerminals: [[String: TerminalCells]] = []
+    /// Views opened from now on size each terminal (`terminal_sizes`).
+    var terminalSizes = false
     var mode: ViewMode = .stream
     var members: [ViewMemberSize] = [ViewMemberSize(terminalId: "x1", cols: 80, rows: 24)]
     var failOpen: ViewInputError?
@@ -119,16 +126,29 @@ final class FakeViewClient: ClientAPI, @unchecked Sendable {
     func command(machineId: String, commandId: String) async throws -> CommandRecordInfo {
         CommandRecordInfo(id: commandId, kind: "", state: .submitted)
     }
-    func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
+    func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) async throws -> any TerminalViewHandle {
         // Under the lock: a test changes it while a session keeps opening.
         if let e = lock.withLock({ failOpen }) { throw e }
         if let maxOpen, lock.withLock({ views.filter { !$0.closed }.count }) >= maxOpen {
             throw ViewInputError.closed(code: "resource_limit")
         }
         return lock.withLock {
-            let v = FakeView(mode: mode, members: members, visibility: visibility)
+            let v = FakeView(mode: mode, members: members, visibility: visibility, terminalSizes: terminalSizes)
             views.append(v)
             opened.append((tabId, cols, rows))
+            openedTerminals.append(terminals)
+            return v
+        }
+    }
+    /// Each `openTerminalView`: the terminal and its size.
+    var openedTerminal: [(terminal: String, cols: UInt16, rows: UInt16)] = []
+    func openTerminalView(machineId: String, terminalId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
+        if let e = lock.withLock({ failOpen }) { throw e }
+        return lock.withLock {
+            let one = [ViewMemberSize(terminalId: terminalId, cols: Int(cols), rows: Int(rows))]
+            let v = FakeView(mode: mode, members: one, visibility: visibility, terminalSizes: terminalSizes)
+            views.append(v)
+            openedTerminal.append((terminalId, cols, rows))
             return v
         }
     }
@@ -147,7 +167,7 @@ final class FakeViewClient: ClientAPI, @unchecked Sendable {
     init(id: String, mode: ViewMode, send: @escaping @MainActor (SurfaceInput) -> Void) { self.id = id; self.mode = mode; self.send = send }
     func noteFrame(_ facts: TerminalFrameFacts?) { self.facts = facts; log.append("facts \(facts.map { "\($0.topRow ?? 0)@\($0.contentRevision ?? 0)" } ?? "none")") }
     func setSelectionReader(_ reader: TerminalSelectionReader?) { self.reader = reader }
-    func reset() { log.append("reset") }
+    func prepareRepaint() { log.append("repaint") }
     func feed(_ data: Data) { log.append("feed \(String(decoding: data, as: UTF8.self))") }
     func pinGrid(cols: Int, rows: Int) { log.append("pin \(cols)x\(rows)") }
     func close() { closed = true }
@@ -173,7 +193,7 @@ final class FakeViewClient: ClientAPI, @unchecked Sendable {
 /// the main actor is shared by every suite, and 300 short polls could end before the session's event task
 /// ran once.
 @MainActor
-private func until(_ cond: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
+func until(_ cond: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
     let deadline = ContinuousClock.now + .seconds(20)
     while ContinuousClock.now < deadline {
         if cond() { return }
@@ -287,18 +307,106 @@ struct SessionTests {
         #expect(c.opened.first?.cols == 100 && c.opened.first?.rows == 30)
         #expect(s.mode == .stream)
         #expect(s.surfaceIds == ["x1", "x2"])
-        #expect(surf.made["x1"]?.log == ["pin 50x30"])
+        #expect(surf.made["x1"]?.log == [], "the membership never sets a stream grid")
         let v = c.views[0]
-        v.push(.output(terminalId: "x1", full: true, cols: nil, rows: nil, data: Data("A".utf8)),
+        v.push(.output(terminalId: "x1", full: true, cols: 50, rows: 30, data: Data("A".utf8)),
                .output(terminalId: "x2", full: true, cols: nil, rows: nil, data: Data("B".utf8)),
                .output(terminalId: "x1", full: false, cols: nil, rows: nil, data: Data("C".utf8)))
         await until { s.outputs["x1"] == 2 }
-        #expect(surf.made["x1"]?.log == ["pin 50x30", "reset", "feed A", "feed C"], "full: reset + feed; append: feed only")
-        #expect(surf.made["x2"]?.log == ["pin 49x30", "reset", "feed B"])
+        #expect(surf.made["x1"]?.log == ["pin 50x30", "repaint", "feed A", "feed C"],
+                "full: its grid (the emulator reflows its lines), the screen cleared in place, the paint; append: feed only")
+        #expect(surf.made["x2"]?.log == ["repaint", "feed B"])
         v.push(.members(tabId: "t1", members: [ViewMemberSize(terminalId: "x1", cols: 60, rows: 30)]))
         await until { s.surfaceIds == ["x1"] }
         #expect(surf.made["x2"]?.closed == true, "a member that left loses its surface")
-        #expect(surf.made["x1"]?.log.last == "pin 60x30", "stream grids follow the member size")
+        #expect(surf.made["x1"]?.log.last == "feed C", "a member's new size is not applied ahead of the bytes")
+        v.push(.output(terminalId: "x1", full: true, cols: 60, rows: 30, data: Data("D".utf8)))
+        await until { s.outputs["x1"] == 3 }
+        #expect(Array(surf.made["x1"]!.log.suffix(3)) == ["pin 60x30", "repaint", "feed D"],
+                "the grid changes with the full frame at the new size, in order with the bytes, before the screen is cleared for it")
+    }
+
+    /// A view that sizes each terminal gets each shown member's own size: with the open, then
+    /// once at rest when a size changed (never during the motion), and again when a terminal the
+    /// grid has a size for joins; a terminal not (yet) in the view is not named.
+    @Test func eachTerminalsSizeGoesAtRestAndWhenItJoins() async {
+        let c = FakeViewClient()
+        c.terminalSizes = true
+        c.members = [ViewMemberSize(terminalId: "x1", cols: 60, rows: 20)]
+        let surf = Surfaces()
+        let clock = RestClock()
+        let rest = LayoutRest(schedule: clock.schedule)
+        let s = TabTerminalSession(client: c, machineId: "m", tabId: "t1", makeSurface: surf.factory)
+        s.rest = rest
+        let x1 = TerminalCells(cols: 120, rows: 9), x2 = TerminalCells(cols: 120, rows: 10)
+        s.open(cols: 120, rows: 21, terminals: ["x1": x1, "x2": x2])
+        clock.advance()
+        await until { s.phase == .open }
+        #expect(c.openedTerminals == [["x1": x1, "x2": x2]])
+        #expect(s.terminalSizesSupported)
+        let v = c.views[0]
+        // The same sizes again: nothing to send.
+        s.resize(cols: 120, rows: 21, terminals: ["x1": x1, "x2": x2])
+        clock.advance()
+        #expect(v.inputs.isEmpty)
+        // A motion: only its end goes, once.
+        rest.hold(.sidebar, for: .milliseconds(400))
+        for w in 100...110 { s.resize(cols: w, rows: 21, terminals: ["x1": TerminalCells(cols: w, rows: 9), "x2": x2]) }
+        clock.advance(.milliseconds(100))
+        #expect(v.inputs.isEmpty, "nothing during the motion")
+        clock.advance(.milliseconds(400))
+        #expect(v.inputs == ["resize 110x21 x1=110x9"], "x2 is not in the view yet")
+        // A pane's own size alone changed (a fold elsewhere, the tab area the same).
+        s.resize(cols: 110, rows: 21, terminals: ["x1": TerminalCells(cols: 110, rows: 20), "x2": x2])
+        clock.advance()
+        #expect(v.inputs.last == "resize 110x21 x1=110x20")
+        // x2 joins: its known size goes, once at rest.
+        rest.hold(.sidebar, for: .milliseconds(200))
+        v.push(.members(tabId: "t1", members: [ViewMemberSize(terminalId: "x1", cols: 110, rows: 20),
+                                               ViewMemberSize(terminalId: "x2", cols: 55, rows: 10)]))
+        await until { s.surfaceIds == ["x1", "x2"] }
+        #expect(v.inputs.count == 2, "not during the motion")
+        clock.advance(.milliseconds(300))
+        #expect(v.inputs.last == "resize 110x21 x1=110x20 x2=120x10")
+        #expect(v.inputs.count == 3)
+        // A view without the capability never gets terminal sizes.
+        let c2 = FakeViewClient()
+        let s2 = TabTerminalSession(client: c2, machineId: "m", tabId: "t1", makeSurface: Surfaces().factory)
+        s2.open(cols: 80, rows: 24, terminals: ["x1": x1])
+        await until { s2.phase == .open }
+        s2.resize(cols: 81, rows: 24, terminals: ["x1": TerminalCells(cols: 81, rows: 24)])
+        #expect(c2.views[0].inputs == ["resize 81x24"])
+    }
+
+    /// A stream terminal's grid changes only with its output, in order: a `full` frame sets it
+    /// (pin, then the screen cleared in place, then the paint), a size change in the stream (an
+    /// `append` with a size) sets it with nothing cleared; sending a size never does, so a `full`
+    /// still on its way when the client sent one cannot leave the grid at the old size.
+    @Test func aStreamGridChangesWithItsOutputNotWithASend() async {
+        let c = FakeViewClient()
+        c.terminalSizes = true
+        c.members = [ViewMemberSize(terminalId: "x1", cols: 120, rows: 9)]
+        let surf = Surfaces()
+        let s = TabTerminalSession(client: c, machineId: "m", tabId: "t1", makeSurface: surf.factory)
+        s.open(cols: 120, rows: 9, terminals: ["x1": TerminalCells(cols: 120, rows: 9)])
+        await until { s.phase == .open }
+        let v = c.views[0]
+        s.resize(cols: 100, rows: 9, terminals: ["x1": TerminalCells(cols: 100, rows: 9)])
+        #expect(v.inputs == ["resize 100x9 x1=100x9"])
+        // The open's paint arrives after the send: it sets its own size; the send set nothing.
+        v.push(.output(terminalId: "x1", full: true, cols: 120, rows: 9, data: Data("P".utf8)))
+        await until { s.outputs["x1"] == 1 }
+        #expect(surf.made["x1"]?.log == ["pin 120x9", "repaint", "feed P"], "a full frame: pin, repaint, feed")
+        // The backend resized in place: the size change, then the bytes at the new size.
+        v.push(.output(terminalId: "x1", full: false, cols: 100, rows: 9, data: Data()),
+               .output(terminalId: "x1", full: false, cols: nil, rows: nil, data: Data("B".utf8)))
+        await until { s.outputs["x1"] == 3 }
+        #expect(Array(surf.made["x1"]!.log.suffix(2)) == ["pin 100x9", "feed B"],
+                "a size change sets the grid alone (no repaint, nothing fed), then the bytes follow")
+        // Another viewer's size later: a full frame at it.
+        v.push(.output(terminalId: "x1", full: true, cols: 80, rows: 24, data: Data("Q".utf8)))
+        await until { s.outputs["x1"] == 4 }
+        #expect(Array(surf.made["x1"]!.log.suffix(3)) == ["pin 80x24", "repaint", "feed Q"])
     }
 
     /// Herdr's frames are complete synchronized repaints: a reset before each
@@ -612,8 +720,8 @@ struct SessionTests {
         await until { s.resets == 1 && s.outputs["x1"] == 1 }
         #expect(s.phase == .open, "a reopen is a repaint, not an end")
         #expect(s.viewId == "v2" && s.recoveries == 1)
-        #expect(surf.made["x1"]?.log == ["pin 80x24", "facts none", "reset", "feed again"],
-                "the reset event keeps the screen (no blank plate while recovering) and forgets the old epoch's frame facts; the new full output resets it")
+        #expect(surf.made["x1"]?.log == ["facts none", "repaint", "feed again"],
+                "the reset event keeps the screen (no blank plate while recovering) and forgets the old epoch's frame facts; the new full output repaints it")
     }
 
     @Test func finalCloseShowsReasonAndRetryReopens() async {

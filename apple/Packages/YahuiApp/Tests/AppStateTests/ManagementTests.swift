@@ -280,7 +280,6 @@ struct AvailabilityTests {
         m.select(rowId: "n-w1")
         #expect(m.canSwapPane("m1", "p1") == .hidden)
         #expect(m.canHidePane("m1", "p1") == .hidden, "no terminal.unplace: Hide Pane is absent, not disabled")
-        #expect(m.canClosePaneEndingTerminal("m1", "p1") == .hidden, "no pane.close:keep")
         #expect(m.canMaximize("m1", "p3") == .hidden, "a one-pane tab has no maximize")
         #expect(m.canMoveTab("m1", "t1", left: true) == .disabled("Already first"))
         #expect(m.canMoveTab("m1", "t2", left: false) == .disabled("Already last"))
@@ -497,12 +496,13 @@ struct CloseTests {
         #expect(ClosePlanner.closeTab("t3", in: cat, keepCapable: false) == .closeWorkspace("w2"))
         #expect(ClosePlanner.closeTab("t1", in: cat, keepCapable: false) == .confirm(agents: ["claude"], keep: false))
         #expect(ClosePlanner.closeTab("t2", in: cat, keepCapable: false) == .direct)
-        #expect(ClosePlanner.closePane("p1", in: cat, keepCapable: false, tabKeepCapable: false, forceEnd: false) == .direct)
-        #expect(ClosePlanner.closePane("p2", in: cat, keepCapable: false, tabKeepCapable: false, forceEnd: false) == .confirm(agents: ["claude"], keep: false))
-        #expect(ClosePlanner.closePane("p2", in: cat, keepCapable: true, tabKeepCapable: false, forceEnd: false) == .keep)
-        #expect(ClosePlanner.closePane("p2", in: cat, keepCapable: true, tabKeepCapable: false, forceEnd: true) == .confirm(agents: ["claude"], keep: false))
-        #expect(ClosePlanner.closePane("p4", in: cat, keepCapable: false, tabKeepCapable: false, forceEnd: false) == .closeWorkspace("w2"))
-        #expect(ClosePlanner.closePane("p3", in: cat, keepCapable: false, tabKeepCapable: false, forceEnd: false) == .direct, "last pane of a non-last tab: the tab rule")
+        #expect(ClosePlanner.closePane("p1", in: cat, keepCapable: false, tabKeepCapable: false) == .direct)
+        #expect(ClosePlanner.closePane("p1", in: cat, keepCapable: true, tabKeepCapable: false) == .direct, "`pane.close:keep` does not keep an idle pane's terminal")
+        #expect(ClosePlanner.closePane("p2", in: cat, keepCapable: false, tabKeepCapable: false) == .confirm(agents: ["claude"], keep: false))
+        #expect(ClosePlanner.closePane("p2", in: cat, keepCapable: true, tabKeepCapable: false) == .confirm(agents: ["claude"], keep: true),
+                "a working agent: the alert, with the keep choice")
+        #expect(ClosePlanner.closePane("p4", in: cat, keepCapable: true, tabKeepCapable: false) == .closeWorkspace("w2"))
+        #expect(ClosePlanner.closePane("p3", in: cat, keepCapable: true, tabKeepCapable: false) == .direct, "last pane of a non-last tab: the tab rule")
     }
 
     @Test func closeWorkspaceAlertConfirmsAndSelectsTheNeighbour() async {
@@ -557,7 +557,7 @@ struct CloseTests {
         #expect(m.dialogs.confirm?.subject == .workspace("w2"))
     }
 
-    @Test func blockedAgentTabAsksAndPaneCloseKeepsWhenSupported() async {
+    @Test func blockedAgentTabAsks() async {
         let c = managedClient(extra: ["pane.close:keep", "pane.split:existing"])
         let m = await startedModel(c)
         m.select(rowId: "n-w1")
@@ -567,14 +567,60 @@ struct CloseTests {
         m.cancelAlert()
         #expect(m.dialogs.lastClosed == .cancelled)
         #expect(c.submits.isEmpty, "Esc sends nothing")
-        await m.requestClosePane("m1", "p2", endTerminal: true)
-        #expect(m.dialogs.confirm?.subject == .pane("p2"), "⌥: end the terminal, and an agent works there")
-        m.cancelAlert()
+    }
+
+    @Test func paneCloseEndsTheTerminalWhereKeepIsOffered() async {
+        let c = managedClient(extra: ["pane.close:keep", "pane.split:existing"])
+        let m = await startedModel(c)
+        m.select(rowId: "n-w1")
+        await m.requestClosePane("m1", "p1")
+        #expect(m.dialogs.confirm == nil, "an idle pane closes at once")
+        #expect(c.submits.last?.input == #"{"pane_id":"p1","terminal":"end"}"#)
+        #expect(m.commands.toasts.toasts.isEmpty)
+
         await m.requestClosePane("m1", "p2")
+        #expect(m.dialogs.confirm?.subject == .pane("p2"), "an agent works there")
+        let content = m.dialogs.confirm.flatMap { m.content(of: $0) }
+        #expect(content?.message == "Claude is working in it and will be stopped.")
+        #expect(content?.primary == "Close Pane")
+        #expect(content?.keep == "Keep Terminal Running", "one pane, one terminal")
+        #expect(c.submits.count == 1)
+        await m.confirmAlert()
+        #expect(c.submits.last?.input == #"{"pane_id":"p2","terminal":"end"}"#)
+        #expect(m.commands.toasts.toasts.isEmpty)
+        #expect(m.canClosePane("m1", "p2") == .disabled("Waiting for Herdr…"), "until the catalog drops it")
+    }
+
+    @Test func paneAlertKeepChoiceKeepsTheTerminal() async {
+        let c = managedClient(extra: ["pane.close:keep", "pane.split:existing"])
+        let m = await startedModel(c)
+        m.select(rowId: "n-w1")
+        await m.requestClosePane("m1", "p2")
+        await m.confirmAlert(keep: true)
         #expect(c.submits.last?.input == #"{"pane_id":"p2","terminal":"keep"}"#)
         #expect(m.commands.toasts.toasts.first?.message == "Closed “claude”. It keeps running.")
         #expect(m.commands.toasts.toasts.first?.actions.map(\.kind) == [.show])
-        #expect(m.canClosePane("m1", "p2") == .disabled("Waiting for Herdr…"), "until the catalog drops it")
+    }
+
+    @Test func paneAlertWithoutKeepCapabilityOffersNoKeep() async {
+        let m = await startedModel(managedClient())
+        m.select(rowId: "n-w1")
+        await m.requestClosePane("m1", "p2")
+        #expect(m.dialogs.confirm?.subject == .pane("p2"))
+        #expect(m.dialogs.confirm.flatMap { m.content(of: $0) }?.keep == nil)
+    }
+
+    @Test func hidePaneKeepsTheTerminalWithAToast() async {
+        let c = managedClient(extra: ["terminal.unplace", "pane.split:existing"])
+        let m = await startedModel(c)
+        m.select(rowId: "n-w1")
+        let terminalId = m.catalog.catalog("m1")?.pane("p1")?.terminalId
+        #expect(terminalId != nil)
+        await m.hidePane("m1", "p1")
+        #expect(c.submits.last?.kind == "terminal.unplace")
+        #expect(c.submits.last?.input == #"{"terminal_id":"\#(terminalId ?? "")"}"#)
+        #expect(m.commands.toasts.toasts.first?.message.hasSuffix("It keeps running.") == true)
+        #expect(m.commands.toasts.toasts.first?.actions.map(\.kind) == [.show])
     }
 
     @Test func closeOtherTabsWithoutAgentsGoesDirect() async {

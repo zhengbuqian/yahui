@@ -48,6 +48,12 @@ pub struct Runtime {
     /// machine, found by its source. Left out when none (02.06 "Agent 启动").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launchers: Vec<Launcher>,
+    /// The ratios the runtime keeps for `layout.set_ratio` and `pane.split`'s
+    /// `ratio` when they are fewer than the protocol's (0, 1); a ratio
+    /// outside is `invalid_input`. Left out when the runtime keeps any ratio
+    /// in (0, 1). Control: the GUI's drag range of a divider (02.06).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio_range: Option<RatioRange>,
     /// The version the backend reports of itself (Herdr: `ping` → `version`;
     /// herdr-core: `hello` → `version`), e.g. `0.9.5`. While the runtime is
     /// stale, the last one it reported. Left out until it has reported one.
@@ -72,6 +78,25 @@ pub struct Launcher {
     pub yolo_args: Vec<String>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// The ratios a runtime keeps (`Runtime.ratio_range`), both ends included.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RatioRange {
+    pub min: f64,
+    pub max: f64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl RatioRange {
+    pub fn new(min: f64, max: f64) -> Self {
+        RatioRange { min, max, extra: Extra::new() }
+    }
+
+    pub fn contains(&self, ratio: f64) -> bool {
+        ratio >= self.min && ratio <= self.max
+    }
 }
 
 /// Repository information of a workspace. Worktrees are not entities.
@@ -181,6 +206,15 @@ pub enum PaneLayout {
         ratio: f64,
         first: Box<PaneLayout>,
         second: Box<PaneLayout>,
+        /// This split is the rest of its parent's row or column: in the
+        /// backend the parent and this split are one line of three or more
+        /// parts (shown as the first part split from the rest). Moving the
+        /// parent's divider (`layout.set_ratio` at the parent's path) changes
+        /// only the parent's `first` and this split's `first`; the parts after
+        /// them keep their sizes. Only on the `second` of a split along the
+        /// same axis. Absent: false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        continues: bool,
     },
 }
 
@@ -197,7 +231,16 @@ impl PaneLayout {
             ratio,
             first: Box::new(first),
             second: Box::new(second),
+            continues: false,
         }
+    }
+
+    /// The same split, marked as the rest of its parent's line (`continues`).
+    pub fn continuing(mut self, yes: bool) -> Self {
+        if let PaneLayout::Split { continues, .. } = &mut self {
+            *continues = yes;
+        }
+        self
     }
 
     /// Leaf pane IDs in depth-first (first before second) order.

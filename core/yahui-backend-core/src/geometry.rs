@@ -78,6 +78,7 @@ fn walk(l: &PaneLayout, r: Rect, out: &mut Vec<(String, Rect)>) {
             ratio,
             first,
             second,
+            ..
         } => {
             if *axis == Axis::Vertical {
                 let (a, b, off) = split_extent(r.rows, *ratio);

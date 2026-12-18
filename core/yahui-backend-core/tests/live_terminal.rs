@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 use yahui_protocol::catalog::{CatalogState, Freshness};
 
 const HEADLESS: (u16, u16) = (200, 120);
+/// Lines the test's emulator keeps above its screen (more than a paint's
+/// history, `PAINT_HISTORY`).
+const SCROLLBACK: usize = 5000;
 
 /// One terminal as the test's emulator sees it.
 struct Screen {
@@ -24,6 +27,8 @@ struct Screen {
     fulls: usize,
     appends: usize,
     appended_bytes: usize,
+    /// Size changes in the stream (`append` with `cols`/`rows`).
+    resizes: usize,
     /// The last bytes received (to find queries in the raw stream).
     raw: Vec<u8>,
 }
@@ -38,6 +43,28 @@ impl Screen {
             .collect()
     }
 
+    /// Every line the emulator holds, the history above the screen first.
+    /// `vt100` shows at most a screen's height of history at once, so the
+    /// screen is made tall enough for all of it while reading (rows added
+    /// below, taken away again after).
+    fn all_lines(&mut self) -> Vec<String> {
+        let (rows, cols) = self.vt.screen().size();
+        self.vt.set_scrollback(usize::MAX);
+        let above = self.vt.screen().scrollback();
+        self.vt.set_size(rows + above as u16, cols);
+        self.vt.set_scrollback(above);
+        let out = self
+            .vt
+            .screen()
+            .rows(0, cols)
+            .take(above + rows as usize)
+            .map(|r| r.trim_end().to_owned())
+            .collect();
+        self.vt.set_scrollback(0);
+        self.vt.set_size(rows, cols);
+        out
+    }
+
     fn feed(&mut self, data: &[u8]) {
         self.vt.process(data);
         self.raw.extend_from_slice(data);
@@ -45,6 +72,20 @@ impl Screen {
         if n > 65536 {
             self.raw.drain(..n - 65536);
         }
+    }
+
+    /// Sets the grid as a terminal emulator does (the backend's and the
+    /// client's alike): when the grid loses rows, the cursor's line stays on
+    /// the screen and the lines above it move up, the rows below it go.
+    /// `vt100` alone cuts the bottom rows and moves the cursor onto a line
+    /// still on the screen.
+    fn resize(&mut self, cols: u16, rows: u16) {
+        let (row, _) = self.vt.screen().cursor_position();
+        if row >= rows {
+            let up = row + 1 - rows;
+            self.vt.process(format!("\x1b[{up}S\x1b[{up}A").as_bytes());
+        }
+        self.vt.set_size(rows, cols);
     }
 }
 
@@ -63,6 +104,8 @@ struct View {
     closed: Option<String>,
     /// Every member size any membership event announced.
     sizes_seen: std::collections::BTreeSet<(String, u16, u16)>,
+    /// The open result's `terminal_sizes`.
+    terminal_sizes: bool,
 }
 
 impl View {
@@ -148,14 +191,10 @@ impl View {
                     let keep = self.terms();
                     self.screens.retain(|t, _| keep.contains(t));
                     self.sizes_seen.extend(self.sizes());
-                    // The terminal's size changed: the emulator follows.
-                    for (t, c, r) in self.members.clone() {
-                        if let (Some(s), Some(c), Some(r)) = (self.screens.get_mut(&t), c, r) {
-                            if s.vt.screen().size() != (r, c) {
-                                s.vt.set_size(r, c);
-                            }
-                        }
-                    }
+                    // A size change comes in the output, in order with the
+                    // bytes (a `full` frame at the new size, or a size change
+                    // in the stream): membership never resizes the emulator
+                    // (it could jump ahead of bytes drawn at the old size).
                 }
                 "state" => self.connected = e["connected"] == true,
                 "output" => {
@@ -173,14 +212,17 @@ impl View {
                             let cols = e["cols"].as_u64().unwrap() as u16;
                             let rows = e["rows"].as_u64().unwrap() as u16;
                             let fulls = self.screens.get(&t).map_or(0, |s| s.fulls) + 1;
+                            // A fresh emulator at the paint's size: the
+                            // paint brings the history above the screen.
                             let mut s = Screen {
-                                vt: vt100::Parser::new(rows, cols, 0),
+                                vt: vt100::Parser::new(rows, cols, SCROLLBACK),
                                 fulls,
                                 appends: self.screens.get(&t).map_or(0, |s| s.appends),
                                 appended_bytes: self
                                     .screens
                                     .get(&t)
                                     .map_or(0, |s| s.appended_bytes),
+                                resizes: self.screens.get(&t).map_or(0, |s| s.resizes),
                                 raw: Vec::new(),
                             };
                             s.feed(&data);
@@ -190,6 +232,12 @@ impl View {
                             let s = self.screens.get_mut(&t).unwrap_or_else(|| {
                                 panic!("append for {t} before its full frame: {e}")
                             });
+                            // A size change in the stream: the grid changes
+                            // here, before the bytes, the lines kept.
+                            if let (Some(c), Some(r)) = (e["cols"].as_u64(), e["rows"].as_u64()) {
+                                s.resize(c as u16, r as u16);
+                                s.resizes += 1;
+                            }
                             s.appends += 1;
                             s.appended_bytes += data.len();
                             s.feed(&data);
@@ -257,7 +305,15 @@ fn open_on(c: &mut Client, m: &Mirror, target: Value, cols: u16, rows: u16) -> R
         resets: 0,
         closed: None,
         sizes_seen: Default::default(),
+        terminal_sizes: r["terminal_sizes"] == true,
     })
+}
+
+/// Opens a tab view with each terminal's own size (`terminals`).
+fn open_sized(c: &mut Client, m: &Mirror, tab: &str, cols: u16, rows: u16, terminals: Value) -> View {
+    let v = open(c, m, json!({"tab_id": tab, "terminals": terminals}), cols, rows);
+    assert!(v.terminal_sizes, "herdr-core views take a size per terminal");
+    v
 }
 
 fn open(c: &mut Client, m: &Mirror, target: Value, cols: u16, rows: u16) -> View {
@@ -610,6 +666,109 @@ fn a_tab_view_with_two_panes_follows_the_layout() {
     });
 }
 
+/// Each terminal at the client's size for it (a client that stacks narrow
+/// panes draws each one as wide as the tab); the client's new size for a
+/// terminal this view leads is a RESIZE, reaching the client as a size change
+/// in the stream (no new paint), another viewer's size as one `full` frame at
+/// it; the lines stay; a layout change leaves client-sized terminals alone.
+#[test]
+#[ignore = "set HC_BIN to a herdr-core (hc) 0.1.21 binary to run"]
+fn a_tab_view_sizes_each_terminal_by_the_client() {
+    let (core, gw, mut c, mut m) = started();
+    let (tab, p1, t1) = workspace(&mut c, &mut m, &core);
+    let r = run(
+        &mut c,
+        &m,
+        "pane.split",
+        json!({"pane_id": p1, "direction": "right", "ratio": 0.3, "terminal": {}}),
+    );
+    ids_resolve(&mut m, &mut c, &r);
+    let t2 = s(&r["terminal_id"]);
+    let (a1, a2) = (addr(&core, &gw, &m, &t1), addr(&core, &gw, &m, &t2));
+
+    // Herdr-core's layout at 101 x 30 would give 30 | 70; the client draws
+    // them stacked and asks 90 x 12 and 90 x 14.
+    let mut v = open_sized(
+        &mut c,
+        &m,
+        &tab,
+        101,
+        30,
+        json!([{"terminal_id": t1, "cols": 90, "rows": 12}, {"terminal_id": t2, "cols": 90, "rows": 14}]),
+    );
+    assert_eq!(v.sizes(), [(t1.clone(), 90, 12), (t2.clone(), 90, 14)]);
+    wait(&mut c, &mut v, "both full frames", |v| v.fulls(&t1) == 1 && v.fulls(&t2) == 1);
+    wait_core_size(&core, &a1, (90, 12));
+    wait_core_size(&core, &a2, (90, 14));
+    for i in 1..=6 {
+        type_bytes(&mut c, &mut v, &t1, &format!("echo line-$(({i}*11))\r"));
+    }
+    wait(&mut c, &mut v, "six lines", |v| v.has_line(&t1, "line-66"));
+
+    // A new size for t1 only, which this view leads: a RESIZE on its attach,
+    // so a size change in the stream and no new paint; the core takes the
+    // size, the lines stay.
+    ok_input(
+        &mut c,
+        &mut v,
+        json!({"type": "resize", "cols": 101, "rows": 30,
+               "terminals": [{"terminal_id": t1, "cols": 70, "rows": 10}]}),
+    );
+    wait(&mut c, &mut v, "t1's size change to 70 x 10", |v| {
+        v.screens[&t1].resizes == 1 && v.screens[&t1].vt.screen().size() == (10, 70)
+    });
+    wait_core_size(&core, &a1, (70, 10));
+    wait(&mut c, &mut v, "membership at 70 x 10", |v| {
+        v.sizes() == [(t1.clone(), 70, 10), (t2.clone(), 90, 14)]
+    });
+    let settle = Instant::now() + Duration::from_secs(1);
+    while pump(&mut c, &mut v, settle.saturating_duration_since(Instant::now())) {}
+    assert_eq!(v.fulls(&t1), 1, "no new paint for a size this view leads\n{}", v.dump());
+    assert_eq!(v.screens[&t1].resizes, 1, "{}", v.dump());
+    assert!(v.has_line(&t1, "line-55") && v.has_line(&t1, "line-66"), "{}", v.dump());
+    assert_eq!(v.fulls(&t2), 1, "t2 kept its size: no new paint");
+    assert_eq!(core_size(&core, &a2), (90, 14));
+    let long = "x".repeat(60);
+    type_bytes(&mut c, &mut v, &t1, &format!("echo {long}; stty size\r"));
+    wait(&mut c, &mut v, "typed text at 70 columns", |v| {
+        v.has_line(&t1, &long) && v.has_line(&t1, "10 70")
+    });
+
+    // Another viewer takes t1's size: exactly one paint at it.
+    let mut c2 = gw.bridge();
+    c2.hello();
+    let mut vb = open(&mut c2, &m, json!({"terminal_id": t1}), 80, 20);
+    wait(&mut c2, &mut vb, "B's frame", |v| v.fulls(&t1) == 1);
+    wait_core_size(&core, &a1, (80, 20));
+    wait(&mut c, &mut v, "t1's paint at B's size", |v| {
+        v.fulls(&t1) == 2 && v.screens[&t1].vt.screen().size() == (20, 80)
+    });
+    let settle = Instant::now() + Duration::from_secs(1);
+    while pump(&mut c, &mut v, settle.saturating_duration_since(Instant::now())) {}
+    assert_eq!(v.fulls(&t1), 2, "one paint for another viewer's size\n{}", v.dump());
+    assert_eq!(v.screens[&t1].resizes, 1, "{}", v.dump());
+    // B leaves: the core gives the size back, and this view's paint at it follows.
+    c2.ok("terminal.view.close", json!({"view_id": vb.view_id}));
+    wait_core_size(&core, &a1, (70, 10));
+    wait(&mut c, &mut v, "t1's paint at 70 x 10 again", |v| {
+        v.fulls(&t1) == 3 && v.screens[&t1].vt.screen().size() == (10, 70)
+    });
+
+    // A layout change: the client sized both, so the source sends nothing.
+    let fulls = (v.fulls(&t1), v.fulls(&t2));
+    run(
+        &mut c,
+        &m,
+        "layout.set_ratio",
+        json!({"tab_id": tab, "path": [], "ratio": 0.75}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pump(&mut c, &mut v, deadline.saturating_duration_since(Instant::now())) {}
+    assert_eq!((v.fulls(&t1), v.fulls(&t2)), fulls, "{}", v.dump());
+    assert_eq!(core_size(&core, &a1), (70, 10));
+    assert_eq!(core_size(&core, &a2), (90, 14));
+}
+
 #[test]
 #[ignore = "set HC_BIN to a herdr-core (hc) 0.1.21 binary to run"]
 fn membership_follows_the_catalog_while_viewing() {
@@ -684,6 +843,70 @@ fn membership_follows_the_catalog_while_viewing() {
     drop(gw);
 }
 
+/// A terminal joins the tab in two steps, as a split adds it: first labeled
+/// into the tab (shown where its labels place it, right of the last pane),
+/// then placed below by the document. Every member is attached once: the
+/// move reaches the client as a size change in each stream, not a new paint.
+#[test]
+#[ignore = "set HC_BIN to a herdr-core (hc) 0.1.21 binary to run"]
+fn a_terminal_placed_in_two_steps_is_painted_once() {
+    let (core, gw, mut c, mut m) = started();
+    let (tab, _, t1) = workspace(&mut c, &mut m, &core);
+    // Writes the document (a new workspace is labels only).
+    run(&mut c, &m, "tab.rename", json!({"tab_id": tab, "label": "main"}));
+    let mut v = open(&mut c, &m, json!({"tab_id": tab}), 101, 30);
+    wait(&mut c, &mut v, "the first frame", |v| v.fulls(&t1) == 1);
+    type_bytes(&mut c, &mut v, &t1, "echo before-the-split\r");
+    wait(&mut c, &mut v, "t1's line", |v| v.has_line(&t1, "before-the-split"));
+
+    // Step one: labeled into the tab, in no pane of the document yet.
+    let (mut doc, _) = core.doc();
+    let space = s(&doc["spaces"][0]["id"]);
+    let ntab = s(&doc["spaces"][0]["tabs"][0]["id"]);
+    let work = core.work();
+    let a3 = core.run_bg(&[
+        "--cwd",
+        work.to_str().unwrap(),
+        "--label",
+        &format!("herdr.space={space}"),
+        "--label",
+        &format!("herdr.tab={ntab}"),
+        "sh",
+    ]);
+    let t3 = m.term_id(&gw, &a3);
+    wait(&mut c, &mut v, "the labeled terminal right of t1", |v| {
+        v.sizes() == [(t1.clone(), 50, 30), (t3.clone(), 50, 30)] && v.fulls(&t3) == 1
+    });
+
+    // Step two: the document puts it below t1.
+    let root = &mut doc["spaces"][0]["tabs"][0]["root"];
+    let mut below = json!({"id": "p-below", "type": "block", "content": {"terminal": a3}});
+    if let Some(size) = root["children"][0].get("size") {
+        below["size"] = size.clone();
+    }
+    root["type"] = "column".into();
+    root["children"].as_array_mut().unwrap().push(below);
+    core.doc_set(doc);
+    wait(&mut c, &mut v, "t3 below t1", |v| {
+        v.sizes() == [(t1.clone(), 101, 15), (t3.clone(), 101, 14)]
+            && v.screens[&t1].vt.screen().size() == (15, 101)
+            && v.screens[&t3].vt.screen().size() == (14, 101)
+    });
+    wait_core_size(&core, &a3, (101, 14));
+    let settle = Instant::now() + Duration::from_secs(2);
+    while pump(&mut c, &mut v, settle.saturating_duration_since(Instant::now())) {}
+    assert_eq!(
+        (v.fulls(&t1), v.fulls(&t3)),
+        (1, 1),
+        "each member painted once\n{}",
+        v.dump()
+    );
+    assert!(v.has_line(&t1, "before-the-split"), "{}", v.dump());
+    type_bytes(&mut c, &mut v, &t3, "stty size\r");
+    wait(&mut c, &mut v, "t3's stty", |v| v.has_line(&t3, "14 101"));
+    drop(gw);
+}
+
 #[test]
 #[ignore = "set HC_BIN to a herdr-core (hc) 0.1.21 binary to run"]
 fn two_connections_share_a_terminal_by_the_cores_size_rule() {
@@ -748,6 +971,120 @@ fn two_connections_share_a_terminal_by_the_cores_size_rule() {
     wait(&mut c, &mut va, "A's size again", |v| {
         v.sizes() == [(t1.clone(), 80, 24)]
     });
+}
+
+/// Every paint brings the terminal's history (every attach asks for it): a view opened after the output has
+/// the earlier
+/// lines above its screen, and a view repainted because another viewer took
+/// the size starts afresh from that paint, every line still there once.
+#[test]
+#[ignore = "set HC_BIN to a herdr-core (hc) 0.1.21 binary to run"]
+fn every_paint_brings_the_history_above_the_screen() {
+    let (core, gw, mut c, mut m) = started();
+    let (_, _, t1) = workspace(&mut c, &mut m, &core);
+    let a1 = addr(&core, &gw, &m, &t1);
+    let mut va = open(&mut c, &m, json!({"terminal_id": t1}), 80, 24);
+    wait(&mut c, &mut va, "A's frame", |v| v.fulls(&t1) == 1);
+    wait_core_size(&core, &a1, (80, 24));
+    type_bytes(
+        &mut c,
+        &mut va,
+        &t1,
+        "for i in $(seq 1 300); do echo line-$i; done; echo printed-$((6*7))\r",
+    );
+    wait(&mut c, &mut va, "the lines", |v| v.has_line(&t1, "printed-42"));
+
+    // A view opened now: its first paint has the earlier lines above its screen.
+    let mut c2 = gw.bridge();
+    c2.hello();
+    let mut vb = open(&mut c2, &m, json!({"terminal_id": t1}), 100, 30);
+    wait(&mut c2, &mut vb, "B's paint", |v| {
+        v.fulls(&t1) == 1 && v.has_line(&t1, "printed-42")
+    });
+    numbered_once(&mut vb, &t1, "B's first paint");
+
+    // B took the size: A attaches again and starts afresh from that paint.
+    wait_core_size(&core, &a1, (100, 30));
+    wait(&mut c, &mut va, "A's paint at B's size", |v| {
+        v.fulls(&t1) == 2
+            && v.screens[&t1].vt.screen().size() == (30, 100)
+            && v.has_line(&t1, "printed-42")
+    });
+    numbered_once(&mut va, &t1, "A after another viewer took the size");
+}
+
+/// `line-1` … `line-300` each once and in order in all the lines `v` holds
+/// for `t`, the first of them above the screen.
+fn numbered_once(v: &mut View, t: &str, what: &str) {
+    let lines = v.screens.get_mut(t).unwrap().all_lines();
+    let numbered: Vec<u32> = lines
+        .iter()
+        .filter_map(|l| unprompted(l).strip_prefix("line-")?.parse().ok())
+        .collect();
+    assert_eq!(
+        numbered,
+        (1..=300).collect::<Vec<u32>>(),
+        "{what}: every line once, in order\n{}",
+        lines.join("\n")
+    );
+    assert!(
+        !v.has_line(t, "line-1"),
+        "{what}: line-1 is above the screen\n{}",
+        v.dump()
+    );
+}
+
+/// Another viewer takes the size back right after this view's open took it.
+/// Both moves of the core's size can reach the record before the view looks
+/// at it once (it then shows the value from before the open); the view's
+/// grid still ends at the core's size: a `full` frame at the other viewer's
+/// size while it keeps the size, and every grid at the core's size once all
+/// is quiet.
+#[test]
+#[ignore = "set HC_BIN to a herdr-core (hc) 0.1.21 binary to run"]
+fn a_size_taken_back_right_after_the_open_is_followed() {
+    let (core, gw, mut c, mut m) = started();
+    let (_, _, t1) = workspace(&mut c, &mut m, &core);
+    let a1 = addr(&core, &gw, &m, &t1);
+    let mut c2 = gw.bridge();
+    c2.hello();
+    let mut vb = open(&mut c2, &m, json!({"terminal_id": t1}), 100, 30);
+    wait(&mut c2, &mut vb, "B's frame", |v| v.fulls(&t1) == 1);
+    wait_core_size(&core, &a1, (100, 30));
+
+    // B gains focus again and again (activity without bytes to the program)
+    // while A opens: the core takes A's size at A's attach and B's back at
+    // B's next focus, a few milliseconds later.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let focusing = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                // Refused only while B's own view re-attaches.
+                input(&mut c2, &mut vb, None, json!({"type": "focus", "focused": true}));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            (c2, vb)
+        })
+    };
+    let mut va = open(&mut c, &m, json!({"terminal_id": t1}), 80, 24);
+    wait(&mut c, &mut va, "A's paint at B's size", |v| {
+        v.fulls(&t1) >= 2 && v.screens[&t1].vt.screen().size() == (30, 100)
+    });
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (mut c2, mut vb) = focusing.join().unwrap();
+
+    // Quiet for longer than the settle time with an attach on top: each
+    // grid is at the core's size, whichever viewer holds it now.
+    let quiet = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < quiet {
+        pump(&mut c, &mut va, Duration::from_millis(20));
+        pump(&mut c2, &mut vb, Duration::from_millis(20));
+    }
+    let (cols, rows) = core_size(&core, &a1);
+    assert_eq!(va.screens[&t1].vt.screen().size(), (rows, cols), "{}", va.dump());
+    assert_eq!(vb.screens[&t1].vt.screen().size(), (rows, cols), "{}", vb.dump());
+    assert_eq!(va.sizes(), [(t1.clone(), cols, rows)], "{}", va.dump());
 }
 
 #[test]
@@ -1018,6 +1355,7 @@ fn dummy(v: &View) -> View {
         resets: v.resets,
         closed: None,
         sizes_seen: Default::default(),
+        terminal_sizes: v.terminal_sizes,
     }
 }
 

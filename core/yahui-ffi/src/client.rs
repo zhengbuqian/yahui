@@ -12,6 +12,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 use yahui_client::{
     new_command_id, Client, ClientOptions, ConnectOptions, Event, SubmitError, Target, ViewOptions,
+    ViewSize,
 };
 use yahui_client::trace::scope;
 use yahui_protocol::command::{CommandSubmitParams, CommandTarget, Preconditions};
@@ -441,7 +442,9 @@ impl YahuiClient {
     }
 
     /// Opens a terminal view of a tab or terminal over the machine's
-    /// selected route (`cols` × `rows`: the tab area, or the terminal).
+    /// selected route (`cols` × `rows`: the tab area, or the terminal;
+    /// `terminals`: each terminal's own size, used by a view whose
+    /// `info().terminal_sizes` is true, ignored by others).
     /// No VT parsing happens on this side: output goes to the caller's
     /// emulator as bytes. `trace`: the latency trace this is part of.
     #[uniffi::method(default(trace = None))]
@@ -452,6 +455,7 @@ impl YahuiClient {
         cols: u16,
         rows: u16,
         timeout_ms: u32,
+        terminals: Vec<TerminalSize>,
         trace: Option<String>,
     ) -> Result<Arc<TerminalView>, FfiError> {
         let m = self.machine_id(&machine_id)?;
@@ -464,7 +468,12 @@ impl YahuiClient {
         let view = self
             .rt
             .run(scope(trace.map(TraceId::from), async move {
-                c.open_view_with(&m, target, cols, rows, ms(timeout_ms), opts)
+                let size = ViewSize {
+                    cols,
+                    rows,
+                    terminals: terminal_sizes(terminals),
+                };
+                c.open_view_with(&m, target, size, ms(timeout_ms), opts)
                     .await
             }))
             .await??;

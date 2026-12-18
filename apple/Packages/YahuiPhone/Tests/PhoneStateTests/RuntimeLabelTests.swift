@@ -49,6 +49,68 @@ import Testing
     }
 }
 
+/// Settings › Appearance › Sidebar › Show backends (`AppPreferences.showBackends`, the Mac's preference): off, every
+/// place on iPhone and iPad that writes a machine with its runtime writes the machine's name alone; a machine's
+/// runtimes keep their own sections, also when the two then read the same.
+@MainActor @Suite struct ShowBackendsTouchTests {
+    func model() -> AppModel {
+        let c = CatalogSnapshot(
+            machineId: "m1",
+            runtimes: [RuntimeInfo(id: "r1", backend: "herdr", sessionName: "default"),
+                       RuntimeInfo(id: "r2", backend: "herdr-core", sessionName: "main")],
+            workspaces: [WorkspaceInfo(id: "w1", runtimeId: "r1", label: "meadow"),
+                         WorkspaceInfo(id: "w2", runtimeId: "r1", label: "carousel"),
+                         WorkspaceInfo(id: "w3", runtimeId: "r2", label: "meadow")])
+        let tree = SidebarTree(machines: [SidebarRow(id: "m", kind: .machine, title: "machine-a", machineId: "m1", children: [
+            SidebarRow(id: "w1", kind: .workspace, title: "meadow", machineId: "m1", runtimeId: "r1", workspaceId: "w1"),
+            SidebarRow(id: "w2", kind: .workspace, title: "carousel", machineId: "m1", runtimeId: "r1", workspaceId: "w2"),
+            SidebarRow(id: "w3", kind: .workspace, title: "meadow", machineId: "m1", runtimeId: "r2", workspaceId: "w3"),
+        ])])
+        let m = AppModel(storage: MemoryStorage())
+        m.attach(StaticClient(catalogs: ["m1": c], tree: tree, machines: [MachineInfo(id: "m1", label: "machine-a", reachable: true)]))
+        m.flushNow()
+        return m
+    }
+
+    @Test func onTheRuntimeFollowsTheMachine() {
+        let m = model()
+        #expect(m.preferences.showBackends, "on by default")
+        #expect(HomeModel.sections(.machines, model: m).map(\.detail) == ["herdr · default", "herdr-core · main"])
+        #expect(HomeReorder.sets(.machines, model: m).map(\.label) == [RuntimeLabel(machine: "machine-a", runtime: "herdr · default"),
+                                                                       RuntimeLabel(machine: "machine-a", runtime: "herdr-core · main")])
+        #expect(RecentWorkspaces.entry(WorkspaceRef(machineId: "m1", workspaceId: "w3"), model: m).label
+                == RuntimeLabel(machine: "machine-a", runtime: "herdr-core · main"))
+    }
+
+    @Test func offTheMachineAloneInTwoSections() {
+        let m = model()
+        m.preferences.showBackends = false
+        let sections = HomeModel.sections(.machines, model: m)
+        #expect(sections.map(\.title) == ["machine-a", "machine-a"])
+        #expect(sections.map(\.detail) == [nil, nil])
+        #expect(sections.map(\.id) == ["m#r1", "m#r2"], "still one section per runtime")
+        #expect(sections.map { $0.rows.map(\.id) } == [["w1", "w2"], ["w3"]])
+        let sets = HomeReorder.sets(.machines, model: m)
+        #expect(sets.map(\.label) == [RuntimeLabel(machine: "machine-a"), RuntimeLabel(machine: "machine-a")])
+        #expect(sets.map { $0.rows.map(\.id) } == [["w1", "w2"], ["w3"]])
+        let a = RecentWorkspaces.entry(WorkspaceRef(machineId: "m1", workspaceId: "w1"), model: m)
+        let b = RecentWorkspaces.entry(WorkspaceRef(machineId: "m1", workspaceId: "w3"), model: m)
+        #expect(a.label == RuntimeLabel(machine: "machine-a") && b.label == RuntimeLabel(machine: "machine-a"))
+        #expect(a.workspace != b.workspace, "two entries, not one")
+        // Back on: written again.
+        m.preferences.showBackends = true
+        #expect(HomeModel.sections(.machines, model: m).map(\.detail) == ["herdr · default", "herdr-core · main"])
+    }
+
+    @Test func theRule() {
+        let p = AppModel(storage: MemoryStorage()).preferences
+        #expect(p.shownRuntime("herdr-core · main") == "herdr-core · main")
+        #expect(p.shownRuntime(nil) == nil)
+        p.showBackends = false
+        #expect(p.shownRuntime("herdr-core · main") == nil)
+    }
+}
+
 /// A vault whose save fails, as the Keychain's can (no real Keychain is touched).
 private final class RefusingVault: InviteVault {
     let error: any Error

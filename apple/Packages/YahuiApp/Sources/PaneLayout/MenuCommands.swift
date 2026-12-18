@@ -56,6 +56,18 @@ extension AppModel {
     /// context menus, the menu bar and the key monitor all go through here. The window's own commands
     /// (Close Window, Network Debug, Settings) are the shell's: hidden here.
     public func entry(_ command: ShortcutCommand, on t: MenuTarget) -> CommandEntry {
+        if peekCovers(t.tabId) {
+            // The peek over the tab's panes: Close Pane and Close Tab close it and nothing else; what
+            // would change the panes under it is off.
+            switch command {
+            case .closePane, .closeTab:
+                return CommandEntry(.enabled) { self.closePeek() }
+            case .splitRight, .splitDown, .toggleMaximize, .swapLeft, .swapRight, .swapUp, .swapDown:
+                return CommandEntry(.disabled(L10n.t("availability.peekShown")))
+            default:
+                break
+            }
+        }
         let noSelection = Availability.disabled(L10n.t("availability.noSelection"))
         let noPane = Availability.disabled(L10n.t("availability.noPane"))
         let ws = t.workspace
@@ -108,13 +120,11 @@ extension AppModel {
                 return CommandEntry(canMoveTab(m, tab, left: left)) { Task { await self.moveTab(m, tab, left: left) } }
             }
         // Pane
-        case .closePane, .closePaneEndTerminal, .splitRight, .splitDown, .renamePane, .toggleMaximize,
+        case .closePane, .splitRight, .splitDown, .renamePane, .toggleMaximize,
              .toggleChatTerminal, .toggleComposer, .toggleMutePane, .copyWorkingDirectory, .swapLeft, .swapRight, .swapUp, .swapDown:
             guard let m = t.machineId, let p = t.paneId else { return CommandEntry(noPane) }
             switch command {
             case .closePane: return CommandEntry(canClosePane(m, p)) { Task { await self.requestClosePane(m, p) } }
-            case .closePaneEndTerminal:
-                return CommandEntry(canClosePaneEndingTerminal(m, p)) { Task { await self.requestClosePane(m, p, endTerminal: true) } }
             case .splitRight, .splitDown:
                 let direction: SplitDirection = command == .splitRight ? .right : .down
                 return CommandEntry(canSplit(m, p)) { let inv = self.agentChoiceInverted(); Task { await self.split(m, p, direction, inverted: inv) } }
@@ -177,6 +187,9 @@ extension AppModel {
             return CommandEntry(.hidden)
         }
     }
+
+    /// The peek is shown over the panes of `tabId`: the displayed tab (nil: none is displayed).
+    public func peekCovers(_ tabId: String?) -> Bool { peek != nil && tabId == displayedTab?.id && peekedTerminal != nil }
 
     /// A registry toggle's title and symbol on `t` where the catalog holds its state and the registry's
     /// title names the other state (a toggle names what it does now): Unmute Pane while the pane's terminal

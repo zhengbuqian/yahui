@@ -274,7 +274,7 @@ struct PlateHeader: View {
             if shown.contains(.close) {
                 PaneControl(symbol: "xmark", command: .closePane, store: shortcuts,
                             availability: model.canClosePane(machineId, paneId), metrics: metrics, id: "close:\(paneId)") {
-                    Task { await model.requestClosePane(machineId, paneId, endTerminal: Platform.optionKeyHeld) }
+                    Task { await model.requestClosePane(machineId, paneId) }
                 }
             }
         }

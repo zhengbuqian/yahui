@@ -2,8 +2,10 @@
 //! parser, plus the byte encoding of basic human input for stream views.
 //!
 //! - **Output.** A `full` frame is a complete repaint: the screen is reset
-//!   (a fresh parser at the frame's size) and the bytes are applied. An
-//!   `append` continues the stream in order.
+//!   (a fresh parser at the frame's size, nothing kept from before) and the
+//!   bytes are applied; history a stream paint carries scrolls off this
+//!   screen (it keeps no scrollback). An `append` continues the stream in
+//!   order.
 //! - **Input encoding (stream mode).** In stream mode the client's emulator
 //!   encodes input (arch §11.2). [`Screen::encode_key`] and friends produce
 //!   the bytes a VT/xterm terminal sends for: text (UTF-8; `\n` becomes CR),
@@ -165,7 +167,13 @@ impl Screen {
                 self.parser.process(&o.data.0);
                 self.has_full = true;
             }
-            OutputKind::Append => self.parser.process(&o.data.0),
+            OutputKind::Append => {
+                // A size change in the stream: the grid changes before the bytes.
+                if let (Some(c), Some(r)) = (o.cols, o.rows) {
+                    self.set_size(c, r);
+                }
+                self.parser.process(&o.data.0)
+            }
             // A kind this version does not know cannot be applied.
             OutputKind::Unknown(_) => {}
         }
@@ -320,6 +328,12 @@ mod tests {
         assert_eq!(s.text(), "fresh");
         assert_eq!(s.size(), (8, 2));
         assert_eq!(s.lines(), vec!["fresh".to_owned(), String::new()]);
+        // A size change in the stream keeps the contents; its bytes follow at the new size.
+        s.apply(&out(OutputKind::Append, b"", Some((12, 3))), None);
+        assert_eq!(s.size(), (12, 3));
+        assert_eq!(s.text(), "fresh");
+        s.apply(&out(OutputKind::Append, b"\r\n0123456789ab", Some((12, 3))), None);
+        assert_eq!(s.lines()[1], "0123456789ab");
     }
 
     #[test]

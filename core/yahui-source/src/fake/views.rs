@@ -186,7 +186,19 @@ fn input_json(i: &ViewInput) -> Value {
             Some(t) => json!({"type": "focus", "focused": focused, "terminal": t}),
             None => json!({"type": "focus", "focused": focused}),
         },
-        ViewInput::Resize { cols, rows } => json!({"type": "resize", "cols": cols, "rows": rows}),
+        ViewInput::Resize {
+            cols,
+            rows,
+            terminals,
+        } if terminals.is_empty() => json!({"type": "resize", "cols": cols, "rows": rows}),
+        ViewInput::Resize {
+            cols,
+            rows,
+            terminals,
+        } => json!({"type": "resize", "cols": cols, "rows": rows, "terminals": terminals
+            .iter()
+            .map(|t| json!({"terminal": t.terminal, "cols": t.cols, "rows": t.rows}))
+            .collect::<Vec<_>>()}),
         ViewInput::Theme(t) => json!({"type": "theme", "theme": t}),
         ViewInput::Visibility { visible } => json!({"type": "visibility", "visible": visible}),
         ViewInput::Semantic { terminal, events } => {
@@ -508,6 +520,8 @@ impl FakeViews {
             // Rendered views read selections from the screen model; a stream
             // view's client emulator holds the lines itself.
             read_selection: mode == ViewMode::Rendered,
+            // Stream views take a size per terminal (recorded only).
+            terminal_sizes: mode == ViewMode::Stream,
             mode,
             membership: m,
             control: Box::new(FakeViewControl {
@@ -645,7 +659,7 @@ impl FakeViews {
         v.inputs.push(input_json(&input));
         let session = v.session.clone();
         match input {
-            ViewInput::Resize { cols, rows } => {
+            ViewInput::Resize { cols, rows, .. } => {
                 v.cols = cols;
                 v.rows = rows;
             }
@@ -1095,6 +1109,7 @@ mod tests {
                     target,
                     cols: 81,
                     rows: 24,
+                    terminals: Vec::new(),
                     client_key: "c".into(),
                 },
                 tx,
@@ -1142,6 +1157,7 @@ mod tests {
                     target: ViewTarget::Terminal("term-7".into()),
                     cols: 80,
                     rows: 24,
+                    terminals: Vec::new(),
                     client_key: "c".into(),
                 },
                 tx,
@@ -1187,6 +1203,7 @@ mod tests {
                     target: ViewTarget::Terminal("term-1".into()),
                     cols: 10,
                     rows: 3,
+                    terminals: Vec::new(),
                     client_key: "c".into(),
                 },
                 tx,

@@ -31,11 +31,42 @@ struct GeometryTests {
     @Test func dragFollowsThePointerFromWhereItStarted() {
         let g = PaneGeometry.layout(two, width: 1008, height: 616, gap: 8).gaps[0]
         // Grabbed off the gap's centre: no jump, the ratio moves with the pointer only.
-        var d = g.drag(from: 510, gap: 8)
+        var d = g.drag(from: 510, gap: 8, range: g.limits(in: [g], line: false, gapWidth: 8).range)
         #expect(abs(d.move(to: 510) - 0.5) < 1e-9)
         #expect(abs(d.move(to: 510 + 0.2 * 984) - 0.7) < 1e-9)
-        #expect(d.move(to: -100) == 0.05)
-        #expect(d.move(to: 5000) == 0.95)
+        // 24 pt left to each side.
+        #expect(abs(d.move(to: -100) - 24.0 / 984) < 1e-12)
+        #expect(abs(d.move(to: 5000) - 960.0 / 984) < 1e-12)
+    }
+
+    /// A runtime that keeps only 0.1…0.9: on a wide split (24 pt is 2.4 %) the drag stops at 10 % and
+    /// 90 %, the half stays inside; on a narrow one (24 pt is 12.5 %) the 24 pt rule is the tighter.
+    @Test func aRuntimesRatioRangeBoundsTheDrag() {
+        let wide = PaneGeometry.layout(two, width: 1008, height: 616, gap: 8).gaps[0]
+        let kept = wide.limits(in: [wide], line: false, gapWidth: 8, kept: 0.1...0.9)
+        #expect(kept.range == 0.1...0.9 && kept.half == 0.5)
+        var d = wide.drag(from: 504, gap: 8, range: kept.range)
+        #expect(d.move(to: -100) == 0.1)
+        #expect(d.move(to: 5000) == 0.9)
+        #expect(abs(d.move(to: 504 + 0.2 * 984) - 0.7) < 1e-9)
+
+        let narrow = PaneGeometry.layout(two, width: 216, height: 616, gap: 8).gaps[0]
+        let both = narrow.limits(in: [narrow], line: false, gapWidth: 8, kept: 0.1...0.9).range
+        #expect(abs(both.lowerBound - 24.0 / 192) < 1e-12 && abs(both.upperBound - 168.0 / 192) < 1e-12)
+
+        // No ratio inside both (two parts of 40 pt, the split at 5 %): the gap stays where it is.
+        let small = PaneGeometry.layout(.split(.horizontal, ratio: 0.05, first: .pane("a"), second: .pane("b")),
+                                        width: 64, height: 616, gap: 8).gaps[0]
+        let stuck = small.limits(in: [small], line: false, gapWidth: 8, kept: 0.1...0.9)
+        #expect(stuck.range == 0.05...0.05 && stuck.half == 0.05)
+    }
+
+    /// Without the runtime's range only the 24 pt rule bounds the drag.
+    @Test func withoutARatioRangeTheDragKeeps24Points() {
+        let wide = PaneGeometry.layout(two, width: 1008, height: 616, gap: 8).gaps[0]
+        let free = wide.limits(in: [wide], line: false, gapWidth: 8, kept: nil)
+        #expect(abs(free.range.lowerBound - 24.0 / 984) < 1e-12 && abs(free.range.upperBound - 960.0 / 984) < 1e-12)
+        #expect(free.half == 0.5)
     }
 
     @Test func previewRatioOverridesOneSplit() {

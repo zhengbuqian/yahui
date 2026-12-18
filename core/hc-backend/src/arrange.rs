@@ -1,11 +1,16 @@
 //! The arrangement: what Yahui shows for this core, computed from the
-//! document and the local terminals by herdr-app's reconcile rules
-//! (02.05 "对账"; herdr-app `window.rs` `reconcile`/`adopt`/`checked_closed`).
+//! document and the local terminals by the reconcile rules
+//! (02.05 "对账").
 //!
 //! `arrange` is pure. It applies the reconcile to a copy of the document
 //! ([`crate::edit::fold_reconcile`]) and shows the result; it never writes.
-//! What the reconcile changed is reported in [`Pending`], and the next
-//! structural write folds the same changes into the document.
+//! What the reconcile changed is reported in [`Pending`]; the next
+//! structural write folds the same changes into the document, and adoptions
+//! are written by themselves after a delay ([`crate::adopt`]).
+//!
+//! Parts of this file are derived from herdr-app
+//! (https://github.com/herdrdev/herdr-app, Apache-2.0) and modified; see
+//! `THIRD_PARTY_NOTICES.md`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -45,7 +50,8 @@ pub struct Arrangement {
 }
 
 /// Changes the reconcile made to the view that the document does not have
-/// yet. Folded into the next structural write; never written on their own.
+/// yet. Folded into the next structural write; adoptions are also written
+/// on their own once due ([`crate::adopt`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pending {
     /// Panes whose terminal is gone, dropped from the view.
@@ -72,11 +78,11 @@ pub enum Origin {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Workspace {
     pub id: String,
-    /// The name someone gave it; `None`: named Herdr's way (`display_name`).
+    /// The name someone gave it; `None`: named after its first terminal's folder (`display_name`).
     pub name: Option<String>,
     /// The name to show: `name`, else the last part of its first terminal's
     /// checkout (a worktree's own folder; outside git, its folder), else of
-    /// the folder it was made in (herdr-app `Model::space_name`).
+    /// the folder it was made in.
     pub display_name: String,
     /// The folder it was made in (where new terminals start by default).
     pub folder: String,
@@ -93,7 +99,7 @@ pub struct Workspace {
 pub struct Tab {
     pub id: String,
     pub name: Option<String>,
-    /// `name`, else its place in the workspace (1, 2, ...), as herdr-app does.
+    /// `name`, else its place in the workspace (1, 2, ...).
     pub display_name: String,
     /// The split tree. `None`: the document has no layout to show (missing or
     /// not understood: panes come from labels, without splits), or the tab is empty.
@@ -201,6 +207,12 @@ pub struct TerminalInfo {
 }
 
 impl TerminalInfo {
+    /// Where it works now: its foreground program's folder, else where it
+    /// started; `None` when neither is known.
+    pub fn live_folder(&self) -> Option<&str> {
+        self.foreground_cwd.as_deref().filter(|c| !c.is_empty()).or(Some(self.cwd.as_str())).filter(|c| !c.is_empty())
+    }
+
     pub fn from_record(t: &terminals::Record) -> Self {
         let status = |s: &hc_client::types::Status| StatusInfo {
             state: s.state.clone(),
@@ -271,8 +283,7 @@ impl Arrangement {
     }
 }
 
-/// A folder as a name: its last part, `~` for the home folder (herdr-app
-/// `model.rs` `folder_name`).
+/// A folder as a name: its last part, `~` for the home folder.
 pub fn folder_name(path: &str, home: &str) -> String {
     let full = path;
     let path = path.trim_end_matches(['/', '\\']);
@@ -404,9 +415,14 @@ fn size_of(n: &Node) -> Option<Size> {
     s.px.map(Size::Px).or(s.weight.map(Size::Weight))
 }
 
-/// The layout of a subtree, collecting its panes in tree order. Containers
-/// left without panes are not shown.
+/// The layout of a subtree, collecting its panes in tree order. Hidden nodes
+/// and containers left without panes are not shown; the blocks of a hidden
+/// node are still panes of the tab (outside the layout).
 fn layout_of(n: &Node, panes: &mut Vec<Pane>) -> Option<LayoutNode> {
+    if tree::is_hidden(n) {
+        panes.extend(tree::blocks(n).into_iter().map(|b| pane_of(b, false)));
+        return None;
+    }
     if n.kind == tree::BLOCK {
         let p = pane_of(n, false);
         let id = p.id.clone();
@@ -430,13 +446,16 @@ fn layout_of(n: &Node, panes: &mut Vec<Pane>) -> Option<LayoutNode> {
 pub enum SplitTree {
     Pane(String),
     /// `ratio`: the share of `first`. `Row` = left/right (Yahui `horizontal`).
-    Split { axis: Axis, ratio: f64, first: Box<SplitTree>, second: Box<SplitTree> },
+    /// `continues`: this split is the rest of its parent's row/column (the
+    /// same container's children after the parent's `first`), not a
+    /// container of its own.
+    Split { axis: Axis, ratio: f64, first: Box<SplitTree>, second: Box<SplitTree>, continues: bool },
 }
 
 impl LayoutNode {
     /// The binary form: a row/column of n children is its first child split
-    /// from a row/column of the rest, the ratio from their weights (a child
-    /// with a pixel size counts as weight 1). A stack shows its active child
+    /// from a row/column of the rest (marked `continues`), the ratio from their weights ([`weight`]:
+    /// the ratio is 0 or 1 where a side weighs nothing). A stack shows its active child
     /// (the first when none is set).
     pub fn to_split_tree(&self) -> SplitTree {
         match self {
@@ -477,22 +496,36 @@ impl LayoutNode {
     }
 }
 
+/// A child's weight:
+/// its weight as written, 1 when unset, so its share is `w / total` and a
+/// weight of 0 gets nothing. A weight that is negative or not a number
+/// counts as 0. A pixel size (a fixed size in the document) has no place in a
+/// ratio and counts as 1.
 fn weight(n: &LayoutNode) -> f64 {
     match n.size() {
         Some(Size::Weight(w)) if w > 0.0 => w,
-        _ => 1.0,
+        Some(Size::Weight(_)) => 0.0,
+        Some(Size::Px(_)) | None => 1.0,
     }
 }
 
 fn line(axis: Axis, children: &[LayoutNode]) -> SplitTree {
+    line_from(axis, children, false)
+}
+
+/// `continues`: `children` are the rest of a line whose first child is the
+/// parent split's `first`.
+fn line_from(axis: Axis, children: &[LayoutNode], continues: bool) -> SplitTree {
     if children.len() == 1 {
         return children[0].to_split_tree();
     }
     let total: f64 = children.iter().map(weight).sum();
     SplitTree::Split {
         axis,
-        ratio: weight(&children[0]) / total,
+        // Every weight 0: nothing to share by; the two sides are even.
+        ratio: if total > 0.0 { weight(&children[0]) / total } else { 0.5 },
         first: Box::new(children[0].to_split_tree()),
-        second: Box::new(line(axis, &children[1..])),
+        second: Box::new(line_from(axis, &children[1..], true)),
+        continues,
     }
 }

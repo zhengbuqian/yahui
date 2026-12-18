@@ -2,7 +2,8 @@
 //!
 //! The world has two sessions:
 //! - `main`: herdr-core-like; every management command and option of 02.06
-//!   (`*.close:keep`, `pane.split:existing`, `terminal.create:unplaced`),
+//!   (`*.close:keep`, `pane.split:existing`, `tab.create:existing`,
+//!   `terminal.create:unplaced`),
 //!   non-terminal panes, unplaced and parent/child terminals, a git repo with
 //!   linked worktrees.
 //! - `lite`: Herdr-like capabilities (no options, no `terminal.unplace`/`remove`).
@@ -70,6 +71,7 @@ pub const FULL_CAPS: &[&str] = &[
     "tab.rename:auto",
     "worktree.remove:path",
     "tab.create",
+    "tab.create:existing",
     "tab.rename",
     "tab.move",
     "tab.close",
@@ -667,6 +669,17 @@ impl SessionWorld {
         folder: String,
     ) -> (String, String, String) {
         let term = self.new_terminal(ids, Some(folder), None, None);
+        self.tab_with(ids, wi, label, term)
+    }
+
+    /// A new tab at the end of workspace `wi` showing terminal `term`.
+    fn tab_with(
+        &mut self,
+        ids: &mut Ids,
+        wi: usize,
+        label: Option<String>,
+        term: String,
+    ) -> (String, String, String) {
         let pane = Self::pane_for(ids, &term);
         let pane_id = pane.id.clone();
         let w = &mut self.workspaces[wi];
@@ -855,11 +868,25 @@ impl SessionWorld {
             }
             M::TabCreate(c) => {
                 let wi = self.ws_idx(c.workspace_id.as_str())?;
-                let folder = c
-                    .folder
-                    .clone()
-                    .unwrap_or_else(|| self.workspaces[wi].folder.clone());
-                let (tab, pane, term) = self.new_tab(ids, wi, c.label.clone(), folder);
+                let (tab, pane, term) = match &c.terminal_id {
+                    Some(t) => {
+                        let i = self.term_idx(t.as_str())?;
+                        if self.terminals[i].finished {
+                            return Err(invalid("terminal has finished"));
+                        }
+                        if self.is_placed(t.as_str()) {
+                            return Err(invalid("terminal is already placed in a pane"));
+                        }
+                        self.tab_with(ids, wi, c.label.clone(), t.as_str().to_owned())
+                    }
+                    None => {
+                        let folder = c
+                            .folder
+                            .clone()
+                            .unwrap_or_else(|| self.workspaces[wi].folder.clone());
+                        self.new_tab(ids, wi, c.label.clone(), folder)
+                    }
+                };
                 Ok(R::TabCreated(TabCreated {
                     tab_id: tab.into(),
                     pane_id: pane.into(),
@@ -2224,6 +2251,7 @@ impl Backend for FakeBackend {
                     session_name: name.clone(),
                     epoch: epoch_str(s),
                     capabilities: s.capabilities.clone(),
+                    ratio_range: None,
                     liveness: if s.stale {
                         Liveness::Stale
                     } else {
@@ -2624,6 +2652,7 @@ mod tests {
             observed_at: "x".into(),
             capabilities: vec![],
             launchers: vec![],
+            ratio_range: None,
             backend_version: None,
             extra: Default::default(),
         };
@@ -2816,6 +2845,31 @@ mod tests {
 
     fn code(r: Result<R, ApiError>) -> String {
         r.err().map(|e| e.code.as_str().to_owned()).unwrap_or_default()
+    }
+
+    /// `tab.create` with an unplaced terminal: a new tab whose one pane shows
+    /// it; a placed, finished or unknown terminal is refused.
+    #[test]
+    fn a_new_tab_shows_an_existing_unplaced_terminal() {
+        let mut s = FakeWorld::seed().sessions["main"].clone();
+        let Ok(R::TabCreated(t)) = apply(
+            &mut s,
+            "tab.create",
+            json!({"workspace_id": "ws-1", "terminal_id": "term-5", "label": "loose"}),
+        ) else {
+            panic!()
+        };
+        assert_eq!(t.terminal_id.as_str(), "term-5");
+        assert_eq!(tab_shape(&s, t.tab_id.as_str()), t.pane_id.as_str());
+        assert!(s.is_placed("term-5"));
+        let (wi, ti) = s.tab_pos(t.tab_id.as_str()).unwrap();
+        assert_eq!(s.workspaces[wi].tabs[ti].label, "loose");
+        for (term, want) in [("term-5", "invalid_input"), ("term-1", "invalid_input"), ("term-7", "invalid_input")] {
+            let r = apply(&mut s, "tab.create", json!({"workspace_id": "ws-1", "terminal_id": term}));
+            assert_eq!(code(r), want, "{term}");
+        }
+        let r = apply(&mut s, "tab.create", json!({"workspace_id": "ws-1", "terminal_id": "term-99"}));
+        assert!(!code(r).is_empty(), "an unknown terminal");
     }
 
     /// The full list: every side, in the pane's own tab and in another;

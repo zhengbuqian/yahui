@@ -172,6 +172,9 @@ pub struct RuntimeInfo {
     pub epoch: String,
     /// Supported command kinds with option suffixes (02.06), plus `worktree.list`.
     pub capabilities: Vec<String>,
+    /// The ratios the backend keeps for `layout.set_ratio` and `pane.split`
+    /// when they are fewer than (0, 1) (`Runtime.ratio_range`).
+    pub ratio_range: Option<yahui_protocol::catalog::RatioRange>,
     pub liveness: Liveness,
     /// The version the backend reports of itself (Herdr's `ping`,
     /// herdr-core's `hello`), the last one while the runtime is stale;

@@ -10,13 +10,15 @@ extension AppModel {
         let target = MenuTarget(machineId: machineId, workspaceId: tab.workspaceId, tabId: tab.id, paneId: paneId)
         let c = catalog.catalog(machineId)
         let commands = Dictionary(uniqueKeysWithValues: PaneMenuContent.commands.map { ($0, entry($0, on: target).availability) })
+        // Under the peek no pane moves, swaps or hides (`peekCovers`).
+        let covered: Availability? = peekCovers(tab.id) ? .disabled(L10n.t("availability.peekShown")) : nil
         return PaneMenuContent.sections(PaneMenuContent.Input(
             commands: commands,
             startAgent: canStartAgent(machineId, paneId),
             named: !(c?.pane(paneId)?.title ?? "").isEmpty,
-            swap: canSwapPane(machineId, paneId),
+            swap: covered ?? canSwapPane(machineId, paneId),
             otherPanes: tab.paneIds.filter { $0 != paneId }.map { .init(id: $0, name: paneName($0, machineId: machineId)) },
-            move: canMovePane(machineId, paneId),
+            move: covered ?? canMovePane(machineId, paneId),
             otherTabs: (c?.tabs(of: tab.workspaceId) ?? []).filter { $0.id != tab.id }.map { t in
                 .init(id: t.id, name: tabName(t), availability: canMovePane(machineId, paneId, toTab: t.id))
             },
@@ -27,7 +29,7 @@ extension AppModel {
             muted: isPaneMuted(machineId, paneId),
             remedyCommand: chatRemedyCommand(machineId, paneId),
             herdrAddress: herdrAddress(machineId, paneId),
-            hide: canHidePane(machineId, paneId)))
+            hide: covered ?? canHidePane(machineId, paneId)))
     }
 
     /// Does what a pane menu entry of `paneId` says. A registry command is read again as it runs

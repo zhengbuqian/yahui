@@ -518,7 +518,7 @@ impl Pi {
                             Some(Value::Null) | None => vec![],
                             Some(other) => vec![other.to_string()],
                         };
-                        questions.push(Question { id: QuestionId::from(id.clone()), text: text.clone(), header: None, options: vec![], multi_select: None, allows_text: None, secret: None, value_type: None, required: None });
+                        questions.push(Question { id: QuestionId::from(id.clone()), text: text.clone(), header: None, options: vec![], multi_select: None, allows_text: None, secret: None, secret_unknown: None, value_type: None, required: None });
                         answers.push(RecordedAnswer { question_id: Some(QuestionId::from(id)), question: Some(text), answers: given, secret: None });
                     }
                     if !questions.is_empty() {

@@ -263,7 +263,7 @@ struct SessionWrappedLinkTests {
         func enqueueAutomatic(terminalId: String, data: Data) throws(ViewInputError) -> UInt64 { 0 }
         func enqueueMouse(terminalId: String, mouse: SemanticMouse) throws(ViewInputError) -> UInt64 { 0 }
         func enqueueFocus(_ focused: Bool, terminalId: String?) throws(ViewInputError) -> UInt64 { 0 }
-        func enqueueResize(cols: UInt16, rows: UInt16) throws(ViewInputError) -> UInt64 { 0 }
+        func enqueueResize(cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) throws(ViewInputError) -> UInt64 { 0 }
         func setTheme(_ theme: TerminalThemeValue) async {}
         func readSelection(terminalId: String, _ request: TerminalSelectionRequest) async -> String? {
             let a = lock.withLock { reads.append(request); readTerminals.append(terminalId); return answering }
@@ -289,7 +289,8 @@ struct SessionWrappedLinkTests {
         func command(machineId: String, commandId: String) async throws -> CommandRecordInfo {
             CommandRecordInfo(id: commandId, kind: "", state: .submitted)
         }
-        func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle { view }
+        func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) async throws -> any TerminalViewHandle { view }
+        func openTerminalView(machineId: String, terminalId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle { view }
         func shutdown() {}
     }
 
@@ -313,7 +314,7 @@ struct SessionWrappedLinkTests {
         func setLinkResolver(_ resolver: TerminalLinkResolver?) { self.resolver = resolver }
         func noteFrame(_ facts: TerminalFrameFacts?) { frameFacts = facts }
         func pinGrid(cols: Int, rows: Int) { grid = (cols, rows) }
-        func reset() {}
+        func prepareRepaint() {}
         func feed(_ data: Data) {}
         func close() {}
     }

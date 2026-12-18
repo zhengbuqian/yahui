@@ -378,6 +378,7 @@ fn request() -> ViewRequest {
         target: ViewTarget::Tab(TAB.into()),
         cols: W,
         rows: H,
+        terminals: Vec::new(),
         client_key: "k".into(),
     }
 }

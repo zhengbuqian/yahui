@@ -1,0 +1,40 @@
+
+
+› Ask me which color the fence should be, then keep working.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+• Working (35s • esc to interrupt)
+
+• Queued follow-up inputs
+  ? 1 question
+    ⇧← to answer
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6-Luna low · Context 96% left · Standard
+  ← for agents · ? for shortcuts                                                              ⚠ 4 warnings · f2 to view

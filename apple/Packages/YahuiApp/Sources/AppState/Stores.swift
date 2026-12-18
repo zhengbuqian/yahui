@@ -71,6 +71,14 @@ import Observation
     }
 }
 
+/// A live unplaced terminal's line the keyboard is on (`SidebarStore.terminalCursor`).
+public struct SidebarTerminalCursor: Equatable, Sendable {
+    public var line: String
+    public var terminal: TerminalPeek
+
+    public init(line: String, terminal: TerminalPeek) { self.line = line; self.terminal = terminal }
+}
+
 /// The sidebar projection of the client library, under the client's own
 /// preferences (machine order, collapsed rows), which persist.
 @MainActor @Observable public final class SidebarStore {
@@ -111,7 +119,8 @@ import Observation
         let shape = SidebarTree(sharedProjects: tree.sharedProjects.map(Self.shape), machines: tree.machines.map(Self.shape),
                                 agents: tree.agents.map(Self.shape), groups: groups, groupHome: tree.groupHome)
         if shape != self.shape { self.shape = shape }
-        for row in tree.allRows {
+        // A machine's rows of its runtimes too (`SidebarRow.runtimes`).
+        for row in tree.allRows.flatMap({ [$0] + $0.runtimes }) {
             let s = status(row.id)
             if s.status != row.status { s.status = row.status }
             if s.attentionCount != row.attentionCount { s.attentionCount = row.attentionCount }
@@ -127,6 +136,7 @@ import Observation
         r.ownStatus = nil
         r.ownAttentionCount = 0
         r.children = row.children.map(shape)
+        r.runtimes = row.runtimes.map(shape)
         return r
     }
 
@@ -157,6 +167,11 @@ import Observation
     public func setExpandedUnplaced(_ id: String, _ expanded: Bool) {
         if expanded { expandedUnplaced.insert(id) } else { expandedUnplaced.remove(id) }
     }
+
+    /// The keyboard's place on a live unplaced terminal's line (the arrow keys reach it), kept apart
+    /// from the selection: selecting a line that is not a tree row would clear the workspace. Return
+    /// shows its terminal (`AppModel.showPeekAtCursor`); a selected row clears it.
+    public var terminalCursor: SidebarTerminalCursor?
 
     public func setCollapsed(_ id: String, _ collapsed: Bool) {
         guard collapsed != isCollapsed(id) else { return }

@@ -6,8 +6,10 @@ import Observation
 /// tests) does for a session. Calls come in output order on the main actor;
 /// the surface keeps that order on its own queue.
 @MainActor public protocol TerminalSurface: AnyObject {
-    /// Full reset before a complete new screen.
-    func reset()
+    /// Before a stream view's paint, at the grid pinned for it: the emulator starts from a clean
+    /// state, as a new one does (a full reset: parser, modes, screens and the lines above the screen;
+    /// the paint brings the history).
+    func prepareRepaint()
     func feed(_ data: Data)
     /// Pins the emulator grid to the size the server reports.
     func pinGrid(cols: Int, rows: Int)
@@ -99,6 +101,8 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
     public private(set) var surfaceIds: [String] = []
     /// The size last asked for (the whole tab area, in cells).
     public private(set) var size: (cols: Int, rows: Int)?
+    /// Each terminal's own size as the grid draws it (protocol/terminal-sizes.md), the latest asked for.
+    public private(set) var cells: [String: TerminalCells] = [:]
 
     // Diagnostics (the app's state dump, tests).
     public private(set) var opens = 0
@@ -142,6 +146,8 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
     @ObservationIgnored private var visibilitySupported = false
     /// The view reads selections from the terminal (from its description).
     public private(set) var readSelectionSupported = false
+    /// The view sizes each terminal by `cells` (its open result's `terminal_sizes`).
+    public private(set) var terminalSizesSupported = false
     /// Shown again; the view is told with the tab area's size.
     @ObservationIgnored private var showPending = false
     /// Asked to open; the view opens once the layout is at rest.
@@ -159,6 +165,8 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
     @ObservationIgnored private var pump: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var sentSize: (cols: Int, rows: Int)?
+    /// Each terminal's size the view was given last (the open's, then each resize's).
+    @ObservationIgnored private var sentCells: [String: TerminalCells] = [:]
     @ObservationIgnored private var oneShot: [UInt64: String] = [:]
     /// Terminals whose program enabled mouse reporting (rendered views).
     public private(set) var mouseReporting: Set<String> = []
@@ -174,6 +182,22 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         self.machineId = machineId
         self.tabId = tabId
         self.makeSurface = makeSurface
+        terminalId = nil
+    }
+
+    /// The terminal of a view of one terminal (nil: a tab's view). Its one member is that terminal,
+    /// at its own size (`open`'s and `resize`'s `cols` × `rows`); no layout changes anywhere.
+    public let terminalId: String?
+
+    /// A view of one terminal, placed in a pane or not (the peek over the pane area). Its `tabId` is empty.
+    public init(client: any ClientAPI, machineId: String, terminalId: String, makeSurface: @escaping SurfaceFactory,
+                clipboard: ProgramClipboard = .shared) {
+        self.client = client
+        self.clipboard = clipboard
+        self.machineId = machineId
+        tabId = ""
+        self.terminalId = terminalId
+        self.makeSurface = makeSurface
     }
 
     public func surface(_ terminalId: String) -> (any TerminalSurface)? { surfaces[terminalId] }
@@ -182,10 +206,12 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
 
     // MARK: - Lifecycle
 
-    /// Opens the view at `cols` × `rows` (the whole tab area) unless open or opening, once the
-    /// layout is at rest (at the size asked for last).
-    public func open(cols: Int, rows: Int) {
+    /// Opens the view at `cols` × `rows` (the whole tab area) and each terminal at its own size
+    /// (`terminals`, for a view that takes them) unless open or opening, once the layout is at rest
+    /// (at the sizes asked for last).
+    public func open(cols: Int, rows: Int, terminals: [String: TerminalCells] = [:]) {
         size = Self.clamp(cols, rows)
+        cells = terminals.mapValues { Self.clamp($0) }
         switch phase {
         case .open, .opening: return
         case .idle, .ended: break
@@ -204,14 +230,18 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         generation += 1
         let gen = generation
         let (c, r) = s
+        let cells = self.cells
         opens += 1
         let trace = self.trace?()
         let started = ContinuousClock.now
-        pump = Task { [weak self, client, machineId, tabId] in
+        pump = Task { [weak self, client, machineId, tabId, terminalId] in
             let view: any TerminalViewHandle
             do {
                 view = try await TraceScope.$id.withValue(trace) {
-                    try await client.openView(machineId: machineId, tabId: tabId, cols: UInt16(c), rows: UInt16(r))
+                    if let terminalId {
+                        return try await client.openTerminalView(machineId: machineId, terminalId: terminalId, cols: UInt16(c), rows: UInt16(r))
+                    }
+                    return try await client.openView(machineId: machineId, tabId: tabId, cols: UInt16(c), rows: UInt16(r), terminals: cells)
                 }
             } catch {
                 guard let self, self.generation == gen else { return }
@@ -233,7 +263,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
                     if wait > .zero { try? await Task.sleep(for: wait) }
                     guard self.generation == gen, let s = self.size else { return }
                     self.phase = .idle
-                    self.open(cols: s.cols, rows: s.rows)
+                    self.open(cols: s.cols, rows: s.rows, terminals: self.cells)
                     return
                 }
                 self.phase = .ended(code: "open_failed", message: Self.openFailure(error))
@@ -243,7 +273,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
                 await view.close()
                 return
             }
-            self.attach(view, sentSize: (c, r))
+            self.attach(view, sentSize: (c, r), sentCells: cells)
             while let batch = await view.nextEvents() {
                 guard self.generation == gen else { break }
                 for e in batch { self.handle(e) }
@@ -281,7 +311,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
     public func retry() {
         guard case .ended = phase, let s = size else { return }
         phase = .idle
-        open(cols: s.cols, rows: s.rows)
+        open(cols: s.cols, rows: s.rows, terminals: cells)
     }
 
     /// Closes the view (tab changed, window hidden, app in the background).
@@ -313,6 +343,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         focusSent = nil
         viewId = nil
         sentSize = nil
+        sentCells = [:]
         oneShot = [:]
         mouseReporting = []
         hidden = false
@@ -322,6 +353,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         visibilityItem = nil
         visibilitySupported = false
         readSelectionSupported = false
+        terminalSizesSupported = false
         if case .ended = phase {} else { phase = .idle }
         return v
     }
@@ -375,7 +407,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         guard hidden, showPending, let view else { return }
         showPending = false
         // While hidden the backend keeps a size and applies it on showing.
-        if let s = size, sentSize.map({ $0 != s }) ?? true { sendResize(s) }
+        if resizeDue { sendResize() }
         do {
             visibilityItem = try view.enqueueVisibility(true)
         } catch {
@@ -392,13 +424,16 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
     private func reopenFresh() {
         let s = size
         if let v = detach() { Task { await v.close() } }
-        if let s { open(cols: s.cols, rows: s.rows) }
+        if let s { open(cols: s.cols, rows: s.rows, terminals: cells) }
     }
 
-    private func attach(_ view: any TerminalViewHandle, sentSize: (cols: Int, rows: Int)) {
+    private func attach(_ view: any TerminalViewHandle, sentSize: (cols: Int, rows: Int), sentCells: [String: TerminalCells]) {
         self.view = view
         self.sentSize = sentSize
         let d = view.describe()
+        terminalSizesSupported = d.terminalSizes
+        // The open sized only its members (the source skips other terminals).
+        self.sentCells = d.terminalSizes ? sentCells.filter { tid, _ in d.members.contains { $0.terminalId == tid } } : [:]
         mode = d.mode
         viewId = d.viewId
         recoveries = d.recoveries
@@ -408,7 +443,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         offlineOpens = 0
         applyMembers(d.members)
         // A size asked for while opening.
-        if let s = size, s != sentSize { claim() }
+        if resizeDue { claim() }
         if d.mode == .rendered, let theme { Task { await view.setTheme(theme) } }
         sendFocusedTerminal()
         onOpen?(self)
@@ -416,11 +451,27 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
 
     // MARK: - Size, focus, theme
 
-    /// The tab area changed (cells); sent once the layout is at rest, and only when it differs
-    /// from the size sent last. The library coalesces resizes.
-    public func resize(cols: Int, rows: Int) {
+    /// The tab area changed (cells), and each terminal's own size as the grid draws it
+    /// (`terminals`: every terminal it shows, folded and hidden ones left out); sent once the
+    /// layout is at rest, and only when the tab area or a member's size differs from the one
+    /// sent last. The library coalesces resizes.
+    public func resize(cols: Int, rows: Int, terminals: [String: TerminalCells] = [:]) {
         size = Self.clamp(cols, rows)
+        cells = terminals.mapValues { Self.clamp($0) }
         claim()
+    }
+
+    /// The members' own sizes to send (only for a view that takes them): each member terminal
+    /// the grid draws, at the size it draws it.
+    private var memberCells: [String: TerminalCells] {
+        guard terminalSizesSupported else { return [:] }
+        return cells.filter { tid, _ in members.contains { $0.terminalId == tid } }
+    }
+
+    /// The tab area or a member's own size differs from the one the view was given last.
+    private var resizeDue: Bool {
+        guard let s = size else { return false }
+        return sentSize.map { $0 != s } ?? true || memberCells.contains { sentCells[$0.key] != $0.value }
     }
 
     /// The size asked for reaches the view (an open, a show, a resize) now, or once the layout
@@ -442,16 +493,19 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         }
         // Hidden: the size is sent when shown (the grid reports only the
         // shown tab, so this is rare).
-        guard phase == .open, !hidden, let s = size, sentSize.map({ $0 != s }) ?? true else { return }
-        sendResize(s)
+        guard phase == .open, !hidden, resizeDue else { return }
+        sendResize()
     }
 
-    private func sendResize(_ s: (cols: Int, rows: Int)) {
-        guard let view else { return }
+    private func sendResize() {
+        guard let view, let s = size else { return }
+        let t = memberCells
         do {
-            _ = try view.enqueueResize(cols: UInt16(s.cols), rows: UInt16(s.rows))
+            _ = try view.enqueueResize(cols: UInt16(s.cols), rows: UInt16(s.rows), terminals: t)
             sentSize = s
-            resizesSent.append("\(s.cols)x\(s.rows)")
+            sentCells.merge(t) { $1 }
+            resizesSent.append((["\(s.cols)x\(s.rows)"] + t.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.cols)x\($0.value.rows)" })
+                .joined(separator: " "))
         } catch {
             // Recovering: the reopen uses the library's latest size; try again on the next change.
             inputsDropped += 1
@@ -526,15 +580,28 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
                     s.noteFrame(TerminalFrameFacts(topRow: topRow, contentRevision: contentRevision))
                 }
             } else if full {
-                s.reset()
-                if member(tid)?.cols == nil, let cols, let rows { s.pinGrid(cols: cols, rows: rows) }
+                // The frame starts the backend's paint of an attach (the terminal's history, then its
+                // screen) at the terminal's size, in order with the bytes: the grid changes here, never
+                // from the membership, and the emulator starts afresh for the paint of
+                // every attach (protocol/terminal-sizes.md).
+                if let cols, let rows { s.pinGrid(cols: cols, rows: rows) }
+                s.prepareRepaint()
+            } else if let cols, let rows {
+                // A size change in the stream (the backend resized the terminal in place): the grid
+                // changes here, between the bytes before and after it; the emulator reflows its
+                // lines, nothing is cleared. The grid never changes when the client sends a size.
+                s.pinGrid(cols: cols, rows: rows)
             }
-            s.feed(data)
+            if full || !data.isEmpty { s.feed(data) }
         case let .members(_, ms):
             applyMembers(ms)
             sendFocusedTerminal()
-        case .reset:
+            // A terminal the grid has a size for joined: it gets that size (once at rest).
+            if phase == .open, !hidden, resizeDue { claim() }
+        case let .reset(reopened):
             resets += 1
+            // A reopened view is told the members' sizes again with its membership.
+            if reopened { sentCells = [:] }
             // The surfaces keep their screens until the reopened view's first
             // frames repaint them (rendered: a full redraw; stream: a `full`
             // output resets first). Clearing them here left the plates blank
@@ -550,6 +617,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
                 viewId = d.viewId
                 recoveries = d.recoveries
                 readSelectionSupported = d.readSelection
+                terminalSizesSupported = d.terminalSizes
             }
             sendFocusedTerminal()
         case let .inputFailed(item, _, _) where item == visibilityItem:
@@ -596,7 +664,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
                 // waits for the connection.
                 let s = size
                 _ = detach()
-                if let s { open(cols: s.cols, rows: s.rows) }
+                if let s { open(cols: s.cols, rows: s.rows, terminals: cells) }
                 return
             }
             for s in surfaces.values { s.close() }
@@ -619,9 +687,6 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
             surfaces[id] = nil
         }
         surfaceIds = ms.map(\.terminalId).filter { surfaces[$0] != nil }
-        if mode == .stream {
-            for m in ms { if let c = m.cols, let r = m.rows { surfaces[m.terminalId]?.pinGrid(cols: c, rows: r) } }
-        }
     }
 
     @discardableResult
@@ -766,6 +831,10 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         (min(500, max(2, cols)), min(300, max(2, rows)))
     }
 
+    nonisolated static func clamp(_ c: TerminalCells) -> TerminalCells {
+        TerminalCells(cols: min(500, max(2, c.cols)), rows: min(300, max(2, c.rows)))
+    }
+
     /// Words for people: never a code.
     static func describe(_ e: ViewInputError) -> String {
         switch e {
@@ -875,7 +944,8 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
     /// shown, hidden or warming already. Needs views that can be hidden:
     /// one that cannot is closed once open (the neighbour then shows the
     /// terminal's kept screen, if any).
-    public func warm(client: (any ClientAPI)?, machineId: String, tabId: String, cols: Int, rows: Int) {
+    public func warm(client: (any ClientAPI)?, machineId: String, tabId: String, cols: Int, rows: Int,
+                     terminals: [String: TerminalCells] = [:]) {
         guard let client else { return }
         let cid = ObjectIdentifier(client as AnyObject)
         func same(_ s: TabTerminalSession) -> Bool { s.machineId == machineId && s.tabId == tabId && s.clientId == cid }
@@ -895,7 +965,7 @@ public typealias SurfaceFactory = @MainActor (_ terminalId: String, _ mode: View
         let s = make(client: client, machineId: machineId, tabId: tabId)
         s.onOpen = { [weak self] s in self?.warmed(s) }
         warming.append(s)
-        s.open(cols: cols, rows: rows)
+        s.open(cols: cols, rows: rows, terminals: terminals)
     }
 
     /// The tab is no longer a neighbour (the pager moved on): a view of it

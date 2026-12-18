@@ -636,7 +636,7 @@ void uniffi_yahui_ffi_fn_method_yahuiclient_network_changed(uint64_t ptr, RustCa
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_YAHUICLIENT_OPEN_VIEW
 #define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_YAHUICLIENT_OPEN_VIEW
-uint64_t uniffi_yahui_ffi_fn_method_yahuiclient_open_view(uint64_t ptr, RustBuffer machine_id, RustBuffer target, uint16_t cols, uint16_t rows, uint32_t timeout_ms, RustBuffer trace
+uint64_t uniffi_yahui_ffi_fn_method_yahuiclient_open_view(uint64_t ptr, RustBuffer machine_id, RustBuffer target, uint16_t cols, uint16_t rows, uint32_t timeout_ms, RustBuffer terminals, RustBuffer trace
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_YAHUICLIENT_RENAME_THIS_DEVICE
@@ -1191,7 +1191,7 @@ uint64_t uniffi_yahui_ffi_fn_method_terminalview_enqueue_paste(uint64_t ptr, Rus
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_TERMINALVIEW_ENQUEUE_RESIZE
 #define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_TERMINALVIEW_ENQUEUE_RESIZE
-uint64_t uniffi_yahui_ffi_fn_method_terminalview_enqueue_resize(uint64_t ptr, uint16_t cols, uint16_t rows, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_yahui_ffi_fn_method_terminalview_enqueue_resize(uint64_t ptr, uint16_t cols, uint16_t rows, RustBuffer terminals, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_TERMINALVIEW_ENQUEUE_SEMANTIC
@@ -1256,7 +1256,7 @@ uint64_t uniffi_yahui_ffi_fn_method_terminalview_read_selection(uint64_t ptr, Ru
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_TERMINALVIEW_RESIZE
 #define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_TERMINALVIEW_RESIZE
-uint64_t uniffi_yahui_ffi_fn_method_terminalview_resize(uint64_t ptr, uint16_t cols, uint16_t rows
+uint64_t uniffi_yahui_ffi_fn_method_terminalview_resize(uint64_t ptr, uint16_t cols, uint16_t rows, RustBuffer terminals
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_TERMINALVIEW_SEMANTIC

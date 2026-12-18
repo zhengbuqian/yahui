@@ -122,9 +122,7 @@ pub struct Form {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<yahui_protocol::agent::ItemId>,
     /// Yahui types an answer's text into the form (the source clears it
-    /// where the terminal's runtime cannot paste without submitting;
-    /// [`check`] where the questions are the screen's for an `origin`
-    /// call).
+    /// where the terminal's runtime cannot paste without submitting).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub types_text: bool,
     /// omp: a radio option is picked with Space, not Enter (19.4.9's form
@@ -229,6 +227,9 @@ fn screen_questions(d: &Dialog, f: &Form) -> Vec<Question> {
                 allows_text: Some(fl.other.is_some() || fl.text),
                 secret: None,
                 value_type: None,
+                // A secret question is drawn as any other (only its typed
+                // text is masked): whether this one is cannot be read.
+                secret_unknown: Some(true),
                 required: None,
             }
         })
@@ -238,9 +239,11 @@ fn screen_questions(d: &Dialog, f: &Form) -> Vec<Question> {
 /// Checks the form `d` against the questions it asks when it is read: the
 /// reason Yahui does not answer it ([`offer`]) in `answer_in_terminal`.
 /// A form drawn whole whose question the record does not hold takes its
-/// questions from the screen for the record's [`origin`] call; Yahui types
-/// no text into it (a secret question is drawn as any other). The record
-/// can lag the dialog: the next read checks again.
+/// questions from the screen for the record's [`origin`] call; their typed
+/// answers are possibly secret (`secret_unknown`: a secret question is
+/// drawn as any other), and a walk sends one only once the form shows it
+/// back as typed. The record can lag the dialog: the next read checks
+/// again.
 pub fn check(d: &mut Dialog, record: Option<&crate::Projection>) {
     let Some(f) = d.form.as_mut() else { return };
     if d.answer_in_terminal.is_some() {
@@ -248,9 +251,6 @@ pub fn check(d: &mut Dialog, record: Option<&crate::Projection>) {
     }
     let asked = record.and_then(super::pages::asked_questions).is_some();
     f.origin = if f.screen_alone || f.fields.is_empty() || asked { None } else { record.and_then(origin) };
-    if f.origin.is_some() {
-        f.types_text = false;
-    }
     let why = match questions(d, record) {
         Some(qs) => offer(d, &qs).err(),
         None => Some("question_not_in_record"),

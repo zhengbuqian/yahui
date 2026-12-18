@@ -65,14 +65,96 @@ fn understood_document_with_nested_splits_and_a_mod_pane() {
     let LayoutNode::Container { kind: ContainerKind::Column, children: col, .. } = &children[1] else { panic!() };
     assert_eq!(col[2].size(), Some(Size::Px(120.0)));
     // The binary form: row(p1 | column(p2 | (p3 | p4))).
-    let SplitTree::Split { axis: Axis::Row, ratio, first, second } = t.layout.as_ref().unwrap().to_split_tree() else { panic!() };
+    // Only the rest of the column of three continues a line; the column is a container of its own.
+    let SplitTree::Split { axis: Axis::Row, ratio, first, second, continues: false } = t.layout.as_ref().unwrap().to_split_tree() else { panic!() };
     assert_eq!(ratio, 0.25);
     assert_eq!(*first, SplitTree::Pane("p1".into()));
-    let SplitTree::Split { axis: Axis::Column, ratio, second: rest, .. } = *second else { panic!() };
+    let SplitTree::Split { axis: Axis::Column, ratio, second: rest, continues: false, .. } = *second else { panic!() };
     assert_eq!(ratio, 0.5, "2 / (2 + 1 + 1): a px child counts as weight 1");
-    let SplitTree::Split { ratio, .. } = *rest else { panic!() };
+    let SplitTree::Split { ratio, continues: true, .. } = *rest else { panic!() };
     assert_eq!(ratio, 0.5);
     assert!(a.unplaced.is_empty() && a.children_of.is_empty());
+}
+
+/// An unnamed workspace (one a pane was moved into has an empty name) is
+/// named from its first terminal's checkout,
+/// else that terminal's live folder, else the space's folder, each by
+/// `folder_name` (`~` only for the home folder or an empty path).
+#[test]
+fn an_unnamed_workspace_is_named_by_its_first_terminals_folder() {
+    let home = "/Users/example";
+    let d = doc(vec![
+        space("s1", "", "/Users/example", vec![tab("t1", "", vec![pane("p1", "a1"), pane("p2", "a2")])]),
+        space("s2", "", "/Users/example/projects/made", vec![tab("t2", "", vec![pane("p3", "a3")])]),
+        space("s3", "", "/Users/example/projects/demo", vec![tab("t3", "", vec![pane("p4", "a4")])]),
+        space("s4", "", "", vec![tab("t4", "", vec![pane("p5", "a5")])]),
+        space("s5", "", "/Users/example/projects/demo", vec![tab("t5", "", vec![pane("p6", "a6")])]),
+    ]);
+    let terms = terminals(vec![
+        term("a1").cwd(home).foreground_cwd("/Users/example/projects/demo"),
+        term("a2").cwd("/Users/example/other"),
+        term("a3").cwd(""),
+        term("a5").cwd(""),
+        term("a6").cwd("/Users/example/projects/demo/src"),
+    ]);
+    let mut cx = Context { home: home.into(), ..Default::default() };
+    cx.repos.insert(
+        "/Users/example/projects/demo/src".into(),
+        Some(RepoInfo {
+            repo_key: "/Users/example/projects/demo/.git".into(),
+            repo_name: "demo".into(),
+            branch: None,
+            is_linked_worktree: false,
+            checkout_path: "/Users/example/projects/demo".into(),
+        }),
+    );
+    let a = arrange(&classify(d), &terms, &cx);
+    let names: Vec<&str> = a.workspaces.iter().map(|w| w.display_name.as_str()).collect();
+    // s1: the first terminal's live folder; s2: its folder unknown, the space's;
+    // s3: no such terminal (the pane is dropped, the space closes); s4: nothing known;
+    // s5: the checkout of the first terminal's folder.
+    assert_eq!(names, ["demo", "made", "~", "demo"], "{:?}", a.workspaces.iter().map(|w| &w.id).collect::<Vec<_>>());
+}
+
+/// Shares from weights: unset is 1, a weight
+/// of 0 gets nothing (ratio 0 or 1), every weight 0 is even.
+#[test]
+fn split_ratios_are_herdr_app_shares() {
+    let row = |id: &str, sizes: &[Option<f64>]| {
+        let children: Vec<Value> = sizes
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let mut b = json!({"id": format!("{id}p{i}"), "type": "block", "content": {"terminal": format!("{id}t{i}")}});
+                if let Some(w) = w {
+                    b["size"] = json!({"weight": w});
+                }
+                b
+            })
+            .collect();
+        json!({"id": id, "name": "", "root": {"id": id, "type": "row", "children": children}})
+    };
+    let d = doc(vec![space("s1", "work", "/w", vec![
+        row("a", &[None, Some(0.5)]),
+        row("b", &[Some(0.5), Some(0.5), Some(0.0)]),
+        row("c", &[Some(0.0), Some(1.0)]),
+        row("d", &[Some(0.0), Some(0.0)]),
+    ])]);
+    let addresses = ["at0", "at1", "bt0", "bt1", "bt2", "ct0", "ct1", "dt0", "dt1"];
+    let a = run(d, &terminals(addresses.iter().map(|t| term(t)).collect()));
+    let ratios = |i: usize| {
+        let mut out = Vec::new();
+        let mut t = a.workspaces[0].tabs[i].layout.as_ref().unwrap().to_split_tree();
+        while let SplitTree::Split { ratio, second, .. } = t {
+            out.push(ratio);
+            t = *second;
+        }
+        out
+    };
+    assert!((ratios(0)[0] - 2.0 / 3.0).abs() < 1e-12, "{:?}", ratios(0));
+    assert_eq!(ratios(1), [0.5, 1.0]);
+    assert_eq!(ratios(2), [0.0]);
+    assert_eq!(ratios(3), [0.5]);
 }
 
 #[test]
@@ -109,7 +191,7 @@ fn stale_panes_are_dropped_from_the_view_and_reported() {
             stale: vec!["p2"],
         },
         Case {
-            name: "other endings keep their pane (as herdr-app's checked_closed)",
+            name: "other endings keep their pane",
             terminals: terminals(vec![term("t1"), term("t2").finished("server_stop"), term("t3").finished("holder_lost"), term("t4")]),
             outline: vec!["s1/t1: p1=t1,p2=t2", "s1/t2: p3=t3", "s2/t3: p4=t4"],
             stale: vec![],
@@ -188,7 +270,7 @@ fn labeled_terminals_are_placed_like_herdr_app_adopts_them() {
         assert!(a.unplaced.is_empty(), "{}", c.name);
     }
 
-    // The split shows in the layout, with herdr-app's halving.
+    // The split shows in the layout, with the target's share halved.
     let a = run(base(), &terminals(vec![term("t1"), term("t2"), term("t9").space("s1").tab("t1")]));
     let t = &a.workspaces[0].tabs[0];
     let SplitTree::Split { ratio, .. } = t.layout.as_ref().unwrap().to_split_tree() else { panic!() };
@@ -228,6 +310,99 @@ fn sub_agents_and_unplaced_terminals() {
     assert_eq!(a.children_of["t99"], ["t7"], "a parent that is gone");
     assert_eq!(a.unplaced, ["t5"]);
     assert_eq!(a.terminals["t2"].parent.as_deref(), Some("t1"));
+}
+
+/// A hidden node (`hidden: true`) is not drawn: its row shares
+/// the space among the other children by their weights, a container whose
+/// children are all hidden is not shown, a stack whose active child is hidden
+/// shows its first other child, and a tab with every block hidden has no
+/// layout. Its blocks are still panes of their tab: their terminals are
+/// neither unplaced nor under their parent, and never adopted a second time.
+#[test]
+fn hidden_blocks_are_not_drawn_and_their_terminals_stay_in_their_pane() {
+    let hidden = |id: &str, t: &str| {
+        let mut p = pane(id, t);
+        p["hidden"] = json!(true);
+        p
+    };
+    let weighted = |mut p: Value, w: f64| {
+        p["size"] = json!({ "weight": w });
+        p
+    };
+    let d = doc(vec![space("s1", "work", "/w", vec![
+        json!({"id": "ta", "name": "", "root": {"id": "ta", "type": "row", "children": [
+            weighted(pane("a1", "x1"), 1.0), weighted(hidden("a2", "x2"), 2.0), weighted(pane("a3", "x3"), 3.0)]}}),
+        json!({"id": "tb", "name": "", "root": {"id": "tb", "type": "row", "children": [
+            pane("b1", "y1"),
+            {"id": "c", "type": "column", "children": [hidden("b2", "y2"), hidden("b3", "y3")]},
+            {"id": "d", "type": "column", "hidden": true, "children": [pane("b4", "y4"), pane("b5", "y5")]},
+            pane("b6", "y6")]}}),
+        json!({"id": "tc", "name": "", "root": {"id": "tc", "type": "stack", "active": "c2", "children": [
+            pane("c1", "z1"), hidden("c2", "z2"), pane("c3", "z3")]}}),
+        json!({"id": "td", "name": "", "root": {"id": "td", "type": "row", "children": [hidden("d1", "w1")]}}),
+    ])]);
+    let terms = terminals(vec![
+        term("x1"),
+        term("x2").space("s1").tab("ta"),
+        term("x3"),
+        term("y1"),
+        term("y2").parent("y1"),
+        term("y3"),
+        term("y4"),
+        term("y5"),
+        term("y6"),
+        term("z1"),
+        term("z2"),
+        term("z3"),
+        term("w1").space("s1").tab("td"),
+    ]);
+    let a = run(d.clone(), &terms);
+    assert!(a.pending.is_empty(), "{:?}", a.pending);
+    assert_eq!(outline(&a), [
+        "s1/ta: a1=x1,a2=x2,a3=x3",
+        "s1/tb: b1=y1,b2=y2,b3=y3,b4=y4,b5=y5,b6=y6",
+        "s1/tc: c1=z1,c2=z2,c3=z3",
+        "s1/td: d1=w1",
+    ]);
+    let tabs = &a.workspaces[0].tabs;
+    let tree = |i: usize| tabs[i].layout.as_ref().unwrap().to_split_tree();
+    let pane_tree = |id: &str| Box::new(SplitTree::Pane(id.into()));
+    assert_eq!(
+        tree(0),
+        SplitTree::Split { axis: Axis::Row, ratio: 0.25, first: pane_tree("a1"), second: pane_tree("a3"), continues: false },
+        "a1 and a3 share the row 1 : 3"
+    );
+    assert_eq!(tabs[1].layout.as_ref().unwrap().pane_ids(), ["b1", "b6"]);
+    let SplitTree::Split { ratio, .. } = tree(1) else { panic!("{:?}", tree(1)) };
+    assert_eq!(ratio, 0.5);
+    assert_eq!(tree(2), SplitTree::Pane("c1".into()), "the active child is hidden: the first shown one");
+    assert_eq!(tabs[3].layout, None);
+    assert!(a.unplaced.is_empty() && a.children_of.is_empty(), "{:?} {:?}", a.unplaced, a.children_of);
+    assert!(hc_backend::adopt::orphans(&classify(d), &terms).is_empty());
+}
+
+/// What the document adopts by itself (`adopt::orphans`): live terminals
+/// labeled into a space that no pane shows, sub-agents with a label of their
+/// own included; never a parked one (labels cleared), a finished one, an
+/// unlabeled sub-agent, or anything without an understood document.
+#[test]
+fn orphans_the_document_adopts() {
+    let terms = terminals(vec![
+        term("t1").space("s1").tab("t1"),
+        term("t2").space("s1").tab("t1"),
+        term("t3").space("s9"),
+        term("t4").label("herdr.space", "").label("herdr.tab", ""),
+        term("t5").space("s1").finished("exited"),
+        term("t6").parent("t1"),
+        term("t7").parent("t1").space("s1"),
+        term("t8"),
+    ]);
+    let understood = classify(doc(vec![space("s1", "", "/a", vec![tab("t1", "", vec![pane("p1", "t1")])])]));
+    let mut found: Vec<String> = hc_backend::adopt::orphans(&understood, &terms).into_iter().collect();
+    found.sort();
+    assert_eq!(found, ["t2", "t3", "t7"]);
+    assert!(hc_backend::adopt::orphans(&classify(Value::Null), &terms).is_empty(), "no document: labels only");
+    assert!(hc_backend::adopt::orphans(&classify(json!({"spaces": 3})), &terms).is_empty(), "not understood");
 }
 
 #[test]
@@ -352,4 +527,37 @@ fn terminal_facts() {
 fn not_understood_documents_classify_as_such() {
     let state = classify(json!({"spaces": [{"id": "s", "tabs": [{"id": "t", "root": {"id": "t", "type": "row", "children": [{"id": "p", "type": "block", "content": {"hologram": 1}}]}}]}]}));
     assert!(matches!(state, DocState::NotUnderstood { .. }));
+}
+
+/// A 0.1.13 core's `events.subscribe` snapshot and the document a desktop
+/// app wrote for one space of two terminals side by side (the space and tab
+/// unnamed, no folder; a label of the user's own beside the placement
+/// labels): one workspace, both terminals in it.
+#[test]
+fn a_snapshot_of_an_older_core_and_its_document_make_one_workspace() {
+    let record = |address: &str, cwd: &str, folder: &str, created: u64| {
+        json!({"address": address, "argv": ["/bin/zsh"], "cols": 120, "rows": 40, "created_ms": created, "cwd": cwd,
+               "die_with_parent": false, "exit_code": null, "finished_ms": null,
+               "foreground": {"argv": ["-zsh"], "cwd": folder, "name": "zsh", "pid": 4321},
+               "identity": "machine", "keep": true,
+               "labels": {"herdr.space": "sp1", "herdr.tab": "tb1", "where": "machine-a"},
+               "name": null, "notify": true, "parent": null, "pid": 4320, "reason": null, "reported": false, "rm": false,
+               "screen": "exact", "signal": null, "state": "live", "status": null, "status_ms": null, "template": null,
+               "title": "zsh", "turn": 0})
+    };
+    let store = hc_backend::terminals::Store::from_snapshot(58, vec![
+        record("t1", "/Users/example", "/Users/example/projects/demo", 1),
+        record("t2", "/Users/example/projects/demo", "/Users/example/projects/demo", 2),
+    ]);
+    assert_eq!(store.terminals.keys().collect::<Vec<_>>(), ["t1", "t2"]);
+    let doc = json!({"spaces": [{"id": "sp1", "name": "", "folder": "", "tabs": [{"id": "tb1", "name": "",
+        "root": {"id": "tb1", "type": "row", "children": [
+            {"id": "pn1", "type": "block", "content": {"terminal": "t1"}, "size": {"weight": 0.5}},
+            {"id": "pn2", "type": "block", "content": {"terminal": "t2"}, "size": {"weight": 0.5}}]}}]}]});
+    let a = arrange(&classify(doc), &store.terminals, &Context { home: "/Users/example".into(), ..Default::default() });
+    assert_eq!(a.document, DocKind::Understood);
+    assert_eq!(outline(&a), ["sp1/tb1: pn1=t1,pn2=t2"]);
+    let w = &a.workspaces[0];
+    assert_eq!((w.origin, w.display_name.as_str(), w.place.as_str()), (Origin::Document, "demo", "/Users/example/projects/demo"));
+    assert!(a.unplaced.is_empty() && a.children_of.is_empty() && a.pending.is_empty());
 }

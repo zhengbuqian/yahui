@@ -624,6 +624,7 @@ mod tests {
             target: ViewTarget::Tab("tab-1".into()),
             cols: 80,
             rows: 24,
+            terminals: Vec::new(),
             client_key: "c1".into(),
         };
         let (tx, _rx) = view_channel(ViewLimits::default(), Arc::new(Notify::new()));

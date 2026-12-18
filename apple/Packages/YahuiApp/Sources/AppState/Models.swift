@@ -139,6 +139,9 @@ public struct RuntimeInfo: Equatable, Hashable, Sendable, Identifiable {
     public var emptyLabelIsAutomatic: Bool?
     /// The agents `agent.launch` can start here (installed on the machine), in the source's order.
     public var launchers: [LauncherInfo] = []
+    /// The ratios the runtime keeps for `layout.set_ratio`: a divider is dragged only inside them
+    /// (`PaneGeometry.Gap.limits`). nil: any ratio in (0, 1).
+    public var ratioRange: ClosedRange<Double>?
     /// The version the backend reports of itself (`0.9.5`); while the runtime is stale, the last one it
     /// reported; nil until it has reported one. Display only.
     public var backendVersion: String?
@@ -264,6 +267,9 @@ public struct TabInfo: Equatable, Hashable, Sendable, Identifiable {
     public var paneIds: [String]
     /// nil: an empty tab.
     public var layout: LayoutTree?
+    /// The paths of `layout`'s splits that are the rest of their parent's row or column (catalog
+    /// `continues`): the parent's gap moves only the two parts beside it (`RatioDrag.neighbours`).
+    public var continuing: Set<[SplitStep]> = []
     /// The label was set by a user (false: the automatic title); nil: unknown.
     public var customLabel: Bool?
     /// The pane the runtime shows alone (Herdr's zoom, which every client
@@ -329,8 +335,10 @@ public struct PaneInfo: Equatable, Hashable, Sendable, Identifiable {
 public struct TerminalInfo: Equatable, Hashable, Sendable, Identifiable {
     public var id: String
     public var runtimeId: String
-    /// Display label from the library (title, else agent, else cwd's last component).
+    /// Display label from the library (title, else name, else agent, else cwd's last component).
     public var label: String
+    /// Which of those `label` is (the library says).
+    public var labelSource: LabelSource = .name
     public var title: String?
     public var cwd: String?
     public var live: Bool
@@ -381,6 +389,14 @@ public struct TerminalInfo: Equatable, Hashable, Sendable, Identifiable {
         self.muted = muted
         self.alertsMuted = alertsMuted
     }
+
+    public enum LabelSource: Equatable, Hashable, Sendable { case title, name, agent, folder, empty }
+    public enum LabelCut: Equatable, Sendable { case middle, end }
+
+    /// Where a row cuts `label` when it does not fit: a title or folder in the middle, so its end
+    /// (a shell title's last path components) stays and its start still shows where it is; a name or
+    /// an agent's name at its end.
+    public var labelCut: LabelCut { labelSource == .title || labelSource == .folder ? .middle : .end }
 
     /// The status asks for the user (blocked, error, done), or a request is pending; never while its
     /// alerts are muted.
@@ -488,19 +504,22 @@ public struct SidebarRow: Equatable, Hashable, Sendable, Identifiable {
     public var actions: [SidebarRowAction]
     public var collapsed: Bool
     public var children: [SidebarRow]
+    /// A machine's rows of its runtimes (more than one runtime), id `<machine row id>#<runtime id>`:
+    /// each with its runtime's status, attention, staleness and actions, without children.
+    public var runtimes: [SidebarRow]
 
     public init(id: String, kind: SidebarRowKind, title: String, subtitle: String? = nil, machineId: String? = nil,
                 runtimeId: String? = nil, workspaceId: String? = nil, terminalId: String? = nil, backend: String? = nil,
                 reachable: Bool = true, stale: Bool = false, upgradeRequired: Bool = false, linkedWorktree: Bool = false,
                 attentionCount: Int = 0, status: SidebarRowStatus? = nil, ownStatus: SidebarRowStatus? = nil,
                 ownAttentionCount: Int = 0, muted: Bool = false, actions: [SidebarRowAction] = [],
-                collapsed: Bool = false, children: [SidebarRow] = []) {
+                collapsed: Bool = false, children: [SidebarRow] = [], runtimes: [SidebarRow] = []) {
         self.id = id; self.kind = kind; self.title = title; self.subtitle = subtitle; self.machineId = machineId
         self.runtimeId = runtimeId; self.workspaceId = workspaceId; self.terminalId = terminalId; self.backend = backend
         self.reachable = reachable; self.stale = stale; self.upgradeRequired = upgradeRequired
         self.linkedWorktree = linkedWorktree; self.attentionCount = attentionCount; self.status = status
         self.ownStatus = ownStatus; self.ownAttentionCount = ownAttentionCount; self.muted = muted
-        self.actions = actions; self.collapsed = collapsed; self.children = children
+        self.actions = actions; self.collapsed = collapsed; self.children = children; self.runtimes = runtimes
     }
 
     /// A row that offers no actions: unreachable, stale or needing an upgrade.

@@ -1,26 +1,17 @@
 //! The `herdr-app` document: the layout herdr-app keeps in herdr-core
 //! (`doc.get`/`doc.set {name: "herdr-app"}`), one per machine.
 //!
-//! Mirrors herdr-app `src/mirror.rs` (`Document`, `SharedSpace`,
-//! `SharedTab`) and the node tree of `src/layout.rs` (`Node`, `Kind`,
-//! `Content`, `Float`). Hand-written rather than compiled from those files:
+//! The document's spaces, tabs and node tree (`Node`, `Kind`, `Content`,
+//! `Float`). The source writes this document as a peer of herdr-app and
+//! must not destroy what a newer herdr-app wrote, so every object here keeps
+//! its unknown fields in `rest`.
 //!
-//! - mirror.rs lives in the GUI binary crate. It does compile outside it,
-//!   together with model.rs and layout.rs (plain data code; the tests do
-//!   exactly that), but `SharedSpace`/`SharedTab` fields are private, so the
-//!   document can only be reached through herdr-app's whole `Model`.
-//! - Upstream keeps unknown fields only on spaces and tabs (`rest`). A
-//!   node, float, content or the document itself loses fields it does not
-//!   know. The source writes this document as a peer of herdr-app and must
-//!   not destroy what a newer herdr-app wrote, so every object here keeps
-//!   its unknown fields in `rest`.
+//! `tests/upstream_compat.rs` checks both directions: a document herdr-app
+//! writes reads and writes back unchanged here, and what this crate writes
+//! is a document herdr-app reads.
 //!
-//! `tests/upstream_compat.rs` compiles herdr-app's own layout.rs, model.rs
-//! and mirror.rs and checks both directions against them.
-//!
-//! Known fields follow upstream's serde shape: a field upstream skips when
-//! empty is optional here and written only when present. As upstream does,
-//! a known optional field that is `null` reads as absent.
+//! A known field that may be missing is optional here and written only when
+//! present; a known optional field that is `null` reads as absent.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -28,8 +19,8 @@ use serde_json::{Map, Value};
 /// Name of the document in herdr-core.
 pub const DOC_NAME: &str = "herdr-app";
 
-/// Labels herdr-app puts on terminals it starts (herdr-app
-/// `src/window.rs`): the space and tab they belong to, machine-local ids.
+/// Labels herdr-app and the source put on terminals they start: the space
+/// and tab they belong to, machine-local ids.
 pub const SPACE_LABEL: &str = "herdr.space";
 pub const TAB_LABEL: &str = "herdr.tab";
 
@@ -41,7 +32,7 @@ pub struct Document {
     pub rest: Map<String, Value>,
 }
 
-/// herdr-app's "space"; a Yahui workspace.
+/// A space of the document; a Yahui workspace.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Space {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,7 +53,7 @@ pub struct Tab {
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Absent: upstream reads an empty row.
+    /// Absent: reads as an empty row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<Node>,
     #[serde(flatten)]
@@ -110,7 +101,7 @@ pub struct Size {
     pub rest: Map<String, Value>,
 }
 
-/// What a block shows. Upstream is an untagged enum; the variant is the key
+/// What a block shows. The variant is the key
 /// that is present: `terminal`, `mod` (+`props`), `tab` (or 0.1.0's
 /// `context`, + `pane`) or `agent`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -139,7 +130,7 @@ pub struct Float {
     pub rest: Map<String, Value>,
 }
 
-/// What a block's content is, by upstream's untagged-enum order.
+/// What a block's content is: the first key present, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentKind<'a> {
     Terminal(&'a str),

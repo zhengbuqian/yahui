@@ -140,7 +140,10 @@ final class StaticClient: ClientAPI, @unchecked Sendable {
     }
     func worktrees(machineId: String, runtimeId: String, workspaceId: String) async throws -> [WorktreeEntry] { [] }
     func command(machineId: String, commandId: String) async throws -> CommandRecordInfo { CommandRecordInfo(id: commandId, kind: "", state: .dispatching) }
-    func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
+    func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) async throws -> any TerminalViewHandle {
+        throw ViewInputError.other("none")
+    }
+    func openTerminalView(machineId: String, terminalId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
         throw ViewInputError.other("none")
     }
     func shutdown() {}
@@ -301,6 +304,30 @@ final class StaticClient: ClientAPI, @unchecked Sendable {
         #expect(HomeModel.sections(.projects, model: model2).map(\.title) == ["Projects"])
         #expect(HomeModel.sections(.machines, model: model2).map(\.title) == ["mbp-studio"])
         #expect(p.expandsInPlace && p.children.allSatisfy(\.expandsInPlace))
+    }
+
+    /// The Mac sidebar's rule: a running machine with no workspace keeps its section (empty, with its
+    /// New Workspace) while other machines' workspaces are in Projects; a machine whose workspaces are
+    /// all in Projects shows none.
+    @Test func anEmptyMachineKeepsItsSectionBesideProjects() {
+        func ws(_ id: String, _ title: String, _ machine: String) -> SidebarRow {
+            SidebarRow(id: id, kind: .workspace, title: title, machineId: machine, runtimeId: "r", workspaceId: id)
+        }
+        let tree = SidebarTree(
+            sharedProjects: [SidebarRow(id: "project:shared", kind: .project, title: "shared", children: [
+                SidebarRow(id: "project:shared/m2", kind: .machine, title: "b", machineId: "m2", children: [ws("v1", "shared", "m2")]),
+                SidebarRow(id: "project:shared/m3", kind: .machine, title: "c", machineId: "m3", children: [ws("u1", "shared", "m3")])])],
+            machines: [SidebarRow(id: "machine:m1", kind: .machine, title: "a", machineId: "m1"),
+                       SidebarRow(id: "machine:m2", kind: .machine, title: "b", machineId: "m2"),
+                       SidebarRow(id: "machine:m3", kind: .machine, title: "c", machineId: "m3", children: [ws("u2", "meadow", "m3")])])
+        let m = AppModel(storage: MemoryStorage())
+        m.attach(StaticClient(catalogs: [:], tree: tree, machines: [MachineInfo(id: "m1", label: "a", reachable: true),
+                                                                    MachineInfo(id: "m2", label: "b", reachable: true),
+                                                                    MachineInfo(id: "m3", label: "c", reachable: true)]))
+        m.flushNow()
+        let s = HomeModel.sections(.machines, model: m)
+        #expect(s.map(\.title) == ["a", "c"], "b's only workspace is in Projects")
+        #expect(s.first?.rows.isEmpty == true && s.first?.machineId == "m1" && s.first?.footer == nil)
     }
 
     /// Settings › Machines reorders the Machines tab: the list in the tab's order, a

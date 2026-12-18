@@ -49,7 +49,7 @@ public struct PaneMenuEntry: Equatable, Sendable, Identifiable {
 /// now: Split Right, Split Down, Start Agent… · Rename…, Clear Name, Swap With ▸,
 /// Move to Tab ▸, Maximize (or Restore) · Show Chat (or Show Terminal), Hide Composer
 /// (or Show Composer), Mute Pane (or Unmute Pane), the remedy command, Copy Herdr Address,
-/// Copy Working Directory, Hide Pane · Close Pane, Close Pane and End Terminal. A toggle
+/// Copy Working Directory, Hide Pane · Close Pane. A toggle
 /// names what it does now.
 public enum PaneMenuContent {
     /// A pane or tab named in a submenu, with whether it can be chosen.
@@ -101,8 +101,7 @@ public enum PaneMenuContent {
 
     /// The registry commands the pane menu offers.
     public static let commands: [ShortcutCommand] = [.splitRight, .splitDown, .renamePane, .toggleMaximize, .toggleChatTerminal,
-                                                     .toggleComposer, .toggleMutePane, .copyWorkingDirectory, .closePane,
-                                                     .closePaneEndTerminal]
+                                                     .toggleComposer, .toggleMutePane, .copyWorkingDirectory, .closePane]
 
     /// The menu's sections, in order; empty sections and hidden entries left out.
     public static func sections(_ i: Input) -> [[PaneMenuEntry]] {
@@ -153,8 +152,7 @@ public enum PaneMenuContent {
                 entry("hidePane", L10n.t("menu.hidePane"), MenuSymbol.hidePane, i.hide, .action(.hide))
             ],
             [
-                command(.closePane, destructive: true),
-                command(.closePaneEndTerminal, destructive: true)
+                command(.closePane, destructive: true)
             ]
         ]
         return out.map { $0.compactMap { $0 } }.filter { !$0.isEmpty }

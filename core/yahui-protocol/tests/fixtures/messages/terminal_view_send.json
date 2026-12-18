@@ -14,6 +14,7 @@
     ]}}},
     {"jsonrpc":"2.0","id":"req-27","method":"terminal.view.send","params":{"view_id":"tv_z9x8c7v6b5n4m3l2k1j0h9g8f7","seq":"1","terminal_id":"term-2","source_epoch":"se_cd34_1","input":{"type":"bytes","data":"bHMgLWwNG1tB"}}},
     {"jsonrpc":"2.0","id":"req-28","method":"terminal.view.send","params":{"view_id":"tv_z9x8c7v6b5n4m3l2k1j0h9g8f7","seq":"2","terminal_id":"term-2","source_epoch":"se_cd34_1","input":{"type":"automatic","data":"G1s/NjJjG1syNDs4MFI="}}},
+    {"jsonrpc":"2.0","id":"req-31","method":"terminal.view.send","params":{"view_id":"tv_q2w3e4r5t6y7u8i9o0p1a2s3d4","seq":"1","source_epoch":"se_ef56_1","input":{"type":"resize","cols":161,"rows":11,"terminals":[{"terminal_id":"term-3","cols":120,"rows":5},{"terminal_id":"term-5","cols":40,"rows":11}]}}},
     {"jsonrpc":"2.0","id":"req-29","method":"terminal.view.send","params":{"view_id":"tv_k3j4h5g6f7d8s9a0q1w2e3r4t5","seq":"5","source_epoch":"se_ab12_1","input":{"type":"visibility","visible":false}}}
   ],
   "response": {"jsonrpc":"2.0","id":"req-25","result":{"input_seq":"4","state":"forwarded"}}

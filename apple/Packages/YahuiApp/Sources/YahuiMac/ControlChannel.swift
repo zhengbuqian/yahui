@@ -849,7 +849,7 @@ import TerminalSession
             return ["terminal": h.terminalId, "mode": h.mode.rawValue, "grid": h.grid.map { [$0.cols, $0.rows] } ?? [],
                     "view_cols": z?.cols ?? 0, "view_rows": z?.rows ?? 0, "rect": viewRect(h.view) ?? [],
                     "in_window": h.view.window != nil, "first_responder": responder === h.view, "fed": h.fed,
-                    "frames": h.frames, "resets": h.view.resetCount, "drawn_focused": h.view.surfaceFocused,
+                    "frames": h.frames, "repaints": h.view.repaintCount, "drawn_focused": h.view.surfaceFocused,
                     "cursor_shown": h.cursorShown.map { $0 ? "shown" : "hidden" } ?? "", "sessions": h.sessions,
                     "selection": h.view.selectionText() ?? "", "mouse_reporting": h.view.mouseReporting,
                     "last_mouse": h.view.lastSemanticMouse, "hidden": h.hidden,
@@ -1042,7 +1042,6 @@ extension StateDump {
                 out["mute_pane"] = word(model.canMutePane(m, p))
                 out["split"] = word(model.canSplit(m, p))
                 out["close_pane"] = word(model.canClosePane(m, p))
-                out["close_pane_end"] = word(model.canClosePaneEndingTerminal(m, p))
                 out["rename_pane"] = word(model.canRenamePane(m, p))
                 out["swap_pane"] = word(model.canSwapPane(m, p))
                 out["move_pane"] = word(model.canMovePane(m, p))

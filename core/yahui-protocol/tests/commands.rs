@@ -248,6 +248,27 @@ fn split_with_existing_terminal_needs_option() {
 }
 
 #[test]
+fn tab_with_existing_terminal_needs_option() {
+    let p = |v| ManagementCommand::parse("tab.create", &v).unwrap().unwrap();
+    let new = p(json!({"workspace_id": "w", "folder": "/tmp"}));
+    let existing = p(json!({"workspace_id": "w", "terminal_id": "t"}));
+    assert!(matches!(
+        &existing,
+        ManagementCommand::TabCreate(TabCreate { terminal_id: Some(t), folder: None, .. }) if t.as_str() == "t"
+    ));
+    assert_eq!(new.required_option(), None);
+    assert_eq!(
+        existing.required_capabilities(),
+        ["tab.create:existing", "tab.create"]
+    );
+    assert!(new.supported_by(&["tab.create"]));
+    assert!(!existing.supported_by(&["tab.create"]));
+    assert!(existing.supported_by(&["tab.create", "tab.create:existing"]));
+    assert_eq!(existing.target().workspace_id.as_ref().map(|w| w.as_str()), Some("w"));
+    assert_eq!(existing.input(), json!({"workspace_id": "w", "terminal_id": "t"}));
+}
+
+#[test]
 fn mute_commands_name_their_object_and_need_their_own_capability() {
     let p = |k: &str, v| ManagementCommand::parse(k, &v).unwrap().unwrap();
 
@@ -412,7 +433,11 @@ fn stream_input_and_mode_rules() {
         events: vec![InputEvent::Text { text: "a".into() }],
     };
     let focus = TerminalViewInput::Focus { focused: true };
-    let resize = TerminalViewInput::Resize { cols: 80, rows: 24 };
+    let resize = TerminalViewInput::Resize {
+        cols: 80,
+        rows: 24,
+        terminals: Vec::new(),
+    };
     for (input, rendered, stream) in [
         (&semantic, true, false),
         (&bytes(3), false, true),
@@ -443,18 +468,39 @@ fn stream_input_and_mode_rules() {
     assert!(semantic
         .validate_for(&ViewMode::Unknown("x".into()))
         .is_err());
-    // Resize geometry bounds.
+    // Resize geometry bounds, the view's and each terminal's.
+    let sized = |cols, rows, terminals: Vec<(&str, u16, u16)>| TerminalViewInput::Resize {
+        cols,
+        rows,
+        terminals: terminals
+            .into_iter()
+            .map(|(t, cols, rows)| TerminalSize {
+                terminal_id: t.into(),
+                cols,
+                rows,
+            })
+            .collect(),
+    };
+    assert_eq!(sized(1, 24, vec![]).validate(), Err(InputError::Geometry));
+    assert_eq!(sized(80, 301, vec![]).validate(), Err(InputError::Geometry));
+    assert!(sized(161, 11, vec![("t1", 120, 11), ("t2", 40, 5)]).validate().is_ok());
     assert_eq!(
-        TerminalViewInput::Resize { cols: 1, rows: 24 }.validate(),
+        sized(161, 11, vec![("t1", 120, 1)]).validate(),
         Err(InputError::Geometry)
     );
     assert_eq!(
-        TerminalViewInput::Resize {
-            cols: 80,
-            rows: 301
-        }
-        .validate(),
-        Err(InputError::Geometry)
+        sized(161, 11, vec![("t1", 120, 11), ("t1", 40, 5)]).validate(),
+        Err(InputError::TerminalSizes("a terminal is named twice"))
+    );
+    let many: Vec<(String, u16, u16)> = (0..=MAX_TERMINAL_SIZES).map(|i| (format!("t{i}"), 20, 5)).collect();
+    assert_eq!(
+        sized(161, 11, many.iter().map(|(t, c, r)| (t.as_str(), *c, *r)).collect()).validate(),
+        Err(InputError::TerminalSizes("too many terminals"))
+    );
+    // Without terminals, `terminals` is left out on the wire.
+    assert_eq!(
+        serde_json::to_value(&resize).unwrap(),
+        json!({"type": "resize", "cols": 80, "rows": 24})
     );
     assert!(semantic.targets_terminal() && auto.targets_terminal());
     assert!(!focus.targets_terminal() && !resize.targets_terminal());

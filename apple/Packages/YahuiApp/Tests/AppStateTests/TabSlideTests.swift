@@ -64,6 +64,18 @@ struct TabSlideTests {
         #expect(TabSlide(tab: "A", ids: ids, widths: [148], movable: true) == nil, "a width missing")
     }
 
+    /// A finger off the strip (above, below, beyond either end) takes the tabs back to their places and a
+    /// release there sends nothing; back on the strip, the slot follows the capsule again.
+    @Test func offTheStripTheReleaseSendsNothing() throws {
+        var s = try #require(TabSlide(tab: "A", ids: ids, widths: widths, movable: true))
+        #expect(s.move(300) == true && s.to == 2)
+        #expect(s.move(300, inside: false) == true && s.to == 0 && s.offset == 300, "the capsule stays under the finger")
+        #expect(s.commit == nil && s.order == ids && s.shift(1) == 0)
+        s.move(5000, inside: false)
+        #expect(s.commit == nil, "beyond the end")
+        #expect(s.move(300) == true && s.commit == TabSlide.Move(tab: "A", before: "D"))
+    }
+
     /// Past the first or last slot the capsule follows a share of the finger's way.
     @Test func pastTheEndsARubberBand() throws {
         var s = try #require(TabSlide(tab: "A", ids: ids, widths: widths, movable: true))

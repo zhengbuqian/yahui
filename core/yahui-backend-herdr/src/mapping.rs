@@ -9,8 +9,9 @@ use herdr_client::wire::api::schema::{
 };
 use serde_json::{json, Map, Value};
 use yahui_protocol::catalog::{
-    AgentInfo, Axis, IdentifiedBy, Lifecycle, Pane, PaneContent, PaneLayout, StatusSource, Tab,
-    Terminal, TerminalStatus, TranscriptState, Workspace, WorktreeInfo, WriteGate,
+    AgentInfo, Axis, IdentifiedBy, Lifecycle, Pane, PaneContent, PaneLayout, RatioRange,
+    StatusSource, Tab, Terminal, TerminalStatus, TranscriptState, Workspace, WorktreeInfo,
+    WriteGate,
 };
 use yahui_protocol::command::{PaneDirection, SplitBranch};
 use yahui_protocol::{ApiError, ApiErrorCode, Retry};
@@ -547,12 +548,25 @@ pub fn partial_move(place: &str, why: &ApiError) -> ApiError {
     .with_details(d)
 }
 
-/// A ratio a command may carry: inside (0, 1).
+/// The ratios Herdr keeps for `layout.set_split_ratio` and `pane.split`
+/// (`Runtime.ratio_range`): the server clamps to this range and reports
+/// success.
+pub const RATIO_RANGE: (f64, f64) = (0.1, 0.9);
+
+pub fn ratio_range() -> RatioRange {
+    RatioRange::new(RATIO_RANGE.0, RATIO_RANGE.1)
+}
+
+/// A ratio a command may carry: one Herdr keeps as it is ([`RATIO_RANGE`]),
+/// so the catalog shows the ratio that was sent.
 pub fn check_ratio(r: f64) -> Result<f32, ApiError> {
-    if r.is_finite() && r > 0.0 && r < 1.0 {
+    if ratio_range().contains(r) {
         Ok(r as f32)
     } else {
-        Err(invalid_input("ratio must be in (0, 1)"))
+        Err(invalid_input(format!(
+            "ratio must be between {} and {}",
+            RATIO_RANGE.0, RATIO_RANGE.1
+        )))
     }
 }
 
