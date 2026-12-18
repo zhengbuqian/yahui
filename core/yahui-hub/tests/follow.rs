@@ -51,6 +51,9 @@ async fn a_command_still_running_when_submit_returns_resolves_by_push() {
 
     a.call("fake.hold", json!({"kind": "tab.rename"}));
     let mut rx = cl.subscribe();
+    // The source answers a submission that is still running after its
+    // submit wait (2 s). The caller's limit covers the whole submission, so
+    // only a longer limit sees that pending record.
     let r = cl
         .submit(
             &am,
@@ -59,7 +62,7 @@ async fn a_command_still_running_when_submit_returns_resolves_by_push() {
                 tab_id: tab.id.clone(),
                 label: "later".into(),
             }),
-            Duration::from_millis(300),
+            Duration::from_secs(3),
         )
         .await;
     let (id, last) = match r {
