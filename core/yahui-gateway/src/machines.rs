@@ -551,7 +551,7 @@ pub fn add_local(home: &Home, label: Option<&str>, even_without_backend: bool) -
     let status = crate::backend_status::status();
     step(
         "backend",
-        format!("Herdr and herdr-core on this Mac: {}", status.state().word()),
+        format!("Herdr or herdr-core on this Mac: {}", status.state().word()),
     );
     if status.state() != crate::backend_status::State::Running && !even_without_backend {
         return problem(&backend_problem("this Mac", &status.to_json(), None));

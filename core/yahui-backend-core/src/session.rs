@@ -14,15 +14,18 @@
 //! The runtime is listed only once the source has reached this core
 //! ([`listed`]): a machine without herdr-core, or whose core does not run,
 //! shows nothing for it. A core that stops removes its socket file, and its
-//! runtime goes away; a core that went away leaving its socket file behind
-//! (a crash) keeps its runtime, stale, until it is back.
+//! runtime goes away once the file has been gone for [`STOP_WAIT`]: a core
+//! that restarts removes the file and makes it again a moment later, and its
+//! runtime stays, stale, until the line is back. A core that went away
+//! leaving its socket file behind (a crash) keeps its runtime, stale, until
+//! it is back.
 //!
 //! Reading never writes to the core: the snapshot is a pure function of
 //! what hc-backend observed ([`crate::mapping`]).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hc_backend::document::DocKind;
 use tokio::sync::watch;
@@ -42,11 +45,18 @@ pub const NO_EPOCH: &str = "none";
 const BACKOFF_MIN: Duration = Duration::from_millis(100);
 const BACKOFF_MAX: Duration = Duration::from_millis(1000);
 
+/// How long a core whose line dropped and whose socket file is gone still
+/// counts as there. A restarting core removes its socket file and makes it
+/// again (about 0.1 s apart), then the line comes back; a stopped core's
+/// file stays gone.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
 /// Whether the runtime is listed: the source has reached the core in this
-/// process (`seen`), and the core is connected or its socket file is still
-/// there (herdr-core removes it when it stops; a crash leaves it).
-pub(crate) fn listed(seen: bool, connected: bool, socket_present: bool) -> bool {
-    seen && (connected || socket_present)
+/// process (`seen`), and the core is connected, or its socket file is still
+/// there (herdr-core removes it when it stops; a crash leaves it), or the
+/// file has been gone for less than [`STOP_WAIT`] (`gone_for`: a restart).
+pub(crate) fn listed(seen: bool, connected: bool, socket_present: bool, gone_for: Duration) -> bool {
+    seen && (connected || socket_present || gone_for < STOP_WAIT)
 }
 
 /// The runtime of session `name` from what hc-backend observed (the epoch
@@ -92,6 +102,9 @@ pub struct Session {
     /// The runtime as last reported to the engine (`None`: not listed).
     last: Mutex<Option<RuntimeInfo>>,
     statuses: Mutex<Statuses>,
+    /// Since when the line is down with the socket file gone, as
+    /// [`Session::changed`] saw it (`None`: the core is there).
+    gone: Mutex<Option<Instant>>,
     /// The first look for the core has finished (either way).
     tried: watch::Sender<bool>,
 }
@@ -109,6 +122,7 @@ impl Session {
             sink: OnceLock::new(),
             last: Mutex::new(None),
             statuses: Mutex::new(Statuses::new()),
+            gone: Mutex::new(None),
             tried: watch::channel(false).0,
         })
     }
@@ -151,13 +165,40 @@ impl Session {
     fn compute(&self) -> Option<RuntimeInfo> {
         let b = self.current()?;
         let s = b.snapshot();
-        listed(true, s.connected, self.socket_present()).then(|| runtime_info(&self.cfg.name, b.epoch(), s))
+        let gone_for = self.gone.lock().unwrap().map_or(Duration::ZERO, |t| t.elapsed());
+        listed(true, s.connected, self.socket_present(), gone_for).then(|| runtime_info(&self.cfg.name, b.epoch(), s))
+    }
+
+    /// Notes whether the core is there (connected, or its socket file
+    /// present). Returns true when it has just gone: the caller looks again
+    /// after [`STOP_WAIT`], when a core that only restarted is back.
+    fn note_gone(&self) -> bool {
+        let there = self.current().is_none_or(|b| b.snapshot().connected) || self.socket_present();
+        let mut gone = self.gone.lock().unwrap();
+        match (there, *gone) {
+            (true, _) => {
+                *gone = None;
+                false
+            }
+            (false, Some(_)) => false,
+            (false, None) => {
+                *gone = Some(Instant::now());
+                true
+            }
+        }
     }
 
     /// Something changed: hint the engine, and report the runtime itself
     /// when it was listed or delisted, or its epoch, capabilities, liveness
     /// or the core's version moved.
-    fn changed(&self) {
+    fn changed(self: &Arc<Self>) {
+        if self.note_gone() {
+            let me = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(STOP_WAIT).await;
+                me.changed();
+            });
+        }
         let info = self.compute();
         let moved = {
             let mut last = self.last.lock().unwrap();
@@ -299,20 +340,24 @@ mod tests {
         assert_eq!(runtime_info("default", epoch(), snap(true, "")).backend_version, None);
     }
 
-    /// Listed once reached; a stop (socket file removed) delists it, a
-    /// crash (socket file left) keeps it stale.
+    /// Listed once reached; a stop (socket file removed and still gone
+    /// after the wait) delists it, a restart (the file gone for a moment)
+    /// and a crash (socket file left) keep it stale.
     #[test]
     fn the_runtime_is_listed_once_reached_until_the_core_stops() {
-        // (seen, connected, socket file) → listed
-        for (seen, connected, present, want) in [
-            (false, false, false, false), // not installed / never started
-            (false, false, true, false),  // a socket file nobody answers on
-            (true, true, true, true),     // running
-            (true, false, true, true),    // gone, socket file left: stale
-            (true, false, false, false),  // stopped: its socket file removed
-            (true, true, false, true),    // connected while the file was unlinked
+        let (now, moment, long) = (Duration::ZERO, Duration::from_millis(100), STOP_WAIT);
+        // (seen, connected, socket file, the file gone for) → listed
+        for (seen, connected, present, gone_for, want) in [
+            (false, false, false, long, false),  // not installed / never started
+            (false, false, true, now, false),    // a socket file nobody answers on
+            (true, true, true, now, true),       // running
+            (true, false, true, now, true),      // gone, socket file left: stale
+            (true, false, false, now, true),     // the line just dropped, the file removed
+            (true, false, false, moment, true),  // restarting: the file not made again yet
+            (true, false, false, long, false),   // stopped: the file stayed gone
+            (true, true, false, long, true),     // connected while the file was unlinked
         ] {
-            assert_eq!(listed(seen, connected, present), want, "{seen} {connected} {present}");
+            assert_eq!(listed(seen, connected, present, gone_for), want, "{seen} {connected} {present} {gone_for:?}");
         }
     }
 
