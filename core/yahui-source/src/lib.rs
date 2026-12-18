@@ -70,6 +70,7 @@ pub mod records;
 pub mod remotes;
 pub mod seen;
 pub mod server;
+mod resources;
 pub mod store;
 pub mod surface;
 pub mod terminal_view;
