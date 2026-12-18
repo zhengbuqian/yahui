@@ -21,16 +21,20 @@
 //! ends, when the agent ends after the user declined an ask, or when a new
 //! `agent.launch` replaces a final one.
 //!
-//! The shell back in the foreground ends a launch (`agent_exited`) only
-//! after the agent was there: its own process ([`Front::Agent`]: its
-//! adapter's process test, the one its binding uses), or its input box held
-//! (the launch became `ready`). What the shell runs on its own while it
-//! starts or draws its prompt (a startup file's command, a forked shell,
-//! command substitutions in the shell's own group) never counts. An alias
-//! or wrapper whose process the test does not know ends by the shell back
-//! once it was `ready`, else by the screen (the prompt back after the
-//! command line) or by `launch_timeout`. `launch.send` never types while
-//! the shell alone is in the foreground.
+//! The shell back in the foreground ends a launch (`agent_exited`; after a
+//! decline, removed) only after the agent was there: its own process
+//! ([`Front::Agent`]: its adapter's process test, the one its binding
+//! uses), or its own screen offered ([`Track::offered`]: its input box held,
+//! the launch became `ready`; or its startup ask, `asking`). What the shell
+//! runs on its own while it starts or draws its prompt (a startup file's
+//! command, a forked shell, command substitutions in the shell's own group)
+//! never counts. An agent whose process the test does not know (an alias's
+//! or a wrapper's; Claude Code before its folder is trusted, which has no
+//! record yet) ends by the shell back once it offered its box or an ask,
+//! whatever its last frame still shows on the screen (Claude Code leaves
+//! its trust dialog above the prompt after "No, exit"), else by the screen
+//! (the prompt back after the command line) or by `launch_timeout`.
+//! `launch.send` never types while the shell alone is in the foreground.
 //!
 //! # An agent started by hand
 //!
@@ -163,9 +167,10 @@ pub(super) struct Launch {
     /// The line was typed (or may have been), or the agent was started by
     /// hand: the watcher reads.
     typed: bool,
-    /// The agent was there: its own process was in the terminal's
-    /// foreground ([`Front::Agent`]), or its input box held (the launch
-    /// became `ready`). The shell alone in front since ends the launch.
+    /// The agent's own process was in the terminal's foreground
+    /// ([`Front::Agent`]). With [`Track::offered`] (its box held or its ask
+    /// shown), the agent was there: the shell alone in front since ends the
+    /// launch.
     agent_seen: bool,
     /// The agent was started by hand (no line typed by Yahui): its process.
     adopted: Option<ProcessKey>,
@@ -716,7 +721,11 @@ impl AgentService {
                 _ if ended => Step::Remove,
                 Ok(Ok(text)) => {
                     let screen = screen_of(text);
-                    let shell = Shell { command: &l.command, before: l.before.as_deref(), returned: l.agent_seen && front == Some(Front::Shell) };
+                    // The agent was there (its own process, or its box or an
+                    // ask offered) and the shell is alone in front: it ended,
+                    // whatever its last frame still shows.
+                    let was_there = l.agent_seen || l.track.offered();
+                    let shell = Shell { command: &l.command, before: l.before.as_deref(), returned: was_there && front == Some(Front::Shell) };
                     let seen = l.def.read(&screen, &shell);
                     empty_box = matches!(seen, LaunchScreen::Ready { input: Some(InputBox::Empty), .. });
                     // Something new of the agent's own: its session may be
@@ -743,9 +752,6 @@ impl AgentService {
                 return;
             }
             if step == Step::Set(LaunchState::Ready) {
-                // Its input box held: the agent was there, whatever process
-                // (an alias's, a wrapper's) runs it.
-                l.agent_seen = true;
                 probe_now = true;
             }
             if probe_now {
@@ -1594,6 +1600,60 @@ mod tests {
         // The shell is back in the foreground: the launch is removed, not agent_exited.
         w.ctl("fake.set_terminal", json!({"busy": false}));
         w.watch("removed", |l| l.is_none()).await;
+    }
+
+    /// Claude Code's folder trust as it is drawn under the command line
+    /// (title, options and hint row as the agent words them, the rest in
+    /// our own words).
+    fn claude_trust_frame() -> String {
+        let rule = "─".repeat(80);
+        format!(
+            "{rule}\n Accessing workspace:\n\n /Users/example/app\n\n A check before it starts: do you trust the files in this folder? Look\n \
+             through them first if you are not sure.\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel"
+        )
+    }
+
+    /// Claude Code's folder trust in a shell whose prompt is one character
+    /// (`$ `: not told apart from an agent's own rows), its process not
+    /// recognised (Claude Code writes no record before the folder is
+    /// trusted). Claude Code ends and leaves its last frame on the screen,
+    /// its two lines and the prompt under it; the shell is alone in front.
+    /// After "No, exit" through Yahui the launch is removed; answered in the
+    /// terminal, it is `agent_exited`. Before: the frame left on the screen
+    /// was read as the ask again and the launch stayed `asking`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_shell_back_after_an_ask_ends_the_launch_whatever_its_last_frame_shows() {
+        for declined in [true, false] {
+            let w = world().await;
+            w.screen("$", None);
+            w.launch(1, "claude", false).await.expect("typed");
+            w.ctl("fake.set_terminal", json!({"busy": null}));
+            let typed = format!("$ {}\n\n{}", claude_command(false), claude_trust_frame());
+            let ended = format!("{typed}\n\nClaude Code did not start: the folder is not trusted.\nStart it again and choose Yes, or start it in another folder.\n$");
+            w.screen(&typed, Some(&ended));
+            w.front(SHELL, &[(SHELL + 9, "claude")]);
+            let l = w.watch("asking", |l| l.is_some_and(|l| l.state.word() == "asking")).await.unwrap();
+            if declined {
+                let LaunchState::Asking { ask } = &l.state else { unreachable!() };
+                let no = ask.options.iter().find(|o| o.kind == OptionKind::Decline).unwrap().id.clone();
+                let t = w.public().await;
+                let c = ManagementCommand::LaunchAnswer(LaunchAnswer { terminal_id: TerminalId::from("term-1"), launch_id: l.id.clone(), request_id: ask.id.clone(), option_id: no });
+                let r = w.svc.launch_command(&CommandId::from("a-1"), &w.rt(), &t, &c, Instant::now()).await;
+                w.svc.finish(&t, &CommandId::from("a-1"), Delivered::Settled);
+                assert!(r.is_ok(), "{r:?}");
+                assert_eq!(w.keys(), ["enter"]);
+                assert_eq!(w.fake_screen(), ended);
+            } else {
+                w.screen(&ended, None);
+            }
+            w.front(SHELL, &[(SHELL, "bash")]);
+            if declined {
+                w.watch("removed", |l| l.is_none()).await;
+            } else {
+                let l = w.watch("agent_exited", |l| l.is_some_and(|l| l.state.is_final())).await.unwrap();
+                assert_eq!(l.state, LaunchState::NeedsTerminal { reason: LaunchReason::AgentExited, detail: None, overridable: false, diagnosis: None });
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

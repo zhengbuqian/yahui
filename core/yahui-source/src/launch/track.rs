@@ -22,7 +22,8 @@
 //! - [`START_LIMIT`] in `starting` (time in `asking` not counted):
 //!   `launch_timeout` (not final).
 //! - After the user declined an ask, the shell back ends the launch: it is
-//!   removed, not `agent_exited`.
+//!   removed, not `agent_exited`, whatever the agent's last frame still
+//!   shows on the screen.
 //! - A launch Yahui did not type (`adopted`: an agent the user started by
 //!   hand, found waiting for its first message) is published only from when
 //!   it first offers its input box (`ready`) or an ask (`asking`). It has no
@@ -85,7 +86,8 @@ pub struct Track {
     /// Yahui did not type the command line: an agent started by hand, found
     /// waiting for its first message.
     pub adopted: bool,
-    /// An adopted launch offered its input box or an ask: published since.
+    /// The launch offered the agent's input box (`ready`) or an ask
+    /// (`asking`) ([`Track::offered`]). An adopted launch is published since.
     offered: bool,
     /// A message went in through the launch (`launch.send`).
     pub sent: bool,
@@ -122,6 +124,13 @@ impl Track {
     /// typed always; an adopted one once it offered something.
     pub fn published(&self) -> bool {
         !self.adopted || self.offered
+    }
+
+    /// Whether the launch offered the agent's input box (`ready`: it held)
+    /// or an ask (`asking`): the agent's own screen was there, so the agent
+    /// ran, whatever process runs it.
+    pub fn offered(&self) -> bool {
+        self.offered
     }
 
     /// Time spent `starting` (or `asking`) since the line was typed, the

@@ -451,11 +451,13 @@ pub struct Shell<'a> {
     /// The agent was there since the command was typed (the backend showed
     /// its own process in the terminal's foreground: its adapter's process
     /// test, [`crate::agents::AgentDef::own_process`]; or its input box held
-    /// for the ready hold), and the backend shows the shell alone there
-    /// again ([`is_shell`]): the agent ended. The main signal. What the
-    /// shell runs on its own while it starts or draws its prompt never
-    /// counts; an alias or wrapper whose process the test does not know
-    /// counts only once its box held.
+    /// for the ready hold; or one of its startup asks was read), and the
+    /// backend shows the shell alone there again ([`is_shell`]): the agent
+    /// ended, whatever its last frame still shows. The main signal. What
+    /// the shell runs on its own while it starts or draws its prompt never
+    /// counts; an agent whose process the test does not know (an alias's or
+    /// a wrapper's, or one that has no record yet) counts only once its box
+    /// held or it asked.
     pub returned: bool,
 }
 
