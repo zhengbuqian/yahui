@@ -10,12 +10,22 @@
 //!
 //! A check is kept per terminal ([`Checked`]): the process, the session it
 //! named and every main session the process held then. While a proof shows
-//! the same process holding the same sessions, the checked one is the
-//! session typed input reaches ([`moved_unless_checked`]): neither the
-//! binder nor the admission's fresh proof calls it moved. A proof holding
-//! other sessions ends it, and so does a menu or picker read in the
-//! terminal outside Yahui's own write (`observe`: `/resume`'s picker is
-//! how a person switches between sessions the process already holds).
+//! the same process holding the same sessions and the check stands
+//! ([`Checked::stands`]), the checked one is the session typed input
+//! reaches ([`moved_unless_checked`]): neither the binder nor the
+//! admission's fresh proof calls it moved. A proof holding other sessions
+//! ends it (the binder drops it). With the same sessions held, a check
+//! that no longer stands leaves the session unclear: a menu or picker read
+//! in the terminal outside Yahui's own write (`observe`: `/resume`'s
+//! picker is how a person switches between sessions the process already
+//! holds), or, for a check that tells held sessions apart, a gap in the
+//! screen reads longer than [`CHECK_READ_GAP`] (the reads stopped: the
+//! source stalled or restarted, so a picker could have come and gone
+//! unseen). While such a check stands, the terminal is read every
+//! [`super::screen::INPUT_EVERY`] whatever its status and whether or not
+//! a client watches its conversation, so neither a turn nor looking at
+//! another pane is a gap: the check stands until a menu or picker is
+//! read, the held sessions change or the reads stop.
 //!
 //! # Bounds
 //!
@@ -104,6 +114,12 @@ pub(super) fn load_unheld(file: Option<&std::path::Path>) -> HashMap<TerminalId,
         .collect()
 }
 
+/// The longest time between two screen reads of a terminal for a check
+/// that tells held sessions apart to stand: the idle read interval
+/// ([`super::screen::INPUT_EVERY`], 2 s) with room for a slow read and a
+/// busy tick.
+pub(super) const CHECK_READ_GAP: Duration = Duration::from_secs(5);
+
 /// A session the user checked on the agent's own panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Checked {
@@ -111,6 +127,54 @@ pub(super) struct Checked {
     pub session: String,
     /// Every main session the process held when it was checked.
     pub held: BTreeSet<String>,
+    /// When the terminal's screen was last read since the check (made at
+    /// the check); `None`: the check no longer stands (a menu or picker
+    /// read in the terminal, or a read after a gap).
+    pub read_at: Option<Instant>,
+}
+
+impl Checked {
+    /// The check tells the checked session apart from others the process
+    /// holds (not a binding to a session it does not hold).
+    pub(super) fn tells_apart(&self) -> bool {
+        self.held.iter().any(|s| *s != self.session)
+    }
+
+    /// The check still says which session takes input: no menu or picker
+    /// was read since, and, where it tells held sessions apart, the screen
+    /// was read no longer than [`CHECK_READ_GAP`] ago (each read after the
+    /// check refreshes it; a read after a gap ends it, `observe`).
+    pub(super) fn stands(&self, now: Instant) -> bool {
+        self.read_at.is_some_and(|at| !self.tells_apart() || now.saturating_duration_since(at) <= CHECK_READ_GAP)
+    }
+
+    /// A screen read recorded `now` (`picker`: it showed a menu or picker
+    /// outside Yahui's own write; `seen`: it read the screen, not a failed
+    /// read): true when this read ends the check.
+    pub(super) fn read(&mut self, now: Instant, picker: bool, seen: bool) -> bool {
+        if self.read_at.is_none() {
+            return false;
+        }
+        if picker || !self.stands(now) {
+            self.read_at = None;
+            return true;
+        }
+        if seen {
+            self.read_at = Some(now);
+        }
+        false
+    }
+
+    /// The process holds the sessions it held when `bound` was checked.
+    fn holds_same(&self, res: &Resolution, bound: &str) -> bool {
+        matches!(res, Resolution::Bound { process, .. } if self.process == *process) && self.session == bound && self.held == held(res)
+    }
+
+    /// What a check that no longer stands leaves: the process holds another
+    /// session (or, unheld, may be in one), and which takes input is not known.
+    pub(super) fn unclear(&self) -> Moved {
+        Moved::Unclear(self.held.iter().find(|s| **s != self.session).cloned().unwrap_or_else(|| self.session.clone()))
+    }
 }
 
 /// Every main session a proof says the process holds.
@@ -123,14 +187,21 @@ pub(super) fn held(res: &Resolution) -> BTreeSet<String> {
 
 /// Whether the process moved off `bound` ([`Resolution::moved_from`]),
 /// except where the user checked `bound` and the process holds the same
-/// sessions as then: it has not moved.
-pub(super) fn moved_unless_checked(res: &Resolution, bound: &str, checked: Option<&Checked>) -> Moved {
-    if let (Resolution::Bound { process, .. }, Some(c)) = (res, checked) {
-        if c.process == *process && c.session == bound && c.held == held(res) {
-            return Moved::No;
-        }
+/// sessions as then: it has not moved while the check stands
+/// ([`Checked::stands`] at `now`), and the session is unclear once it does
+/// not. The binder and the admission both decide by this.
+pub(super) fn moved_unless_checked(res: &Resolution, bound: &str, checked: Option<&Checked>, now: Instant) -> Moved {
+    match checked.filter(|c| c.holds_same(res, bound)) {
+        Some(c) if c.stands(now) => Moved::No,
+        Some(c) => c.unclear(),
+        None => res.moved_from(bound),
     }
-    res.moved_from(bound)
+}
+
+/// Whether the terminal's check is for another process or other sessions
+/// than `res` shows for `bound`: it is over.
+pub(super) fn check_over(res: &Resolution, bound: &str, checked: Option<&Checked>) -> bool {
+    checked.is_some_and(|c| !c.holds_same(res, bound))
 }
 
 /// Whether `id` (what the panel named) is exactly a main session `process`
@@ -427,7 +498,7 @@ impl AgentService {
             b.moved = None;
             b.revision += 1;
             b.observed_at = crate::time::now_rfc3339();
-            inner.checked.insert(t.clone(), Checked { process: process.clone(), session: id.to_owned(), held });
+            inner.checked.insert(t.clone(), Checked { process: process.clone(), session: id.to_owned(), held, read_at: Some(Instant::now()) });
             // Kept over a restart only when the process does not hold it.
             match unheld.map(|proof| Unheld { terminal_id: t.clone(), agent: def.kind.into(), pid: process.pid, start: process.start.clone(), session_id: id.to_owned(), proof: proof.into() }) {
                 Some(p) => inner.unheld.insert(t.clone(), p.clone()).as_ref() != Some(&p),
@@ -494,7 +565,7 @@ mod tests {
     }
 
     fn checked(session: &str, res: &Resolution) -> Checked {
-        Checked { process: key(), session: session.into(), held: held(res) }
+        Checked { process: key(), session: session.into(), held: held(res), read_at: Some(Instant::now()) }
     }
 
     /// Launched on the original, `/new` (a newer thread), `/resume` of the
@@ -503,21 +574,64 @@ mod tests {
     /// original: checked, it has not moved, while the same two are held.
     #[test]
     fn a_resumed_session_named_by_its_panel_stays_bound() {
+        let now = Instant::now();
         let res = holds(NEW, &[(LAUNCH, true)]);
         assert_eq!(res.moved_from(LAUNCH), Moved::To(NEW.into()));
         let c = checked(LAUNCH, &res);
-        assert_eq!(moved_unless_checked(&res, LAUNCH, Some(&c)), Moved::No);
+        assert_eq!(moved_unless_checked(&res, LAUNCH, Some(&c), now), Moved::No);
         // Bound to the new one instead (the panel named it): not moved either.
         let c = checked(NEW, &res);
-        assert_eq!(moved_unless_checked(&res, NEW, Some(&c)), Moved::No);
+        assert_eq!(moved_unless_checked(&res, NEW, Some(&c), now), Moved::No);
         // Another session added since (a `/new` lock): the check is over.
         let more = holds(NEW, &[(LAUNCH, true), (LOCK, false)]);
-        assert_eq!(moved_unless_checked(&more, NEW, Some(&c)), Moved::Unclear(LAUNCH.into()));
+        assert_eq!(moved_unless_checked(&more, NEW, Some(&c), now), Moved::Unclear(LAUNCH.into()));
+        assert!(check_over(&more, NEW, Some(&c)) && !check_over(&res, NEW, Some(&c)));
         // Another process: over.
         let other = Checked { process: ProcessKey { pid: 1, start: "x".into() }, ..checked(LAUNCH, &res) };
-        assert_eq!(moved_unless_checked(&res, LAUNCH, Some(&other)), Moved::To(NEW.into()));
+        assert_eq!(moved_unless_checked(&res, LAUNCH, Some(&other), now), Moved::To(NEW.into()));
+        assert!(check_over(&res, LAUNCH, Some(&other)));
         // A check of another session than the bound one says nothing.
-        assert_eq!(moved_unless_checked(&res, LAUNCH, Some(&checked(NEW, &res))), Moved::To(NEW.into()));
+        assert_eq!(moved_unless_checked(&res, LAUNCH, Some(&checked(NEW, &res)), now), Moved::To(NEW.into()));
+    }
+
+    /// A check is evidence only while the screen reads come without a gap:
+    /// with the same sessions held, reads stopped for longer than
+    /// [`CHECK_READ_GAP`] (a `/resume` picker could have come and gone
+    /// unseen) leave the session unclear, and a read after the gap
+    /// does not bring the check back. Reads that keep coming keep it. A
+    /// picker read ends it at once. Before, the check stood until a picker
+    /// was read, however long nobody looked.
+    #[test]
+    fn a_check_stands_only_while_the_screen_reads_come_without_a_gap() {
+        let res = holds(NEW, &[(LAUNCH, true)]);
+        let made = Instant::now();
+        let gap = CHECK_READ_GAP + Duration::from_secs(1);
+        // Reads stopped: unclear (another held session, not the checked one), whatever the held set says.
+        let c = checked(LAUNCH, &res);
+        assert_eq!(moved_unless_checked(&res, LAUNCH, Some(&c), made + gap), Moved::Unclear(NEW.into()));
+        assert!(!c.stands(made + gap));
+        // Reads every 2 s for a while (a long turn included): it stands.
+        let mut c = checked(LAUNCH, &res);
+        for i in 1..=10 {
+            assert!(!c.read(made + Duration::from_secs(2 * i), false, true));
+        }
+        assert_eq!(moved_unless_checked(&res, LAUNCH, Some(&c), made + Duration::from_secs(21)), Moved::No);
+        // A failed read refreshes nothing.
+        assert!(!c.read(made + Duration::from_secs(22), false, false));
+        assert!(!c.stands(made + Duration::from_secs(20) + gap));
+        // A read after a gap ends it; later reads do not bring it back.
+        let mut c = checked(LAUNCH, &res);
+        assert!(c.read(made + gap, false, true));
+        assert!(!c.read(made + gap + Duration::from_secs(1), false, true));
+        assert_eq!(moved_unless_checked(&res, LAUNCH, Some(&c), made + gap + Duration::from_secs(1)), Moved::Unclear(NEW.into()));
+        // A picker read: ended at once.
+        let mut c = checked(LAUNCH, &res);
+        assert!(c.read(made + Duration::from_secs(1), true, true));
+        assert_eq!(moved_unless_checked(&res, LAUNCH, Some(&c), made + Duration::from_secs(1)), Moved::Unclear(NEW.into()));
+        // A binding to a session the process does not hold tells no held
+        // sessions apart: no gap ends it (only a picker does).
+        let unheld = Checked { process: key(), session: LAUNCH.into(), held: BTreeSet::new(), read_at: Some(made) };
+        assert!(unheld.stands(made + gap) && !unheld.tells_apart());
     }
 
     /// Only an exact, held, top-level session with a record is bound.

@@ -105,6 +105,12 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     /// The pane shows the native box (its meta says `nativeComposer`): the keyboard handoff and the
     /// attachment chips go to the box.
     public private(set) var nativeComposer = false
+    /// The pane's terminal when the shown session was attached: the next session on the same terminal is its
+    /// chat binding moved to another conversation, and the draft goes with it (`carriesDraft`).
+    private var attachedTerminal: String?
+    /// A carried draft's chips, attached again to the shown conversation once it takes attachments (an upload
+    /// belongs to the conversation it was made for: docs/01-overview/01.07).
+    var carriedChips: [AttachmentChip] = []
     /// This page in the model's latency traces (`TraceBook`): its taps' traces wait for its paint notices.
     let traceKey = UUID().uuidString
     private var tracingObserver: NSObjectProtocol?
@@ -206,19 +212,35 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
         #endif
     }
 
-    /// Shows this session (a new conversation resets the page).
+    /// Shows this session (a new conversation resets the page). The same terminal bound to another
+    /// conversation (a session resumed or started in it, a session check that followed it): the draft, text
+    /// and chips, goes with it, after that conversation's own.
     func attach(_ s: ChatSession?) {
         guard s !== session else { return }
+        let terminal = model?.catalog.catalog(machineId)?.pane(paneId)?.terminalId
+        let carry = Self.carriesDraft(from: (attachedTerminal, session?.conversationId), to: (terminal, s?.conversationId))
+        let chips = carry ? takeDraftChips() : []
+        attachedTerminal = s == nil ? nil : terminal
         session?.sink = nil
         session = s
         failure = nil
         firstContentMs = nil
-        call(resetJS())
+        call(resetJS(carry: carry))
         // The launch as it is now, after the reset (an agent's session bound: none).
         call(ChatLaunchContract.setLaunch(launchJSON))
-        // The new conversation's attachment chips (the text comes with the reset).
+        // The new conversation's attachment chips (the text comes with the reset), a carried draft's attached again.
+        carriedChips = chips
+        reattachCarried()
         pushAttachments()
         s?.sink = { [weak self] p in self?.push(p) }
+    }
+
+    /// The shown conversation changes because the terminal's chat binding moved: a session was shown for a
+    /// terminal, and the same terminal is bound to another conversation now. A pane that shows no session
+    /// before or after (an agent ended, a launch) carries nothing.
+    static func carriesDraft(from old: (terminal: String?, conversation: String?), to new: (terminal: String?, conversation: String?)) -> Bool {
+        guard let t = old.terminal, let a = old.conversation, let b = new.conversation else { return false }
+        return t == new.terminal && a != b
     }
 
     /// Shows this session and the pane's launch (`launch`: the terminal's launch as JSON, nil: none).
@@ -287,10 +309,12 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     /// again (this view recreated, the web content reloaded) opens where the
     /// user was, or at the bottom when they were following it; and with the
     /// conversation's draft and its key (the page saves the draft under the
-    /// key it was typed for, so it never becomes another conversation's).
-    private func resetJS() -> String {
+    /// key it was typed for, so it never becomes another conversation's). `carry`: the terminal's chat
+    /// binding moved here, and the page's draft comes along (chat.js `reset`).
+    private func resetJS(carry: Bool = false) -> String {
         let key = draftKey, draft = model?.chats.draft(key: key) ?? ""
         var fields = "\"draftKey\":\(Self.js(key)),\"draft\":\(Self.js(draft))"
+        if carry { fields += ",\"carry\":true" }
         if let s = session, let p = model?.chats.position(machineId: machineId, paneId: paneId, conversationId: s.conversationId) {
             fields += ",\"position\":\(p)"
         }

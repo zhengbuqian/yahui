@@ -1097,7 +1097,9 @@ public enum ChatPush: Equatable, Sendable {
 
     // Drafts: per conversation (the composer's key: machine/conversation, machine/pane while a
     // pane shows none), kept on this device and restored after a restart (Overview). A pane that
-    // shows another conversation shows that one's draft; the old one keeps its own (00 decisions).
+    // shows another conversation shows that one's draft; the old one keeps its own. Except when the
+    // pane's terminal is bound to another conversation: the draft goes with the binding, after that
+    // conversation's own (ChatHost `ChatWebController.attach`).
     public func draft(key: String) -> String { drafts[key] ?? "" }
 
     public func setDraft(_ text: String, key: String) {

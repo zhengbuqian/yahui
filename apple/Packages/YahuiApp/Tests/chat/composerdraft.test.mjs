@@ -1,11 +1,12 @@
 // node --test apple/Packages/YahuiApp/Tests/chat/composerdraft.test.mjs
-// The composer's draft belongs to its conversation (00 decisions: a pane that
-// changes conversation keeps the old one's draft local and never carries it
-// over). The host resets the page for another conversation with that
-// conversation's key and saved draft (`reset({draftKey, draft})`); the page
-// saves every draft under the key it was typed for, a save still waiting
-// included, and a reset without a key (the same conversation read again)
-// keeps the draft. Held messages stay with their conversation too.
+// The composer's draft belongs to its conversation: a pane that changes
+// conversation keeps the old one's draft local. The host resets the page for
+// another conversation with that conversation's key and saved draft
+// (`reset({draftKey, draft})`); the page saves every draft under the key it
+// was typed for, a save still waiting included, and a reset without a key (the
+// same conversation read again) keeps the draft. Held messages stay with their
+// conversation too. One exception: the terminal's chat binding moved to another
+// conversation (`carry`): the draft goes with it, after that conversation's own.
 // Constructed data. Chromium and WebKit.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,6 +62,55 @@ for (const engine of ['chromium', 'webkit']) {
       await show({draftKey: 'm/pi-1', draft: 'Also cover an empty notes list'});
       assert.equal(await t.page.locator('#tray .yx-qi.held').count(), 0, 'not shown for the other conversation');
       assert.equal(await value(), 'Also cover an empty notes list');
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  test(`${engine}: the terminal's binding moved to another conversation: the draft goes with it, after that one's own`, {skip: engine === 'webkit' ? skipWebKit : skip}, async () => {
+    const t = await openPage({engine, width: 600, height: 700});
+    try {
+      const show = async (o, composer = SEND) => {
+        await t.page.evaluate(([o, comp]) => {
+          const c = window.__conv;
+          yahuiChat.setMeta({agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'm', home: '/h', markHtml: ''});
+          yahuiChat.reset(o);
+          yahuiChat.apply({header: {turns: c.turns, info: {}, live: null, capabilities: {available: ['prompt.submit'], unavailable: {}}, has_more: false}, upserts: c.items.map(i => JSON.stringify(i))});
+          yahuiChat.setComposer(comp);
+        }, [o, composer]);
+        await t.frame();
+      };
+      await t.page.evaluate(c => { window.__conv = c; }, longConversation(1));
+      const value = () => t.page.$eval('#composer-input', ta => ta.value);
+      const drafts = () => t.posted.map(m => typeof m === 'string' ? JSON.parse(m) : m).filter(m => m.type === 'draft');
+
+      await show({draftKey: 'm/codex-1', draft: ''});
+      await t.page.click('#composer-input');
+      await t.page.keyboard.insertText('Which port does the server use?');
+      // Moved before the draft's save went out: the text goes along, the old key is saved empty.
+      await show({draftKey: 'm/codex-2', draft: '', carry: true});
+      assert.equal(await value(), 'Which port does the server use?');
+      assert.deepEqual(drafts().slice(-2), [{type: 'draft', text: '', key: 'm/codex-1'}, {type: 'draft', text: 'Which port does the server use?', key: 'm/codex-2'}]);
+
+      // The conversation it moves to has a draft of its own: both kept, its own first.
+      await show({draftKey: 'm/codex-3', draft: 'Also cover an empty notes list', carry: true});
+      assert.equal(await value(), 'Also cover an empty notes list\nWhich port does the server use?');
+      assert.deepEqual(drafts().slice(-2), [{type: 'draft', text: '', key: 'm/codex-2'}, {type: 'draft', text: 'Also cover an empty notes list\nWhich port does the server use?', key: 'm/codex-3'}]);
+
+      // A held message (signed out) goes along as text.
+      await t.page.fill('#composer-input', '');
+      await show({}, SIGNED_OUT);
+      await t.page.fill('#composer-input', 'Held text');
+      await t.page.press('#composer-input', 'Enter');
+      await t.frame();
+      assert.equal(await t.page.locator('#tray .yx-qi.held').count(), 1);
+      await show({draftKey: 'm/codex-4', draft: '', carry: true});
+      assert.equal(await t.page.locator('#tray .yx-qi.held').count(), 0);
+      assert.equal(await value(), 'Held text');
+
+      // Without `carry` (the pane shows another conversation): nothing goes along.
+      await show({draftKey: 'm/codex-5', draft: ''});
+      assert.equal(await value(), '');
+      assert.deepEqual(drafts().at(-1), {type: 'draft', text: 'Held text', key: 'm/codex-4'});
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });

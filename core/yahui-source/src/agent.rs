@@ -1105,7 +1105,9 @@ impl AgentService {
                 .filter_map(|t| {
                     let b = inner.bindings.get(&t.id)?;
                     let p = inner.probed.get(&t.id)?;
-                    if b.token.is_none() || b.moved.is_some() || p.seen != seen(t) || p.at.elapsed() >= self.cfg.recheck_interval {
+                    // A check that no longer stands: the binder says so at once.
+                    let lapsed = inner.checked.get(&t.id).is_some_and(|c| !c.stands(Instant::now()));
+                    if b.token.is_none() || b.moved.is_some() || lapsed || p.seen != seen(t) || p.at.elapsed() >= self.cfg.recheck_interval {
                         return None;
                     }
                     let path = b.conversation.as_ref().and_then(|c| inner.convs.get(c)).and_then(|c| c.path.clone());
@@ -1284,22 +1286,25 @@ impl AgentService {
                                 }
                                 return true;
                             }
-                            // Not moved where the user checked the bound
-                            // session and the process holds the same ones.
-                            let moved = match verify::moved_unless_checked(&res, &bound, inner.checked.get(t)) {
+                            // Not moved while the user's check of the bound
+                            // session stands and the process holds the same
+                            // ones; unclear once it no longer stands. A check
+                            // of other sessions or another process is over.
+                            let checked = inner.checked.get(t);
+                            let over = verify::check_over(&res, &bound, checked);
+                            let moved = match verify::moved_unless_checked(&res, &bound, checked, Instant::now()) {
                                 Moved::No => None,
                                 m => Some(m),
                             };
-                            if moved == b.moved {
+                            if moved == b.moved && !over {
                                 return false;
                             }
                             drop(inner);
                             let mut inner = self.inner.lock().unwrap();
-                            // Moved after all: a check no longer stands.
-                            if moved.is_some() {
+                            if over {
                                 inner.checked.remove(t);
                             }
-                            if let Some(b) = inner.bindings.get_mut(t) {
+                            if let Some(b) = inner.bindings.get_mut(t).filter(|b| b.moved != moved) {
                                 match &moved {
                                     Some(Moved::To(_)) => info!(terminal = %t, agent = def.kind, "the agent moved to another session; the chat stays on its launch session"),
                                     Some(Moved::Unclear(_)) => info!(terminal = %t, agent = def.kind, "the agent holds another session besides its launch session; sending is off"),
@@ -2895,7 +2900,7 @@ impl AgentService {
         let same = matches!(&proof, Some(Resolution::Bound { process: pr, .. }) if *pr == process)
             || (unheld && matches!(&proof, Some(Resolution::NotStarted { process: pr }) if *pr == process));
         let checked = self.inner.lock().unwrap().checked.get(&terminal).cloned();
-        let moved = proof.as_ref().map_or(Moved::No, |p| verify::moved_unless_checked(p, &session_id, checked.as_ref()));
+        let moved = proof.as_ref().map_or(Moved::No, |p| verify::moved_unless_checked(p, &session_id, checked.as_ref(), Instant::now()));
         // A session check is what tells the sessions apart: it needs the
         // same process only.
         if !same || (moved != Moved::No && !verify) {
@@ -6182,7 +6187,7 @@ mod delivery_tests {
     /// Bound to the session the panel named: the conversation and token
     /// change, the session is clear (sending on), and the check is listed
     /// only while it is not. A menu read in the terminal afterwards ends
-    /// the check: sending waits for the next proof.
+    /// the check: the session is unclear.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_checked_session_is_bound_until_a_menu_shows() {
         let r = unclear_codex("idle").await;
@@ -6206,12 +6211,172 @@ mod delivery_tests {
         // Another process: nothing bound.
         let other = ProcessKey { pid: 1, start: "x".into() };
         assert!(r.svc.bind_checked(&r.id, codex, &other, "s1", None, held, None).is_none());
-        // The resume picker read in the terminal: the check is over.
+        // The resume picker read in the terminal: the check no longer stands.
         r.set_screen(json!({"text": codex_fixture("v175-status-overview.ansi")}));
         Rig::screen_rpc(r.svc.clone(), r.id.clone()).await;
         let inner = r.svc.inner.lock().unwrap();
-        assert!(inner.checked.is_empty());
+        assert!(inner.checked.get(&r.id).is_some_and(|c| !c.stands(Instant::now())));
         assert!(matches!(inner.bindings.get(&r.id).unwrap().moved, Some(Moved::Unclear(_))));
+    }
+
+    // -- A session switch in the terminal, against the process's own files --
+
+    /// Codex's process in the terminal, as a real process (this test owns
+    /// its process group): it holds the rollout of `first` open for
+    /// writing, as Codex holds the session it started with, and that of
+    /// `then` too once `go` exists (a `/resume` of an earlier session in the
+    /// terminal: Codex keeps its launch session held). Bound to `first`.
+    async fn holding_rig(first: &str, then: &str) -> (Rig, PanelProcess, PathBuf) {
+        use std::os::unix::process::CommandExt;
+        let r = rig_for("codex", "idle", true).await;
+        let sessions = r._dir.path().join(".codex/sessions/2026/01/01");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let file = |id: &str| sessions.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl"));
+        for id in [first, then] {
+            std::fs::write(file(id), format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"source\":\"cli\"}}}}\n")).unwrap();
+        }
+        let go = r._dir.path().join("go");
+        let script = r#"exec 3>>"$1"; while [ ! -e "$3" ]; do sleep 0.02; done; exec 4>>"$2"; sleep 120 & wait"#;
+        let child = PanelProcess(
+            std::process::Command::new("sh").args(["-c", script, "sh"]).arg(file(first)).arg(file(then)).arg(&go).process_group(0).spawn().unwrap(),
+        );
+        r.fb.control("fake.set_terminal", &json!({"session":"main","terminal_id":"term-1","pid":child.0.id()})).unwrap().unwrap();
+        r.engine.refresh_all().await;
+        r.svc.inner.lock().unwrap().bindings.remove(&r.id);
+        for _ in 0..100 {
+            r.svc.probe(&r.engine.terminal(r.id.as_str()).unwrap()).await;
+            if r.svc.inner.lock().unwrap().bindings.get(&r.id).is_some_and(|b| b.token.is_some()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        {
+            let inner = r.svc.inner.lock().unwrap();
+            let b = &inner.bindings[&r.id];
+            assert_eq!(b.conversation.as_ref().map(|c| inner.convs[c].session_id.as_str()), Some(first));
+            assert!(b.moved.is_none());
+        }
+        r.set_screen(json!({"text": codex_fixture("idle-empty.ansi")}));
+        (r, child, go)
+    }
+
+    impl Rig {
+        /// The process holds the second session too (`holding_rig`).
+        async fn resume(&self, go: &std::path::Path) {
+            let pid = self.svc.inner.lock().unwrap().bindings[&self.id].process.as_ref().unwrap().pid;
+            let before = yahui_agents::binding::open_files(pid).len();
+            std::fs::write(go, "").unwrap();
+            for _ in 0..200 {
+                if yahui_agents::binding::open_files(pid).len() > before {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the process did not open the second rollout");
+        }
+
+        /// A message from the chat, admitted or refused (nothing is typed by
+        /// the admission); the gate let go when admitted.
+        async fn send(&self, command: &str) -> Result<(), ApiError> {
+            let (rt, _) = self.engine.locate(IdKind::Terminal, self.id.as_str()).unwrap();
+            let (conv, token) = {
+                let inner = self.svc.inner.lock().unwrap();
+                let b = &inner.bindings[&self.id];
+                (b.conversation.clone().unwrap(), b.token.clone().unwrap())
+            };
+            let p: CommandSubmitParams = serde_json::from_value(json!({"machine_id":"m_t","command_id":command,"kind":"prompt.submit",
+                "target":{"runtime_id":rt.runtime_id,"terminal_id":self.id},
+                "preconditions":{"runtime_epoch":rt.epoch,"conversation_id":conv,"binding_token":token},
+                "input":{"text":"Which port does the server use?"}})).unwrap();
+            let intent = AgentIntent::Prompt(PromptSubmit { text: "Which port does the server use?".into(), attachments: Vec::new(), delivery: None, force: false });
+            self.svc.admit(&p.command_id, &p, &intent, None).await?;
+            self.svc.finish(&self.id, &p.command_id, Delivered::Settled);
+            Ok(())
+        }
+    }
+
+    /// Bound to the session Codex started with; its process now holds an
+    /// earlier one too (`/resume` in the terminal), and nothing is marked
+    /// moved yet (the binder has not looked again: the chat may still
+    /// offer Send). The send is refused `session_unclear` by the
+    /// admission's own proof, with nothing typed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_send_after_a_resume_in_the_terminal_is_refused_before_anything_is_typed() {
+        let (r, _child, go) = holding_rig(NEWER, ORIGINAL).await;
+        r.send("send_before").await.unwrap();
+        r.resume(&go).await;
+        assert!(r.svc.inner.lock().unwrap().bindings[&r.id].moved.is_none(), "nothing marked moved");
+        let e = r.send("send_after").await.unwrap_err();
+        assert_eq!(reason(&e), Some(UnavailableReason::SessionUnclear.word()));
+        assert!(r.typed().is_empty());
+    }
+
+    /// The resumed session checked (the process holds both), as the
+    /// session check binds it: the checked conversation.
+    fn check_resumed(r: &Rig) -> ConversationId {
+        let codex = agents::find("codex").unwrap();
+        let process = r.svc.inner.lock().unwrap().bindings[&r.id].process.clone().unwrap();
+        let held: std::collections::BTreeSet<String> = [ORIGINAL.to_owned(), NEWER.to_owned()].into();
+        r.svc.bind_checked(&r.id, codex, &process, ORIGINAL, None, held, None).unwrap().0
+    }
+
+    /// A check of the resumed session is evidence only while the screen
+    /// reads come without a gap. Background reads that keep coming keep it
+    /// (the send is admitted). Reads stopped for longer than the limit (no
+    /// background tick ran: the source stalled, and a picker could have
+    /// switched sessions unseen), the process holding the same two: the
+    /// send is refused `session_unclear` with nothing typed, and the next
+    /// read has the chat say so, with the check offered again. Before, the
+    /// check stood until a picker was read, and the send went in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_check_no_longer_stands_once_the_screen_reads_stop() {
+        assert!(verify::CHECK_READ_GAP < Duration::from_secs(6));
+        let (r, _child, go) = holding_rig(NEWER, ORIGINAL).await;
+        r.resume(&go).await;
+        let conv = check_resumed(&r);
+        // A tick every 1.5 s, longer than the limit in all: it stands.
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            r.svc.screen_tick().await;
+        }
+        r.send("send_read").await.unwrap();
+        // No tick for 6 s.
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let e = r.send("send_unread").await.unwrap_err();
+        assert_eq!(reason(&e), Some(UnavailableReason::SessionUnclear.word()));
+        assert!(r.typed().is_empty());
+        r.svc.screen_tick().await;
+        assert!(matches!(r.svc.inner.lock().unwrap().bindings[&r.id].moved, Some(Moved::Unclear(_))));
+        assert_eq!(r.check_capability(conv.as_str()), (true, None));
+    }
+
+    /// No client watches the checked conversation (the user looks at
+    /// another pane): the background ticks still read its terminal, so the
+    /// check stands for longer than the read gap and a send is admitted. A
+    /// picker shown meanwhile ends it: the send is refused
+    /// `session_unclear` with nothing typed. Before, nothing read a
+    /// terminal nobody watched, and the check lapsed after the gap.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_check_stands_while_nobody_watches_until_a_picker_shows() {
+        let (r, _child, go) = holding_rig(NEWER, ORIGINAL).await;
+        r.resume(&go).await;
+        let conv = check_resumed(&r);
+        assert!(r.svc.inner.lock().unwrap().convs[&conv].reader.is_none(), "nobody watches");
+        let until = Instant::now() + verify::CHECK_READ_GAP + Duration::from_secs(2);
+        while Instant::now() < until {
+            r.svc.screen_tick().await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        r.send("send_unwatched").await.unwrap();
+        assert!(r.svc.inner.lock().unwrap().bindings[&r.id].moved.is_none());
+        // The resume picker shown in the terminal, read by the next tick.
+        r.set_screen(json!({"text": codex_fixture("v175-status-overview.ansi")}));
+        tokio::time::sleep(screen::INPUT_EVERY).await;
+        r.svc.screen_tick().await;
+        assert!(matches!(r.svc.inner.lock().unwrap().bindings[&r.id].moved, Some(Moved::Unclear(_))));
+        let e = r.send("send_after_picker").await.unwrap_err();
+        assert_eq!(reason(&e), Some(UnavailableReason::SessionUnclear.word()));
+        assert!(r.typed().is_empty());
     }
 
     /// The check's capability: only for an agent with a session check,

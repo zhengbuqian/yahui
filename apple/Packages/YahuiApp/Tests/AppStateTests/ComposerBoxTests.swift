@@ -88,6 +88,23 @@ import Testing
         #expect(none.hint == nil)
     }
 
+    @Test func anUnavailableSessionCheckIsOfferedOffWithItsReason() {
+        let words = "A menu is open in Codex's terminal"
+        let off = Self.state { o in
+            o["hint"] = ["text": "Codex has another session open", "terminal": true, "note": words,
+                         "acts": [["act": "verify-session", "label": "Check session", "enabled": false], ["act": "open-terminal", "label": "Open terminal"]]]
+        }
+        #expect(off.hintLine?.note == words)
+        #expect(off.hintLine?.acts.map { [$0.act: $0.on] } == [["verify-session": false], ["open-terminal": true]])
+        // Available: on, no line; the page's `note: null` decodes as none.
+        let on = Self.state { o in
+            o["hint"] = ["text": "Codex has another session open", "terminal": true, "note": NSNull(),
+                         "acts": [["act": "verify-session", "label": "Check session", "enabled": true]]]
+        }
+        #expect(on.hintLine?.note == nil)
+        #expect(on.hintLine?.acts.first?.on == true)
+    }
+
     @Test func aGreyedArrowSaysWhyAsTheHintLine() {
         // The page's hint is the line; the arrow's own reason is not added to it.
         let offline = Self.state { o in o["hint"] = ["text": "Offline", "terminal": false, "acts": []]; Self.send(["why": "Offline"])(&o) }

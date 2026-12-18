@@ -443,6 +443,14 @@ private struct HintLine: View {
             }
             .font(.footnote)
             .foregroundStyle(hint.terminal ? theme.color(.attention) : Color.secondary)
+            if let note = hint.note, !note.isEmpty {
+                Text(note)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("composer.hint.note")
+            }
             if !hint.acts.isEmpty {
                 HStack(spacing: 16) {
                     ForEach(hint.acts, id: \.act) { a in
@@ -450,6 +458,7 @@ private struct HintLine: View {
                             .font(.footnote.weight(.medium))
                             .frame(minHeight: 36)
                             .contentShape(Rectangle())
+                            .disabled(!a.on)
                             .accessibilityIdentifier("composer.hint.\(a.act)")
                     }
                 }

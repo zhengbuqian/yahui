@@ -33,6 +33,11 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
             /// `confirm`) (`yahuiChat.composer.act`).
             public var act: String
             public var label: String
+            /// `false`: drawn, not pressable (Check session while its capability is in `unavailable` or a check
+            /// runs; the hint's `note` says why); absent: pressable.
+            public var enabled: Bool? = nil
+            /// The button can be pressed.
+            public var on: Bool { enabled != false }
         }
         /// A refusal for a screen the agent's reader did not recognise (03.03 §9 "Send anyway"): its shape,
         /// without the screen's text, and the agent's version. Folded under "Details", nowhere else.
@@ -65,8 +70,12 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
         public var text: String
         /// The terminal is the way out (drawn as a warning, with the terminal's mark); else a quiet line.
         public var terminal: Bool
-        /// Open terminal, when it helps and this device can open it.
+        /// Check session (off while its capability is in `unavailable`), Open terminal when it helps and this
+        /// device can open it, Unblock, Send anyway.
         public var acts: [Status.Act]
+        /// One line before the acts: why Check session is off, in the page's words, else what the last check
+        /// said when it bound nothing; nil: none.
+        public var note: String? = nil
     }
 
     public struct Attach: Decodable, Equatable, Sendable {

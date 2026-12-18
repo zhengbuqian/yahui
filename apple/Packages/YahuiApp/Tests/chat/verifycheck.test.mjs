@@ -2,11 +2,12 @@
 // "Check session" on the session warning (`agent.verify_session`, 03.03 §7.3, §9): drawn by the capability only,
 // never by the agent's name. Listed in `available`: on, and a click posts `verifySession` once; it reads
 // "Checking…" and stays off until the host answers (`verifyResult`). Listed in `unavailable`: shown, off, its
-// reason as the title. Not listed: no button. Verified: the button is back and the warning goes with the
+// reason in words just before it (no hover needed) and as the title. Not listed: no button. Verified: the button is back and the warning goes with the
 // capabilities that follow; verified into another conversation: still checking until the page is reset for it.
 // Not verified: the reason in words on the warning (panel_not_seen, session_unreadable, no_match). Refused before
 // anything was typed: the reason on the warning, the outbox entry let go (no second "Not delivered" line). The
-// native box gets the button as the hint's act `verify-session`.
+// native box gets the button as the hint's act `verify-session` (`enabled: false` while it is off), and the line
+// before it as the hint's `note`.
 // The protocol's fixtures (core/yahui-protocol/tests/fixtures/agent/intents.json). Chromium and WebKit.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -110,15 +111,30 @@ for (const engine of ['chromium', 'webkit']) {
     }
   });
 
-  test(`${engine}: in unavailable: shown, off, its reason as the title; a click asks nothing`, opts, async () => {
+  test(`${engine}: in unavailable: shown, off, its reason beside it and as the title; a click asks nothing`, opts, async () => {
     const t = await setUp(engine, {caps: {available: [], unavailable: {'prompt.submit': 'session_unclear', 'agent.verify_session': 'draft_present'}}});
     try {
-      assert.deepEqual(await t.button(), {label: 'Check session', disabled: true, busy: false, title: "Codex's input box in the terminal has text you haven't sent"});
+      const why = "Codex's input box in the terminal has text you haven't sent";
+      assert.deepEqual(await t.button(), {label: 'Check session', disabled: true, busy: false, title: why});
+      // Seen without hovering (a touch screen has no tooltip): its words drawn just before the button, on the
+      // warning's row.
+      assert.equal(await t.note(), why);
+      const row = await t.page.evaluate(() => {
+        const n = document.querySelector('#tray .tb.hint .vnote'), b = document.querySelector('#tray .tb.hint [data-act="verify-session"]');
+        const nr = n.getBoundingClientRect(), br = b.getBoundingClientRect();
+        return {visible: nr.width > 0 && nr.height > 0 && n.scrollWidth <= n.clientWidth, before: n.nextElementSibling === b, beside: nr.bottom > br.top && nr.top < br.bottom};
+      });
+      assert.deepEqual(row, {visible: true, before: true, beside: true});
+      // Another reason: its words.
+      await t.caps({available: [], unavailable: {'prompt.submit': 'session_unclear', 'agent.verify_session': 'menu_open'}}, UNCLEAR);
+      assert.equal(await t.note(), "A menu is open in Codex's terminal");
       await t.page.evaluate(() => document.querySelector('#tray [data-act="verify-session"]').click());
       assert.equal(t.posts('verifySession').length, 0);
-      // Available again: on.
+      // Available again: on, and the line goes.
       await t.caps(CAPS, UNCLEAR);
       assert.equal((await t.button()).disabled, false);
+      assert.equal(await t.note(), null);
+      assert.deepEqual(t.errors, []);
     } finally {
       await t.browser.close();
     }
@@ -223,23 +239,33 @@ for (const engine of ['chromium', 'webkit']) {
     }
   });
 
-  test(`${engine}: the native box: the hint's act verify-session, by the capability`, opts, async () => {
+  test(`${engine}: the native box: the hint's act verify-session, by the capability; off with its reason as the note`, opts, async () => {
     const t = await setUp(engine, {native: true});
     try {
       let s = await t.state();
-      assert.deepEqual(s.hint.acts.map(a => [a.act, a.label]), [['verify-session', 'Check session'], ['open-terminal', 'Open terminal']]);
+      assert.deepEqual(s.hint.acts.map(a => [a.act, a.label, a.enabled]), [['verify-session', 'Check session', true], ['open-terminal', 'Open terminal', undefined]]);
+      assert.equal(s.hint.note, null);
       await t.page.evaluate(() => yahuiChat.composer.act('verify-session'));
       await t.frame();
       assert.equal(t.posts('verifySession').length, 1);
       s = await t.state();
-      assert.equal(s.hint.acts[0].label, 'Checking…');
+      assert.deepEqual([s.hint.acts[0].label, s.hint.acts[0].enabled], ['Checking…', false]);
       await t.result(answer(F.verify_no_match));
       s = await t.state();
       assert.equal(s.hint.note, WORDS.no_match);
-      // Off (in unavailable): not offered to the box.
+      // Off (in unavailable): offered off, its reason in the page's words as the note (the warning's line).
       await t.caps({available: [], unavailable: {'prompt.submit': 'session_unclear', 'agent.verify_session': 'menu_open'}}, UNCLEAR);
       s = await t.state();
-      assert.ok(!s.hint.acts.some(a => a.act === 'verify-session'));
+      assert.deepEqual(s.hint.acts[0], {act: 'verify-session', label: 'Check session', enabled: false});
+      assert.equal(s.hint.note, "A menu is open in Codex's terminal");
+      await t.page.evaluate(() => yahuiChat.composer.act('verify-session'));
+      await t.frame();
+      assert.equal(t.posts('verifySession').length, 1, 'off: a tap asks nothing');
+      await t.caps({available: [], unavailable: {'prompt.submit': 'session_unclear', 'agent.verify_session': 'draft_present'}}, UNCLEAR);
+      assert.equal((await t.state()).hint.note, "Codex's input box in the terminal has text you haven't sent");
+      // Not listed (no capability): not offered.
+      await t.caps({available: [], unavailable: {'prompt.submit': 'session_unclear'}}, UNCLEAR);
+      assert.ok(!(await t.state()).hint.acts.some(a => a.act === 'verify-session'));
       assert.deepEqual(t.errors, []);
     } finally {
       await t.browser.close();

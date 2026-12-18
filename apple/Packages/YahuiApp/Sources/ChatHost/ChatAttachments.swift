@@ -57,7 +57,7 @@ extension ChatWebController {
     /// The page's attachment messages; false when `type` is not one.
     func receiveAttachment(_ type: String, _ m: [String: Any]) -> Bool {
         switch type {
-        case "attachPolicy": pushAttachments()
+        case "attachPolicy": reattachCarried(); pushAttachments()
         case "attachPick": pickAttachments(m["source"] as? String ?? "files")
         case "attachData":
             guard let name = m["name"] as? String, let b64 = m["data"] as? String, let data = Data(base64Encoded: b64) else { return true }
@@ -313,6 +313,29 @@ extension ChatWebController {
     }
 
     /// × on a chip: an upload is cancelled (the machine drops what it got); a ready one is simply not sent (it expires).
+    /// The shown conversation's chips taken out of its draft, to go with the draft to the conversation the
+    /// terminal is bound to now (`attach`), with those still waiting to be attached again. Uploads on their
+    /// way stop; a ready one is simply not sent (it expires).
+    func takeDraftChips() -> [AttachmentChip] {
+        let list = ChatAttachmentDrafts.shared.chips.removeValue(forKey: draftKey) ?? []
+        for c in list {
+            c.task?.cancel()
+            if c.state != "ready" { c.upload?.cancel() }
+        }
+        return carriedChips + list
+    }
+
+    /// A carried draft's chips attached to the shown conversation, from their file or bytes as a retry does,
+    /// after its own, once it takes attachments (its policy known); a chip with neither (a refusal) is dropped.
+    func reattachCarried() {
+        guard !carriedChips.isEmpty, session?.attachmentPolicy != nil else { return }
+        let list = carriedChips
+        carriedChips = []
+        for c in list {
+            if let p = c.path { addAttachment(path: p) } else if let d = c.data { addAttachment(name: c.name, mime: c.mime, data: d) }
+        }
+    }
+
     func removeAttachment(_ id: String) {
         guard let c = chips.first(where: { $0.id == id }) else { return }
         c.task?.cancel()

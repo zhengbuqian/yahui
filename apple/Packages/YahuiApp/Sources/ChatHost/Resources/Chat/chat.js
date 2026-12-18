@@ -47,6 +47,10 @@
  *   reset({draftKey, draft}) for another conversation: the composer takes that conversation's saved
  *     draft; `draft {text, key}` saves under the key the text was typed for (a save still waiting is
  *     posted under the old key before the switch). reset without draftKey keeps the draft.
+ *   reset({draftKey, draft, carry: true}): the pane's terminal is bound to another conversation now (its chat
+ *     binding moved: a session resumed or started in the terminal, a session check that followed it). The
+ *     composer's text (held messages as text) goes with it, after that conversation's own saved draft; the old
+ *     key is saved empty. The host carries the draft's attachments the same way.
  *   The open dock card goes by the same key, in memory: the same conversation again keeps it, another
  *     shows its own last one (none for one never seen).
  * Work loaded on demand (the host watches the surface view, 03.03 §8.1; protocol/agent-timeline-views.md):
@@ -1580,20 +1584,27 @@
     return (caps.unavailable || {})['agent.edit_queued'] === 'draft_present' ? 'draft' : null;
   }
   /** "Check session" by the capability alone (`agent.verify_session`): {on: true}, {on: false, why} (in
-   *  `unavailable`: shown, off, its reason as the title) or null (not offered: the session is clear). */
+   *  `unavailable`: shown, off, its reason beside it and as the title) or null (not offered: the session is clear). */
   function verifyState() {
     const caps = store.header.capabilities || {};
     if ((caps.available || []).includes('agent.verify_session')) return { on: true };
     const why = (caps.unavailable || {})['agent.verify_session'];
     return why ? { on: false, why } : null;
   }
-  /** The warning's button, and what the last check said when it bound nothing. */
+  /** Why "Check session" is off, in words ('' while it is on, checking, or not offered). */
+  function verifyOff(st) { return st && !st.on && !(verify && verify.busy) ? reasonText(st.why) : ''; }
+  /** The one line before the button (the page's and the native box's): why the button is off (seen without
+   *  hovering, a touch screen has no tooltip), else what the last check said when it bound nothing. */
+  function verifySaid(st) { return verifyOff(st) || (verify && verify.note) || ''; }
+  /** The warning's button, and its line before it (verifySaid). */
   function verifyHtml() {
     const st = verifyState(), e = R.esc;
     if (!st) return '';
     const busy = !!(verify && verify.busy);
-    const title = busy ? `Asking ${meta.agentName} which session takes input` : st.on ? `Ask ${meta.agentName} which session takes input, and follow it here` : reasonText(st.why);
-    const note = verify && verify.note ? `<span class="vnote" role="status">${e(verify.note)}</span>` : '';
+    const off = verifyOff(st);
+    const title = busy ? `Asking ${meta.agentName} which session takes input` : st.on ? `Ask ${meta.agentName} which session takes input, and follow it here` : off;
+    const said = verifySaid(st);
+    const note = said ? `<span class="vnote" role="status">${e(said)}</span>` : '';
     return `${note}<button type="button" class="yx-steer yx-verify" data-act="verify-session" title="${e(title)}"${busy ? ' aria-busy="true"' : ''}${!st.on || busy ? ' disabled' : ''}>` +
       `${busy ? '<span class="yx-spin" aria-hidden="true"></span>Checking…' : 'Check session'}</button>`;
   }
@@ -2610,6 +2621,9 @@
     const c = composer, g = composerGates(), s = sendState(), ctx = ctxFor(store), cr = ctxRing();
     if (draft !== native.seen) { native.seen = draft; native.rev++; }
     const hint = sendHint(), line = hintLine(hint);
+    // "Check session" as the warning draws it (verifyHtml): offered while the capability lists it, off with its
+    // reason as the hint's note while it is in `unavailable` or a check runs.
+    const vs = verifyState(), vbusy = !!(verify && verify.busy);
     return {
       mode: c.mode, reason: c.mode === 'send' ? '' : (c.reason || ''), agent: meta.agentName || '',
       text: draft, textRev: native.rev, focusRev: native.focus,
@@ -2620,8 +2634,8 @@
       // Why Send is off, the tray's line in the page (renderOutbox): `terminal`, the terminal is the way out;
       // Unblock for another device's send whose result is unknown (`resolve-gate`).
       hint: line ? { text: line.text, terminal: line.terminal,
-        note: verify && verify.note ? verify.note : null,
-        acts: [...(verifyState() && verifyState().on ? [{ act: 'verify-session', label: verify && verify.busy ? 'Checking…' : 'Check session' }] : []),
+        note: verifySaid(vs) || null,
+        acts: [...(vs ? [{ act: 'verify-session', label: vbusy ? 'Checking…' : 'Check session', enabled: vs.on && !vbusy }] : []),
           ...(line.terminal && meta.canOpenTerminal !== false ? [{ act: 'open-terminal', label: 'Open terminal' }] : []),
           ...(line.unblock ? [{ act: 'resolve-gate', label: 'Unblock' }] : []),
           ...(line.anyway ? [{ act: 'anyway', label: 'Send anyway' }] : [])] } : null,
@@ -5251,6 +5265,15 @@
           keepDraftNow();
           launch = null; launchStall = null; launchCarried = true;
           syncComposer();
+        } else if (o.carry && old != null) {
+          // The terminal's chat binding moved to another conversation (`carry`, the host's: the same terminal,
+          // another conversation). What was typed for this terminal's chat goes with it, its held messages as
+          // text; after that conversation's own saved draft, so both are kept and neither overwrites the other.
+          // The old key keeps nothing.
+          const mine = draftToKeep();
+          heldMsgs = []; launchCarried = false;
+          draft = !mine || mine === saved ? saved : saved.trim() ? saved + '\n' + mine : mine;
+          if (mine) { post({ type: 'draft', text: '', key: old }); keepDraftNow(); }
         } else {
           heldMsgs = []; launchCarried = false;
           draft = saved;

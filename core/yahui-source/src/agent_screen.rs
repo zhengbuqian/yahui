@@ -7,8 +7,9 @@
 //!
 //! Never as a constant poll of every terminal. Only terminals whose agent
 //! has a screen reader, whose runtime types into terminals, and whose
-//! conversation is watched by some client are read in the background, and
-//! only when something suggests a dialog:
+//! conversation is watched by some client (or that have a standing session
+//! check, below) are read in the background, and only when something
+//! suggests a dialog:
 //!
 //! - when the terminal's published status changes (any transition), then
 //!   twice more [`FOLLOW_UP`] apart (dialogs are drawn after the status
@@ -29,7 +30,12 @@
 //! - every [`DIALOG_EVERY`] while the last read showed a message the agent
 //!   holds (agy's queue: Queued → Steering → gone), and
 //!   [`FOLLOW_UP`] apart twice after a prompt or the steer key was typed
-//!   while it works (the held message appears only then).
+//!   while it works (the held message appears only then);
+//! - every [`INPUT_EVERY`], whatever the status, while a session check
+//!   that tells held sessions apart stands, whether or not a client
+//!   watches its conversation: it is evidence only while the reads come
+//!   without a gap (`agent_verify.rs`), so it stands until a menu or
+//!   picker is read, the held sessions change or the reads stop.
 //!
 //! Plus one read before a prompt is typed and the reads of an answer. Each
 //! read is one backend call returning the visible screen (a few KiB), with
@@ -618,11 +624,16 @@ pub(super) fn record_question(token: &str, record: &yahui_agents::Projection) ->
 /// sends the answers given for every question.
 const SUBMIT_OPTION: &str = "submit";
 
-/// Whether a background read of this terminal is due.
-pub(super) fn due(obs: Option<&ScreenObs>, status: Option<&str>, record_rev: u64, held: bool) -> bool {
+/// Whether a background read of this terminal is due. `checking`: a
+/// session check that tells held sessions apart stands (it lasts only while
+/// the reads come, `verify::Checked`).
+pub(super) fn due(obs: Option<&ScreenObs>, status: Option<&str>, record_rev: u64, held: bool, checking: bool) -> bool {
     let Some(o) = obs else { return true };
     let age = o.at.elapsed();
     if held && status == Some("working") && age >= DIALOG_EVERY {
+        return true;
+    }
+    if checking && age >= INPUT_EVERY {
         return true;
     }
     if o.status.as_deref() != status {
@@ -784,15 +795,18 @@ impl AgentService {
         let now = inner.writes.get(t).map(OwnWrite::mark).unwrap_or_default();
         let own = begun.writing || begun != now;
         let state = if own { without_own_text(state) } else { state };
-        // A menu or picker in the terminal (`/resume`'s picker switches
-        // between sessions the process already holds): a session check no
-        // longer stands; sending waits for the next proof. Not on a server
+        // A session check stands while the reads come without a gap; a menu
+        // or picker in the terminal (`/resume`'s picker switches between
+        // sessions the process already holds) or a read after a gap ends
+        // it: the session is unclear (`verify::Checked`). Not on a server
         // path.
-        if !own && !served && matches!(state, ScreenState::Menu { .. }) {
-            if let Some(c) = inner.checked.remove(t) {
-                info!(terminal = %t, "a menu in the terminal ends the session check");
+        if !served {
+            let picker = !own && matches!(state, ScreenState::Menu { .. });
+            let seen = !matches!(state, ScreenState::Unknown { why } if why == "read_failed");
+            if let Some(unclear) = inner.checked.get_mut(t).and_then(|c| c.read(Instant::now(), picker, seen).then(|| c.unclear())) {
+                info!(terminal = %t, picker, "the session check no longer stands");
                 if let Some(b) = inner.bindings.get_mut(t) {
-                    b.moved = Some(Moved::Unclear(c.session));
+                    b.moved = Some(unclear);
                 }
             }
         }
@@ -839,11 +853,16 @@ impl AgentService {
                 .filter(|c| c.parent.is_none() && c.agent.screen.is_some())
                 .filter_map(|c| {
                     let t = c.terminal.clone()?;
-                    let r = c.reader.as_ref()?.try_lock().ok()?;
-                    if !r.watches.iter().any(|(w, _)| !w.is_closed()) {
+                    // A standing check that tells held sessions apart is read
+                    // for whether or not anyone watches (it lasts only while
+                    // the reads come); its record's revision when at hand.
+                    let checking = inner.checked.get(&t).is_some_and(|k| k.tells_apart() && k.read_at.is_some());
+                    let r = c.reader.as_ref().and_then(|r| r.try_lock().ok());
+                    let watched = r.as_ref().is_some_and(|r| r.watches.iter().any(|(w, _)| !w.is_closed()));
+                    if !watched && !checking {
                         return None;
                     }
-                    let rev = r.follower.as_ref().map_or(0, |f| f.projection().revision());
+                    let rev = r.as_ref().and_then(|r| r.follower.as_ref()).map_or(0, |f| f.projection().revision());
                     Some((t, c.agent, c.binding.clone(), rev))
                 })
                 .collect()
@@ -859,7 +878,8 @@ impl AgentService {
             let is_due = {
                 let inner = self.inner.lock().unwrap();
                 let held = def.queue.zip(inner.shown.get(&native)).is_some_and(|(f, s)| !f(s).is_empty());
-                due(inner.screens.get(&t), status.as_deref(), rev, held)
+                let checking = inner.checked.get(&t).is_some_and(|c| c.tells_apart() && c.read_at.is_some());
+                due(inner.screens.get(&t), status.as_deref(), rev, held, checking)
             };
             if is_due {
                 due_list.push(Due { t, session: rt.session, native, reader: def.screen.expect("filtered"), token, status, rev });
@@ -883,7 +903,8 @@ impl AgentService {
 
     /// Before a new watch's snapshot: reads the bound terminal's screen
     /// when the last read is missing or was made under another status (a
-    /// conversation nobody watched has no background reads).
+    /// conversation nobody watched has no background reads but those of a
+    /// standing session check).
     pub(super) async fn screen_for_snapshot(&self, id: &ConversationId) {
         let (t, reader, token) = {
             let inner = self.inner.lock().unwrap();
@@ -1695,9 +1716,9 @@ mod tests {
     #[test]
     fn a_draft_is_read_again_until_it_is_gone() {
         // Nothing else changes when the draft is deleted in the terminal.
-        assert!(!due(Some(&obs(DRAFT, "done", Duration::from_millis(100))), Some("done"), 1, false));
-        assert!(due(Some(&obs(DRAFT, "done", DIALOG_EVERY)), Some("done"), 1, false));
-        assert!(due(Some(&obs(DRAFT, "idle", DIALOG_EVERY)), Some("idle"), 1, false));
+        assert!(!due(Some(&obs(DRAFT, "done", Duration::from_millis(100))), Some("done"), 1, false, false));
+        assert!(due(Some(&obs(DRAFT, "done", DIALOG_EVERY)), Some("done"), 1, false, false));
+        assert!(due(Some(&obs(DRAFT, "idle", DIALOG_EVERY)), Some("idle"), 1, false, false));
     }
 
     /// A Codex 0.172 record: an asynchronous question call (two questions
@@ -1947,9 +1968,9 @@ mod tests {
         assert_eq!(d.answer_in_terminal, Some("question_not_in_record"));
         // A dialog shown keeps the terminal read every DIALOG_EVERY (whatever
         // the status): the next read fills it.
-        assert!(due(Some(&obs(ScreenState::Dialog { dialog: d }, "blocked", DIALOG_EVERY)), Some("blocked"), 1, false));
+        assert!(due(Some(&obs(ScreenState::Dialog { dialog: d }, "blocked", DIALOG_EVERY)), Some("blocked"), 1, false, false));
         let mut d = collapsed(1);
-        assert!(due(Some(&obs(ScreenState::Dialog { dialog: d.clone() }, "working", DIALOG_EVERY)), Some("working"), 1, false));
+        assert!(due(Some(&obs(ScreenState::Dialog { dialog: d.clone() }, "working", DIALOG_EVERY)), Some("working"), 1, false, false));
         let (_d, f) = async_record(false);
         fill_collapsed(&mut d, Some(f.projection()));
         assert!(d.answerable());
@@ -2465,19 +2486,30 @@ mod tests {
 
     #[test]
     fn an_empty_box_is_read_again_while_the_agent_waits_for_input() {
-        assert!(!due(Some(&obs(EMPTY, "done", DIALOG_EVERY)), Some("done"), 1, false));
-        assert!(due(Some(&obs(EMPTY, "done", INPUT_EVERY)), Some("done"), 1, false));
-        assert!(due(Some(&obs(EMPTY, "idle", INPUT_EVERY)), Some("idle"), 1, false));
+        assert!(!due(Some(&obs(EMPTY, "done", DIALOG_EVERY)), Some("done"), 1, false, false));
+        assert!(due(Some(&obs(EMPTY, "done", INPUT_EVERY)), Some("done"), 1, false, false));
+        assert!(due(Some(&obs(EMPTY, "idle", INPUT_EVERY)), Some("idle"), 1, false, false));
         // No status: the box shown decides sending, so it is read again too.
-        assert!(due(Some(&obs(EMPTY, "unknown", INPUT_EVERY)), Some("unknown"), 1, false));
+        assert!(due(Some(&obs(EMPTY, "unknown", INPUT_EVERY)), Some("unknown"), 1, false, false));
         // Working: typed text goes into the agent's queue; not read for it.
-        assert!(!due(Some(&obs(EMPTY, "working", INPUT_EVERY * 3)), Some("working"), 1, false));
+        assert!(!due(Some(&obs(EMPTY, "working", INPUT_EVERY * 3)), Some("working"), 1, false, false));
+    }
+
+    /// A session check that tells held sessions apart stands only while the
+    /// reads come without a gap: the terminal is read every INPUT_EVERY
+    /// whatever its status, a turn included.
+    #[test]
+    fn a_standing_session_check_is_read_whatever_the_status() {
+        for (state, status) in [(EMPTY, "working"), (EMPTY, "done"), (DRAFT, "working")] {
+            assert!(due(Some(&obs(state.clone(), status, INPUT_EVERY)), Some(status), 1, false, true), "{status}");
+            assert!(!due(Some(&obs(state, status, Duration::from_millis(100))), Some(status), 1, false, true), "{status}");
+        }
     }
 
     #[test]
     fn a_held_message_is_read_again_while_the_agent_works() {
-        assert!(due(Some(&obs(EMPTY, "working", DIALOG_EVERY)), Some("working"), 1, true));
-        assert!(!due(Some(&obs(EMPTY, "working", Duration::from_millis(100))), Some("working"), 1, true));
+        assert!(due(Some(&obs(EMPTY, "working", DIALOG_EVERY)), Some("working"), 1, true, false));
+        assert!(!due(Some(&obs(EMPTY, "working", Duration::from_millis(100))), Some("working"), 1, true, false));
     }
 
     /// The reason codes a request can carry to the chat page: its
