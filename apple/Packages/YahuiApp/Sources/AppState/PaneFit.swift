@@ -81,4 +81,20 @@ public struct PaneFit: Equatable, Sendable {
         }
         return PaneFit(folded: Set(ids).subtracting(shown), stacked: stacked)
     }
+
+    /// The pane to focus once the gap of the split at `path` is let go at `to` (it was at `from`): a drag
+    /// folds the side that shrinks, never the side that grows. The focused pane stays unless it is on the
+    /// side that shrinks and the fit at `to` with it focused (`fit`) folds a pane of the side that grows
+    /// that `before` (the fit at the drag's start) shows; then the side that grows gets the focus: its
+    /// most recently used pane (`recent`) that `before` shows, else the first in Herdr's order. The fit of
+    /// the focus returned is the one the release draws and the one that names the plates that fold.
+    public static func focusAfterDrag(_ tree: LayoutTree, path: [SplitStep], from: Double, to: Double, focused: String?,
+                                      recent: [String] = [], before: PaneFit, fit: (String?) -> PaneFit) -> String? {
+        guard let focused, abs(to - from) > 1e-9, case let .split(_, _, first, second)? = tree.node(at: path) else { return focused }
+        let (shrinks, grows) = to < from ? (first.paneIds, second.paneIds) : (second.paneIds, first.paneIds)
+        guard shrinks.contains(focused) else { return focused }
+        let open = grows.filter { !before.folded.contains($0) }
+        guard open.contains(where: fit(focused).folded.contains) else { return focused }
+        return recent.first(where: open.contains) ?? open.first ?? focused
+    }
 }

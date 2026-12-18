@@ -204,6 +204,39 @@ public enum PaneGeometry {
         return (panes, gaps)
     }
 
+    /// The gaps beside folded sides, which `layout` does not give: for each split one side of which
+    /// `folded` holds wholly, none of it `pinned` (folded by hand), the band between that side's header
+    /// lines and the other side as `plates` draws them (`layout`'s panes), across both: a `fixed` gap of
+    /// the split's `path`, axis and ratio (`frame`: the two sides). None when a side is not drawn (a pane
+    /// shown alone) or the two are not one above the other.
+    public static func foldedGaps(_ tree: LayoutTree, plates: [Plate], folded: Set<String>, pinned: Set<String> = []) -> [Gap] {
+        let rects = Dictionary(plates.map { ($0.id, $0.rect) }, uniquingKeysWith: { a, _ in a })
+        func union(_ ids: [String]) -> Rect? {
+            let rs = ids.compactMap { rects[$0] }
+            guard let x = rs.map(\.x).min(), let y = rs.map(\.y).min(), let mx = rs.map(\.maxX).max(), let my = rs.map(\.maxY).max()
+            else { return nil }
+            return Rect(x: x, y: y, width: mx - x, height: my - y)
+        }
+        var out: [Gap] = []
+        func visit(_ node: LayoutTree, _ path: [SplitStep]) {
+            guard case let .split(axis, ratio, first, second) = node else { return }
+            let a = first.paneIds, b = second.paneIds
+            let aFolded = a.allSatisfy(folded.contains), bFolded = b.allSatisfy(folded.contains)
+            if aFolded != bFolded, pinned.isDisjoint(with: aFolded ? a : b), let ra = union(a), let rb = union(b) {
+                let pair: (top: Rect, bottom: Rect)? = ra.maxY <= rb.y ? (ra, rb) : rb.maxY <= ra.y ? (rb, ra) : nil
+                if let top = pair?.top, let bottom = pair?.bottom, bottom.y > top.maxY {
+                    let x = min(top.x, bottom.x), maxX = max(top.maxX, bottom.maxX)
+                    out.append(Gap(path: path, axis: axis, rect: Rect(x: x, y: top.maxY, width: maxX - x, height: bottom.y - top.maxY),
+                                   frame: Rect(x: x, y: top.y, width: maxX - x, height: bottom.maxY - top.y), ratio: ratio, fixed: true))
+                }
+            }
+            visit(first, path + [.first])
+            visit(second, path + [.second])
+        }
+        visit(tree, [])
+        return out
+    }
+
     /// A maximized pane takes effect only in a layout with more than one pane.
     public static func effectiveMaximized(_ ids: [String], _ maximized: String?) -> String? {
         guard ids.count > 1, let maximized, ids.contains(maximized) else { return nil }
