@@ -115,11 +115,18 @@ if [ "$status" != Accepted ]; then
 fi
 xcrun stapler staple -q "$target"
 xcrun stapler validate -q "$target"
-if [ "${target%.app}" != "$target" ]; then
-  spctl --assess --type execute -vv "$target" 2>&1 | grep -q 'source=Notarized Developer ID' \
-    || { echo "Gatekeeper does not take $target as notarized" >&2; exit 1; }
-else
-  spctl --assess --type open --context context:primary-signature -vv "$target" 2>&1 | grep -q 'source=Notarized Developer ID' \
-    || { echo "Gatekeeper does not take $target as notarized" >&2; exit 1; }
+assess=(--type open --context context:primary-signature)
+[ "${target%.app}" = "$target" ] || assess=(--type execute)
+# The assessment can fail in the first seconds after stapling; its answer is printed when it never passes.
+answer=
+for _ in 1 2 3 4 5 6; do
+  answer="$(spctl --assess "${assess[@]}" -vv "$target" 2>&1 || true)"
+  case "$answer" in *'source=Notarized Developer ID'*) answer=ok; break ;; esac
+  sleep 10
+done
+if [ "$answer" != ok ]; then
+  echo "Gatekeeper does not take $target as notarized:" >&2
+  echo "$answer" >&2
+  exit 1
 fi
 echo "notarized and stapled: $(basename "$target")"
