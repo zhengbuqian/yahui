@@ -72,6 +72,17 @@ it, while the first turn runs (internal proof `launch_prompt`); the launch
 ends in that change. More than one, or none by the end of the turn (or 30
 seconds after the message): the check above, at the end of the turn.
 
+A first message typed in the terminal (no `launch.send`) is looked up the
+same way after its turn: while the launch has sent nothing and the terminal
+is unbound, each turn the agent ends (the terminal's status working, then
+idle or done; or done anew) is followed by one lookup with any first user
+message instead of a given text, from the launch (an agent started by hand:
+from its process's start). Sessions another terminal is bound to are left
+out, and so, where the agent's process is a client of a connected server,
+are threads that server has not loaded. Exactly one and the same fresh
+process proof: bound (`launch_prompt`). None or more than one: nothing is
+bound and nothing is typed (no check); the next turn looks again.
+
 This is an inference, not a proof: no record names the terminal or the
 process. Wrong guesses: another client of the same server starting a
 session in the same directory with the same first message within the same
@@ -80,13 +91,19 @@ client's identical message sent just before this one can be recorded first
 and be found alone for a moment; by then both are recorded (each within
 about 0.4 to 0.8 seconds of its message). A single wrong candidate needs
 the launched agent's own message not to be recorded within two seconds of
-being sent while another identical one was.
+being sent while another identical one was. After a turn typed in the
+terminal there is no text to compare: a single wrong candidate needs
+another client's session begun in the same directory since the launch,
+with a user message and on no other terminal, while the launched agent's
+own session has no record yet (its record is written when its first turn
+starts, so by the end of that turn it has one).
 
 ## Bindings the process does not hold
 
 A binding of a terminal whose process holds no record rests on one of these
 internal proofs: `session_panel` (the check), `launch_prompt` (the launch's
-first message in the records), and on a server path `argv_resume`,
+first message in the records, sent through the launch or typed in the
+terminal), and on a server path `argv_resume`,
 `keystroke`, `fork`, `server_start` and `switch` ([03.03
 §2.1](../docs/03-agents/03.03-message-representation.md) says when each
 binds and what happens when an inferred one is wrong). After that it is an

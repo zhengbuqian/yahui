@@ -1,5 +1,6 @@
 //! Codex on its shared background server: the session a launched terminal
-//! app started, found by the launch's first message (`started_with`).
+//! app started, found by the launch's first message, or by any first
+//! message after a turn Yahui did not send (`started_with`).
 //!
 //! The shape is as observed in test sessions (0.177.3, the terminal app on
 //! the background server, default configuration): the thread is created
@@ -71,6 +72,11 @@ fn write(home: &Path, day: &str, id: &str, recs: &[Value]) -> PathBuf {
 
 /// The ids `started_with` finds for a launch at [`launched`] in [`DIR`].
 fn found(home: &Path, text: &str) -> Vec<String> {
+    found_any(home, Some(text))
+}
+
+/// As [`found`]; `None`: any first user message.
+fn found_any(home: &Path, text: Option<&str>) -> Vec<String> {
     let started = find("codex").unwrap().started_with.expect("codex looks up its launch's first message");
     started(&Env::from_home(home), launched(), Path::new(DIR), text).into_iter().map(|s| s.session_id).collect()
 }
@@ -83,7 +89,7 @@ fn the_launch_prompt_finds_its_thread() {
     let home = tempfile::tempdir().unwrap();
     let path = write(home.path(), "2026/01/02", A, &rollout(A, 1, DIR, "reply with ok"));
     let started = find("codex").unwrap().started_with.unwrap();
-    let got = started(&Env::from_home(home.path()), launched(), Path::new(DIR), "reply with ok");
+    let got = started(&Env::from_home(home.path()), launched(), Path::new(DIR), Some("reply with ok"));
     assert_eq!(got.iter().map(|s| (s.session_id.as_str(), s.path.as_deref())).collect::<Vec<_>>(), [(A, Some(path.as_path()))]);
     // The white space around the typed text aside.
     assert_eq!(found(home.path(), "  reply with ok "), [A]);
@@ -147,4 +153,31 @@ fn two_matching_threads_are_both_returned() {
     write(home.path(), "2026/01/02", A, &rollout(A, 1, DIR, "reply with ok"));
     write(home.path(), "2026/01/03", B, &rollout(B, 2, DIR, "reply with ok"));
     assert_eq!(found(home.path(), "reply with ok"), [A, B]);
+}
+
+/// Without the text (a turn Yahui did not send): every main thread created
+/// after the launch in its directory whose record holds a first user
+/// message, whatever it says. A thread created before the launch, in another
+/// directory, without its user message yet, or a sub-agent's: not found.
+#[test]
+fn without_the_text_any_first_message_counts() {
+    let home = tempfile::tempdir().unwrap();
+    write(home.path(), "2026/01/02", A, &rollout(A, 1, DIR, "say ok"));
+    assert_eq!(found_any(home.path(), None), [A]);
+    assert!(found(home.path(), "reply with ok").is_empty(), "with the text, only that text");
+    write(home.path(), "2026/01/02", B, &rollout(B, 2, DIR, "something else"));
+    assert_eq!(found_any(home.path(), None), [A, B]);
+
+    let home = tempfile::tempdir().unwrap();
+    write(home.path(), "2026/01/02", A, &rollout(A, -5, DIR, "say ok"));
+    write(home.path(), "2026/01/02", B, &rollout(B, 1, "/Users/example/other", "say ok"));
+    assert!(found_any(home.path(), None).is_empty(), "before the launch, another directory");
+
+    let home = tempfile::tempdir().unwrap();
+    write(home.path(), "2026/01/02", A, &rollout(A, 1, DIR, "say ok")[..4]);
+    let mut sub = rollout(B, 1, DIR, "say ok");
+    sub[0]["payload"]["source"] = json!({"subagent": {"thread_spawn": {"parent_thread_id": A}}});
+    sub[0]["payload"]["thread_source"] = json!("subagent");
+    write(home.path(), "2026/01/02", B, &sub);
+    assert!(found_any(home.path(), None).is_empty(), "no user message yet, a sub-agent");
 }

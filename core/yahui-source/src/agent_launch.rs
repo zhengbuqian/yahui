@@ -93,6 +93,18 @@
 //! leaves the remedy to the user and is not run again for that launch.
 //! An agent without such a lookup goes to the check directly.
 //!
+//! A first message typed in the terminal instead is found the same way once
+//! its turn is over. While the launch has typed no message and the terminal
+//! is not bound, each turn of the agent (the terminal's status working, then
+//! idle or done; or done anew) is followed by one lookup with any first
+//! message: exactly one session begun since the launch line was typed (an
+//! agent started by hand: since its process started), in the agent
+//! process's directory, with a user message, that no other terminal is bound
+//! to and, where the agent's process is a client of a connected background
+//! server, that the server has loaded, binds the terminal (`launch_prompt`).
+//! None, or more than one: nothing is bound and nothing is typed (no session
+//! check); the next turn looks again.
+//!
 //! # The probe
 //!
 //! The installed agents (`Runtime.launchers`): [`crate::launch::probe`] at
@@ -171,9 +183,13 @@ pub(super) struct Launch {
     launched_at: SystemTime,
     /// The first message the launch typed (`launch.send`).
     prompt: Option<FirstPrompt>,
-    /// The terminal's status was `working` after that message.
+    /// A turn of the agent began: the terminal's status was `working` (or
+    /// turned `done`) since the launch's first message, or since the last
+    /// turn's end a lookup followed.
     worked: bool,
-    /// A lookup of the first message in the agent's records runs.
+    /// The terminal's status at the last read.
+    last_status: Option<KnownState>,
+    /// A lookup in the agent's records runs.
     looking: bool,
     /// No lookup of the first message in the records (it found nothing to
     /// bind, or the message was checked by the keystroke match of the
@@ -193,12 +209,15 @@ struct FirstPrompt {
     process: Option<ProcessKey>,
 }
 
-/// One lookup of a launch's first message.
+/// One lookup of a launch's first message in the agent's records.
 struct Lookup {
     def: &'static AgentDef,
     since: SystemTime,
-    text: String,
-    sent: Instant,
+    /// The message the launch typed; `None`: a turn Yahui did not send
+    /// ended, any first message.
+    text: Option<String>,
+    /// When the launch typed it.
+    sent: Option<Instant>,
     process: ProcessKey,
     /// The turn was over when it started: nothing found means fallback.
     turn_over: bool,
@@ -420,6 +439,7 @@ impl AgentService {
                             launched_at: SystemTime::now(),
                             prompt: None,
                             worked: false,
+                            last_status: None,
                             looking: false,
                             fallback: false,
                             checked: false,
@@ -598,6 +618,7 @@ impl AgentService {
                     launched_at: since,
                     prompt: None,
                     worked: false,
+                    last_status: None,
                     looking: false,
                     fallback: false,
                     checked: false,
@@ -677,9 +698,11 @@ impl AgentService {
             let Some(l) = inner.launches.get_mut(t).filter(|l| l.id == *id && !l.busy && !l.track.state.is_final()) else {
                 return;
             };
-            if l.prompt.is_some() && status == Some(KnownState::Working) {
+            // A turn began: working, or done anew (a turn shorter than a read).
+            if status == Some(KnownState::Working) || (status == Some(KnownState::Done) && l.last_status.is_some_and(|s| s != KnownState::Done)) {
                 l.worked = true;
             }
+            l.last_status = status;
             let mut empty_box = false;
             if front == Some(Front::Agent) {
                 l.agent_seen = true;
@@ -731,14 +754,20 @@ impl AgentService {
             let fast = (l.track.state == LaunchState::Starting && l.track.published()) || waiting;
             l.next_read = now + if fast { LAUNCH_EVERY } else { LAUNCH_SLOW };
             let turn_over = status == Some(KnownState::Done) || (l.worked && status == Some(KnownState::Idle));
-            // Looked up in the agent's records, one lookup at a time.
+            // Looked up in the agent's records, one lookup at a time: the
+            // launch's first message until it bound or fell back; without a
+            // message from the launch, any first message after each turn.
             let lookup = match (&l.prompt, &unbound) {
                 (Some(p), Some(process)) if waiting && !l.looking => {
-                    l.looking = true;
-                    Some(Lookup { def: l.def.agent, since: l.launched_at, text: p.text.clone(), sent: p.sent, process: p.process.clone().unwrap_or_else(|| process.clone()), turn_over })
+                    Some(Lookup { def: l.def.agent, since: l.launched_at, text: Some(p.text.clone()), sent: Some(p.sent), process: p.process.clone().unwrap_or_else(|| process.clone()), turn_over })
+                }
+                (None, Some(process)) if started_with && l.worked && matches!(status, Some(KnownState::Idle | KnownState::Done)) && !l.looking => {
+                    l.worked = false;
+                    Some(Lookup { def: l.def.agent, since: l.launched_at, text: None, sent: None, process: process.clone(), turn_over: true })
                 }
                 _ => None,
             };
+            l.looking |= lookup.is_some();
             // The launch's first message has had its turn, nothing bound the
             // terminal and the lookup gave nothing to bind: the session
             // check, once.
@@ -983,6 +1012,8 @@ impl AgentService {
             l.track.sent |= typed;
             if typed && l.prompt.is_none() {
                 l.prompt = Some(FirstPrompt { text, sent: Instant::now(), process });
+                // Its turn is counted from here.
+                l.worked = false;
                 // Bound by the keystroke match, not by a lookup in the
                 // records; the session check stays the last way.
                 l.fallback |= keyed;
@@ -996,40 +1027,70 @@ impl AgentService {
 
     /// One lookup of a launch's first message in the agent's records
     /// ([`AgentDef::started_with`], see the module docs), in the agent
-    /// process's working directory. Exactly one session, and a fresh proof
-    /// that the same process is in front holding none: the terminal bound
-    /// to it ([`verify::LAUNCH_PROMPT`]); the launch ends in that catalog
-    /// change; one found before [`PROMPT_SETTLE`] is looked up again. More
-    /// than one, a binding that did not take, no directory, or none once the
-    /// turn was over or [`PROMPT_LOOKUP`] after the message: the launch
-    /// falls back to its session check.
+    /// process's working directory: the message the launch typed, or any
+    /// first message after a turn Yahui did not send. A session another
+    /// terminal is bound to is no candidate, nor, where the agent's process
+    /// is a client of a connected background server, one the server has not
+    /// loaded. Exactly one, and a fresh proof that the same process is in
+    /// front holding none: the terminal bound to it ([`verify::LAUNCH_PROMPT`]);
+    /// the launch ends in that catalog change; the launch's own message found
+    /// before [`PROMPT_SETTLE`] is looked up again. For the launch's own
+    /// message, more than one, a binding that did not take, no directory, or
+    /// none once the turn was over or [`PROMPT_LOOKUP`] after the message:
+    /// the launch falls back to its session check. After a turn Yahui did not
+    /// send nothing else happens.
     async fn find_first_prompt(self: Arc<Self>, t: TerminalId, id: LaunchId, q: Lookup) {
         let (Some(started), Some(env)) = (q.def.started_with, self.cfg.env.clone()) else { return };
         let (pid, since, text) = (q.process.pid, q.since, q.text.clone());
-        let found = tokio::task::spawn_blocking(move || yahui_agents::binding::cwd_of(pid).map(|dir| started(&env, since, &dir, &text))).await.ok().flatten();
-        let settled = q.sent.elapsed() >= PROMPT_SETTLE;
+        let found = tokio::task::spawn_blocking(move || yahui_agents::binding::cwd_of(pid).map(|dir| started(&env, since, &dir, text.as_deref()))).await.ok().flatten();
+        let found = match found {
+            Some(f) => Some(self.unclaimed(&t, &q, f).await),
+            None => None,
+        };
+        let settled = q.sent.is_none_or(|s| s.elapsed() >= PROMPT_SETTLE);
         let bound = match found.as_deref() {
             Some([one]) if settled => self.bind_first_prompt(&t, &q, one).await,
             _ => false,
         };
-        let fallback = match found.as_deref() {
-            Some([]) => q.turn_over || q.sent.elapsed() > PROMPT_LOOKUP,
+        let fallback = q.sent.is_some_and(|sent| match found.as_deref() {
+            Some([]) => q.turn_over || sent.elapsed() > PROMPT_LOOKUP,
             Some([_]) => settled && !bound,
-            Some(many) => {
-                info!(terminal = %t, launch = %id, sessions = many.len(), "more than one session began with the launch's first message; the session check decides");
-                true
-            }
-            None => true,
-        };
+            Some(_) | None => true,
+        });
         if let Some(l) = self.inner.lock().unwrap().launches.get_mut(&t).filter(|l| l.id == id) {
             l.looking = false;
             l.fallback |= fallback;
         }
+        let by = if q.text.is_some() { "the launch's first message" } else { "a turn Yahui did not send" };
+        let sessions = found.as_ref().map(Vec::len);
         if bound {
-            info!(terminal = %t, launch = %id, after_message_ms = q.sent.elapsed().as_millis() as u64, "bound to the session the launch's first message began");
+            info!(terminal = %t, launch = %id, by, after_message_ms = q.sent.map(|s| s.elapsed().as_millis() as u64), "bound to the one session begun since the launch");
         } else if fallback {
-            info!(terminal = %t, launch = %id, found = found.as_ref().map(Vec::len), "the launch's first message bound nothing; its session check is next");
+            info!(terminal = %t, launch = %id, sessions, "the launch's first message bound nothing; its session check is next");
+        } else if q.text.is_none() && sessions != Some(0) {
+            info!(terminal = %t, launch = %id, by, sessions, "not one session begun since the launch; the terminal stays unbound");
         }
+    }
+
+    /// The sessions `found` that may be the launch's: none another terminal
+    /// is bound to; where the agent's process is a client of a connected
+    /// background server, only main threads the server has loaded.
+    async fn unclaimed(&self, t: &TerminalId, q: &Lookup, found: Vec<SessionRef>) -> Vec<SessionRef> {
+        let others: std::collections::BTreeSet<String> = {
+            let inner = self.inner.lock().unwrap();
+            inner.convs.values().filter(|c| c.agent.kind == q.def.kind && c.terminal.as_ref().is_some_and(|o| o != t)).map(|c| c.session_id.clone()).collect()
+        };
+        let mut out: Vec<SessionRef> = found.into_iter().filter(|s| !others.contains(&s.session_id)).collect();
+        if let Some(home) = self.attached_home(t, &q.process) {
+            let mut loaded = Vec::new();
+            for s in out {
+                if self.attach.read_thread(&home, &s.session_id).await.is_some_and(|i| i.main() && i.status != yahui_agents::server::Status::NotLoaded) {
+                    loaded.push(s);
+                }
+            }
+            out = loaded;
+        }
+        out
     }
 
     /// The terminal bound to the session `s` its launch's first message
@@ -2236,26 +2297,9 @@ mod tests {
                 ..Script::default()
             };
             let srv = AppServer::start(home, &(yahui_agents::codex_server::SERVER.socket)(home), script);
-            let env = vec![format!("CODEX_HOME={}", home.display())];
-            let started = crate::agent::attach::now_ms() - 10_000;
-            let os = crate::agent::attach::Os {
-                args_env: Arc::new(move |_| Some((vec!["codex".into()], env.clone()))),
-                client_of: Arc::new(|_, _| true),
-                // SAFETY: getuid cannot fail.
-                uid: unsafe { libc::getuid() },
-                start_ms: Arc::new(move |_| Some(started)),
-                cwd: Arc::new(|_| Some("/Users/example/project".into())),
-            };
-            let w = world_os(Duration::from_millis(200), AgentConfig::default().bind_interval, Some(os)).await;
+            let w = world_os(Duration::from_millis(200), AgentConfig::default().bind_interval, Some(server_os(home))).await;
             let (tui, work, launch) = server_codex_ready(&w).await;
-            for _ in 0..100 {
-                w.svc.bind_tick().await;
-                if w.svc.attach.with_facts(home, |_| ()).is_some() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            assert!(w.svc.attach.with_facts(home, |_| ()).is_some(), "attached");
+            attached(&w, home).await;
             server_rollout(&w, FIRST, &work, "reply with ok");
             send_first(&w, &launch, "reply with ok").await;
             if activation {
@@ -2284,5 +2328,157 @@ mod tests {
             assert!(w.keys().iter().all(|k| k != "prompt:/status"), "nothing typed: {:?}", w.keys());
             drop(tui);
         }
+    }
+
+    /// The operating system as the source reads it for the agents'
+    /// background servers: every process a client of the server of agent
+    /// home `home`, started 10 s ago (no thread appears in its start
+    /// window), in a directory of its own.
+    fn server_os(home: &std::path::Path) -> crate::agent::attach::Os {
+        let env = vec![format!("CODEX_HOME={}", home.display())];
+        let started = crate::agent::attach::now_ms() - 10_000;
+        crate::agent::attach::Os {
+            args_env: Arc::new(move |_| Some((vec!["codex".into()], env.clone()))),
+            client_of: Arc::new(|_, _| true),
+            // SAFETY: getuid cannot fail.
+            uid: unsafe { libc::getuid() },
+            start_ms: Arc::new(move |_| Some(started)),
+            cwd: Arc::new(|_| Some("/Users/example/project".into())),
+        }
+    }
+
+    /// Rounds of the binder until the source is attached to `home`'s server.
+    async fn attached(w: &World, home: &std::path::Path) {
+        for _ in 0..100 {
+            w.svc.bind_tick().await;
+            if w.svc.attach.with_facts(home, |_| ()).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(w.svc.attach.with_facts(home, |_| ()).is_some(), "attached");
+    }
+
+    fn awaiting(t: &Terminal) -> bool {
+        matches!(&t.chat_binding, ChatBinding::Unavailable { reason, .. } if reason == "awaiting_first_prompt")
+    }
+
+    /// A turn of the agent as the terminal's status shows it (`working`,
+    /// read by the watcher), then `end` (`idle` or `done`), then the
+    /// watcher's rounds until `f` holds for term-1 (3 s at most).
+    async fn turn(w: &World, end: &str, f: impl Fn(&Terminal) -> bool) -> Terminal {
+        w.ctl("fake.set_terminal", json!({"status": "working"}));
+        for _ in 0..3 {
+            w.tick().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(awaiting(&w.term().await), "nothing bound while the turn runs: {:?}", w.term().await.chat_binding);
+        w.ctl("fake.set_terminal", json!({"status": end}));
+        let mut t = w.term().await;
+        for _ in 0..150 {
+            w.tick().await;
+            t = w.term().await;
+            if f(&t) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        t
+    }
+
+    /// Terminal `t`'s binding reason and bound session.
+    fn bound_to(w: &World, t: &TerminalId) -> (&'static str, Option<String>) {
+        let inner = w.svc.inner.lock().unwrap();
+        let b = &inner.bindings[t];
+        (b.reason, b.conversation.as_ref().map(|c| inner.convs[c].session_id.clone()))
+    }
+
+    /// A launched Codex on its background server whose first message is
+    /// typed in the terminal, not sent through the launch: once that turn
+    /// is over, the terminal is bound to the one session begun since the
+    /// launch in the agent's directory with a user message (`launch_prompt`),
+    /// nothing typed, the launch over. Without a server path; and with one
+    /// whose start evidence bound nothing, where a record of a thread the
+    /// server has not loaded is no candidate. Before: the terminal stayed
+    /// `awaiting_first_prompt` and the launch `ready` until a message was
+    /// sent from the launch page.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_message_typed_in_the_terminal_binds_after_its_turn() {
+        use crate::fake::app_server::{AppServer, Script, Thread};
+        let _ = std::fs::remove_file("/private/tmp/yahui-test/server-bind/launch-typed/home/app-server-control/app-server-control.sock");
+        let home = std::path::Path::new("/private/tmp/yahui-test/server-bind/launch-typed/home");
+        for server in [false, true] {
+            let thread = |id: &str, status: &str| Thread { id: id.into(), cwd: "/Users/example/project".into(), name: None, status: status.into(), forked_from: None, loaded: status != "notLoaded" };
+            let srv = server.then(|| {
+                let script = Script {
+                    user_agent: "codex-tui/0.178.0 (Mac OS 15.0; arm64) unknown (codex-tui; 0.178.0)".into(),
+                    home: home.into(),
+                    more: vec![thread(FIRST, "idle"), thread(SECOND, "notLoaded")],
+                    ..Script::default()
+                };
+                AppServer::start(home, &(yahui_agents::codex_server::SERVER.socket)(home), script)
+            });
+            let w = world_os(Duration::from_millis(200), AgentConfig::default().bind_interval, server.then(|| server_os(home))).await;
+            let (tui, work, _launch) = server_codex_ready(&w).await;
+            if server {
+                attached(&w, home).await;
+                // Another client's thread in the directory, no longer loaded.
+                server_rollout(&w, SECOND, &work, "something else");
+            }
+            server_rollout(&w, FIRST, &work, "say ok");
+            let t = turn(&w, "idle", bound).await;
+            assert!(bound(&t), "server {server}: {:?} {:?}", t.chat_binding, t.launch);
+            assert_eq!(bound_to(&w, &t.id), (verify::LAUNCH_PROMPT, Some(FIRST.to_owned())), "server {server}");
+            assert!(w.keys().is_empty(), "nothing typed: {:?}", w.keys());
+            drop(tui);
+            drop(srv);
+        }
+    }
+
+    /// Two sessions begun since the launch in the agent's directory, each
+    /// with a user message, when a turn Yahui did not send ends: nothing is
+    /// bound and nothing typed (no session check), the launch stays `ready`.
+    /// Once one of them is bound to another terminal, the next turn (the
+    /// status turning `done` without a `working` read) binds the other.
+    /// Before: nothing was looked up after a turn typed in the terminal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_sessions_after_a_turn_typed_in_the_terminal_bind_nothing() {
+        let w = world().await;
+        let (tui, work, _launch) = server_codex_ready(&w).await;
+        server_rollout(&w, FIRST, &work, "say ok");
+        server_rollout(&w, SECOND, &work, "say ok");
+        let t = turn(&w, "idle", |_| false).await;
+        assert!(awaiting(&t), "{:?}", t.chat_binding);
+        assert_eq!(t.launch.map(|l| l.state), Some(LaunchState::Ready));
+        assert!(w.keys().is_empty(), "nothing typed: {:?}", w.keys());
+
+        w.svc.inner.lock().unwrap().convs.insert(
+            ConversationId::from("c-other"),
+            Conv {
+                agent: agents::find("codex").unwrap(),
+                session_id: SECOND.into(),
+                path: None,
+                parent: None,
+                terminal: Some(TerminalId::from("t-other")),
+                binding: None,
+                reader: None,
+                turn_runs: false,
+                signed_out: false,
+            },
+        );
+        w.ctl("fake.set_terminal", json!({"status": "done"}));
+        let mut t = w.term().await;
+        for _ in 0..150 {
+            w.tick().await;
+            t = w.term().await;
+            if bound(&t) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(bound(&t), "{:?}", t.chat_binding);
+        assert_eq!(bound_to(&w, &t.id), (verify::LAUNCH_PROMPT, Some(FIRST.to_owned())));
+        assert!(w.keys().is_empty(), "nothing typed: {:?}", w.keys());
+        drop(tui);
     }
 }

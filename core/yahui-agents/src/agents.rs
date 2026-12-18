@@ -85,12 +85,13 @@ pub struct AgentDef {
     /// (`agent.verify_session`); `None`: Yahui cannot ask it.
     pub session_check: Option<&'static SessionCheck>,
     /// The sessions whose records say they began at or after `since`, in
-    /// directory `dir`, with `text` as their first user message, for an
-    /// agent whose process holds no record (Codex on its shared background
-    /// server). The source binds the terminal of a launch that typed `text`
-    /// to the one session found (`launch_prompt`): an inference, not a
-    /// proof. `None`: no such lookup.
-    pub started_with: Option<fn(&Env, SystemTime, &Path, &str) -> Vec<SessionRef>>,
+    /// directory `dir`, with a user message: `text` as their first one, or
+    /// any (`None`), for an agent whose process holds no record (Codex on
+    /// its shared background server). The source binds the terminal of a
+    /// launch to the one session found (`launch_prompt`): with the text the
+    /// launch typed, or with none after a turn Yahui did not send. An
+    /// inference, not a proof. `None`: no such lookup.
+    pub started_with: Option<fn(&Env, SystemTime, &Path, Option<&str>) -> Vec<SessionRef>>,
     /// The agent's background server, which Yahui reads as a second client
     /// for which thread a terminal shows, switches, activity and the
     /// thread's name (03.03 §2.1); `None`: the agent has none, or Yahui does
@@ -774,12 +775,12 @@ const FIRST_PROMPT_READ: u64 = 4 * 1024 * 1024;
 /// `timestamp`: on the background server, when the terminal app started the
 /// thread; the file itself is written when the first turn starts) in `dir`
 /// (`cwd`), and whose first user message is `text`, white space around it
-/// aside. The user message as written: `event_msg` `item_completed` with a
-/// `UserMessage` item, its text parts (0.177, paginated rollouts), or
+/// aside (`None`: any first user message). The user message as written:
+/// `event_msg` `item_completed` with a `UserMessage` item, its text parts (0.177, paginated rollouts), or
 /// `event_msg` `user_message` (older rollouts). The model's own copy of the
 /// input (`response_item`, with the environment context and the image
 /// wrappers) is not read.
-fn started_codex(env: &Env, since: SystemTime, dir: &Path, text: &str) -> Vec<SessionRef> {
+fn started_codex(env: &Env, since: SystemTime, dir: &Path, text: Option<&str>) -> Vec<SessionRef> {
     let Ok(since_ms) = since.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as i64) else { return Vec::new() };
     let mut found = Vec::new();
     for day in newest_dirs(&env.codex().join("sessions"), 3, 2) {
@@ -794,7 +795,7 @@ fn started_codex(env: &Env, since: SystemTime, dir: &Path, text: &str) -> Vec<Se
                 continue;
             }
             let path = e.path();
-            if let Some(id) = first_prompt_thread(&path, since_ms, dir, text.trim()) {
+            if let Some(id) = first_prompt_thread(&path, since_ms, dir, text.map(str::trim)) {
                 found.push(SessionRef { agent: codex::KIND, session_id: id, path: Some(path) });
             }
         }
@@ -827,8 +828,9 @@ fn newest_dirs(root: &Path, depth: usize, n: usize) -> Vec<PathBuf> {
 }
 
 /// The thread id of the rollout at `path` when it is a main thread created
-/// at or after `since_ms` in `dir` whose first user message is `text`.
-fn first_prompt_thread(path: &Path, since_ms: i64, dir: &Path, text: &str) -> Option<String> {
+/// at or after `since_ms` in `dir` whose first user message is `text` (any
+/// first user message: `None`).
+fn first_prompt_thread(path: &Path, since_ms: i64, dir: &Path, text: Option<&str>) -> Option<String> {
     use std::io::BufRead;
     let f = std::fs::File::open(path).ok()?;
     let mut lines = std::io::Read::take(std::io::BufReader::new(f), FIRST_PROMPT_READ).split(b'\n');
@@ -850,7 +852,8 @@ fn first_prompt_thread(path: &Path, since_ms: i64, dir: &Path, text: &str) -> Op
             }
             _ => continue,
         };
-        return (first?.trim() == text).then_some(id);
+        let first = first?;
+        return text.is_none_or(|t| first.trim() == t).then_some(id);
     }
     None
 }

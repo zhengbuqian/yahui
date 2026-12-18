@@ -188,9 +188,24 @@ fn never_first_and_the_version_gate() {
     assert!(SERVER.first(&hello("yahui/0.177.3 (Mac OS 26.0.0; arm64) unknown (yahui; 0.0.9)")));
     assert!(!SERVER.first(&hello("codex-tui/0.177.3 (Mac OS 26.0.0; arm64) unknown (yahui; 0.0.9)")));
     assert!(!SERVER.first(&hello("yahui-other/0.177.3 (x)")));
-    for (v, known) in [("0.177.3", true), ("0.177.0", true), ("0.177.12-alpha.1", true), ("0.178.0", false), ("0.17.7", false), ("1.177.0", false), ("garbage", false)] {
+    for (v, known) in [
+        ("0.177.3", true),
+        ("0.177.0", true),
+        ("0.177.12-alpha.1", true),
+        ("0.178.0", true),
+        ("0.178.2", true),
+        ("0.179.0", false),
+        ("0.176.9", false),
+        ("0.17.7", false),
+        ("1.177.0", false),
+        ("garbage", false),
+    ] {
         assert_eq!((SERVER.known_version)(v), known, "{v}");
     }
+    // A 0.178 server's answer, as the handshake reads it.
+    let h = hello("codex-tui/0.178.0 (Mac OS 26.0.0; arm64) unknown (codex-tui; 0.178.0)");
+    assert_eq!((h.originator.as_str(), h.version.as_str()), ("codex-tui", "0.178.0"));
+    assert!(!SERVER.first(&h) && (SERVER.known_version)(&h.version));
 }
 
 #[test]

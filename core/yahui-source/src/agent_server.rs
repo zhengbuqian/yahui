@@ -569,7 +569,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
     const T1: &str = "019b2c4e-1a00-7000-8000-000000000001";
-    const TUI: &str = "codex-tui/0.177.3 (Mac OS 15.0; arm64) unknown (codex-tui; 0.177.3)";
+    /// A 0.178 terminal app (the binder's tests attach to 0.177 ones).
+    const TUI: &str = "codex-tui/0.178.0 (Mac OS 15.0; arm64) unknown (codex-tui; 0.178.0)";
 
     fn def() -> &'static ServerDef {
         &yahui_agents::codex_server::SERVER
@@ -668,7 +669,7 @@ mod tests {
         let _ = std::fs::remove_file("/private/tmp/yahui-test/agent-server/shape/home/app-server-control/app-server-control.sock");
         let cases = [
             ("/private/tmp/yahui-test/agent-server/first/home", "yahui/0.177.3 (Mac OS 15.0; arm64) unknown (yahui; 0.1.0)", None, "first"),
-            ("/private/tmp/yahui-test/agent-server/version/home", "codex-tui/0.178.0 (Mac OS 15.0; arm64) unknown (codex-tui; 0.178.0)", None, "unknown_version"),
+            ("/private/tmp/yahui-test/agent-server/version/home", "codex-tui/0.179.0 (Mac OS 15.0; arm64) unknown (codex-tui; 0.179.0)", None, "unknown_version"),
             ("/private/tmp/yahui-test/agent-server/other/home", TUI, Some("/Users/example/.codex"), "other_home"),
         ];
         for (home, ua, other, why) in cases {

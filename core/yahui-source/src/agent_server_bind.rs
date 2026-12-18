@@ -151,14 +151,21 @@ impl AgentService {
     /// server that reports thread `id` as a main thread (a read of it): the
     /// session check binds such a thread, record or not.
     pub(super) async fn server_holds(&self, t: &TerminalId, process: &ProcessKey, id: &str) -> bool {
+        let Some(home) = self.attached_home(t, process) else { return false };
+        self.attach.read_thread(&home, id).await.is_some_and(|i| i.id == id && i.main())
+    }
+
+    /// The home of the connected server whose client `t`'s agent process
+    /// `process` is (`None`: no server path for it).
+    pub(super) fn attached_home(&self, t: &TerminalId, process: &ProcessKey) -> Option<PathBuf> {
         let home = {
             let inner = self.inner.lock().unwrap();
             match inner.links.get(t) {
                 Some((p, Some(link), _)) if p == process && link.client => link.home.clone(),
-                _ => return false,
+                _ => return None,
             }
         };
-        self.attach.read_thread(&home, id).await.is_some_and(|i| i.id == id && i.main())
+        self.attach.with_facts(&home, |_| ()).map(|()| home)
     }
 
     /// `t` (its process `process`) bound to thread `id` by `proof`, unless
