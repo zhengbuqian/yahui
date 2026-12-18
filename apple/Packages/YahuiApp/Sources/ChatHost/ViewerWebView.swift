@@ -30,7 +30,7 @@ import WebKit
     /// A file tab's read until its last answer: where it got to (the next offset, the revision it is
     /// pinned to once answered, an image's bytes so far). It belongs to the client attached: an answer
     /// from a client replaced meanwhile is not the tab's (the read was cut off, not answered), and the new
-    /// client goes on with it from there (`followClient`); with no client it waits for one, the page
+    /// client goes on with it from there (`AppModel.withFiles`); with no client it waits for one, the page
     /// showing it loading. Its own failure (the file gone, refused) is its last answer.
     private struct FileRead {
         var readId: String
@@ -292,10 +292,12 @@ import WebKit
             if let p = panel?.pendingOpen { open(p) }
             return
         }
-        guard let api = model?.filesAPI else { return }
+        guard let model, model.filesAPI != nil else { return }
         Task { [weak self] in
-            guard let r = try? await api.filesResolve(machineId: from.machineId, link: path, workspaceId: from.scope.workspaceId,
-                                                      terminalId: nil, conversationId: nil), let self else { return }
+            guard let r = try? await model.withFiles({ try await $0.filesResolve(machineId: from.machineId, link: path,
+                                                                                 workspaceId: from.scope.workspaceId,
+                                                                                 terminalId: nil, conversationId: nil) }),
+                  let self else { return }
             self.panel?.open(FileRef(machineId: from.machineId, scope: r.scope, path: r.path, absolute: r.absolute),
                              line: line ?? r.line, column: r.column, preview: false)
             if let p = self.panel?.pendingOpen { self.open(p) }
@@ -357,7 +359,8 @@ import WebKit
 
     /// Runs the tab's read (`fileReads`) from where it got to, with the client attached; with none it waits
     /// (`followClient` runs it once one is). Each chunk is sent as it comes; the read ends with its last
-    /// chunk or its own failure.
+    /// chunk or its own failure. A chunk the client's replacement cuts off is asked again from the new
+    /// client (`AppModel.withFiles`).
     private func runRead(_ tab: String) {
         reads[tab]?.cancel()
         reads[tab] = nil
@@ -368,16 +371,16 @@ import WebKit
                                "detail": "This file is no longer known here. Open it again."])
             return
         }
-        guard let api = model?.filesAPI else { return }
+        guard let model, model.filesAPI != nil else { return }
         watch(tab: tab, f)
         reads[tab] = Task { [weak self] in
             do {
                 while let asked = self?.fileReads[tab], asked.readId == readId {
-                    let c = try await api.filesRead(machineId: f.machineId, scope: f.scope, path: f.path, offset: asked.offset,
-                                                    maxBytes: 256 * 1024, revision: asked.revision)
-                    // Not an answer once the client it came from is replaced: the read stays where it got to.
-                    guard let self, !Task.isCancelled, self.model?.filesAPI === api,
-                          var r = self.fileReads[tab], r.readId == readId else { return }
+                    let c = try await model.withFiles {
+                        try await $0.filesRead(machineId: f.machineId, scope: f.scope, path: f.path, offset: asked.offset,
+                                               maxBytes: 256 * 1024, revision: asked.revision)
+                    }
+                    guard let self, !Task.isCancelled, var r = self.fileReads[tab], r.readId == readId else { return }
                     if r.revision == nil, c.kind == "media" {
                         // Audio or video: its facts only; the player streams the bytes (`mediaFrame`).
                         self.fileReads[tab] = nil
@@ -417,7 +420,7 @@ import WebKit
                     return
                 }
             } catch {
-                guard let self, !Task.isCancelled, self.model?.filesAPI === api, self.fileReads[tab]?.readId == readId else { return }
+                guard let self, !Task.isCancelled, self.fileReads[tab]?.readId == readId else { return }
                 self.fileReads[tab] = nil
                 self.reads[tab] = nil
                 let e = error as? FilesError ?? FilesError(code: "failed", message: "\(error)")
@@ -517,23 +520,26 @@ import WebKit
             }
             return   // the status first (changesEvent)
         }
-        // The other comparison: the two sides one-shot.
-        guard let api = model?.gitAPI else { return }
+        // The other comparison: the two sides one-shot (a side a replaced client cut off is read again from the new one).
+        guard let model, model.gitAPI != nil else { return }
         let file = ChangedFile(path: f.path, oldPath: d.oldPath, section: d.section, status: d.status, old: d.old, new: d.new)
         reads[tab] = Task { [weak self] in
-            @Sendable func side(_ s: GitSide?) async -> SideState {
-                guard let s else { return .absent }
-                do { return .loaded(try await api.readSide(machineId: f.machineId, workspaceId: ws, side: s)) } catch {
-                    let e = error as? FilesError ?? FilesError(code: "failed")
-                    return .unavailable(code: e.code, message: e.message)
-                }
-            }
-            let o = await side(d.old)
-            let n = await side(d.new)
-            // Sides from a replaced client are not shown: the tab reads again with the new one.
-            guard let self, !Task.isCancelled, self.model?.gitAPI === api else { return }
+            let o = await Self.side(model, machineId: f.machineId, workspaceId: ws, d.old)
+            let n = await Self.side(model, machineId: f.machineId, workspaceId: ws, d.new)
+            guard let self, !Task.isCancelled else { return }
             self.reads[tab] = nil
             self.sendDiff(tab: tab, readId: readId, diff: FileDiff(file: file, old: o, new: n), workspace: ws)
+        }
+    }
+
+    /// One side of a diff tab's file, whole.
+    private static func side(_ model: AppModel, machineId: String, workspaceId: String, _ s: GitSide?) async -> SideState {
+        guard let s else { return .absent }
+        do {
+            return .loaded(try await model.withGit { try await $0.readSide(machineId: machineId, workspaceId: workspaceId, side: s) })
+        } catch {
+            let e = error as? FilesError ?? FilesError(code: "failed")
+            return .unavailable(code: e.code, message: e.message)
         }
     }
 
@@ -622,9 +628,10 @@ import WebKit
         if let at = openedAt, firstDiffMs == nil { firstDiffMs = Date().timeIntervalSince(at) * 1000 }
         // Too large to compare (the patch can still be copied), a submodule (its commits from the patch).
         let tooLarge = [diff.old, diff.new].contains { if case .unavailable(let c, _) = $0 { return c == "too_large" }; return false }
-        if tooLarge || file.submodule, let f = panel?.file(tab), let c = changes(f) {
+        // The patch is the client's attached when it answers (`AppModel.changesPatch`).
+        if tooLarge || file.submodule, let model, let f = panel?.file(tab) {
             Task { [weak self] in
-                guard let p = try? await c.patch(file), let self else { return }
+                guard let p = try? await model.changesPatch(machineId: f.machineId, workspaceId: workspace, file: file), let self else { return }
                 var o: [String: Any] = ["tabId": tab, "available": !p.truncated && !p.binary]
                 if file.submodule { o["submodule"] = Self.submoduleCommits(p.patch) }
                 self.send("diffPatch", o)
@@ -655,10 +662,10 @@ import WebKit
     }
 
     private func copyPatch(tab: String) {
-        guard let f = panel?.file(tab), let d = f.diff, let c = changes(f) else { return }
+        guard let model, let f = panel?.file(tab), let d = f.diff, let ws = f.scope.workspaceId, let c = changes(f) else { return }
         let file = c.file(section: d.section, path: f.path) ?? ChangedFile(path: f.path, oldPath: d.oldPath, section: d.section, status: d.status)
         Task { [weak self] in
-            guard let p = try? await c.patch(file), !p.truncated else { return }
+            guard let p = try? await model.changesPatch(machineId: f.machineId, workspaceId: ws, file: file), !p.truncated else { return }
             self?.copy(p.patch)
         }
     }
@@ -679,23 +686,21 @@ import WebKit
     }
 
     /// Follows the client (`Shell.syncFiles` runs this on its attach and replacement, the phone's file
-    /// sheet too). Another one: what ran with the old one ends; the reads it had not finished go on with
-    /// the new one, a file from where it got to (with none they wait, the page showing them loading); the
-    /// watched files are watched with it from the revision last seen, so a change made meanwhile still
-    /// shows; the shown diffs follow its Changes.
+    /// sheet too). Another one: the reads on their way go on with it by themselves (`AppModel.withFiles`,
+    /// `withGit`), those waiting for a client start (the page showed them loading); the watched files
+    /// are watched with it from the revision last seen, so a change made meanwhile still shows; the
+    /// shown diffs follow its Changes.
     public func followClient() {
         let files = model?.filesAPI, git = model?.gitAPI
         guard files !== apis.files || git !== apis.git else { return }
         apis = (files, git)
         media.follow(files)
-        for (_, r) in reads { r.cancel() }
-        reads = [:]
         for (tab, w) in watches {
             w.task?.cancel(); w.handle?.close()
             watches[tab] = Watch(path: w.path, seen: w.seen)
             if let f = panel?.file(tab), f.path == w.path { watch(tab: tab, f) } else { watches[tab] = nil }
         }
-        for tab in fileReads.keys { runRead(tab) }
+        for tab in fileReads.keys where reads[tab] == nil { runRead(tab) }
         for (tab, readId) in diffWaiting { readDiff(tab: tab, readId: readId) }
         for tab in diffSent.keys {
             diffSent[tab]?.reopen = true

@@ -41,7 +41,7 @@ extension Shell {
         // The viewer's reads and watches: the client's (it reads its waiting tabs once one is attached).
         viewerStorage?.followClient()
         guard let ref = model.window.selectedWorkspace else {
-            fileTree?.close(); fileTree = nil
+            model.dropFileTree(); fileTree = nil
             changes = nil
             return
         }
@@ -63,14 +63,13 @@ extension Shell {
                 changes = model.changesModel(machineId: ref.machineId, workspaceId: ref.workspaceId)
             }
         }
-        // The tree: only while the Files tab shows; a new one per root and per files API (a new client).
-        // None without an API (no client yet): the pane waits, and the client's attach runs this again.
-        let wantTree = p.treeOpen && model.window.inspectorVisible
-        let api = model.filesAPI
-        if let t = fileTree, t.api !== api { t.close(); fileTree = nil }
-        if wantTree, let api, fileTree?.machineId != ref.machineId || fileTree?.scope != .workspace(ref.workspaceId) {
-            fileTree?.close()
-            fileTree = FileTreeModel(api: api, machineId: ref.machineId, scope: .workspace(ref.workspaceId))
+        // The tree: only while the Files tab shows; a new one per root and per files API (a new client,
+        // `AppModel.fileTree`). None without an API (no client yet): the pane waits, and the client's
+        // attach runs this again.
+        if let t = fileTree, t.api !== model.filesAPI { fileTree = nil }
+        if p.treeOpen && model.window.inspectorVisible {
+            let t = model.fileTree(machineId: ref.machineId, scope: .workspace(ref.workspaceId))
+            if t !== fileTree { fileTree = t }
         }
     }
 

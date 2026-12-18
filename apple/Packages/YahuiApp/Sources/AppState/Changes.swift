@@ -274,7 +274,8 @@ public struct DiffRef: Hashable, Codable, Sendable {
         if let s = handle.status(), s.comparison == comparison { status = s; firstPaint = Date() }
         task = Task { [weak self] in
             while let e = await handle.next() {
-                guard let self else { return }
+                // Closed (its client replaced): what still arrives is not shown.
+                guard let self, !Task.isCancelled else { return }
                 self.apply(e)
             }
         }
@@ -408,14 +409,9 @@ extension AppModel {
     /// The Changes model of a workspace: kept for the few workspaces last
     /// shown (their watches stop when they fall out), made with the client's
     /// git API. None without one (no client yet); those an earlier client's
-    /// API made go (their watches ended with that client).
+    /// API made went with it (`clientReplaced`).
     public func changesModel(machineId: String, workspaceId: String) -> ChangesModel? {
         guard let api = gitAPI else { return nil }
-        for (k, c) in changesModels where c.api !== api {
-            c.close()
-            changesModels[k] = nil
-            changesOrder.removeAll { $0 == k }
-        }
         let key = machineId + "/" + workspaceId
         if let c = changesModels[key] {
             changesOrder.removeAll { $0 == key }; changesOrder.append(key)
@@ -449,17 +445,36 @@ extension AppModel {
     /// since, ignored, not a repository) the file itself, as its link opens.
     public func showChanges(machineId: String, link: String, workspaceId: String?, terminalId: String?,
                             conversationId: String?, line: Int?) async {
-        if let api = filesAPI,
-           let r = try? await api.filesResolve(machineId: machineId, link: link, workspaceId: workspaceId,
-                                               terminalId: terminalId, conversationId: conversationId),
-           let ws = r.scope.workspaceId, let c = changesModel(machineId: machineId, workspaceId: ws) {
-            await c.answered()
-            if let file = c.listed(r.path) {
-                openChange(machineId: machineId, workspaceId: ws, file: file, pinned: true)
-                return
-            }
+        if let r = await resolvedChange(machineId: machineId, link: link, workspaceId: workspaceId, terminalId: terminalId,
+                                        conversationId: conversationId) {
+            openChange(machineId: machineId, workspaceId: r.workspaceId, file: r.file, pinned: true)
+            return
         }
         await openFileLink(machineId: machineId, link: link, workspaceId: workspaceId, terminalId: terminalId,
                            conversationId: conversationId, line: line)
+    }
+
+    /// A link's file in its workspace's Changes once they answered (a local link's Show Changes); nil when they
+    /// do not list it, it is outside every workspace or does not resolve. Both reads are the client's attached
+    /// when they answer: a replaced client's resolve or list is asked again from the new client.
+    public func resolvedChange(machineId: String, link: String, workspaceId: String?, terminalId: String?,
+                               conversationId: String?) async -> (workspaceId: String, file: ChangedFile)? {
+        guard filesAPI != nil, gitAPI != nil,
+              let r = try? await withFiles({ try await $0.filesResolve(machineId: machineId, link: link, workspaceId: workspaceId,
+                                                                       terminalId: terminalId, conversationId: conversationId) }),
+              let ws = r.scope.workspaceId else { return nil }
+        let listed = try? await withGit { _ -> ChangedFile? in
+            guard let c = changesModel(machineId: machineId, workspaceId: ws) else { return nil }
+            await c.answered()
+            return c.listed(r.path)
+        }
+        guard let file = listed ?? nil else { return nil }
+        return (ws, file)
+    }
+
+    /// A changed file's patch from its workspace's Changes (`ChangesModel.patch`), asked again from the new
+    /// client's when the client is replaced on its way.
+    public func changesPatch(machineId: String, workspaceId: String, file: ChangedFile) async throws -> GitPatch? {
+        try await withGit { _ in try await changesModel(machineId: machineId, workspaceId: workspaceId)?.patch(file) }
     }
 }

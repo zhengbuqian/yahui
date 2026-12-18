@@ -135,4 +135,56 @@ final class FakeTreeFiles: FilesAPI, @unchecked Sendable {
         #expect(m.rows.map(\.id) == ["src", "README.md"])
         m.close()
     }
+
+    /// A checkout whose answers the test gives, keeping the folders it was asked to list.
+    final class ListedTree: FileTreeHandle, @unchecked Sendable {
+        let dirs: [String: FileDir] = [
+            "": FileDir(path: "", entries: [FileEntry(name: "src", kind: "dir"), FileEntry(name: "README.md", kind: "file", size: 40)]),
+            "src": FileDir(path: "src", entries: [FileEntry(name: "main.rs", kind: "file", size: 90)]),
+        ]
+        var asked: [String] = []
+        let cont: AsyncStream<FileTreeEvent>.Continuation
+        private var it: AsyncStream<FileTreeEvent>.Iterator
+        init() { let (s, c) = AsyncStream<FileTreeEvent>.makeStream(); it = s.makeAsyncIterator(); cont = c }
+        func root() -> FileRoot? { FileRoot(scope: .workspace("w"), dir: "/Users/example/proj") }
+        func dir(_ path: String) -> FileDir? { dirs[path] }
+        func loading(_ path: String) -> Bool { false }
+        func expand(_ path: String) -> FileDir? { asked.append(path); return dirs[path] }
+        func collapse(_ path: String) {}
+        func refresh() {}
+        func loadMore(_ path: String) async throws -> FileDir? { nil }
+        func next() async -> FileTreeEvent? { await it.next() }
+        func close() { cont.finish() }
+    }
+
+    /// The tree is the client's (`AppModel.fileTree`). A reconnect made a new one with every folder closed,
+    /// and the old client's end could land in the tree still drawn. Now the new client is asked for the
+    /// folders that were open, the pick stays, and the old client's late failure is shown nowhere.
+    @Test func aNewClientsTreeOpensTheSameFoldersAndTheOldOnesEndIsNotShown() async throws {
+        let m = AppModel(storage: MemoryStorage())
+        #expect(m.fileTree(machineId: "m", scope: .workspace("w")) == nil, "no client: none")
+        let old = ListedTree()
+        m.filesOverride = FakeTreeFiles(old)
+        let a = try #require(m.fileTree(machineId: "m", scope: .workspace("w")))
+        #expect(m.fileTree(machineId: "m", scope: .workspace("w")) === a, "kept while the client is the same")
+        a.expand("src")
+        a.selection = "src/main.rs"
+
+        let new = ListedTree()
+        m.filesOverride = FakeTreeFiles(new)
+        old.cont.yield(.failed(path: "", code: "no_route", message: ""))
+        await settle()
+        #expect(a.rootFailure == nil, "the old client's end is not shown in its tree")
+        let b = try #require(m.fileTree(machineId: "m", scope: .workspace("w")))
+        #expect(b !== a)
+        #expect(new.asked == ["", "src"], "the new client is asked for the folders open")
+        #expect(b.rootFailure == nil)
+        #expect(b.rows.map(\.id) == ["src", "src/main.rs", "README.md"])
+        #expect(b.selection == "src/main.rs")
+
+        // Another root starts closed.
+        let c = try #require(m.fileTree(machineId: "m", scope: .workspace("w2")))
+        #expect(c.expanded == [""])
+        #expect(c.selection == nil)
+    }
 }

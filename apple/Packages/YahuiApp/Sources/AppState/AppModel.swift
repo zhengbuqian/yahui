@@ -40,9 +40,14 @@ import Observation
     /// The file panel: its width state, the rows of file tabs, the tree's side (docs/01-overview/01.04).
     public let filePanel: FilePanelStore
     /// Tests: a files API instead of the client's.
-    @ObservationIgnored public var filesOverride: (any FilesAPI)?
+    @ObservationIgnored public var filesOverride: (any FilesAPI)? { didSet { clientReplaced() } }
     /// Tests: a git API instead of the client's.
-    @ObservationIgnored public var gitOverride: (any GitAPI)?
+    @ObservationIgnored public var gitOverride: (any GitAPI)? { didSet { clientReplaced() } }
+    /// Reads waiting for a client (ClientReads.swift).
+    @ObservationIgnored var clientWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// The Files tab's tree (`fileTree`); one a replaced client made is closed, and the next client's
+    /// tree of its root opens the folders it had open.
+    @ObservationIgnored var tree: FileTreeModel?
     /// Forwards of localhost links (docs/01-overview/01.06; the sidebar's ⇄).
     public let forwards = ForwardStore()
     /// Where a web link leaves Yahui (`openLink`, Links.swift): set once at launch by each app (the Mac:
@@ -211,6 +216,7 @@ import Observation
     /// Uses an already started client.
     public func attach(_ client: any ClientAPI) {
         self.client = client
+        clientReplaced()
         sidebar.client = client
         catalog.client = client
         commands.client = client
@@ -266,6 +272,7 @@ import Observation
         heldSince = nil
         client?.shutdown()
         client = nil
+        clientReplaced()
         traces.clientEnded()
         sidebar.client = nil
         catalog.client = nil

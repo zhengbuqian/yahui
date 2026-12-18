@@ -8,7 +8,8 @@ import Testing
 /// Yahui is too old to show changes." (a diff), and nothing read them again. Now they wait in their
 /// loading state and read once the client is attached; with a new client the reads not finished go on
 /// with it (one cut off between two chunks from where it got to), a replaced client's late answer is
-/// not shown, a read's own failure stays, and the watches and shown diffs move to the new client.
+/// not shown, a read's own failure stays, and the watches, shown diffs and their patches move to the
+/// new client.
 @MainActor @Suite("Viewer follows the client")
 struct ViewerClientTests {
     /// What the controller sent to the page.
@@ -51,7 +52,8 @@ struct ViewerClientTests {
     /// A client's files API: `content` (text, or an image's bytes) in chunks of `chunk` bytes at revision `r1`,
     /// each answered at once; a read from offset `holdFrom` on waits for `release()` and then fails as a read
     /// cut off by its client's end does; `refuse`: every read is refused with that code (the read's own
-    /// failure). The reads asked (`offset@revision`) and the watches it handed out are kept.
+    /// failure). A link resolves to `resolved` (else `not_found`); `holdResolve`: it waits for `release()`
+    /// and fails as `holdFrom`'s reads do. The reads asked (`offset@revision`) and the watches it handed out are kept.
     final class Files: FilesAPI, @unchecked Sendable {
         private let lock = NSLock()
         private var held: [CheckedContinuation<Void, Never>] = []
@@ -62,6 +64,8 @@ struct ViewerClientTests {
         let chunk: Int
         var holdFrom: UInt64?
         var refuse: String?
+        var resolved: ResolvedFile?
+        var holdResolve = false
 
         init(content: Data = Data("hello\n".utf8), kind: String = "text", chunk: Int = 1 << 20) {
             self.content = content; self.kind = kind; self.chunk = chunk
@@ -78,7 +82,14 @@ struct ViewerClientTests {
 
         func fileTree(machineId: String, scope: FileScope) -> (any FileTreeHandle)? { nil }
         func filesResolve(machineId: String, link: String, workspaceId: String?, terminalId: String?,
-                          conversationId: String?) async throws -> ResolvedFile { throw FilesError(code: "not_found") }
+                          conversationId: String?) async throws -> ResolvedFile {
+            if lock.withLock({ holdResolve }) {
+                await withCheckedContinuation { c in lock.withLock { held.append(c) } }
+                throw FilesError(code: "no_route")
+            }
+            guard let r = lock.withLock({ resolved }) else { throw FilesError(code: "not_found") }
+            return r
+        }
         func filesStat(machineId: String, scope: FileScope, path: String) async throws -> FileStat { throw FilesError(code: "not_found") }
         func filesRead(machineId: String, scope: FileScope, path: String, offset: UInt64, maxBytes: UInt64?,
                        revision: String?) async throws -> FileChunk {
@@ -104,19 +115,31 @@ struct ViewerClientTests {
         }
     }
 
-    /// One workspace's Changes listing `a.txt`, whose new side is at `newRevision`.
+    /// One workspace's Changes listing `a.txt`, whose new side is at `newRevision` (`tooLarge`: too large
+    /// to compare, its patch offered instead). `holdPatch`: a patch waits for `release()` and then fails as
+    /// one cut off by its client's end does.
     final class Changes: ChangesHandle, @unchecked Sendable {
         static let file = ChangedFile(path: "a.txt", section: "unstaged", status: "modified")
         let newRevision: String
+        let tooLarge: Bool
+        let holdPatch: Bool
         var opened: [String] = []
         let cont: AsyncStream<ChangesEvent>.Continuation
         var it: AsyncStream<ChangesEvent>.Iterator
-        init(newRevision: String) {
-            self.newRevision = newRevision
+        private let lock = NSLock()
+        private var held: [CheckedContinuation<Void, Never>] = []
+        init(newRevision: String, tooLarge: Bool = false, holdPatch: Bool = false) {
+            self.newRevision = newRevision; self.tooLarge = tooLarge; self.holdPatch = holdPatch
             let (s, c) = AsyncStream<ChangesEvent>.makeStream(); it = s.makeAsyncIterator(); cont = c
         }
+        var heldCount: Int { lock.withLock { held.count } }
+        func release() {
+            let h = lock.withLock { let h = held; held = []; return h }
+            for c in h { c.resume() }
+        }
         var diff: FileDiff {
-            FileDiff(file: Self.file, old: .loaded(SideContent(text: "a\n", revision: "o1")), new: .loaded(SideContent(text: "b\n", revision: newRevision)))
+            FileDiff(file: Self.file, old: .loaded(SideContent(text: "a\n", revision: "o1")),
+                     new: tooLarge ? .unavailable(code: "too_large", message: "") : .loaded(SideContent(text: "b\n", revision: newRevision)))
         }
         func status() -> GitStatus? { GitStatus(comparison: "uncommitted", files: [Self.file]) }
         func loading() -> Bool { false }
@@ -125,14 +148,22 @@ struct ViewerClientTests {
         func file(section: String, path: String) -> FileLoad? { opened.contains(section + ":" + path) ? .loaded(diff) : nil }
         func open(section: String, path: String) -> FileLoad? { opened.append(section + ":" + path); return .loaded(diff) }
         func prefetch(_ count: UInt32) {}
-        func patch(section: String, path: String) async throws -> GitPatch { GitPatch(patch: "") }
+        func patch(section: String, path: String) async throws -> GitPatch {
+            if holdPatch {
+                await withCheckedContinuation { c in lock.withLock { held.append(c) } }
+                throw FilesError(code: "no_route")
+            }
+            return GitPatch(patch: "")
+        }
         func next() async -> ChangesEvent? { await it.next() }
         func close() { cont.finish() }
     }
 
     final class Git: GitAPI, @unchecked Sendable {
         let handle: Changes
-        init(newRevision: String = "n1") { handle = Changes(newRevision: newRevision) }
+        init(newRevision: String = "n1", tooLarge: Bool = false, holdPatch: Bool = false) {
+            handle = Changes(newRevision: newRevision, tooLarge: tooLarge, holdPatch: holdPatch)
+        }
         func changes(machineId: String, workspaceId: String) -> (any ChangesHandle)? { handle }
         func readSide(machineId: String, workspaceId: String, side: GitSide) async throws -> SideContent { SideContent(text: "") }
         func gitDiff(machineId: String, workspaceId: String, file: ChangedFile, mergeBase: String?) async throws -> GitPatch { GitPatch(patch: "") }
@@ -211,12 +242,12 @@ struct ViewerClientTests {
         // The client replaced; the old one's read ends as it goes away, before the window follows.
         model.filesOverride = Files()
         old.release()
-        await Self.settle()
-        #expect(page.answers("r1").isEmpty, "the old client's failure is not the tab's answer")
+        await Self.until { page.answers("r1").contains("fileChunk") }
+        #expect(page.answers("r1") == ["fileMeta", "fileChunk"], "the old client's failure is not the tab's answer: read again with the new client")
 
         v.followClient()
-        await Self.until { page.answers("r1").contains("fileChunk") }
-        #expect(page.answers("r1") == ["fileMeta", "fileChunk"], "read again with the new client")
+        await Self.settle()
+        #expect(page.answers("r1") == ["fileMeta", "fileChunk"], "answered once")
     }
 
     /// A read the client's replacement cuts off between two chunks: the old client's end fails the chunk on
@@ -241,7 +272,7 @@ struct ViewerClientTests {
         old.release()
         await Self.settle()
         if !followFirst {
-            #expect(page.answers("r1") == ["fileMeta", "fileChunk"], "the old client's failure is not the tab's answer")
+            #expect(!page.answers("r1").contains("fileState"), "the old client's failure is not the tab's answer")
             v.followClient()
         }
         await Self.until { page.answers("r1").count == 3 }
@@ -268,7 +299,7 @@ struct ViewerClientTests {
         model.filesOverride = new
         old.release()
         await Self.settle()
-        #expect(page.answers("r1") == ["fileMeta"], "the old client's failure is not the tab's answer")
+        #expect(!page.answers("r1").contains("fileState"), "the old client's failure is not the tab's answer")
         v.followClient()
         await Self.until { page.answers("r1").contains("imageSource") }
         #expect(page.answers("r1") == ["fileMeta", "imageSource"])
@@ -361,5 +392,27 @@ struct ViewerClientTests {
         newer.handle.cont.yield(.fileLoaded(section: "unstaged", path: "a.txt"))
         await Self.until { page.count("fileChanged", tab: tab) == 1 }
         #expect(page.count("fileChanged", tab: tab) == 1, "the sides changed while the client was replaced")
+    }
+
+    /// A file too large to compare offers its patch (`diffPatch`). A patch cut off by the client's replacement
+    /// was dropped, and the tab never offered it; it is asked again from the new client's Changes.
+    @Test func aPatchCutOffByANewClientIsAskedAgainFromIt() async {
+        let model = AppModel(storage: MemoryStorage())
+        let old = Git(tooLarge: true, holdPatch: true)
+        model.gitOverride = old
+        model.openChange(machineId: "A", workspaceId: "w", file: Changes.file, pinned: true)
+        let tab = model.filePanel.pendingOpen!.tabId
+        let (v, page) = Self.viewer(model)
+        v.receive(["type": "requestRead", "tabId": tab, "readId": "d1", "diff": true])
+        #expect(page.answers("d1").first == "diffMeta")
+        await Self.until { old.handle.heldCount == 1 }
+        #expect(old.handle.heldCount == 1, "the patch on its way from the old client")
+
+        model.gitOverride = Git(tooLarge: true)
+        old.handle.release()
+        v.followClient()
+        await Self.until { page.count("diffPatch", tab: tab) == 1 }
+        await Self.settle()
+        #expect(page.count("diffPatch", tab: tab) == 1, "the new client's patch, once")
     }
 }

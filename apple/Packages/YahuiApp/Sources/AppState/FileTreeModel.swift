@@ -5,7 +5,8 @@ import Observation
 /// client library's `FileTree` (prefetched three levels; expanding loads
 /// further; a heavy directory only when expanded; reloads on changes) as rows
 /// to draw. A workspace switch drops it and makes a new one, so an answer for
-/// the previous root never paints here; so does a new client (`api`).
+/// the previous root never paints here; so does a new client (`api`;
+/// `AppModel.fileTree`).
 @MainActor @Observable public final class FileTreeModel {
     public struct Row: Identifiable, Equatable {
         /// The path relative to the root.
@@ -43,18 +44,21 @@ import Observation
     @ObservationIgnored nonisolated(unsafe) private let handle: (any FileTreeHandle)?
     @ObservationIgnored nonisolated(unsafe) private var task: Task<Void, Never>?
 
-    public init(api: any FilesAPI, machineId: String, scope: FileScope) {
+    /// `expanded`: the folders open (another client's tree of the same root had them open).
+    public init(api: any FilesAPI, machineId: String, scope: FileScope, expanded: Set<String> = [""]) {
         self.api = api
         self.machineId = machineId
         self.scope = scope
+        self.expanded = expanded.union([""])
         handle = api.fileTree(machineId: machineId, scope: scope)
         // No tree from the API: the root waits. A failure is only ever an answer (`protocol_unavailable`
         // too: the far side's, from the versions it negotiated).
         guard let handle else { return }
-        if let d = handle.expand("") { dirs[""] = d }
+        for p in self.expanded.sorted() { if let d = handle.expand(p) { dirs[p] = d } }
         task = Task { [weak self] in
             while let e = await handle.next() {
-                guard let self else { return }
+                // Closed (its client replaced): what still arrives is not shown.
+                guard let self, !Task.isCancelled else { return }
                 self.apply(e)
             }
         }
@@ -141,5 +145,28 @@ import Observation
         }
         walk("", 0)
         if out != rows { rows = out }
+    }
+}
+
+extension AppModel {
+    /// The Files tab's tree of a root, made with the client's files API and kept while both are the same.
+    /// A new client's tree of the same root opens the folders the old one had open and keeps its pick; another
+    /// root's starts closed. None without an API (no client yet): the pane waits.
+    public func fileTree(machineId: String, scope: FileScope) -> FileTreeModel? {
+        guard let api = filesAPI else { return nil }
+        let old = tree
+        if let old, old.api === api, old.machineId == machineId, old.scope == scope { return old }
+        old?.close()
+        let same = old.map { $0.machineId == machineId && $0.scope == scope } ?? false
+        let t = FileTreeModel(api: api, machineId: machineId, scope: scope, expanded: same ? old?.expanded ?? [""] : [""])
+        if same { t.selection = old?.selection }
+        tree = t
+        return t
+    }
+
+    /// No workspace shown: the tree goes.
+    public func dropFileTree() {
+        tree?.close()
+        tree = nil
     }
 }

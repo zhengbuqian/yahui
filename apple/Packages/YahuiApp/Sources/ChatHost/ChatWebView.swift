@@ -493,15 +493,13 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
                                            conversationId: conversation, line: line) }
         case "linkMenu":
             // A local link's menu: "Show Changes" when the file is in its workspace's changes.
-            guard let model, let link = m["link"] as? String, let api = model.filesAPI else { return }
+            guard let model, let link = m["link"] as? String, let token = m["token"] as? String else { return }
             let pane = model.catalog.catalog(machineId)?.pane(paneId)
             let conversation = session?.conversationId
-            let mid = machineId, token = m["token"] as? String
+            let mid = machineId
             Task { [weak self] in
-                guard let r = try? await api.filesResolve(machineId: mid, link: link, workspaceId: pane?.workspaceId, terminalId: pane?.terminalId,
-                                                          conversationId: conversation),
-                      let ws = r.scope.workspaceId, let c = model.changesModel(machineId: mid, workspaceId: ws),
-                      c.listed(r.path) != nil, let token else { return }
+                guard await model.resolvedChange(machineId: mid, link: link, workspaceId: pane?.workspaceId, terminalId: pane?.terminalId,
+                                                 conversationId: conversation) != nil else { return }
                 self?.call("yahuiChat.linkMenuAdd(\(Self.jsonAny(["token": token, "items": ["changes"]])))")
             }
         case "contextMessage":
