@@ -14,7 +14,8 @@ import UniformTypeIdentifiers
 /// Simulator's photo library in the automated check), or paste the text
 /// the Mac's sheet copies. A pasted hub credential (test harnesses) is kept
 /// as it is. Pair (for the pasted text) is a bar under the form, above the keyboard, so it is
-/// in view whatever the form shows: the pasted text, the keyboard, a short sheet. (As the
+/// in view whatever the form shows: the pasted text, the keyboard, a short sheet. The bar is part
+/// of the form's safe area, so the form's end scrolls clear of it. (As the
 /// navigation bar's confirming action, its first tap was lost now and then while a field was
 /// being edited.) With the device's own Tailscale node in the build, Settings › Tailscale is pushed
 /// over this screen (the entry's Tailscale row, the failure's Set Up Tailscale), which stays beneath it
@@ -177,11 +178,14 @@ struct PairingView: View {
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .accessibilityIdentifier("pair.field")
-                PasteButton(payloadType: String.self) { s in
-                    if let first = s.first { Task { @MainActor in text = first } }
+            } header: {
+                // Paste in the header, above the box: in view as the sheet opens, never under the Pair bar.
+                // Side by side when they fit, else one under another.
+                ViewThatFits(in: .horizontal) {
+                    HStack { Text(PL10n.t("pairing.paste")); Spacer(); pasteButton }
+                    VStack(alignment: .leading) { Text(PL10n.t("pairing.paste")); pasteButton }
                 }
-                .accessibilityIdentifier("pair.paste")
-            } header: { Text(PL10n.t("pairing.paste")) } footer: {
+            } footer: {
                 if let e = pasteError { Text(e.message).foregroundStyle(.red).accessibilityIdentifier("pair.error") }
                 else if let p = PairingPreview.parse(text) {
                     Text("\(p.hubName) · \(p.places.joined(separator: ", "))")
@@ -204,6 +208,14 @@ struct PairingView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 8)
         }
+    }
+
+    private var pasteButton: some View {
+        PasteButton(payloadType: String.self) { s in
+            if let first = s.first { Task { @MainActor in text = first } }
+        }
+        .controlSize(.small)
+        .accessibilityIdentifier("pair.paste")
     }
 
     /// Pairing text → the flow; a hub credential (JSON) → kept as it is.

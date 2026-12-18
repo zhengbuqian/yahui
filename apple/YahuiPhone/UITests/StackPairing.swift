@@ -27,6 +27,9 @@ extension XCTestCase {
         guard let invite = try? String(contentsOfFile: path, encoding: .utf8) else { return XCTFail("paired again: the invite file") }
         UIPasteboard.general.string = invite
         if el("pair.paste").exists { el("pair.paste").tap() }
+        // The pasted text lands a moment after the tap: typed only when it did not.
+        let filled = Date().addingTimeInterval(3)
+        while !((field.value as? String ?? "").contains("gateway_id")), Date() < filled { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
         if !((field.value as? String ?? "").contains("gateway_id")) { field.tap(); field.typeText(invite) }
         el("pair.submit").tap()
         let end = Date().addingTimeInterval(10)

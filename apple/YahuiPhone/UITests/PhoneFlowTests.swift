@@ -134,12 +134,10 @@ final class PhoneFlowTests: XCTestCase {
         let invite = try String(contentsOfFile: try XCTUnwrap(env["YAHUI_INVITE"]), encoding: .utf8)
         UIPasteboard.general.string = invite
         let field = wait(el("pair.field"), 5)
-        let paste = el("pair.paste")
-        if paste.exists { paste.tap() }
-        if !waitFor(3, { (field.value as? String ?? "").contains("gateway_id") }) {
-            field.tap()
-            field.typeText(invite)
-        }
+        // Paste can be tapped as the sheet opens, without a scroll: a tap on it pastes (under the Pair bar,
+        // the tap would land on the bar instead).
+        wait(el("pair.paste"), 5, "Paste").tap()
+        XCTAssertTrue(waitFor(3, { (field.value as? String ?? "").contains("gateway_id") }), "the invite pasted by Paste as the sheet opens")
         // The pairing screen (02.07) has the paste box below the scan / image / name rows: its footer
         // and Pair button can be below the keyboard and off screen (a Form leaves them out until shown).
         if app.keyboards.count > 0, app.toolbars.buttons["Done"].exists { app.toolbars.buttons["Done"].tap() }
