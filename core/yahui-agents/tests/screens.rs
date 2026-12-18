@@ -1505,7 +1505,7 @@ fn agy_input_box_in_a_narrow_pane() {
             // Text without styles may be the placeholder (1.5.32).
             let input = if how == "text" && input == InputBox::Draft { InputBox::Unreadable } else { input };
             assert_eq!(agy::read(&s), ScreenState::Input { input }, "{name} {how}");
-            assert_eq!(agy::launch(&s), LaunchScreen::Ready { input: Some(input) }, "{name} {how}");
+            assert_eq!(agy::launch(&s), LaunchScreen::Ready { input: Some(input), dismiss: None }, "{name} {how}");
         }
     }
     let raw = fixture("agy", "idle-39");
@@ -1536,11 +1536,11 @@ fn agy_v1532_placeholder_is_an_empty_box() {
     for (name, input) in [("v1532-start", InputBox::Empty), ("v1532-start-40", InputBox::Empty), ("v1532-draft", InputBox::Draft)] {
         let s = ansi("agy", name);
         assert_eq!(agy::read(&s), ScreenState::Input { input }, "{name}");
-        assert_eq!(agy::launch(&s), LaunchScreen::Ready { input: Some(input) }, "{name}");
+        assert_eq!(agy::launch(&s), LaunchScreen::Ready { input: Some(input), dismiss: None }, "{name}");
         assert!(agy::queue(&s).is_empty(), "{name}");
         let t = text("agy", name);
         assert_eq!(agy::read(&t), ScreenState::Input { input: InputBox::Unreadable }, "{name} text");
-        assert_eq!(agy::launch(&t), LaunchScreen::Ready { input: Some(InputBox::Unreadable) }, "{name} text");
+        assert_eq!(agy::launch(&t), LaunchScreen::Ready { input: Some(InputBox::Unreadable), dismiss: None }, "{name} text");
     }
     let luna = vec![(SettingCategory::Model, "router/codex/gpt-6-luna:low".to_owned())];
     assert_eq!(agy::status_line(&ansi("agy", "v1532-start"), &Known::default()), luna);
@@ -2257,8 +2257,8 @@ fn v174_input(name: &str, styled: &str) {
         "draft" => InputBox::Draft,
         _ => InputBox::Unreadable,
     };
-    assert_eq!(codex::launch(&a), yahui_agents::launch::LaunchScreen::Ready { input: Some(input(styled)) }, "{name} styled launch");
-    assert_eq!(codex::launch(&t), yahui_agents::launch::LaunchScreen::Ready { input: Some(InputBox::Unreadable) }, "{name} text launch");
+    assert_eq!(codex::launch(&a), yahui_agents::launch::LaunchScreen::Ready { input: Some(input(styled)), dismiss: None }, "{name} styled launch");
+    assert_eq!(codex::launch(&t), yahui_agents::launch::LaunchScreen::Ready { input: Some(InputBox::Unreadable), dismiss: None }, "{name} text launch");
 }
 
 #[test]
@@ -2319,7 +2319,7 @@ fn codex_174_menus_over_the_box() {
     for name in ["slash", "at"] {
         for s in v174(name) {
             assert_eq!(codex::read(&s), ScreenState::Menu { menu: MenuKind::Slash, dismiss: None }, "{name}");
-            assert_eq!(codex::launch(&s), yahui_agents::launch::LaunchScreen::Ready { input: None }, "{name}");
+            assert_eq!(codex::launch(&s), yahui_agents::launch::LaunchScreen::Ready { input: None, dismiss: None }, "{name}");
         }
     }
 }

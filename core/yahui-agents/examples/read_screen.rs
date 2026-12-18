@@ -87,10 +87,10 @@ fn detail(s: &ScreenState) -> serde_json::Value {
 fn launch_word(l: &LaunchScreen) -> &'static str {
     match l {
         LaunchScreen::Starting => "starting",
-        LaunchScreen::Ready { input: Some(InputBox::Empty) } => "ready",
-        LaunchScreen::Ready { input: Some(InputBox::Draft) } => "ready_draft",
-        LaunchScreen::Ready { input: Some(InputBox::Unreadable) } => "ready_unreadable",
-        LaunchScreen::Ready { input: None } => "menu_open",
+        LaunchScreen::Ready { input: Some(InputBox::Empty), .. } => "ready",
+        LaunchScreen::Ready { input: Some(InputBox::Draft), .. } => "ready_draft",
+        LaunchScreen::Ready { input: Some(InputBox::Unreadable), .. } => "ready_unreadable",
+        LaunchScreen::Ready { input: None, .. } => "menu_open",
         LaunchScreen::Ask(_) => "asking",
         LaunchScreen::NeedsTerminal { .. } => "needs_terminal",
         LaunchScreen::Unknown { .. } => "unknown",

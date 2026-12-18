@@ -53,7 +53,7 @@ fn panels_over_the_conversation_are_pickers() {
     for name in ["v251-effort-picker", "v251-command-picker", "v251-effort-picker-between"] {
         for s in [ansi(name), text(name)] {
             assert_eq!(opencode::read(&s), PICKER, "{name}");
-            assert_eq!(opencode::launch(&s), LaunchScreen::Ready { input: None }, "{name}");
+            assert_eq!(opencode::launch(&s), LaunchScreen::Ready { input: None, dismiss: None }, "{name}");
         }
     }
     // The title row put in place of the observed one (CONSTRUCTED): only

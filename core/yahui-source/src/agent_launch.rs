@@ -232,10 +232,12 @@ struct Held {
     before: Option<Arc<Screen>>,
 }
 
-/// A launch's ask answered (`launch.answer`, the launch held): keys as the
-/// launch types them ([`Backend::launch_input`]), the screen as its launch
-/// reader reads it (an ask is its dialog; anything else is no dialog),
-/// nothing recorded.
+/// A launch's ask answered (`launch.answer`, the launch held), or the
+/// overlay over its box taken away before a message sent anyway
+/// (`launch.send`): keys as the launch types them
+/// ([`Backend::launch_input`]), the screen as its launch reader reads it
+/// (an ask is its dialog, the agent's box its input box; anything else is
+/// neither), nothing recorded.
 struct Launching<'a> {
     h: &'a Held,
     terminal: &'a TerminalId,
@@ -255,6 +257,7 @@ impl Answering for Launching<'_> {
     async fn read(&self, svc: &AgentService) -> Result<ScreenState, ApiError> {
         Ok(match svc.read_held(self.h).await? {
             LaunchScreen::Ask(a) => ScreenState::Dialog { dialog: a.dialog },
+            LaunchScreen::Ready { input: Some(input), .. } => ScreenState::Input { input },
             _ => ScreenState::Unknown { why: "no_ask" },
         })
     }
@@ -715,7 +718,7 @@ impl AgentService {
                     let screen = screen_of(text);
                     let shell = Shell { command: &l.command, before: l.before.as_deref(), returned: l.agent_seen && front == Some(Front::Shell) };
                     let seen = l.def.read(&screen, &shell);
-                    empty_box = matches!(seen, LaunchScreen::Ready { input: Some(InputBox::Empty) });
+                    empty_box = matches!(seen, LaunchScreen::Ready { input: Some(InputBox::Empty), .. });
                     // Something new of the agent's own: its session may be
                     // there to bind.
                     if let Some(s) = shown_of(&seen).filter(|s| l.shown != Some(*s)) {
@@ -934,7 +937,7 @@ impl AgentService {
             // The key that ends the agent, once the screen shows what it acts on.
             let there = match then.after {
                 After::InputBox => {
-                    self.wait_held(h, |s| matches!(s, LaunchScreen::Ready { input: Some(InputBox::Empty | InputBox::Unreadable) })).await
+                    self.wait_held(h, |s| matches!(s, LaunchScreen::Ready { input: Some(InputBox::Empty | InputBox::Unreadable), .. })).await
                 }
             };
             r.confirmed = Some(there && t.input(self, AgentInput::Key { key: then.key }).await.is_ok());
@@ -947,8 +950,11 @@ impl AgentService {
     /// screen checked to show the agent's input box free,
     /// then the text and the submit key once. Sent anyway (`force`, 03.03
     /// §9 "Send anyway"): also to a launch that needs the terminal for a
-    /// screen Yahui does not recognise, and without the screen check; a
-    /// refusal on Yahui's own reading says it may be sent anyway.
+    /// screen Yahui does not recognise, and without the screen check, except
+    /// that over an overlay whose dismiss key the reader names that key is
+    /// pressed first and the empty input box awaited
+    /// ([`AgentService::dismiss_overlay`]); a refusal on Yahui's own reading
+    /// says it may be sent anyway.
     async fn launch_send(self: &Arc<Self>, command: &CommandId, terminal: &TerminalId, c: &LaunchSend) -> Result<(), ApiError> {
         let def = {
             let inner = self.inner.lock().unwrap();
@@ -968,14 +974,19 @@ impl AgentService {
             if self.front_now(&h.session, &h.native, h.def).await == Some(Front::Shell) {
                 return Err(unavailable(UnavailableReason::NotReady, "the agent is not at its input box"));
             }
-            let checked: Result<(), ApiError> = match self.read_held_screen(&h).await {
-                Ok((LaunchScreen::Ready { input: Some(InputBox::Empty | InputBox::Unreadable) }, _)) => Ok(()),
-                Ok((LaunchScreen::Ready { input: Some(InputBox::Draft) }, _)) => Err(message_refusal(refusal(
+            let read = self.read_held_screen(&h).await;
+            let dismiss = match &read {
+                Ok((LaunchScreen::Ready { input: None, dismiss }, _)) => *dismiss,
+                _ => None,
+            };
+            let checked: Result<(), ApiError> = match read {
+                Ok((LaunchScreen::Ready { input: Some(InputBox::Empty | InputBox::Unreadable), .. }, _)) => Ok(()),
+                Ok((LaunchScreen::Ready { input: Some(InputBox::Draft), .. }, _)) => Err(message_refusal(refusal(
                     ApiErrorCode::DraftConflict,
                     &UnavailableReason::DraftPresent.word(),
                     "the agent's input box holds a draft; sending would merge with it",
                 ))),
-                Ok((LaunchScreen::Ready { input: None }, _)) => Err(message_refusal(unavailable(UnavailableReason::MenuOpen, "a menu is open over the agent's input box"))),
+                Ok((LaunchScreen::Ready { input: None, .. }, _)) => Err(message_refusal(unavailable(UnavailableReason::MenuOpen, "a menu is open over the agent's input box"))),
                 Ok((LaunchScreen::Ask(_), _)) => Err(unavailable(UnavailableReason::RequestPending, "the agent asks; answer it first")),
                 // Nothing of the agent's own recognised (a screen the
                 // readers do not know, or one that still looks like the
@@ -993,6 +1004,13 @@ impl AgentService {
                 Ok(()) => {}
                 Err(e) if c.force && may_send_anyway(&e) => {
                     debug!(terminal = %terminal, launch = %c.launch_id, reason = ?e.details.as_ref().and_then(|d| d.get(REFUSAL_REASON)), "sent anyway past the screen check");
+                    // An overlay the reader names a dismiss key for (omp's
+                    // launch notice: Esc) would take the paste: its key
+                    // first, then the empty input box awaited, as for a
+                    // bound session.
+                    if let Some(key) = dismiss {
+                        self.dismiss_overlay(&Launching { h: &h, terminal, launch: &c.launch_id }, key).await?;
+                    }
                 }
                 Err(e) => return Err(e),
             }
@@ -1724,6 +1742,55 @@ mod tests {
             assert_eq!(e.details.unwrap()["reason"], "not_ready", "force {force}");
         }
         assert!(w.keys().is_empty(), "nothing typed: {:?}", w.keys());
+    }
+
+    /// An agy screen from the adapter's fixtures.
+    fn agy_screen(name: &str) -> String {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yahui-agents/tests/fixtures/screens/agy").join(name);
+        std::fs::read_to_string(p).unwrap()
+    }
+
+    /// `launch.send` `n` to the launch `id`.
+    async fn launch_send(w: &World, n: u32, id: &LaunchId, force: bool) -> Result<ManagementResult, ApiError> {
+        let t = w.public().await;
+        let cmd = CommandId::from(format!("s-{n}"));
+        let c = ManagementCommand::LaunchSend(LaunchSend { terminal_id: TerminalId::from("term-1"), launch_id: id.clone(), text: "hello".into(), force });
+        let r = w.svc.launch_command(&cmd, &w.rt(), &t, &c, Instant::now()).await;
+        w.svc.finish(&t, &cmd, Delivered::Settled);
+        r
+    }
+
+    /// A `ready` launch, then an overlay over its box whose dismiss key the
+    /// reader names (agy's survey and its Skip, `0`, stand in for omp's
+    /// launch notice and its Esc: both read as a menu with such a key). A
+    /// waiting message is held back `menu_open`, which may be sent anyway;
+    /// sent anyway, the key goes first and, once the empty box is back, the
+    /// message. Before: the text was typed into the overlay.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_anyway_at_launch_takes_the_overlay_away_first() {
+        let w = world().await;
+        let id = w.wrapped_ready().await;
+        w.ctl("fake.set_screen", json!({"text": agy_screen("survey-native.ansi"), "on_key": [{"key": "0", "text": agy_screen("idle-empty.ansi")}]}));
+        let e = launch_send(&w, 1, &id, false).await.unwrap_err();
+        let d = e.details.unwrap();
+        assert_eq!((d["reason"].as_str(), d["overridable"].as_bool()), (Some("menu_open"), Some(true)));
+        assert!(w.keys().is_empty(), "nothing typed: {:?}", w.keys());
+        launch_send(&w, 2, &id, true).await.expect("typed");
+        assert_eq!(w.keys(), ["0", "prompt:hello"]);
+    }
+
+    /// The same, the overlay still there after its key: refused
+    /// `menu_open`, not to be sent anyway again; only the key was pressed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_anyway_at_launch_is_refused_when_the_overlay_stays() {
+        let w = world().await;
+        let id = w.wrapped_ready().await;
+        w.ctl("fake.set_screen", json!({"text": agy_screen("survey-native.ansi")}));
+        let e = launch_send(&w, 1, &id, true).await.unwrap_err();
+        let d = e.details.unwrap();
+        assert_eq!((d["reason"].as_str(), d.get("overridable")), (Some("menu_open"), None));
+        assert_eq!(w.keys(), ["0"]);
+        assert_eq!(w.term().await.launch.map(|l| l.state), Some(LaunchState::Ready), "nothing sent: still waiting for a message");
     }
 
     // An agent started by hand that waits for its first message.

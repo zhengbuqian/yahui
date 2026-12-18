@@ -1002,30 +1002,24 @@ impl AgentService {
         }
     }
 
-    /// A message sent anyway over an overlay with a dismiss key: the key
-    /// pressed, then the screen read every [`DISMISS_EVERY`] until it shows
-    /// the empty input box, at most [`DISMISS_WAIT`] (agy's survey gives
-    /// it back in about 110 ms). Refused when it does not come back
-    /// (`menu_open`, not to be overridden: the key was pressed and nothing
-    /// else typed).
-    pub(super) async fn dismiss_overlay(&self, adm: &Admitted, key: &'static str) -> Result<(), ApiError> {
-        let Some(reader) = adm.reader else { return Err(unavailable(UnavailableReason::MenuOpen, "a menu is open over the agent's input box")) };
-        let backend: Arc<dyn Backend> = self.engine.backend().clone();
-        backend.agent_input(&adm.session, &adm.native, AgentInput::Key { key }).await?;
-        let status = self.engine.terminal(adm.terminal.as_str()).and_then(|t| t.status).map(|s| s.state);
+    /// A message sent anyway over an overlay with a dismiss key, to a bound
+    /// session (`prompt.submit`, [`Bound`]) or to a launch (`launch.send`,
+    /// keys as the launch types them): the key pressed, then the screen
+    /// read every [`DISMISS_EVERY`] until it shows the empty input box, at
+    /// most [`DISMISS_WAIT`] (agy's survey gives it back in about 110 ms).
+    /// Refused when it does not come back (`menu_open`, not to be
+    /// overridden: the key was pressed and nothing else typed).
+    pub(super) async fn dismiss_overlay(&self, at: &impl Answering, key: &'static str) -> Result<(), ApiError> {
+        at.input(self, AgentInput::Key { key }).await?;
         let deadline = Instant::now() + DISMISS_WAIT;
         loop {
             tokio::time::sleep(DISMISS_EVERY).await;
-            if let Ok((state, begun)) = self.read_screen(&adm.terminal, &adm.session, &adm.native, reader).await {
-                let empty = state == ScreenState::Input { input: InputBox::Empty };
-                self.observe(&adm.terminal, Some(&adm.token), state, begun, status.clone(), 0);
-                if empty {
-                    debug!(terminal = %adm.terminal, key, "overlay dismissed before a message sent anyway");
-                    return Ok(());
-                }
+            if matches!(at.read(self).await, Ok(ScreenState::Input { input: InputBox::Empty })) {
+                debug!(terminal = %at.terminal(), key, "overlay dismissed before a message sent anyway");
+                return Ok(());
             }
             if Instant::now() >= deadline {
-                info!(terminal = %adm.terminal, key, "the overlay's dismiss key gave no empty input box; the message was not typed");
+                info!(terminal = %at.terminal(), key, "the overlay's dismiss key gave no empty input box; the message was not typed");
                 return Err(unavailable(
                     UnavailableReason::MenuOpen,
                     "the agent's overlay did not give back an empty input box after its dismiss key; the message was not typed",
@@ -1641,7 +1635,9 @@ enum Reread {
 /// Where an answer's keys go and how its screen is read: a session's
 /// request ([`Bound`], `request.answer`) or a launch's ask held for its
 /// answer (`launch.answer`). The steps that carry an option out are the
-/// same for both ([`AgentService::carry_out`]).
+/// same for both ([`AgentService::carry_out`]), and so is the key that
+/// takes an overlay away before a message sent anyway
+/// ([`AgentService::dismiss_overlay`]: `prompt.submit`, `launch.send`).
 pub(super) trait Answering: Sync {
     fn terminal(&self) -> &TerminalId;
     /// Types one input into the terminal.

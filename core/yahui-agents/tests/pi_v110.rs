@@ -63,7 +63,7 @@ fn an_empty_box_under_the_changelogs_rule_reads_empty() {
 #[test]
 fn the_launch_reader_is_ready_under_the_changelogs_rule() {
     for name in IDLE {
-        assert_eq!(pi::launch_pi(&ansi(name)), LaunchScreen::Ready { input: Some(InputBox::Empty) }, "{name}");
+        assert_eq!(pi::launch_pi(&ansi(name)), LaunchScreen::Ready { input: Some(InputBox::Empty), dismiss: None }, "{name}");
     }
 }
 
@@ -90,7 +90,7 @@ fn drafts_read_as_drafts() {
     for name in DRAFTS {
         assert_eq!(pi::read_pi(&ansi(name)), DRAFT, "{name}");
         assert_eq!(pi::read_pi(&text(name)), DRAFT, "{name} (text)");
-        assert_eq!(pi::launch_pi(&ansi(name)), LaunchScreen::Ready { input: Some(InputBox::Draft) }, "{name}");
+        assert_eq!(pi::launch_pi(&ansi(name)), LaunchScreen::Ready { input: Some(InputBox::Draft), dismiss: None }, "{name}");
     }
     // The cursor moved back into the text: drawn on a letter, not after it.
     let raw = raw("v110-draft-120", "ansi");

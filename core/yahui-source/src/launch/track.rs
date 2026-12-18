@@ -168,7 +168,7 @@ impl Track {
             self.unknown = None;
         }
         // The hold counts only reads of the empty box.
-        let empty_box = matches!(seen, LaunchScreen::Ready { input: Some(InputBox::Empty | InputBox::Unreadable) });
+        let empty_box = matches!(seen, LaunchScreen::Ready { input: Some(InputBox::Empty | InputBox::Unreadable), .. });
         if !empty_box {
             self.ready_since = None;
         }
@@ -258,7 +258,7 @@ mod tests {
 
     /// The empty input box.
     fn ready() -> LaunchScreen {
-        LaunchScreen::Ready { input: Some(InputBox::Empty) }
+        LaunchScreen::Ready { input: Some(InputBox::Empty), dismiss: None }
     }
 
     fn unknown(d: &str) -> LaunchScreen {
@@ -444,7 +444,7 @@ mod tests {
     fn a_draft_held_one_second_does_not_make_the_launch_ready() {
         let t0 = Instant::now();
         for input in [Some(InputBox::Draft), None] {
-            let seen = || LaunchScreen::Ready { input };
+            let seen = || LaunchScreen::Ready { input, dismiss: None };
             let mut t = Track::new(t0, READY_HOLD);
             assert_eq!(t.see(seen(), 1, "l", t0), Step::Keep, "{input:?}");
             assert_eq!(t.see(seen(), 1, "l", t0 + READY_HOLD), Step::Keep, "{input:?}");
@@ -457,7 +457,7 @@ mod tests {
                 Step::Set(LaunchState::NeedsTerminal { reason: LaunchReason::LaunchTimeout, detail: None, overridable: true, diagnosis: None }),
                 "{input:?}"
             );
-            let empty = || LaunchScreen::Ready { input: Some(InputBox::Empty) };
+            let empty = || LaunchScreen::Ready { input: Some(InputBox::Empty), dismiss: None };
             assert_eq!(t.see(empty(), 3, "l", t0 + s(50)), Step::Keep);
             assert_eq!(t.see(empty(), 3, "l", t0 + s(50) + READY_HOLD), Step::Set(LaunchState::Ready));
         }
@@ -485,7 +485,7 @@ mod tests {
         assert!(t.published());
         let from = t0 + s(70);
         for input in [Some(InputBox::Draft), None] {
-            assert_eq!(t.see(LaunchScreen::Ready { input }, 4, "l", from + LOST_HOLD * 2), Step::Keep, "{input:?}");
+            assert_eq!(t.see(LaunchScreen::Ready { input, dismiss: None }, 4, "l", from + LOST_HOLD * 2), Step::Keep, "{input:?}");
         }
         assert_eq!(t.see(unknown("Working"), 5, "l", from + LOST_HOLD * 2), Step::Keep);
         assert_eq!(t.see(unknown("Working"), 5, "l", from + LOST_HOLD * 3 - ms(1)), Step::Keep);

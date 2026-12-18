@@ -98,7 +98,7 @@ fn a_question_over_two_rows_is_read_whole() {
 fn the_model_selector_is_a_picker() {
     for (name, s) in both("model-picker") {
         assert_eq!(pi::read_omp(&s), PICKER, "{name}");
-        assert_eq!(pi::launch_omp(&s), LaunchScreen::Ready { input: None }, "{name}");
+        assert_eq!(pi::launch_omp(&s), LaunchScreen::Ready { input: None, dismiss: None }, "{name}");
     }
 }
 

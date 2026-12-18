@@ -3065,7 +3065,10 @@ impl AgentService {
                 // feedback survey: Skip) would take the paste: its key
                 // first, then the empty input box awaited.
                 if let Some(key) = self.dismiss_key(&adm.terminal) {
-                    self.dismiss_overlay(adm, key).await?;
+                    if adm.reader.is_none() {
+                        return Err(unavailable(UnavailableReason::MenuOpen, "a menu is open over the agent's input box"));
+                    }
+                    self.dismiss_overlay(&screen::Bound(adm), key).await?;
                 }
                 None
             }

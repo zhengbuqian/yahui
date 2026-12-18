@@ -149,9 +149,10 @@ pub fn launch(s: &Screen) -> crate::launch::LaunchScreen {
     if let Some((first, status, _bottom, _col)) = input_box(s) {
         if logo_above(s, first) && !panel(s, first) {
             return match box_state(s, first, status) {
-                ScreenState::Input { input: InputBox::Draft } if !s.styled => LaunchScreen::Ready { input: Some(InputBox::Unreadable) },
-                ScreenState::Input { input } => LaunchScreen::Ready { input: Some(input) },
-                _ => LaunchScreen::Ready { input: None },
+                ScreenState::Input { input: InputBox::Draft } if !s.styled => LaunchScreen::Ready { input: Some(InputBox::Unreadable), dismiss: None },
+                ScreenState::Input { input } => LaunchScreen::Ready { input: Some(input), dismiss: None },
+                ScreenState::Menu { dismiss, .. } => LaunchScreen::Ready { input: None, dismiss },
+                _ => LaunchScreen::Ready { input: None, dismiss: None },
             };
         }
     }

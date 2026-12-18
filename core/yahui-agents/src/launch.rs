@@ -136,9 +136,13 @@ pub enum LaunchScreen {
     Starting,
     /// The agent is up at its input box and no session is bound: `ready`.
     /// `input` is the box as read, for `launch.send`'s typing gate
-    /// (`Draft`: `draft_present`); `None`: a menu or picker the user opened
-    /// in the terminal covers it (`menu_open`).
-    Ready { input: Option<InputBox> },
+    /// (`Draft`: `draft_present`); `None`: a menu or picker covers it
+    /// (`menu_open`), one the user opened in the terminal or one the agent
+    /// shows by itself (omp's launch notice). `dismiss`: the key that takes
+    /// that overlay away and changes nothing else, as the agent's reader
+    /// names it (`ScreenState::Menu.dismiss`); a message sent anyway
+    /// presses it first.
+    Ready { input: Option<InputBox>, dismiss: Option<&'static str> },
     /// A startup confirmation or offer Yahui answers by keys: `asking`.
     Ask(LaunchAsk),
     /// `needs_terminal`: the agent's sign-in or first-run setup (not final:
@@ -351,8 +355,8 @@ pub(crate) fn ask(kind: RequestKind, dialog: Dialog, message: Option<String>, ad
 /// (opencode's home), and a view without one is not ready.
 pub(crate) fn from_reader(s: &Screen, state: ScreenState) -> LaunchScreen {
     match state {
-        ScreenState::Input { input } => LaunchScreen::Ready { input: Some(input) },
-        ScreenState::Menu { .. } => LaunchScreen::Ready { input: None },
+        ScreenState::Input { input } => LaunchScreen::Ready { input: Some(input), dismiss: None },
+        ScreenState::Menu { dismiss, .. } => LaunchScreen::Ready { input: None, dismiss },
         ScreenState::NoSession { view } => LaunchScreen::Unknown { why: view, detail: prominent_line(s) },
         ScreenState::Dialog { dialog } if dialog.kind == DialogKind::Trust => match dialog.answer_in_terminal {
             None => ask(RequestKind::Trust, dialog, None, None),

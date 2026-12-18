@@ -122,7 +122,8 @@ fn moved(raw: &str, top: &str, by: usize, tail: &str) -> String {
 /// The notice is an overlay over the input box, not the agent asking: a
 /// message is held back as for a menu (`menu_open`, which may be sent
 /// anyway: Esc first, then the empty box awaited), and the launch is ready
-/// with a menu over the box. The model line under it is covered: nothing is
+/// with a menu over the box that Esc takes away (a message sent anyway at
+/// launch presses it first). Before: the launch reading named no key. The model line under it is covered: nothing is
 /// read from it (no guess). Once the notice is gone the same screen is the
 /// empty input box with its model line.
 #[test]
@@ -130,13 +131,13 @@ fn the_wrapped_notice_is_an_overlay_that_esc_puts_off() {
     let shown = screen(&[above(), vec![String::new()], notice(27, HINT)]);
     for (name, s) in both(&shown) {
         assert_eq!(pi::read_omp(&s), ScreenState::Menu { menu: MenuKind::Picker, dismiss: Some("esc") }, "{name}");
-        assert_eq!(pi::launch_omp(&s), LaunchScreen::Ready { input: None }, "{name}");
+        assert_eq!(pi::launch_omp(&s), LaunchScreen::Ready { input: None, dismiss: Some("esc") }, "{name}");
         assert_eq!(pi::status_line_omp(&s, &Known::default()), vec![], "{name}");
     }
     let gone = screen(&[above(), vec![String::new(), STATUS.into(), "╰─".into()]]);
     for (name, s) in both(&gone) {
         assert_eq!(pi::read_omp(&s), ScreenState::Input { input: InputBox::Empty }, "{name}");
-        assert_eq!(pi::launch_omp(&s), LaunchScreen::Ready { input: Some(InputBox::Empty) }, "{name}");
+        assert_eq!(pi::launch_omp(&s), LaunchScreen::Ready { input: Some(InputBox::Empty), dismiss: None }, "{name}");
         assert_eq!(
             pi::status_line_omp(&s, &Known::default()),
             vec![(SettingCategory::Model, "Example-Model".to_owned()), (SettingCategory::Effort, "low".to_owned())],

@@ -54,7 +54,7 @@ fn needs(reason: LaunchReason, detail: &str) -> LaunchScreen {
     LaunchScreen::NeedsTerminal { reason, detail: Some(detail.to_owned()) }
 }
 
-const READY: LaunchScreen = LaunchScreen::Ready { input: Some(InputBox::Empty) };
+const READY: LaunchScreen = LaunchScreen::Ready { input: Some(InputBox::Empty), dismiss: None };
 
 // ---------------------------------------------------------------------------
 // Claude Code
@@ -120,7 +120,7 @@ fn claude_sign_in_and_first_run_need_the_terminal() {
         needs(LaunchReason::FirstRunSetup, "Choose the text style that looks best with your terminal")
     );
     assert_eq!(seen("claude", &ansi("claude", "idle-empty")), READY);
-    assert_eq!(seen("claude", &ansi("claude", "draft")), LaunchScreen::Ready { input: Some(InputBox::Draft) });
+    assert_eq!(seen("claude", &ansi("claude", "draft")), LaunchScreen::Ready { input: Some(InputBox::Draft), dismiss: None });
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn agy_sign_in_and_first_run_need_the_terminal() {
     assert_eq!(seen("agy", &ansi("agy", "idle-empty")), READY);
     // agy 1.5.32: its placeholder in the empty box (faint), under a notice.
     assert_eq!(seen("agy", &ansi("agy", "v1532-start")), READY);
-    assert_eq!(seen("agy", &text("agy", "v1532-start")), LaunchScreen::Ready { input: Some(InputBox::Unreadable) });
+    assert_eq!(seen("agy", &text("agy", "v1532-start")), LaunchScreen::Ready { input: Some(InputBox::Unreadable), dismiss: None });
 }
 
 // ---------------------------------------------------------------------------
@@ -385,9 +385,9 @@ fn omp_update_banner_and_key_hint_are_ready() {
 fn opencode_home_is_ready() {
     // No session until the first message: its home's box takes it.
     assert_eq!(seen("opencode", &ansi("opencode", "home")), READY);
-    assert_eq!(seen("opencode", &ansi("opencode", "home-draft")), LaunchScreen::Ready { input: Some(InputBox::Draft) });
+    assert_eq!(seen("opencode", &ansi("opencode", "home-draft")), LaunchScreen::Ready { input: Some(InputBox::Draft), dismiss: None });
     // A text-only read cannot tell the placeholder from typed text.
-    assert_eq!(seen("opencode", &text("opencode", "home")), LaunchScreen::Ready { input: Some(InputBox::Unreadable) });
+    assert_eq!(seen("opencode", &text("opencode", "home")), LaunchScreen::Ready { input: Some(InputBox::Unreadable), dismiss: None });
     assert_eq!(seen("opencode", &ansi("opencode", "idle-empty")), READY);
 }
 
@@ -416,7 +416,7 @@ fn opencode_home_is_ready_in_a_pane_of_any_height() {
     let shell = Shell { command: &command, before: Some(&before), returned: false };
     for rows in [41, 50, 60, 80] {
         assert_eq!(d.read(&opencode_home_in(rows, "home"), &shell), READY, "{rows} rows");
-        assert_eq!(d.read(&opencode_home_in(rows, "home-draft"), &shell), LaunchScreen::Ready { input: Some(InputBox::Draft) }, "{rows} rows");
+        assert_eq!(d.read(&opencode_home_in(rows, "home-draft"), &shell), LaunchScreen::Ready { input: Some(InputBox::Draft), dismiss: None }, "{rows} rows");
         // A bound session's reader (after `/new`) sees the same home.
         assert_eq!(yahui_agents::screen::opencode::read(&opencode_home_in(rows, "home")), yahui_agents::screen::ScreenState::NoSession { view: "home" }, "{rows} rows");
     }
@@ -698,7 +698,7 @@ fn a_line_typed_ahead_of_a_slow_shell_reads_the_agent_under_it() {
     let start = raw("agy", "v1532-start", "txt");
     let now = Screen::from_text(&format!("{command}\n{PROMPT} {command}\n{start}"));
     let blank = Screen::from_text("");
-    let ready = LaunchScreen::Ready { input: Some(InputBox::Unreadable) };
+    let ready = LaunchScreen::Ready { input: Some(InputBox::Unreadable), dismiss: None };
     // While the shell starts (the line echoed, then the prompt with the
     // line): not read as the agent gone.
     for early in [command.clone(), format!("{command}\n{PROMPT} {command}")] {
