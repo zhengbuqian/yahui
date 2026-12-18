@@ -192,7 +192,7 @@ for (const engine of ['chromium', 'webkit']) {
       assert.deepEqual(await btn(), {stop: true, label: 'Stop response', disabled: false});
       assert.deepEqual(await hints(), []);
       // Its tooltip says what it does, with no key: Esc in the chat page does not stop the agent.
-      assert.equal(await t.page.getAttribute('#composer-send', 'title'), 'Interrupt');
+      assert.equal(await t.page.getAttribute('#composer-send', 'data-tip'), 'Interrupt');
       await t.page.focus('#composer-input');
       await t.page.keyboard.press('Escape');
       await t.frame();

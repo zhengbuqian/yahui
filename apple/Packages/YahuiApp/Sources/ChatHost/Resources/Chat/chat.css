@@ -713,7 +713,7 @@ html[data-input="touch"] #pane.drop-no::after { content: attr(data-drop-reason);
  * else: no pointer, no hover fill. With one (`aria-haspopup`, chat.js) it opens the breakdown: the pointer,
  * and on hover or while open the round fill of the composer's other round controls (the "+": 26 px), its
  * hole filled the same; the press area as large as the fill (touch: 44 pt, the ring moved off its
- * neighbours so the area covers none of them). Its tooltip is the page's own (chat.js showCtxTip). */
+ * neighbours so the area covers none of them). Its tooltip is the page's own (chat.js watchTip), as Send's is. */
 #composer button.mc-ctx { -webkit-appearance: none; appearance: none; border: 0; padding: 0; font: inherit; cursor: default; }
 #composer button.mc-ctx:focus-visible { border-radius: 50%; }
 #composer button.mc-ctx[hidden] { display: none; }
@@ -729,7 +729,7 @@ html[data-input="touch"] #pane.drop-no::after { content: attr(data-drop-reason);
 html[data-input="touch"] #composer button.mc-ctx[aria-haspopup] { margin-left: 8px; margin-right: 8px; }
 html[data-input="touch"] #composer button.mc-ctx[aria-haspopup]::before { inset: auto; left: 50%; top: 50%;
   width: max(44px, calc(44px / var(--view-scale, 1))); height: max(44px, calc(44px / var(--view-scale, 1))); transform: translate(-50%, -50%); }
-.ctx-tip { position: fixed; z-index: 40; pointer-events: none; }
+.own-tip { position: fixed; z-index: 40; pointer-events: none; }
 
 /* The context breakdown (chat.js openCtxPop): a popover above the composer at the ring; the phone: the
  * screen's width. Header ("N% used", used / window), one bar, the categories (counted, then room, then

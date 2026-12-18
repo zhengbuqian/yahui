@@ -2375,7 +2375,7 @@
     box.className = 'mc' + (c.mode === 'readonly' ? ' ro' : '');
     const model = ctxFor(store).setting('model'), effort = ctxFor(store).setting('effort');
     if (c.mode === 'readonly') {
-      hideCtxTip(); closeCtxPop();
+      hideTip(); closeCtxPop();
       box.innerHTML = `<span class="ki g-lock" aria-hidden="true"></span><span class="ph" id="composer-reason">${e(c.reason)}</span>`;
       box.setAttribute('aria-label', c.reason);
       return;
@@ -2425,6 +2425,7 @@
         if (b && !b.disabled) { ev.preventDefault(); chipClick(b.dataset.chip); }
       });
       box.querySelector('#composer-send').addEventListener('click', () => (sendIsStop() ? stop() : send()));
+      watchTip(box.querySelector('#composer-send'));
       watchCtxRing(box.querySelector('.mc-ctx'));
       autosize(ta);
       watchComposerWidths(box);
@@ -2454,8 +2455,8 @@
     if (cr) {
       ring.hidden = false; ring.style.setProperty('--p', cr.percent + '%');
       ring.setAttribute('aria-label', cr.label);
-      if (ctxTip.el && ctxTip.el.textContent !== ring.getAttribute('aria-label')) ctxTip.el.textContent = ring.getAttribute('aria-label');
-    } else { ring.hidden = true; ring.removeAttribute('aria-label'); hideCtxTip(); }
+      setTip(ring, cr.label);
+    } else { ring.hidden = true; ring.removeAttribute('aria-label'); setTip(ring, ''); }
     // The agent's breakdown (`breakdown`): the ring opens it; without one it is not offered.
     const bd = cr && cr.breakdown;
     if (bd) { ring.setAttribute('aria-haspopup', 'dialog'); ring.setAttribute('aria-expanded', String(!!ctxPop.el)); }
@@ -2602,7 +2603,7 @@
   function renderNative() {
     const c = composer, box = $('#composer');
     // The web composer's controls (and their listeners) go once.
-    if (box.firstChild || !box.hidden) { hideCtxTip(); box.innerHTML = ''; box.hidden = true; box.className = 'mc'; box.removeAttribute('aria-label'); }
+    if (box.firstChild || !box.hidden) { hideTip(); box.innerHTML = ''; box.hidden = true; box.className = 'mc'; box.removeAttribute('aria-label'); }
     // (A launch has no conversation to list commands for: asked once it is handed over.)
     if (c.mode === 'send' && !cmd.asked && !launch) { cmd.asked = true; post({ type: 'commands' }); }
     const ck = JSON.stringify(store.header.capabilities || null) + c.mode;
@@ -2802,22 +2803,63 @@
     if (!linkMenu.owner || linkMenu.pinned) return;
     linkMenu.timer = setTimeout(() => { if (linkMenu.owner && !linkMenu.pinned) closeLinkMenu(); }, LINKS_CLOSE_MS);
   }
-  // The context ring's tooltip: the page's own (the design's `.tip`), not the system's, which waits
-  // its fixed delay. It shows CTX_TIP_MS after a mouse comes over the ring or the ring takes the
-  // keyboard, above the ring, with the ring's label; it goes when the pointer leaves, on blur and on
-  // Esc. The ring is a button: with the agent's breakdown (`info.context.breakdown`) a press opens it
+  // The composer's tooltips (the context ring's, Send's): the page's own (the design's `.tip`), not the
+  // system's, which waits its fixed delay and keeps the words it took when the pointer last moved. A
+  // control watched here shows its `data-tip` TIP_MS after a mouse comes over it or it takes the
+  // keyboard, above it; it goes when the pointer leaves (not while the control holds the keyboard from
+  // the keyboard), on blur and on Esc. setTip changes the words, a shown tip's too, at once. While the
+  // context breakdown is open, no tooltip.
+  const TIP_MS = 150;
+  const tip = { el: null, timer: 0, owner: null };
+  function watchTip(owner) {
+    owner.addEventListener('pointerenter', ev => { if (ev.pointerType !== 'touch') showTipSoon(owner); });
+    owner.addEventListener('pointerleave', ev => { if (ev.pointerType !== 'touch' && !(document.activeElement === owner && owner.matches(':focus-visible'))) hideTip(); });
+    owner.addEventListener('focus', () => showTipSoon(owner));
+    owner.addEventListener('blur', hideTip);
+    owner.addEventListener('keydown', ev => { if (ev.key === 'Escape' && tip.owner === owner) { ev.preventDefault(); ev.stopPropagation(); hideTip(); } });
+  }
+  function setTip(owner, text) {
+    if (text) owner.dataset.tip = text; else delete owner.dataset.tip;
+    if (tip.owner !== owner) return;
+    if (!text) hideTip();
+    else if (tip.el.textContent !== text) { tip.el.textContent = text; placeTip(); }
+  }
+  function showTipSoon(owner) {
+    clearTimeout(tip.timer);
+    if (ctxPop.el || tip.owner === owner) return;
+    tip.timer = setTimeout(() => showTip(owner), TIP_MS);
+  }
+  function showTip(owner) {
+    const text = owner.dataset.tip;
+    if (!owner.isConnected || owner.hidden || !text || ctxPop.el) return;
+    hideTip();
+    const el = document.createElement('div');
+    el.className = 'tip own-tip';
+    el.id = 'own-tip';
+    el.setAttribute('role', 'tooltip');
+    el.textContent = text;
+    document.body.appendChild(el);
+    owner.setAttribute('aria-describedby', el.id);
+    Object.assign(tip, { el, owner });
+    placeTip();
+  }
+  function placeTip() {
+    const el = tip.el, b = tip.owner.getBoundingClientRect();
+    el.style.left = Math.max(4, Math.min(b.left + b.width / 2 - el.offsetWidth / 2, innerWidth - el.offsetWidth - 4)) + 'px';
+    el.style.top = Math.max(4, b.top - el.offsetHeight - 6) + 'px';
+  }
+  function hideTip() {
+    clearTimeout(tip.timer);
+    if (tip.owner) tip.owner.removeAttribute('aria-describedby');
+    if (tip.el) tip.el.remove();
+    tip.el = null; tip.owner = null;
+  }
+  // The context ring: a button: with the agent's breakdown (`info.context.breakdown`) a press opens it
   // (openCtxPop) and the ring looks clickable on hover; without one a press does nothing (the message
-  // box keeps the keyboard) and nothing on hover says it can be clicked. While the breakdown is open,
-  // no tooltip.
-  const CTX_TIP_MS = 150;
-  const ctxTip = { el: null, timer: 0, ring: null };
+  // box keeps the keyboard) and nothing on hover says it can be clicked. Its tooltip is its label.
   function watchCtxRing(ring) {
     ring.addEventListener('mousedown', ev => ev.preventDefault());
-    ring.addEventListener('pointerenter', ev => { if (ev.pointerType !== 'touch') showCtxTipSoon(ring); });
-    ring.addEventListener('pointerleave', ev => { if (ev.pointerType !== 'touch' && document.activeElement !== ring) hideCtxTip(); });
-    ring.addEventListener('focus', () => showCtxTipSoon(ring));
-    ring.addEventListener('blur', hideCtxTip);
-    ring.addEventListener('keydown', ev => { if (ev.key === 'Escape' && ctxTip.el) { ev.preventDefault(); ev.stopPropagation(); hideCtxTip(); } });
+    watchTip(ring);
     // A mouse press keeps the message box's keyboard (above); the keyboard (Enter, Space) and an
     // accessibility press move it into the breakdown.
     ring.addEventListener('click', ev => {
@@ -2825,33 +2867,6 @@
       if (ctxPop.el) { closeCtxPop(); return; }
       openCtxPop(ring, ev.detail === 0 || document.activeElement === ring);
     });
-  }
-  function showCtxTipSoon(ring) {
-    clearTimeout(ctxTip.timer);
-    if (ctxPop.el || (ctxTip.el && ctxTip.ring === ring)) return;
-    ctxTip.timer = setTimeout(() => showCtxTip(ring), CTX_TIP_MS);
-  }
-  function showCtxTip(ring) {
-    const text = ring.getAttribute('aria-label');
-    if (!ring.isConnected || ring.hidden || !text || ctxPop.el) return;
-    hideCtxTip();
-    const el = document.createElement('div');
-    el.className = 'tip ctx-tip';
-    el.id = 'ctx-tip';
-    el.setAttribute('role', 'tooltip');
-    el.textContent = text;
-    document.body.appendChild(el);
-    const b = ring.getBoundingClientRect();
-    el.style.left = Math.max(4, Math.min(b.left + b.width / 2 - el.offsetWidth / 2, innerWidth - el.offsetWidth - 4)) + 'px';
-    el.style.top = Math.max(4, b.top - el.offsetHeight - 6) + 'px';
-    ring.setAttribute('aria-describedby', el.id);
-    Object.assign(ctxTip, { el, ring });
-  }
-  function hideCtxTip() {
-    clearTimeout(ctxTip.timer);
-    if (ctxTip.ring) ctxTip.ring.removeAttribute('aria-describedby');
-    if (ctxTip.el) ctxTip.el.remove();
-    ctxTip.el = null; ctxTip.ring = null;
   }
 
   // The context breakdown (03.03 §7.2.1): what the context holds, as the agent last
@@ -2922,7 +2937,7 @@
   function openCtxPop(ring, keyboard) {
     const bd = ctxNow().breakdown;
     if (!bd || !bd.content) return;
-    dismissPopups(); hideCtxTip();
+    dismissPopups(); hideTip();
     const el = document.createElement('div');
     el.className = 'cbd';
     el.id = 'ctx-bd';
@@ -3135,7 +3150,8 @@
     b.classList.toggle('uploading', s.uploading);
     if (s.uploading) b.style.setProperty('--p', s.progress + '%');
     b.disabled = s.disabled;
-    b.title = s.why;
+    // Its tooltip is the page's own (watchTip): a shown one follows the state while the pointer rests.
+    setTip(b, s.why);
   }
   // The composer (Mac): the text uses the box's full width; the controls (model, effort, usage, Send)
   // sit at the bottom right, on the text's last line while that line ends before them, else on a row

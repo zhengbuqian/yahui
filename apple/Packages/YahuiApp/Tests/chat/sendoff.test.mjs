@@ -77,7 +77,7 @@ for (const engine of ['chromium', 'webkit']) {
         assert.ok(words && !/\{agent\}/.test(words), r);
         assert.deepEqual(await t.hints(), [{text: words, warn: term, terminal: term}], r);
         // The arrow is off and its tooltip is the same sentence.
-        assert.deepEqual(await t.page.$eval('#composer-send', b => [b.disabled, b.title]), [true, words], r);
+        assert.deepEqual(await t.page.$eval('#composer-send', b => [b.disabled, b.dataset.tip]), [true, words], r);
       }
       await t.on();
       assert.deepEqual(await t.hints(), [], 'sending again: the line goes');

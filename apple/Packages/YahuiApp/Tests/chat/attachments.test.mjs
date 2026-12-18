@@ -49,7 +49,7 @@ test('"+" with a policy; chips with progress; Return queues the send until the u
     assert.equal(await t.page.isVisible('#composer-att .att-c.busy .att-ring'), true, 'the ring while uploading');
     assert.match(await t.page.textContent('#composer-att .att-n b'), /…/, 'the name loses its middle');
     assert.match(await t.page.textContent('#composer-att .att-n i'), /25% · 4\.0 MB/);
-    assert.equal(await t.page.getAttribute('#composer-send', 'title'), 'Uploading…');
+    assert.equal(await t.page.getAttribute('#composer-send', 'data-tip'), 'Uploading…');
     // Return: queued, nothing sent; Esc: not queued any more.
     await t.page.click('#composer-input');
     await t.page.keyboard.press('Enter');

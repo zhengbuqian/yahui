@@ -155,7 +155,7 @@ for (const engine of ['chromium', 'webkit']) {
       // The composer takes a message; it waits.
       await t.page.fill('#composer-input', TEXT);
       assert.equal(await t.page.locator('#composer-send').isDisabled(), false);
-      assert.equal(await t.page.getAttribute('#composer-send', 'title'), 'Sends when ready (↩)');
+      assert.equal(await t.page.getAttribute('#composer-send', 'data-tip'), 'Sends when ready (↩)');
       await t.page.press('#composer-input', 'Enter');
       await t.frame();
       assert.equal(t.posts('launchSend').length + t.posts('send').length, 0, 'nothing goes before ready');
@@ -184,7 +184,7 @@ for (const engine of ['chromium', 'webkit']) {
       assert.deepEqual(await t.rows(), ['sent', 'sent']);
       // Ready: a new message goes at once.
       await t.page.fill('#composer-input', THIRD);
-      assert.equal(await t.page.getAttribute('#composer-send', 'title'), 'Send (↩)');
+      assert.equal(await t.page.getAttribute('#composer-send', 'data-tip'), 'Send (↩)');
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });
