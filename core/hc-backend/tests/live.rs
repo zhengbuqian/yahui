@@ -277,8 +277,86 @@ async fn structural_commands_on_an_empty_core() {
     exec(&b, "workspace.close", json!({"workspace_id": ws, "terminals": "end"})).await;
     let a = until(&b, "the closed workspace", |a, _| a.workspace(&ws).is_none().then(|| a.clone())).await;
     assert_eq!(a.workspaces.len(), 1);
-    assert_eq!(a.terminals[&term1].lifecycle, Lifecycle::Finished);
+    assert!(!a.terminals.contains_key(&term1), "ended by the close: removed");
     upstream_agrees(&other, &a).await;
+    b.shutdown().await;
+}
+
+/// Every terminal the core lists, finished ones too.
+async fn listed(c: &Client) -> Vec<String> {
+    let r = c.call_raw("terminal.list", json!({"all": true})).await.unwrap();
+    r["terminals"].as_array().unwrap().iter().map(|t| t["address"].as_str().unwrap().to_owned()).collect()
+}
+
+/// A workspace `W` of one tab whose pane `p1` is split twice (`p2`
+/// right, `p3` down), and a second tab `t2` of two panes; all idle shells.
+/// Returns the backend and the ids by name (`ws`, `p1`…`p4`, `t2`, `term1`…`term5`).
+async fn two_tabs(core: &Core) -> (Backend, std::collections::HashMap<&'static str, String>) {
+    let b = core.backend().await;
+    let dir = mkdir(&core.home().join("w"));
+    let mut ids = std::collections::HashMap::new();
+    let r = val(&exec(&b, "workspace.create", json!({"folder": dir, "label": "W"})).await);
+    for (k, f) in [("ws", "workspace_id"), ("p1", "pane_id"), ("term1", "terminal_id")] {
+        ids.insert(k, r[f].as_str().unwrap().to_owned());
+    }
+    for (pane, term, direction) in [("p2", "term2", "right"), ("p3", "term3", "down")] {
+        let r = val(&exec(&b, "pane.split", json!({"pane_id": ids["p1"], "direction": direction, "terminal": {}})).await);
+        ids.insert(pane, r["pane_id"].as_str().unwrap().to_owned());
+        ids.insert(term, r["terminal_id"].as_str().unwrap().to_owned());
+    }
+    let r = val(&exec(&b, "tab.create", json!({"workspace_id": ids["ws"]})).await);
+    for (k, f) in [("t2", "tab_id"), ("p4", "pane_id"), ("term4", "terminal_id")] {
+        ids.insert(k, r[f].as_str().unwrap().to_owned());
+    }
+    until(&b, "the second tab", |a, _| a.pane(&ids["p4"]).map(|_| ())).await;
+    let r = val(&exec(&b, "pane.split", json!({"pane_id": ids["p4"], "direction": "right", "terminal": {}})).await);
+    ids.insert("term5", r["terminal_id"].as_str().unwrap().to_owned());
+    until(&b, "five panes", |a, _| ["term1", "term2", "term3", "term4", "term5"].iter().all(|t| a.pane_of(&ids[t]).is_some()).then_some(())).await;
+    // The shells reach their prompts.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    (b, ids)
+}
+
+/// A pane closed with `end` takes its terminal out of the core's list: it
+/// does not stay behind as finished, and is not unplaced. Closed with
+/// `keep`, the terminal runs on, unplaced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a built hc (HC_BIN)"]
+async fn a_pane_closed_with_end_leaves_no_finished_terminal() {
+    let core = Core::start();
+    let other = core.other().await;
+    let (b, ids) = two_tabs(&core).await;
+    let (p2, term2) = (&ids["p2"], &ids["term2"]);
+    exec(&b, "pane.close", json!({"pane_id": p2, "terminal": "end"})).await;
+    let all = listed(&other).await;
+    assert!(!all.contains(term2), "the closed pane's terminal is not listed: {all:?}");
+    let a = until(&b, "the closed pane", |a, _| (a.pane(p2).is_none() && !a.terminals.contains_key(term2)).then(|| a.clone())).await;
+    assert!(a.unplaced.is_empty(), "{:?}", a.unplaced);
+
+    let (p3, term3) = (&ids["p3"], &ids["term3"]);
+    exec(&b, "pane.close", json!({"pane_id": p3, "terminal": "keep"})).await;
+    let a = until(&b, "the kept terminal unplaced", |a, _| (a.pane(p3).is_none() && a.unplaced.contains(term3)).then(|| a.clone())).await;
+    assert_eq!(a.terminals[term3].lifecycle, Lifecycle::Live);
+    let all = listed(&other).await;
+    assert!(all.contains(term3) && all.contains(&ids["term1"]), "{all:?}");
+    b.shutdown().await;
+}
+
+/// A tab of two panes closed with `end` takes both terminals out of the
+/// core's list; the other tab's terminals stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a built hc (HC_BIN)"]
+async fn a_tab_closed_with_end_leaves_no_finished_terminal() {
+    let core = Core::start();
+    let other = core.other().await;
+    let (b, ids) = two_tabs(&core).await;
+    let (t2, term4, term5) = (&ids["t2"], &ids["term4"], &ids["term5"]);
+    exec(&b, "tab.close", json!({"tab_id": t2, "terminals": "end"})).await;
+    let all = listed(&other).await;
+    assert!(!all.contains(term4) && !all.contains(term5), "the closed tab's terminals are not listed: {all:?}");
+    assert!(["term1", "term2", "term3"].iter().all(|t| all.contains(&ids[t])), "{all:?}");
+    let a = until(&b, "the closed tab", |a, _| (a.tab(t2).is_none() && !a.terminals.contains_key(term4) && !a.terminals.contains_key(term5)).then(|| a.clone())).await;
+    assert!(a.unplaced.is_empty(), "{:?}", a.unplaced);
     b.shutdown().await;
 }
 

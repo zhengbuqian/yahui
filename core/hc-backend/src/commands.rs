@@ -397,6 +397,22 @@ impl Backend {
         Ok(())
     }
 
+    /// Ends the terminals a close takes with it, and their sub-agents
+    /// ([`edit::kill_tree`]), and removes their records: a closed pane, tab or
+    /// workspace leaves no finished terminal behind. One that outlived the
+    /// kill stays listed (still running, then finished).
+    async fn end_and_remove(&self, roots: &[String]) -> Result<(), ApiError> {
+        let doomed = edit::kill_tree(&self.snapshot().terminals, roots);
+        self.kill(&doomed).await?;
+        for a in &doomed {
+            match self.call("terminal.rm", json!({"terminal": a})).await {
+                Err(e) if matches!(error::backend_kind(&e), Some("live" | "not_found")) => {}
+                r => r.map(|_| ())?,
+            }
+        }
+        Ok(())
+    }
+
     /// The core's terminals now, all of them (finished too), this machine only.
     /// A write decides from these which panes are stale (`edit::is_gone`): a
     /// terminal of this machine whose record does not decode must not count
@@ -707,10 +723,7 @@ impl Backend {
         if let Some(address) = p.content.terminal() {
             match disposition {
                 TerminalDisposition::Keep => self.park(address).await?,
-                _ => {
-                    let doomed = edit::kill_tree(&self.snapshot().terminals, &[address.to_owned()]);
-                    self.kill(&doomed).await?;
-                }
+                _ => self.end_and_remove(&[address.to_owned()]).await?,
             }
         }
         self.write(HashSet::new(), |doc, _| tolerate_gone(edit::remove_pane(doc, pane).map(|_| ()))).await
@@ -832,10 +845,7 @@ impl Backend {
                 }
                 Ok(())
             }
-            _ => {
-                let doomed = edit::kill_tree(&self.snapshot().terminals, &addresses);
-                self.kill(&doomed).await
-            }
+            _ => self.end_and_remove(&addresses).await,
         }
     }
 

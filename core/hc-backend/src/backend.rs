@@ -734,6 +734,111 @@ mod tests {
         (result, changes)
     }
 
+    /// Space `sp1`: tab `tb1` with panes `p1` (`t1`) and `p2` (`t2`), tab
+    /// `tb2` with `p3` (`t3`); all three placed and kept. A kill finishes its
+    /// terminal, a remove drops a finished one (a live one is refused), a
+    /// document write lands. Every call but reads is said on `seen` as
+    /// "method terminal".
+    async fn close_core(core_side: tokio::io::DuplexStream, seen: tokio::sync::mpsc::UnboundedSender<String>) {
+        let (sr, mut sw) = tokio::io::split(core_side);
+        let mut reader = BufReader::new(sr);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let hello: Value = serde_json::from_str(&line).unwrap();
+        let reply = json!({"jsonrpc":"2.0","id":hello["id"],"result":{
+            "generation":1,"version":"0.1.13","framed":true,"methods":[],"features":[],
+            "core":{"id":"c1","name":"machine-a","version":"0.1.13"}}});
+        sw.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+        let placed = |address: &str, tab: &str| {
+            let mut t = raw(address);
+            t["labels"] = json!({"herdr.space": "sp1", "herdr.tab": tab});
+            t["keep"] = json!(true);
+            t
+        };
+        let mut terminals = vec![placed("t1", "tb1"), placed("t2", "tb1"), placed("t3", "tb2")];
+        let block = |p: &str, t: &str| json!({"id": p, "type": "block", "content": {"terminal": t}});
+        let mut doc = json!({"spaces": [{"id": "sp1", "name": "W", "folder": "/w", "tabs": [
+            {"id": "tb1", "name": "", "root": {"id": "tb1", "type": "row", "children": [block("p1", "t1"), block("p2", "t2")]}},
+            {"id": "tb2", "name": "", "root": {"id": "tb2", "type": "row", "children": [block("p3", "t3")]}}]}]});
+        let mut version = 1;
+        while let Ok(Some((channel, kind, payload))) = hc_client::wire::read_frame(&mut reader).await {
+            if (channel, kind) != (0, wire::DATA) {
+                continue;
+            }
+            let request: Value = serde_json::from_slice(&payload).unwrap();
+            let (method, params) = (request["method"].as_str().unwrap(), &request["params"]);
+            let at = terminals.iter().position(|t| t["address"] == params["terminal"]);
+            if !matches!(method, "server.status" | "events.subscribe" | "doc.get" | "terminal.list") {
+                seen.send(format!("{method} {}", params["terminal"].as_str().unwrap_or(""))).unwrap();
+            }
+            let result = match method {
+                "server.status" => Ok(json!({"pid": 42})),
+                "events.subscribe" => Ok(json!({"seq": 1, "channel": 3, "terminals": terminals})),
+                "doc.get" => Ok(json!({"value": doc, "version": version})),
+                "terminal.list" => Ok(json!({"terminals": terminals})),
+                "terminal.label" => Ok(json!({})),
+                "terminal.keep" => Ok(json!({})),
+                "terminal.kill" => {
+                    let t = &mut terminals[at.unwrap()];
+                    t["state"] = json!("finished");
+                    t["reason"] = json!("killed");
+                    t["finished_ms"] = json!(2);
+                    t["pid"] = Value::Null;
+                    Ok(t.clone())
+                }
+                "terminal.rm" => match at {
+                    Some(i) if terminals[i]["state"] == "live" => Err(json!({"code": -32000, "message": "still running", "data": {"kind": "live", "hint": ""}})),
+                    Some(i) => Ok(json!({"removed": terminals.remove(i)["address"]})),
+                    None => Err(json!({"code": -32000, "message": "no such terminal", "data": {"kind": "not_found", "hint": ""}})),
+                },
+                "doc.set" => {
+                    doc = params["value"].clone();
+                    version += 1;
+                    Ok(json!({"version": version}))
+                }
+                other => panic!("{other}"),
+            };
+            let reply = match result {
+                Ok(r) => json!({"jsonrpc":"2.0","id":request["id"],"result":r}),
+                Err(e) => json!({"jsonrpc":"2.0","id":request["id"],"error":e}),
+            };
+            sw.write_all(&wire::encode(0, wire::DATA, &serde_json::to_vec(&reply).unwrap())).await.unwrap();
+        }
+    }
+
+    /// The calls a close command makes on a [`close_core`], in order.
+    async fn close_calls(kind: &str, input: Value) -> Vec<String> {
+        let (client_side, core_side) = tokio::io::duplex(1 << 16);
+        let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(close_core(core_side, seen_tx));
+        let inner = Inner::new(Config::default(), PathBuf::from("/nonexistent"));
+        let (cr, cw) = tokio::io::split(client_side);
+        let _session = establish_on(&inner, cr, cw).await.unwrap();
+        let b = Backend { inner };
+        let command = yahui_protocol::command::ManagementCommand::parse(kind, &input).unwrap().unwrap();
+        b.execute(&command).await.unwrap_or_else(|e| panic!("{kind} {input}: {e:?}"));
+        let mut calls = Vec::new();
+        while let Ok(c) = seen.try_recv() {
+            calls.push(c);
+        }
+        calls
+    }
+
+    /// Closing with `end` ends each terminal and removes its record before
+    /// the document is written: nothing it closed stays listed as finished.
+    /// `keep` parks the terminal and removes nothing.
+    #[tokio::test]
+    async fn a_close_that_ends_its_terminals_removes_them() {
+        let calls = close_calls("pane.close", json!({"pane_id": "p1", "terminal": "end"})).await;
+        assert_eq!(calls, ["terminal.kill t1", "terminal.rm t1", "doc.set "]);
+        let calls = close_calls("tab.close", json!({"tab_id": "tb1", "terminals": "end"})).await;
+        assert_eq!(calls, ["terminal.kill t1", "terminal.kill t2", "terminal.rm t1", "terminal.rm t2", "doc.set "]);
+        let calls = close_calls("workspace.close", json!({"workspace_id": "sp1", "terminals": "end"})).await;
+        assert_eq!(calls, ["terminal.kill t1", "terminal.kill t2", "terminal.kill t3", "terminal.rm t1", "terminal.rm t2", "terminal.rm t3", "doc.set "]);
+        let calls = close_calls("pane.close", json!({"pane_id": "p1", "terminal": "keep"})).await;
+        assert_eq!(calls, ["terminal.label t1", "terminal.keep t1", "doc.set "]);
+    }
+
     /// A tab's name is only in the document (labels carry ids; an adopted
     /// tab is unnamed). A named tab for an unplaced terminal whose document
     /// write does not land fails, and its labels and keep are put back, so
