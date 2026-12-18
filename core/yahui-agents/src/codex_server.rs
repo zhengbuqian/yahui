@@ -2,9 +2,9 @@
 //! default), read as a second client: the wire of the calls and
 //! notifications [`crate::server`] uses. Written against Codex 0.177
 //! (`app-server generate-json-schema`, stable surface only, and observed
-//! traffic). 0.178's schema has the same fields for everything read here
-//! (its newest-turn answer adds `itemsRevision`, not read), and the same
-//! handshake answer, daemon files and socket link.
+//! traffic). 0.178's and 0.179's schemas have the same fields for
+//! everything read here (0.178's newest-turn answer adds `itemsRevision`,
+//! not read), and the same handshake answer, daemon files and socket link.
 //!
 //! - Transport: WebSocket text frames over the control socket
 //!   `<codex-home>/app-server-control/app-server-control.sock`, one JSON
@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 /// The client name Yahui initializes under.
 pub const CLIENT_NAME: &str = "yahui";
 /// The minor series whose wire this module is written for.
-pub const KNOWN_SERIES: &[&str] = &["0.177", "0.178"];
+pub const KNOWN_SERIES: &[&str] = &["0.177", "0.178", "0.179"];
 
 /// Notifications Yahui asks the server not to send it: the host name
 /// (`remoteControl/status/changed`) and traffic it never reads.

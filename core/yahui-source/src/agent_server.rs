@@ -669,7 +669,7 @@ mod tests {
         let _ = std::fs::remove_file("/private/tmp/yahui-test/agent-server/shape/home/app-server-control/app-server-control.sock");
         let cases = [
             ("/private/tmp/yahui-test/agent-server/first/home", "yahui/0.177.3 (Mac OS 15.0; arm64) unknown (yahui; 0.1.0)", None, "first"),
-            ("/private/tmp/yahui-test/agent-server/version/home", "codex-tui/0.179.0 (Mac OS 15.0; arm64) unknown (codex-tui; 0.179.0)", None, "unknown_version"),
+            ("/private/tmp/yahui-test/agent-server/version/home", "codex-tui/0.180.0 (Mac OS 15.0; arm64) unknown (codex-tui; 0.180.0)", None, "unknown_version"),
             ("/private/tmp/yahui-test/agent-server/other/home", TUI, Some("/Users/example/.codex"), "other_home"),
         ];
         for (home, ua, other, why) in cases {
