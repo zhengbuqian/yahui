@@ -1101,7 +1101,8 @@ struct SidebarLabel: View {
                             }
                         }
                     }
-                    if row.kind == .machine, let machineId = row.machineId {
+                    if row.kind == .machine, model.preferences.showMachineResources,
+                       let machineId = row.machineId, connection.machine(machineId)?.reachable == true {
                         MachineResourceLine(model: model, machineId: machineId)
                     }
                     if let caption {
