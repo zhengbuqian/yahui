@@ -811,10 +811,17 @@
     for (let i = 0; i < n; i++) { const x = a.attributes[i]; if (b.getAttributeNS(x.namespaceURI, x.localName) !== x.value) return false; }
     return true;
   }
+  /** `a` takes `b`'s attributes (its children aside). */
+  function takeAttributes(a, b) {
+    for (const x of [...a.attributes]) if (!b.hasAttributeNS(x.namespaceURI, x.localName)) a.removeAttributeNS(x.namespaceURI, x.localName);
+    for (const x of b.attributes) if (a.getAttributeNS(x.namespaceURI, x.localName) !== x.value) a.setAttributeNS(x.namespaceURI, x.name, x.value);
+  }
   /** `old`'s children made those of `next` (taken from it): the nodes at the start and at the end that equal the new
    *  ones stay; between them each keeps itself where the new one is the same element (its children matched the same
-   *  way), else the new one takes its place. So a list that grew at either end keeps every entry it had. */
-  function morphChildren(old, next) {
+   *  way), else the new one takes its place. So a list that grew at either end keeps every entry it had. An element
+   *  that holds one of `held` (the keyboard's focus, the selection's ends) stays also where only its attributes
+   *  differ (a disclosure's count or its open state): it takes the new ones. */
+  function morphChildren(old, next, held) {
     const a = [...old.childNodes], b = [...next.childNodes];
     let s = 0, ea = a.length, eb = b.length;
     while (s < ea && s < eb && a[s].isEqualNode(b[s])) s++;
@@ -822,7 +829,9 @@
     const after = ea < a.length ? a[ea] : null;
     let i = s, j = s;
     for (; i < ea && j < eb; i++, j++) {
-      if (sameShell(a[i], b[j])) morphChildren(a[i], b[j]);
+      if (sameShell(a[i], b[j])) morphChildren(a[i], b[j], held);
+      else if (held.length && a[i].nodeType === 1 && b[j].nodeType === 1 && a[i].nodeName === b[j].nodeName && a[i].namespaceURI === b[j].namespaceURI
+        && held.some(n => a[i].contains(n))) { takeAttributes(a[i], b[j]); morphChildren(a[i], b[j], held); }
       else old.replaceChild(b[j], a[i]);
     }
     for (; i < ea; i++) a[i].remove();
@@ -833,7 +842,9 @@
   function morph(el, html) {
     const t = document.createElement('template');
     t.innerHTML = html;
-    morphChildren(el, t.content);
+    const sel = getSelection(), f = document.activeElement;
+    const held = [f && f !== document.body ? f : null, sel.rangeCount ? sel.anchorNode : null, sel.rangeCount ? sel.focusNode : null].filter(n => n && el.contains(n));
+    morphChildren(el, t.content, held);
   }
   /** Redraws one row: only what it draws differently (`morph`); nothing when that is the same. An answer that grew
    *  keeps its unchanged blocks' DOM. */

@@ -8,7 +8,9 @@
 // - in the sub-agent panel, a message arriving keeps a selection in an earlier one, and a setting that shows in the
 //   panel (the agent's name on its head) draws it again there too;
 // - an open row of notices of one task that gets a notice more draws one line more: the earlier lines stay the
-//   same elements, however many there are.
+//   same elements, however many there are;
+// - an element that holds the keyboard's focus or an end of the selection stays where only its attributes change: a
+//   notice more (the disclosure's count) and the disclosure opened or closed by the keyboard keep the focus on it.
 // Constructed protocol data; Chromium and WebKit.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -181,6 +183,60 @@ for (const engine of ['chromium', 'webkit']) {
         assert.equal(r.drawn.lines, 1, `notice ${n}: one line drawn (${JSON.stringify(r.drawn)})`);
         assert.ok(r.drawn.elements <= 12, `notice ${n}: a few elements drawn, not the row (${JSON.stringify(r.drawn)})`);
       }
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  test(`${engine}: an open row of notices with the keyboard on its disclosure and a selection in an earlier line: a notice more draws one row and keeps both; opened and closed by the keyboard, the disclosure keeps it`, opts, async () => {
+    const t = await openPage({engine, width: 800, height: 700, media: {reducedMotion: 'reduce'}});
+    try {
+      let p = 0;
+      const at = x => Object.assign({position: String(++p * 256), revision: '1', turn_id: 'T1', created_at: '2026-01-01T10:00:00Z'}, x);
+      const note = i => at({id: 'n' + i, kind: 'task_notice', task_id: 'm1', state: 'waiting_background', summary: {text: 'check ' + i + ' passed'}});
+      const items = [at({id: 'u1', kind: 'user_message', blocks: text('Watch the build')}),
+        at({id: 'a1', kind: 'assistant_message', phase: 'answer', final: true, blocks: text('Watching it.')})];
+      for (let i = 1; i <= 12; i++) items.push(note(i));
+      const live = {activity: {state: 'idle'}, requests: [], queue: [], schedules: [], settings: [],
+        tasks: [{id: 'm1', kind: 'monitor', state: 'waiting_background', title: 'Watch the build'}]};
+      await setUp(t, {items, turns: [{id: 'T1', position: '128', revision: '1', state: 'ended', outcome: 'completed', duration_ms: 1000}], live});
+      const ROW = '#rows > .row[data-key="n1"]', MORE = `${ROW} > .nl [data-act="ev"]`;
+      await t.page.click(MORE);
+      await t.frame();
+      // The keyboard on the disclosure; a selection inside the fifth earlier line's words.
+      await t.page.focus(MORE);
+      const want = await t.page.$eval(ROW, row => {
+        row.querySelector(':scope > .nl [data-act="ev"]').__k = 'more';
+        const w = document.createTreeWalker(row.querySelectorAll('.nt-earlier > .nl')[4], NodeFilter.SHOW_TEXT);
+        while (w.nextNode() && !w.currentNode.data.includes('check 5 passed'));
+        const r = document.createRange();
+        const from = w.currentNode.data.indexOf('check 5');
+        r.setStart(w.currentNode, from); r.setEnd(w.currentNode, from + 7);
+        getSelection().removeAllRanges(); getSelection().addRange(r);
+        window.__sel = w.currentNode;
+        return String(getSelection());
+      });
+      assert.equal(want, 'check 5');
+      const kept = () => t.page.evaluate(sel => {
+        const a = document.activeElement, s = getSelection(), r = s.rangeCount ? s.getRangeAt(0) : null;
+        return {focus: a.__k || a.tagName, expanded: a.getAttribute('aria-expanded'), n: document.querySelector(sel + ' > .nl .yx-badge').textContent,
+          text: String(s), same: !!r && r.startContainer === window.__sel && r.endContainer === window.__sel && window.__sel.isConnected};
+      }, ROW);
+      assert.deepEqual(await kept(), {focus: 'more', expanded: 'true', n: '12', text: 'check 5', same: true}, 'before');
+      const before = (await t.dbg()).stats.work.drawn;
+      await t.page.evaluate(x => yahuiChat.apply({header: {}, upserts: [JSON.stringify(x)]}), note(13));
+      await t.frame(); await t.frame();
+      assert.equal((await t.dbg()).stats.work.drawn - before, 1, 'one row drawn');
+      assert.deepEqual(await kept(), {focus: 'more', expanded: 'true', n: '13', text: 'check 5', same: true}, 'the keyboard and the selection where they were');
+      // Closed and opened again by the keyboard: the same disclosure keeps it.
+      await t.page.keyboard.press('Enter');
+      await t.frame(); await t.frame();
+      let k = await kept();
+      assert.deepEqual([k.focus, k.expanded], ['more', 'false'], 'closed: ' + JSON.stringify(k));
+      await t.page.keyboard.press('Enter');
+      await t.frame(); await t.frame();
+      k = await kept();
+      assert.deepEqual([k.focus, k.expanded], ['more', 'true'], 'opened: ' + JSON.stringify(k));
+      assert.equal(await t.page.locator(`${ROW} .nt-earlier > .nl`).count(), 12);
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });
