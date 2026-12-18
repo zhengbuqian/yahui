@@ -188,7 +188,7 @@ public struct PaneGrid: View {
                 let creaseX = crease.map { $0 - gridFrame.minX }
                 // While a gap is held (pointer or finger) the fit stays as it was decided at rest, so the gap
                 // stays (by touch the plates that would fold say so); the release decides it again (`RatioDrag.fit`).
-                let fit = ratioDrag.fit(tabId: tab.id, kept: model.window.paneFit(in: tab.id)) {
+                let fit = ratioDrag.fit(tabId: tab.id) {
                     fitting(layout, size: size, focused: focusedId, crease: creaseX) { path, r in
                         ratioDrag.ratio(tabId: tab.id, path: path, catalog: r)
                     }

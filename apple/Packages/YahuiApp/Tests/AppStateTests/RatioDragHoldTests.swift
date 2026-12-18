@@ -28,7 +28,7 @@ struct RatioDragHoldTests {
     /// The grid's frame: the fit drawn, kept for the next one (`WindowState.paneFits`).
     func frame(_ d: RatioDrag, _ kept: inout PaneFit?) -> PaneFit {
         let k = kept
-        let f = d.fit(tabId: "t1", kept: k) { decide(d, previous: k) }
+        let f = d.fit(tabId: "t1") { decide(d, previous: k) }
         kept = f
         return f
     }
@@ -53,12 +53,21 @@ struct RatioDragHoldTests {
         #expect(d.sent == 1)
     }
 
+    /// A tab just shown (the grid drew it at rest once, nothing else was recorded for it): its first held gap
+    /// keeps the arrangement too, so the drag is not dropped when the ratio held would fold or stack a side.
+    @Test func aTabJustShownKeepsTheArrangementOnItsFirstHold() {
+        let (d, _, _) = rig()
+        #expect(d.fit(tabId: "t1") { decide(d, previous: nil) } == .none, "side by side at rest")
+        d.preview(tabId: "t1", path: [], ratio: 0.12)
+        #expect(d.fit(tabId: "t1") { decide(d, previous: nil) } == .none, "held at 0.12: the arrangement stays")
+    }
+
     /// Another tab's held gap does not keep this tab's arrangement.
     @Test func onlyTheTabWhoseGapIsHeldKeepsIt() {
         let (d, _, _) = rig()
         d.preview(tabId: "t2", path: [], ratio: 0.12)
         #expect(!d.holds(tabId: "t1") && d.holds(tabId: "t2"))
-        #expect(d.fit(tabId: "t1", kept: .none) { PaneFit(stacked: [[]]) } == PaneFit(stacked: [[]]))
+        #expect(d.fit(tabId: "t1") { PaneFit(stacked: [[]]) } == PaneFit(stacked: [[]]))
     }
 
     /// The held gap's view goes away before the release: the preview is dropped, nothing is sent.

@@ -179,6 +179,8 @@ extension PaneGeometry.Gap {
     /// Where the release waits while the layout moves; without one, it waits only for the one on its way.
     @ObservationIgnored private let rest: LayoutRest
     @ObservationIgnored private var change: LayoutChange?
+    /// The fit the tab was last drawn with while none of its gaps was held (`fit`).
+    @ObservationIgnored private var restFit: (tabId: String, fit: PaneFit)?
     /// The catalog's ratio of a split, for the release to see it there (the shell).
     @ObservationIgnored public var catalogRatio: @MainActor (_ tabId: String, _ path: [SplitStep]) -> Double? = { _, _ in nil }
     /// Reports the tab's terminal size now, if the window shows the tab (the shell).
@@ -230,11 +232,13 @@ extension PaneGeometry.Gap {
         return !released
     }
 
-    /// The fit to draw the tab with: `kept` (the one decided at rest) while one of its gaps is
-    /// held, else `decide()` (after a release, from the released ratio).
-    public func fit(tabId: String, kept: PaneFit?, _ decide: () -> PaneFit) -> PaneFit {
-        if holds(tabId: tabId), let kept { return kept }
-        return decide()
+    /// The fit to draw the tab with: while one of its gaps is held, the one it was last drawn with at
+    /// rest; else `decide()` (after a release, from the released ratio), kept as the tab's fit at rest.
+    public func fit(tabId: String, _ decide: () -> PaneFit) -> PaneFit {
+        if holds(tabId: tabId), let r = restFit, r.tabId == tabId { return r.fit }
+        let f = decide()
+        if !holds(tabId: tabId) { restFit = (tabId, f) }
+        return f
     }
 
     /// The held gap's view went away before its release (the tab or its layout changed under
