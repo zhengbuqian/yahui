@@ -1189,7 +1189,7 @@
       if (st && st.gone) return `<span class="yx-thumbs mdimg-l"${src}>${goneImage(name)}</span>`;
       const note = st && st.tooLarge ? ' · too large for a preview' : st && st.error ? ' · ' + st.error : '';
       const busy = !data && imageLoading(st);
-      return `<span class="yx-thumbs mdimg-l"${src}><span class="yx-thumb" role="button" tabindex="0" data-act="img" data-target="${esc(ref.id + '@' + ref.version)}" data-path="${esc(abs)}" data-name="${esc(name)}" title="${esc(rel(abs, ctx.cwd) + note)}" aria-label="Open image ${esc(name)}"${busy ? ' aria-busy="true"' + loadingShape(null, st) : ''}>${data ? `<img src="${data}" alt="${esc(name)}">` : busy ? LOADING_FILL : '<i class="img-a"></i>'}</span></span>`;
+      return `<span class="yx-thumbs mdimg-l"${src}><span class="yx-thumb" role="button" tabindex="0" data-act="img" data-target="${esc(ref.id + '@' + ref.version)}" data-path="${esc(abs)}" data-name="${esc(name)}" title="${esc(rel(abs, ctx.cwd) + note)}" aria-label="Open image ${esc(name)}"${busy ? ' aria-busy="true"' : ''}${thumbShape(null, st)}>${data ? `<img src="${data}" alt="${esc(name)}">` : busy ? LOADING_FILL : '<i class="img-a"></i>'}</span></span>`;
     });
     return { raw: block.raw + '\u0000img' + sig, md: block.md != null ? block.md : block.raw, html };
   }
@@ -1245,10 +1245,11 @@
   const LOADING_FILL = '<i class="img-l"></i>';
   /** The thumbnail's square (the design's `--attachment-thumb`): an image smaller than it both ways sits in it. */
   const THUMB_SQUARE = 72;
-  /** A loading thumbnail of an image whose size is known: the shape its thumbnail will have (chat.css,
-   *  `.yx-thumb[aria-busy][style]`); else the square. The size the record says (the block's `width`, `height`)
-   *  wins; else the size the read stated with its first chunk (the content state's, host `contentSize`). */
-  const loadingShape = (b, st) => {
+  /** The thumbnail of an image whose size is known has the image's shape (chat.css `.yx-thumb[style]`) in every
+   *  state: being read, read and not yet decoded, shown, failed. So no change of state changes its row's height. The
+   *  size the record says (the block's `width`, `height`) wins; else the size the read stated with its first chunk
+   *  (the content state's, host `contentSize`). Unknown, or smaller than the square both ways: the square. */
+  const thumbShape = (b, st) => {
     const s = b && b.width > 0 && b.height > 0 ? b : st && st.width > 0 && st.height > 0 ? st : null;
     return s && (s.width >= THUMB_SQUARE || s.height >= THUMB_SQUARE) ? ` style="--iw:${Math.round(s.width)};--ih:${Math.round(s.height)}"` : '';
   };
@@ -1266,7 +1267,7 @@
     const src = st && st.dataUrl;
     const busy = !src && imageLoading(st);
     const note = st && st.tooLarge ? ' · too large for a preview' : st && st.error ? ' · ' + st.error : '';
-    return `<div class="yx-thumb" role="button" tabindex="0" data-act="img" data-target="${esc(ref ? ref.id + '@' + ref.version : '')}" title="${esc(name)}${b.size != null ? ' · ' + fmtBytes(b.size) : ''}${esc(note)}" aria-label="Open image ${esc(name)}"${busy ? ' aria-busy="true"' + loadingShape(b, st) : ''}>${src ? `<img src="${src}" alt="${esc(name)}">` : busy ? LOADING_FILL : '<i class="img-a"></i>'}</div>`;
+    return `<div class="yx-thumb" role="button" tabindex="0" data-act="img" data-target="${esc(ref ? ref.id + '@' + ref.version : '')}" title="${esc(name)}${b.size != null ? ' · ' + fmtBytes(b.size) : ''}${esc(note)}" aria-label="Open image ${esc(name)}"${busy ? ' aria-busy="true"' : ''}${thumbShape(b, st)}>${src ? `<img src="${src}" alt="${esc(name)}">` : busy ? LOADING_FILL : '<i class="img-a"></i>'}</div>`;
   }
 
   /** A tool call's images (`images`, record order), each with its content reference and a name:

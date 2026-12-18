@@ -355,8 +355,8 @@
     schedule();
   }
   /** The host's `contentSize`: the size an image's read states with its first chunk, while the rest is read. Kept on
-   *  the content state while it loads; the rows that read it draw their loading thumbnails in that shape (render.js
-   *  `loadingShape`). A request already answered, or one the page no longer waits for, changes nothing. */
+   *  the content state; the rows that read it draw their thumbnails in that shape from then on (render.js
+   *  `thumbShape`). A request already answered, or one the page no longer waits for, changes nothing. */
   function onContentSize(req, r) {
     const p = pending.get(req), st = p && contents.get(p.k);
     if (!st || !st.loading || !(r && r.width > 0 && r.height > 0)) return;
