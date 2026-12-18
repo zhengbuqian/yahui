@@ -269,11 +269,22 @@ public struct PaneGrid: View {
                     ForEach(moved || pinching ? [] : plates.gaps.filter { !$0.fixed }, id: \.path) { g in
                         // A gap of a line of three or more moves only the two parts beside it.
                         let line = lineGap(layout, g.path)
-                        // Inside the ratios the runtime keeps, so a release is not moved by it afterwards.
-                        let limits = g.limits(in: plates.gaps, line: line != nil, gapWidth: Double(Layout.macSidebarInset),
-                                              kept: model.displayedCatalog?.runtime(tab.runtimeId)?.ratioRange)
+                        // Read when a drag or a double-click starts: inside the ratios the runtime keeps, so a
+                        // release is not moved by it afterwards, and short of the ratio at which the fit would
+                        // draw a split stacked that is side by side now.
+                        let limits = {
+                            g.limits(in: plates.gaps, line: line != nil, gapWidth: Double(Layout.macSidebarInset),
+                                     kept: model.displayedCatalog?.runtime(tab.runtimeId)?.ratioRange) { r in
+                                let probe = fitting(layout, size: size, focused: focusedId, crease: creaseX) { path, c in
+                                    if path == g.path { return r }
+                                    if let line, path == g.path + [.second] { return line.next(at: r) }
+                                    return ratioDrag.ratio(tabId: tab.id, path: path, catalog: c)
+                                }
+                                return !probe.stacked.isSubset(of: fit.stacked)
+                            }
+                        }
                         GapHandle(gap: g, enabled: model.canSetRatio, gapWidth: gap, touch: metrics.touch,
-                                  range: limits.range, half: limits.half) { ratio, ended in
+                                  limits: limits) { ratio, ended in
                             if ended { ratioDrag.ended(tabId: tab.id, path: g.path, ratio: ratio, catalog: catalogRatio(layout, g.path), line: line) }
                             else { ratioDrag.preview(tabId: tab.id, path: g.path, ratio: ratio, line: line) }
                         } held: { ratio in
@@ -292,11 +303,27 @@ public struct PaneGrid: View {
                             heldGap = nil
                             PlateMotion.holdLayout(reduceMotion: reduceMotion)
                             withAnimation(PlateMotion.spring(reduceMotion: reduceMotion)) {
-                                ratioDrag.ended(tabId: tab.id, path: g.path, ratio: limits.half, catalog: catalogRatio(layout, g.path), line: line)
+                                ratioDrag.ended(tabId: tab.id, path: g.path, ratio: limits().half, catalog: catalogRatio(layout, g.path), line: line)
                             }
                         } abandoned: {
                             heldGap = nil
                             ratioDrag.abandon(tabId: tab.id, path: g.path)
+                        }
+                    }
+                    // A left/right split drawn stacked: a double-click (a double tap) on the gap between its parts
+                    // gives them the same width side by side, so a part too narrow to be drawn beside the other
+                    // comes back; it is not dragged.
+                    ForEach(moved || pinching ? [] : plates.gaps.filter { $0.fixed && fit.stacked.contains($0.path) }, id: \.path) { g in
+                        let line = lineGap(layout, g.path)
+                        StackedGapHandle(gap: g, enabled: model.canSetRatio, gapWidth: gap, touch: metrics.touch) {
+                            guard let r = catalogRatio(layout, g.path) else { return }
+                            let half = g.sideBySideHalf(ratio: ratioDrag.ratio(tabId: tab.id, path: g.path, catalog: r), line: line,
+                                                        gapWidth: Double(Layout.macSidebarInset),
+                                                        kept: model.displayedCatalog?.runtime(tab.runtimeId)?.ratioRange)
+                            PlateMotion.holdLayout(reduceMotion: reduceMotion)
+                            withAnimation(PlateMotion.spring(reduceMotion: reduceMotion)) {
+                                ratioDrag.ended(tabId: tab.id, path: g.path, ratio: half, catalog: r, line: line)
+                            }
                         }
                     }
                     // The drop preview of a header drag: a translucent target; refused, its reason as
@@ -635,9 +662,9 @@ private struct GapHandle: View {
     let enabled: Bool
     let gapWidth: Double
     let touch: Bool
-    /// The ratios the drag may reach, and the half-and-half one (`PaneGeometry.Gap.limits`).
-    let range: ClosedRange<Double>
-    let half: Double
+    /// The ratios the drag may reach, and the half-and-half one (`PaneGeometry.Gap.limits`): read once
+    /// when a drag or a double-click starts, kept until the drag ends.
+    let limits: () -> (range: ClosedRange<Double>, half: Double)
     let changed: (Double, Bool) -> Void
     let held: (Double) -> Void
     let released: (Double) -> Void
@@ -683,7 +710,7 @@ private struct GapHandle: View {
             // Double-click a gap: back to half and half.
             .onTapGesture(count: 2) {
                 guard enabled else { return }
-                changed(half, true)
+                changed(limits().half, true)
             }
             // In the window's space (the gap moves with the drag): the ratio follows the
             // pointer from where it was grabbed, and the release commits the last ratio shown.
@@ -692,7 +719,7 @@ private struct GapHandle: View {
                 .onChanged { v in
                     guard enabled else { return }
                     let horizontal = gap.axis == .horizontal
-                    var d = dragging ?? gap.drag(from: horizontal ? v.startLocation.x : v.startLocation.y, gap: gapWidth, range: range)
+                    var d = dragging ?? gap.drag(from: horizontal ? v.startLocation.x : v.startLocation.y, gap: gapWidth, range: limits().range)
                     changed(d.move(to: horizontal ? v.location.x : v.location.y), false)
                     dragging = d
                 }
@@ -739,7 +766,8 @@ private struct GapHandle: View {
                     .updating($pressing) { _, p, _ in p = true }
                     .onChanged { v in
                         guard enabled else { return }
-                        var d = dragging ?? gap.drag(from: horizontal ? v.startLocation.x : v.startLocation.y, gap: gapWidth, range: range)
+                        var d = dragging ?? gap.drag(from: horizontal ? v.startLocation.x : v.startLocation.y, gap: gapWidth, range: limits().range)
+                        let range = d.range
                         var s = snap ?? TouchLayout.GapSnap(catchDistance: Double(Layout.touchSnapCatch))
                         let raw = d.move(to: horizontal ? v.location.x : v.location.y)
                         let caughtBefore = s.caught
@@ -760,6 +788,35 @@ private struct GapHandle: View {
                     })
                 .accessibilityLabel(L10n.t(horizontal ? "plate.resizeColumns" : "plate.resizeRows"))
         }
+    }
+}
+
+/// The gap between the two parts of a left/right split drawn stacked: a double-click (a double tap)
+/// sets the split's ratio that puts them side by side at the same width (`sideBySide`). Nothing else:
+/// no drag, no resize cursor, no grabber.
+private struct StackedGapHandle: View {
+    let gap: PaneGeometry.Gap
+    let enabled: Bool
+    let gapWidth: Double
+    let touch: Bool
+    let sideBySide: () -> Void
+
+    private typealias Layout = DesignTokens.Layout
+
+    var body: some View {
+        let r = gap.rect
+        let grow = (Double(touch ? Layout.touchGapHit : Layout.macGapHit) - gapWidth) / 2
+        Color.clear
+            .contentShape(Rectangle())
+            .frame(width: r.width, height: r.height + 2 * max(0, grow))
+            .debugFrame("stacked-gap:\(gap.path.map(\.rawValue).joined(separator: "/"))")
+            .offset(x: r.x, y: r.y - max(0, grow))
+            .onTapGesture(count: 2) {
+                guard enabled else { return }
+                if touch { PlateMotion.tick() }
+                sideBySide()
+            }
+            .accessibilityLabel(L10n.t("plate.resizeColumns"))
     }
 }
 

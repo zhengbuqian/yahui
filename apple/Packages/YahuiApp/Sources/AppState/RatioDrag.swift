@@ -74,9 +74,11 @@ extension PaneGeometry.Gap {
     /// (`LineGap.limits`): the split's two sides, or for a gap of a line (`line`) its first part and the
     /// first part of its `second` (whose gap is in `gaps`). `kept`: the ratios the runtime keeps
     /// (`RuntimeInfo.ratioRange`); the drag stays inside them too, and where no ratio is inside both
-    /// the gap stays where it is.
-    public func limits(in gaps: [PaneGeometry.Gap], line: Bool, gapWidth: Double,
-                       kept: ClosedRange<Double>? = nil) -> (range: ClosedRange<Double>, half: Double) {
+    /// the gap stays where it is. `stacks`: whether the tab's fit at a ratio of this gap would draw a
+    /// left/right split stacked that is side by side now (`PaneFit`); the range then ends where it
+    /// would (`unstacked`), so a drag never leaves a layout the fit draws otherwise.
+    public func limits(in gaps: [PaneGeometry.Gap], line: Bool, gapWidth: Double, kept: ClosedRange<Double>? = nil,
+                       stacks: ((Double) -> Bool)? = nil) -> (range: ClosedRange<Double>, half: Double) {
         let own: (range: ClosedRange<Double>, half: Double)
         if line, let next = gaps.first(where: { $0.path == path + [.second] }), next.axis == axis {
             own = LineGap.limits(self, next: next, gapWidth: gapWidth)
@@ -84,10 +86,46 @@ extension PaneGeometry.Gap {
             let e = extent(gapWidth)
             own = LineGap.limits(first: ratio * e, neighbour: (1 - ratio) * e, extent: e)
         }
-        guard let kept else { return own }
-        let low = max(own.range.lowerBound, kept.lowerBound), high = min(own.range.upperBound, kept.upperBound)
-        guard low <= high else { return (ratio...ratio, ratio) }
-        return (low...high, min(high, max(low, own.half)))
+        var low = own.range.lowerBound, high = own.range.upperBound
+        if let kept {
+            low = max(low, kept.lowerBound); high = min(high, kept.upperBound)
+            guard low <= high else { return (ratio...ratio, ratio) }
+        }
+        let range = stacks.map { Self.unstacked(low...high, from: ratio, stacks: $0) } ?? low...high
+        return (range, min(range.upperBound, max(range.lowerBound, own.half)))
+    }
+
+    /// `range` narrowed to the ratios around `now` at which `stacks` is false, each end on the runtime's
+    /// precision (0.001) on the side that does not stack, so the ratio the runtime keeps does not stack
+    /// either. When `now` stacks already, `range` as it is.
+    static func unstacked(_ range: ClosedRange<Double>, from now: Double, stacks: (Double) -> Bool) -> ClosedRange<Double> {
+        let now = min(range.upperBound, max(range.lowerBound, now))
+        guard !stacks(now) else { return range }
+        func end(_ far: Double) -> Double {
+            guard stacks(far) else { return far }
+            var good = now, bad = far
+            while abs(bad - good) > 0.0001 {
+                let mid = (good + bad) / 2
+                if stacks(mid) { bad = mid } else { good = mid }
+            }
+            let kept = (good * 1000).rounded(far < now ? .up : .down) / 1000
+            let inward = far < now ? min(now, kept) : max(now, kept)
+            return stacks(inward) ? now : inward
+        }
+        return end(range.lowerBound)...end(range.upperBound)
+    }
+
+    /// A left/right split the fit draws stacked (this gap `fixed`, between its parts drawn top/bottom):
+    /// the split's ratio that gives the part before the gap and the part after it the same width side by
+    /// side, as a double-click on a gap does (`limits`). `ratio`: the split's ratio in the tree; `line`:
+    /// the split's `second` continues the row (the neighbour is its first part); inside `kept`.
+    public func sideBySideHalf(ratio: Double, line: LineGap?, gapWidth: Double, kept: ClosedRange<Double>? = nil) -> Double {
+        let e = max(0, frame.width - gapWidth)
+        let second = (1 - ratio) * e
+        let neighbour = line.map { $0.next * max(0, second - gapWidth) } ?? second
+        let half = LineGap.limits(first: ratio * e, neighbour: neighbour, extent: e).half
+        guard let kept else { return half }
+        return min(kept.upperBound, max(kept.lowerBound, half))
     }
 
     /// A drag of this gap starting with the pointer at `pointer` (x for horizontal, y for vertical splits,
