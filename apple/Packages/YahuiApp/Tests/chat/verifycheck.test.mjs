@@ -3,7 +3,8 @@
 // never by the agent's name. Listed in `available`: on, and a click posts `verifySession` once; it reads
 // "Checking…" and stays off until the host answers (`verifyResult`). Listed in `unavailable`: shown, off, its
 // reason in words just before it (no hover needed) and as the title. Not listed: no button. Verified: the button is back and the warning goes with the
-// capabilities that follow; verified into another conversation: still checking until the page is reset for it.
+// capabilities that follow; verified into another conversation: still checking until the page is reset for it, and
+// an answer that comes after that reset changes nothing.
 // Not verified: the reason in words on the warning (panel_not_seen, session_unreadable, no_match). Refused before
 // anything was typed: the reason on the warning, the outbox entry let go (no second "Not delivered" line). The
 // native box gets the button as the hint's act `verify-session` (`enabled: false` while it is off), and the line
@@ -169,6 +170,28 @@ for (const engine of ['chromium', 'webkit']) {
       await t.page.evaluate(c => yahuiChat.setComposer(c), UNCLEAR);
       await t.frame();
       assert.equal((await t.button()).busy, false, 'nothing of the check is left');
+      assert.deepEqual(t.errors, []);
+    } finally {
+      await t.browser.close();
+    }
+  });
+
+  test(`${engine}: verified into another conversation, the page reset for it before the answer: nothing of the check is left`, opts, async () => {
+    const t = await setUp(engine);
+    try {
+      await t.page.locator('#tray [data-act="verify-session"]').click();
+      await t.frame();
+      // The binding moves first: the host resets the page for conv-r, whose session is unclear too and whose
+      // terminal has a draft; the check's answer (asked from conv-s, naming conv-r) comes after.
+      await t.page.evaluate(() => yahuiChat.reset({draftKey: 'm|conv-r', carry: true}));
+      await t.caps({available: [], unavailable: {'prompt.submit': 'session_unclear', 'agent.verify_session': 'draft_present'}}, UNCLEAR);
+      await t.result(answer(F.verify_verified, 'conv-s'));
+      const why = "Codex's input box in the terminal has text you haven't sent";
+      assert.deepEqual(await t.button(), {label: 'Check session', disabled: true, busy: false, title: why}, 'not checking');
+      assert.equal(await t.note(), why, 'the reason is shown');
+      // The draft gone from the terminal: the button is on again.
+      await t.caps(CAPS, UNCLEAR);
+      assert.deepEqual(await t.button(), {label: 'Check session', disabled: false, busy: false, title: 'Ask Codex which session takes input, and follow it here'});
       assert.deepEqual(t.errors, []);
     } finally {
       await t.browser.close();

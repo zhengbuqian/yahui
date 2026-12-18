@@ -681,12 +681,15 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
             }
         case "verifySession":
             // The session warning's "Check session" (agent.verify_session): the result goes back to the page with
-            // this conversation's id, so the page can tell a session that moved the chat from one that stays.
+            // this conversation's id, so the page can tell a session that moved the chat from one that stays. The page
+            // reset for another session meanwhile (the check moved the chat before its answer came): that reset ended
+            // the check, and the answer goes nowhere.
             guard let s = session else { return }
             Task { @MainActor [weak self] in
                 let r = await s.verifySession()
+                guard let self, self.session === s else { return }
                 let result: Any = r.resultJSON.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } ?? NSNull()
-                self?.call("yahuiChat.verifyResult(\(Self.jsonAny(["commandId": r.commandId as Any, "receipt": r.receipt, "reason": r.reason as Any, "message": r.message as Any, "result": result, "conversationId": s.conversationId])))")
+                self.call("yahuiChat.verifyResult(\(Self.jsonAny(["commandId": r.commandId as Any, "receipt": r.receipt, "reason": r.reason as Any, "message": r.message as Any, "result": result, "conversationId": s.conversationId])))")
             }
         case "check": if let id = m["commandId"] as? String, let s = session { Task { await s.check(id) } }
         case "resolve":

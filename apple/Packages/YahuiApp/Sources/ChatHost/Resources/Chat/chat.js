@@ -116,7 +116,8 @@
  * Check session (03.03 §9, `agent.verify_session`): offered on the session warning by the capability alone (the
  *   native box: `hint.acts` `verify-session` while available, `hint.note` the last check's words); it posts
  *   `verifySession`, and the host answers yahuiChat.verifyResult({commandId, receipt, reason?, message?,
- *   result: VerifySessionResult | null, conversationId: the page's}).
+ *   result: VerifySessionResult | null, conversationId: the one it was asked from}); a reset for another
+ *   conversation ends the check, and an answer after it changes nothing.
  * Latency traces (protocol/latency-traces.md), while the device's Latency debug is on:
  *   yahuiChat.setLatencyTracing(bool)  off by default. On, the page posts `painted {what, …}` after the frame
  *     that showed what a traced action waits for:
@@ -5501,6 +5502,9 @@
       r = r || {};
       const res = r.receipt === 'delivered' && r.result && typeof r.result === 'object' ? r.result : null;
       if (r.receipt === 'refused' && r.commandId) post({ type: 'dismiss', commandId: r.commandId });
+      // No check runs here any more: the page was reset for another conversation before this answer came (a check
+      // that moved the chat is often answered after the move). That reset ended the check; nothing of it is left.
+      if (!(verify && verify.busy)) return;
       if (res && res.outcome === 'verified') {
         const moves = !!res.conversation_id && !!r.conversationId && res.conversation_id !== r.conversationId;
         verify = moves ? { busy: true, commandId: r.commandId || null, moving: true } : null;
