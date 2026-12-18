@@ -150,7 +150,7 @@ public struct RuntimeInfo: Equatable, Hashable, Sendable, Identifiable {
         self.backendVersion = backendVersion
     }
 
-    /// A short name for subheaders and the inspector: backend and session.
+    /// A short name for a runtime's machine row, the phone's runtime sections and the inspector: backend and session.
     public var displayName: String { sessionName.isEmpty ? backend : "\(backend) · \(sessionName)" }
 
     /// The runtime lists the command kind (with or without an option suffix).
@@ -578,7 +578,8 @@ public struct SidebarTree: Equatable, Sendable {
     public func group(_ id: String) -> SidebarGroupRow? { groups.first { $0.id == id } }
 
     public var allRows: [SidebarRow] { (sharedProjects + machines + agents).flatMap(\.flattened) }
-    /// The first row with this id in `allRows`' order (depth first), without flattening the tree.
+    /// The first row with this id in `allRows`' order (depth first), without flattening the tree; else
+    /// the Mac sidebar's row of one runtime of a machine (`SidebarGrouping.row(of:_:)`).
     public func row(_ id: String) -> SidebarRow? {
         func find(_ rows: [SidebarRow]) -> SidebarRow? {
             for r in rows {
@@ -587,7 +588,7 @@ public struct SidebarTree: Equatable, Sendable {
             }
             return nil
         }
-        return find(sharedProjects) ?? find(machines) ?? find(agents)
+        return find(sharedProjects) ?? find(machines) ?? find(agents) ?? SidebarGrouping.runtimeRow(id, in: self)
     }
 
     /// Calls `body` with every row in `allRows`' order (depth first), without flattening the tree.

@@ -9,7 +9,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The floating Liquid Glass sidebar: shared projects, machines with their workspaces and
-/// worktrees (under a runtime subheader when a machine runs more than one), unplaced terminals,
+/// worktrees (a machine running more than one runtime: a row per runtime), unplaced terminals,
 /// and the agents list; status, pending and attention marks; inline rename (Return or ⇧F2),
 /// context menus per object, drag to reorder, empty states and the footer.
 ///
@@ -352,18 +352,11 @@ private struct SidebarLine: View {
             if let row = item.row { rowLine(row) }
         case .needsYou:
             if let entry = item.needs { needsLine(entry, row: item.row) }
-        case .runtimeHeader:
-            indented {
-                Text(item.text ?? "")
-                    .font(.yahui(.macCaption))
-                    .foregroundStyle(theme.color(.nativeTertiary))
-            }
-            .debugFrame("runtime-header:\(item.id.dropFirst("header:".count))")
         case .noWorkspaces:
             indented {
                 VStack(alignment: .leading, spacing: 4) {
                     SidebarEmptyRow(text: L10n.t("empty.sidebar.noWorkspaces"))
-                    Button(L10n.t("sidebar.newWorkspace")) { model.openNewWorkspace(machineId: item.machineId) }
+                    Button(L10n.t("sidebar.newWorkspace")) { model.openNewWorkspace(machineId: item.machineId, runtimeId: item.runtimeId) }
                         .controlSize(.small)
                         .debugFrame("empty-new-workspace")
                 }
@@ -491,8 +484,9 @@ private struct SidebarLine: View {
     /// while it is dragged).
     private func rowContent(_ row: SidebarRow) -> some View {
         indented(chevron: item.expanded, toggle: { model.sidebar.setCollapsed(row.id, !model.sidebar.isCollapsed(row.id)) }) {
-            // In a group's list, line 2 starts with the member's machine (`item.text`).
-            SidebarLabel(model: model, row: row, expanded: item.expanded == true, machine: item.text)
+            // In a group's list, line 2 starts with the member's machine (`item.text`); a runtime's
+            // machine row has the runtime after the name.
+            SidebarLabel(model: model, row: row, expanded: item.expanded == true, machine: item.text, runtime: item.runtime)
                 .padding(.vertical, 4)
         }
     }
@@ -790,7 +784,8 @@ struct MachineMenu: View {
 
     var body: some View {
         let _ = PerfProbe.count("MachineMenu")
-        CommandItem(.newWorkspace, model, on: MenuTarget(machineId: row.machineId))
+        // A runtime's row: New Workspace on that runtime; the rest is the machine's.
+        CommandItem(.newWorkspace, model, on: MenuTarget(machineId: row.machineId, runtimeId: row.runtimeId))
         Button(L10n.t("menu.machineSettings")) {
             model.settingsPage = "machines"
             openSettings()
@@ -909,10 +904,12 @@ struct SidebarLabel: View {
     let expanded: Bool
     /// In a group's list, the member's machine (first on line 2, `SidebarCaption.of`).
     var machine: String? = nil
+    /// A machine's row of one of its runtimes: the runtime, after the name on line 1, always whole.
+    var runtime: String? = nil
 
     /// Written out: the private states below would make the memberwise one private to this file.
-    init(model: AppModel, row: SidebarRow, expanded: Bool, machine: String? = nil) {
-        self.model = model; self.row = row; self.expanded = expanded; self.machine = machine
+    init(model: AppModel, row: SidebarRow, expanded: Bool, machine: String? = nil, runtime: String? = nil) {
+        self.model = model; self.row = row; self.expanded = expanded; self.machine = machine; self.runtime = runtime
     }
 
     /// The title, line 2: cut off where they are drawn (`TruncationProbe`); the help tag then has them in full.
@@ -1026,9 +1023,19 @@ struct SidebarLabel: View {
                         InlineRenameField(model: model, placeholder: L10n.t("rename.placeholder.workspace"), font: .yahui(.macBody))
                     } else {
                         let line1 = Text(title).font(.yahui(.macBody))
-                        line1.lineLimit(1)
-                            .foregroundStyle(theme.color(row.disabled ? .nativeSecondary : .nativeText))
-                            .modifier(TruncationProbe(text: line1, cut: $titleCut))
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            // Too narrow: the name is cut at its end, the runtime stays whole.
+                            line1.lineLimit(1)
+                                .foregroundStyle(theme.color(row.disabled ? .nativeSecondary : .nativeText))
+                                .modifier(TruncationProbe(text: line1, cut: $titleCut))
+                            if let runtime {
+                                Text(runtime).font(.yahui(.macCaption))
+                                    .foregroundStyle(theme.color(.nativeTertiary))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .debugFrame("row-runtime:\(row.id)")
+                            }
+                        }
                     }
                     if let caption {
                         let line2 = Text(caption).font(.yahui(.macCaption))

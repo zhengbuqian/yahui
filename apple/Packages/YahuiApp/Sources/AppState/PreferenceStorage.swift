@@ -111,6 +111,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         var projectIconsFromGitHub = true
         var showSidebarOnHover = true
         var showHomeFirst = true
+        var showBackends = true
         var groupProjects = false
         var messageWidth = MessageWidth.standard
         var reducedPreloadOnCellular = true
@@ -122,7 +123,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         init(showAgentStatus: Bool = true, showInspectorOnLaunch: Bool = false, showUnrenderable: Bool = false, showHooks: Bool = false,
              showMessageTimes: Bool = false, keepInnerScroll: Bool = false, scrollToBottomOnSend: Bool = false, showCopyFinal: Bool = false,
              copyMarkdown: Bool = true, dimCompacted: Bool = true, autoDismissTasks: Bool = false, projectIconsFromGitHub: Bool = true, showSidebarOnHover: Bool = true, showHomeFirst: Bool = true,
-             groupProjects: Bool = false, messageWidth: MessageWidth = .standard, reducedPreloadOnCellular: Bool = true,
+             showBackends: Bool = true, groupProjects: Bool = false, messageWidth: MessageWidth = .standard, reducedPreloadOnCellular: Bool = true,
              rowDensity: RowDensity = .standard, paneDrops: Set<PaneDropSetting> = [], hiddenUsageAgents: Set<String> = [],
              hiddenUsageGroups: Set<String> = []) {
             self.showAgentStatus = showAgentStatus
@@ -139,6 +140,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
             self.projectIconsFromGitHub = projectIconsFromGitHub
             self.showSidebarOnHover = showSidebarOnHover
             self.showHomeFirst = showHomeFirst
+            self.showBackends = showBackends
             self.groupProjects = groupProjects
             self.messageWidth = messageWidth
             self.reducedPreloadOnCellular = reducedPreloadOnCellular
@@ -166,6 +168,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
             projectIconsFromGitHub = try c.decodeIfPresent(Bool.self, forKey: .projectIconsFromGitHub) ?? true
             showSidebarOnHover = try c.decodeIfPresent(Bool.self, forKey: .showSidebarOnHover) ?? true
             showHomeFirst = try c.decodeIfPresent(Bool.self, forKey: .showHomeFirst) ?? true
+            showBackends = try c.decodeIfPresent(Bool.self, forKey: .showBackends) ?? true
             groupProjects = try c.decodeIfPresent(Bool.self, forKey: .groupProjects) ?? false
             // A preset this build does not know (a later build's) takes the default, the rest kept.
             messageWidth = (try? c.decodeIfPresent(MessageWidth.self, forKey: .messageWidth)) ?? .standard
@@ -225,6 +228,9 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
     public var showHomeFirst: Bool { didSet { save(); onShowHomeFirst?(showHomeFirst) } }
     /// Set by AppModel: passes `showHomeFirst` on to the sidebar store.
     @ObservationIgnored public var onShowHomeFirst: ((Bool) -> Void)?
+    /// "Show backends": in the Mac sidebar a machine with more than one runtime is one row per runtime,
+    /// the runtime after the machine's name; off, one row holding every runtime's rows. On by default.
+    public var showBackends: Bool { didSet { save() } }
     /// "Group matching projects across machines": a project on several machines is one
     /// Projects entry (the sidebar's Projects filter and section, the iPhone's Projects
     /// tab). Off, every workspace stays under its machine and the Projects view is not
@@ -284,6 +290,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         projectIconsFromGitHub = s.projectIconsFromGitHub
         showSidebarOnHover = s.showSidebarOnHover
         showHomeFirst = s.showHomeFirst
+        showBackends = s.showBackends
         groupProjects = s.groupProjects
         messageWidth = s.messageWidth
         reducedPreloadOnCellular = s.reducedPreloadOnCellular
@@ -299,7 +306,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
                            scrollToBottomOnSend: scrollToBottomOnSend, showCopyFinal: showCopyFinal, copyMarkdown: copyMarkdown, dimCompacted: dimCompacted,
                            autoDismissTasks: autoDismissTasks,
                            projectIconsFromGitHub: projectIconsFromGitHub, showSidebarOnHover: showSidebarOnHover,
-                           showHomeFirst: showHomeFirst, groupProjects: groupProjects, messageWidth: messageWidth,
+                           showHomeFirst: showHomeFirst, showBackends: showBackends, groupProjects: groupProjects, messageWidth: messageWidth,
                            reducedPreloadOnCellular: reducedPreloadOnCellular, rowDensity: rowDensity, paneDrops: paneDrops,
                            hiddenUsageAgents: hiddenUsageAgents, hiddenUsageGroups: hiddenUsageGroups),
                      forKey: PreferenceKey.appearance)

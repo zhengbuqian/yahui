@@ -202,6 +202,9 @@ private struct AppearancePage: View {
                 Toggle(L10n.t("settings.showHomeFirst"), isOn: Binding(get: { preferences.showHomeFirst },
                                                                      set: { preferences.showHomeFirst = $0 }))
                     .debugFrame("settings-home-first")
+                Toggle(L10n.t("settings.showBackends"), isOn: Binding(get: { preferences.showBackends },
+                                                                    set: { preferences.showBackends = $0 }))
+                    .debugFrame("settings-show-backends")
                 Toggle(isOn: Binding(get: { preferences.groupProjects }, set: { preferences.groupProjects = $0 })) {
                     Text(L10n.t("settings.groupProjects"))
                     Text(L10n.t("settings.groupProjectsDetail"))

@@ -941,6 +941,7 @@ import TerminalSession
                                "show_unrenderable": model.preferences.showUnrenderable,
                                "show_message_times": model.preferences.showMessageTimes,
                                "show_home_first": model.preferences.showHomeFirst,
+                               "show_backends": model.preferences.showBackends,
                                "group_projects": model.preferences.groupProjects]
         // The footer's usage meters as drawn now (id, title, quota group, bars with their period marks), and the quota
         // groups this Mac hides.

@@ -8,9 +8,13 @@ public struct MenuTarget: Equatable, Sendable {
     public var workspaceId: String?
     public var tabId: String?
     public var paneId: String?
+    /// A machine's row of one of its runtimes (the Mac sidebar): New Workspace goes to that runtime.
+    public var runtimeId: String?
 
-    public init(machineId: String? = nil, workspaceId: String? = nil, tabId: String? = nil, paneId: String? = nil) {
+    public init(machineId: String? = nil, workspaceId: String? = nil, tabId: String? = nil, paneId: String? = nil,
+                runtimeId: String? = nil) {
         self.machineId = machineId; self.workspaceId = workspaceId; self.tabId = tabId; self.paneId = paneId
+        self.runtimeId = runtimeId
     }
 
     public init(_ ws: WorkspaceRef) { self.init(machineId: ws.machineId, workspaceId: ws.workspaceId) }
@@ -58,9 +62,9 @@ extension AppModel {
         switch command {
         // File and Workspace
         case .newWorkspace:
-            // A machine's row: that machine's, disabled while it is offline.
-            let on = ws == nil ? t.machineId.map { canNewWorkspace(on: $0) } : nil
-            return CommandEntry(on ?? canNewWorkspace) { self.openNewWorkspace(machineId: t.machineId, from: ws) }
+            // A machine's row: that machine's (a runtime's row: that runtime's), disabled while it is offline.
+            let on = ws == nil ? t.machineId.map { canNewWorkspace(on: $0, runtimeId: t.runtimeId) } : nil
+            return CommandEntry(on ?? canNewWorkspace) { self.openNewWorkspace(machineId: t.machineId, runtimeId: t.runtimeId, from: ws) }
         case .newTab:
             guard let ws else { return CommandEntry(noSelection) }
             // ⌥ read as the command runs: the key that ran it is gone once the task starts.

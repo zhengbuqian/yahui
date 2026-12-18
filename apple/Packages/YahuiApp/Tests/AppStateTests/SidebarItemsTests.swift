@@ -111,42 +111,148 @@ struct SidebarItemsTests {
         TerminalInfo(id: id, runtimeId: rt, label: label ?? id, live: true, paneIds: [], workspaceId: ws, parentTerminalId: parent)
     }
 
-    /// Every row under the subheader of the runtime it carries, Home rows included, each as the
-    /// library gave it; the machine's Unplaced group is the last line of its runtime's.
-    @Test func aMachineWithTwoRuntimesHasEverythingUnderItsRuntime() {
-        let loose: [String: [String?: [TerminalInfo]]] = ["A": [nil: [Self.looseTerminal("x1", rt: "rt-b"), Self.looseTerminal("x2", rt: "rt-b")]]]
-        let items = Self.flat(Self.twoRuntimeTree, open: ["machine:A#rt-b#unplaced"], runtimes: ["A": Self.twoRuntimes], unplaced: loose)
-        let a = items.drop { $0.id != "machine:A" }.prefix { $0.id != "machine:B" }
-        #expect(Self.lines(Array(a)) == [
-            "0 machine:A",
-            "1 header:machine:A#rt-a",
+    static let twoRuntimeLoose: [String: [String?: [TerminalInfo]]] = ["A": [nil: [looseTerminal("x1", rt: "rt-b"), looseTerminal("x2", rt: "rt-b")]]]
+
+    /// The lines of machine A (from its first row to machine B's).
+    static func machineA(_ items: [SidebarItem]) -> [SidebarItem] {
+        Array(items.drop { $0.section != .machines || $0.row?.machineId != "A" }.prefix { $0.id != "machine:B" })
+    }
+
+    /// A machine with two runtimes is one machine row per runtime, the runtime after the name;
+    /// each holds its runtime's rows (Home included, as the library gave them) and its Unplaced
+    /// group, and opens on its own.
+    @Test func aMachineWithTwoRuntimesHasARowPerRuntime() {
+        let items = Self.flat(Self.twoRuntimeTree, open: ["machine:A#rt-b#unplaced"], runtimes: ["A": Self.twoRuntimes],
+                              unplaced: Self.twoRuntimeLoose)
+        let a = Self.machineA(items)
+        #expect(Self.lines(a) == [
+            "0 machine:A#rt-a",
             "1 machine:A/home/rt-a", "2 workspace:h1",
             "1 workspace:r1", "2 workspace:r1-wt1", "2 workspace:r1-wt2",
             "1 workspace:l1",
-            "1 header:machine:A#rt-b",
+            "0 machine:A#rt-b",
             "1 machine:A/home/rt-b", "2 workspace:hc",
             "1 workspace:core1",
             "1 machine:A#rt-b#unplaced", "2 terminal:A:x1", "2 terminal:A:x2",
         ])
-        #expect(a.first { $0.id == "header:machine:A#rt-b" }?.text == "herdr-core · default")
+        #expect(a.filter { $0.row?.kind == .machine }.map(\.runtime) == ["herdr · default", "herdr-core · default"])
+        // Each is the machine's row (title, machine, menu) of its runtime, opened and closed on its own.
+        let rt = a.first { $0.id == "machine:A#rt-b" }
+        #expect(rt?.kind == .row && rt?.row?.kind == .machine && rt?.row?.title == "A" && rt?.row?.machineId == "A")
+        #expect(rt?.row?.runtimeId == "rt-b" && rt?.row?.id == "machine:A#rt-b" && rt?.expanded == true)
         #expect(Set(items.map(\.id)).count == items.count)
         // The Home row's status and attention are the library's, not summed again here.
         let home = a.first { $0.id == "machine:A/home/rt-b" }?.row
         #expect(home?.status == SidebarRowStatus(state: "done", attention: true, terminalId: "t-hc") && home?.attentionCount == 1)
+        // Selection and the inspector find a runtime's row as a row of the tree.
+        #expect(Self.twoRuntimeTree.row("machine:A#rt-b") == rt?.row)
+        #expect(Self.twoRuntimeTree.row("machine:A#rt-b#unplaced") == nil)
 
-        // A search keeps a match's runtime subheader and Unplaced group above it.
+        // A search keeps a match's runtime row and Unplaced group above it.
         let found = SidebarItems.flatten(Self.twoRuntimeTree, filter: .all, search: "x2", collapsed: [], expandedUnplaced: [],
-                                         runtimes: { $0 == "A" ? Self.twoRuntimes : [] }, unplaced: { loose[$0] ?? [:] })
-        #expect(found.map(\.id) == ["section:machines", "machine:A", "header:machine:A#rt-b", "machine:A#rt-b#unplaced", "terminal:A:x2"])
+                                         runtimes: { $0 == "A" ? Self.twoRuntimes : [] }, unplaced: { Self.twoRuntimeLoose[$0] ?? [:] })
+        #expect(found.map(\.id) == ["section:machines", "machine:A#rt-b", "machine:A#rt-b#unplaced", "terminal:A:x2"])
     }
 
-    /// A runtime with terminals in no workspace and no workspace of its own still has its subheader.
-    @Test func aRuntimeWithOnlyUnplacedTerminalsHasItsSubheader() {
+    /// Every runtime has its row: one with nothing has the "No workspaces" line of an empty
+    /// machine (reachable, not stale) for that runtime; one with only unplaced terminals has it
+    /// too, above its Unplaced group.
+    @Test func aRuntimeWithoutWorkspacesHasItsRowAndTheEmptyLine() {
+        let empty = Self.machineA(Self.flat(runtimes: ["A": Self.twoRuntimes]))
+        #expect(Array(Self.lines(empty).suffix(2)) == ["0 machine:A#rt-b", "1 empty:machine:A#rt-b"])
+        let line = empty.last
+        #expect(line?.kind == .noWorkspaces && line?.machineId == "A" && line?.runtimeId == "rt-b")
+        #expect(empty.first?.id == "machine:A#rt-a" && !empty.contains { $0.id == "empty:machine:A#rt-a" })
+
         let loose: [String: [String?: [TerminalInfo]]] = ["A": [nil: [Self.looseTerminal("x1", rt: "rt-b")]]]
         let ids = Self.flat(runtimes: ["A": Self.twoRuntimes], unplaced: loose).map(\.id)
-        let a = ids.drop { $0 != "machine:A" }.prefix { $0 != "machine:B" }
-        #expect(Array(a.suffix(2)) == ["header:machine:A#rt-b", "machine:A#rt-b#unplaced"])
-        #expect(!ids.contains("machine:A#unplaced"))
+        let a = ids.drop { $0 != "machine:A#rt-a" }.prefix { $0 != "machine:B" }
+        #expect(Array(a.suffix(3)) == ["machine:A#rt-b", "empty:machine:A#rt-b", "machine:A#rt-b#unplaced"])
+        #expect(!ids.contains("machine:A#unplaced") && !ids.contains("machine:A"))
+
+        // Not reachable or stale: the rows without the line.
+        var t = Self.tree
+        t.machines[0].reachable = false
+        let off = Self.machineA(Self.flat(t, runtimes: ["A": Self.twoRuntimes])).map(\.id)
+        #expect(off.contains("machine:A#rt-b") && !off.contains("empty:machine:A#rt-b"))
+        t.machines[0].reachable = true
+        t.machines[0].stale = true
+        #expect(!Self.flat(t, runtimes: ["A": Self.twoRuntimes]).contains { $0.id == "empty:machine:A#rt-b" })
+    }
+
+    /// One runtime: one machine row, no runtime text.
+    @Test func aMachineWithOneRuntimeIsOneRowWithoutText() {
+        let a = Self.machineA(Self.flat(runtimes: ["A": [Self.twoRuntimes[0]]]))
+        #expect(a.first?.id == "machine:A" && a.first?.runtime == nil)
+        #expect(a.filter { $0.row?.kind == .machine }.count == 1)
+    }
+
+    /// "Show backends" off: a machine is one row without runtime text, holding every runtime's
+    /// rows in the runtimes' order (each runtime's Home, then its workspaces) and all its
+    /// unplaced terminals in one group, as given.
+    @Test func showBackendsOffIsOneRowWithEveryRuntimesRowsInOrder() {
+        let loose: [String: [String?: [TerminalInfo]]] = ["A": [nil: [Self.looseTerminal("x1", rt: "rt-b"), Self.looseTerminal("y1")]]]
+        let items = SidebarItems.flatten(Self.twoRuntimeTree, collapsed: [], expandedUnplaced: ["machine:A#unplaced"],
+                                         runtimes: { $0 == "A" ? Self.twoRuntimes : [] }, unplaced: { loose[$0] ?? [:] }, backends: false)
+        let a = Self.machineA(items)
+        #expect(Self.lines(a) == [
+            "0 machine:A",
+            "1 machine:A/home/rt-a", "2 workspace:h1",
+            "1 workspace:r1", "2 workspace:r1-wt1", "2 workspace:r1-wt2",
+            "1 workspace:l1",
+            "1 machine:A/home/rt-b", "2 workspace:hc",
+            "1 workspace:core1",
+            "1 machine:A#unplaced", "2 terminal:A:x1", "2 terminal:A:y1",
+        ])
+        #expect(a.allSatisfy { $0.runtime == nil })
+    }
+
+    /// Each runtime's row has its own collapse id; the machine's own id is the row of a machine
+    /// with one runtime (and of any machine with "Show backends" off).
+    @Test func collapseIdsArePerRow() {
+        let ids = Self.flat(Self.twoRuntimeTree, collapsed: ["machine:A#rt-b"], runtimes: ["A": Self.twoRuntimes]).map(\.id)
+        #expect(ids.contains("workspace:r1") && !ids.contains("workspace:core1") && !ids.contains("machine:A/home/rt-b"))
+        let items = Self.flat(Self.twoRuntimeTree, collapsed: ["machine:A#rt-b"], runtimes: ["A": Self.twoRuntimes])
+        #expect(items.first { $0.id == "machine:A#rt-b" }?.expanded == false)
+        #expect(items.first { $0.id == "machine:A#rt-a" }?.expanded == true)
+        // The machine's id does not close its runtimes' rows.
+        let both = Self.flat(Self.twoRuntimeTree, collapsed: ["machine:A"], runtimes: ["A": Self.twoRuntimes]).map(\.id)
+        #expect(both.contains("workspace:r1") && both.contains("workspace:core1"))
+        let off = SidebarItems.flatten(Self.twoRuntimeTree, collapsed: ["machine:A"], expandedUnplaced: [],
+                                       runtimes: { $0 == "A" ? Self.twoRuntimes : [] }, unplaced: { _ in [:] }, backends: false).map(\.id)
+        #expect(off.contains("machine:A") && !off.contains("workspace:r1"))
+    }
+
+    /// A project's machine on a machine with two runtimes: one row per runtime that has the
+    /// project's workspaces, with the runtime after the name; no empty runtime row there.
+    @Test func aProjectsMachineFollowsTheSameRule() {
+        var t = Self.twoRuntimeTree
+        t.sharedProjects[0].children[0].children.append(Self.ws("a2", "A", rt: "rt-b"))
+        let items = Self.flat(t, runtimes: ["A": Self.twoRuntimes])
+        let p = items.prefix { $0.id != "section:machines" }
+        #expect(Self.lines(Array(p)) == [
+            "0 section:projects",
+            "0 project:alpha",
+            "1 project:alpha/machine:A#rt-a",
+            "2 workspace:a1", "2 workspace:a1-wt",
+            "1 project:alpha/machine:A#rt-b",
+            "2 workspace:a2",
+            "1 project:alpha/machine:B",
+            "2 workspace:b1",
+        ])
+        #expect(p.first { $0.id == "project:alpha/machine:A#rt-b" }?.runtime == "herdr-core · default")
+        #expect(t.row("project:alpha/machine:A#rt-a")?.runtimeId == "rt-a")
+        // Only one runtime with this project's workspaces: its row still names it.
+        let one = Self.flat(runtimes: ["A": Self.twoRuntimes]).map(\.id)
+        #expect(one.contains("project:alpha/machine:A#rt-a") && !one.contains("project:alpha/machine:A#rt-b"))
+    }
+
+    /// Recent: only the runtimes' rows that lead to a kept workspace.
+    @Test func recentKeepsOnlyTheRuntimesRowsWithAKeptWorkspace() {
+        let items = SidebarItems.flatten(Self.twoRuntimeTree, filter: .recent, search: "", collapsed: [], expandedUnplaced: [],
+                                         runtimes: { $0 == "A" ? Self.twoRuntimes : [] }, unplaced: { _ in [:] },
+                                         recent: [WorkspaceRef(machineId: "A", workspaceId: "core1")])
+        #expect(items.map(\.id) == ["section:machines", "machine:A#rt-b", "workspace:core1"])
     }
 
     /// The grouping takes the rows as they come: one group per runtime with that runtime's rows,
@@ -201,5 +307,60 @@ struct SidebarItemsTests {
         #expect(SidebarItems.step(items, from: "machine:A", by: 1)?.id == "machine:B", "past the collapsed rows")
         #expect(SidebarItems.step(items, from: "agent:t2", by: 1)?.id == "agent:t2", "stays at the end")
         #expect(SidebarItems.step(items, from: "workspace:h1", by: 1)?.id == "project:alpha", "a hidden selection starts over")
+    }
+}
+
+/// A machine's rows per runtime in the model: the setting, selection, status and New Workspace.
+@Suite("Sidebar: a machine's runtime rows") @MainActor
+struct RuntimeRowModelTests {
+    /// The fixture's machine with a second runtime, herdr-core, that has no workspace.
+    static func twoRuntimeModel() async -> AppModel {
+        let c = managedClient { cat in
+            var rt = cat.runtimes[0]
+            rt.id = "r2"
+            rt.backend = "herdr-core"
+            cat.runtimes.append(rt)
+        }
+        // The machine's status and counts, of all its runtimes, as the library rolls them up.
+        c.tree.machines[0].status = SidebarRowStatus(state: "blocked", attention: true, terminalId: "x2")
+        c.tree.machines[0].attentionCount = 1
+        return await startedModel(c)
+    }
+
+    /// "Show backends": on by default, kept with the appearance toggles; off, the machine is one row again.
+    @Test func showBackendsIsOnByDefaultPersistsAndShapesTheList() async {
+        let m = await Self.twoRuntimeModel()
+        #expect(m.preferences.showBackends)
+        let on = m.sidebarItems.filter { $0.row?.kind == .machine }
+        #expect(on.map(\.id) == ["n-m1#r1", "n-m1#r2"] && on.allSatisfy { $0.runtime != nil })
+        #expect(m.sidebarItems.contains { $0.id == "empty:n-m1#r2" && $0.runtimeId == "r2" })
+        m.preferences.showBackends = false
+        #expect(m.sidebarItems.filter { $0.row?.kind == .machine }.map(\.id) == ["n-m1"])
+
+        let storage = MemoryStorage()
+        let p = AppPreferences(storage: storage)
+        #expect(p.showBackends)
+        p.showBackends = false
+        #expect(!AppPreferences(storage: storage).showBackends)
+    }
+
+    /// A runtime's row is selected as itself, shows no status or counts of its own (the library's
+    /// machine node has only the machine's), and its New Workspace goes to its runtime.
+    @Test func aRuntimesRowSelectsShowsNoMachineStatusAndCreatesOnItsRuntime() async {
+        let m = await Self.twoRuntimeModel()
+        m.select(rowId: "n-m1#r2")
+        #expect(m.window.selectedRowId == "n-m1#r2")
+        #expect(m.selectedRow?.kind == .machine && m.selectedRow?.runtimeId == "r2" && m.selectedRow?.machineId == "m1")
+        let row = m.sidebarItems.first { $0.id == "n-m1#r2" }?.row
+        let live = row.map { m.sidebar.live($0) }
+        #expect(m.sidebar.live(m.sidebar.shape.machines[0]).attentionCount == 1)
+        #expect(live?.status == nil && live?.attentionCount == 0)
+        #expect(m.selectedRow?.status == nil && m.selectedRow?.attentionCount == 0)
+
+        #expect(m.canNewWorkspace(on: "m1", runtimeId: "r2") == .enabled)
+        m.openNewWorkspace(machineId: "m1", runtimeId: "r2")
+        #expect(m.dialogs.newWorkspace?.runtimeId == "r2")
+        m.openNewWorkspace(machineId: "m1", runtimeId: "r1")
+        #expect(m.dialogs.newWorkspace?.runtimeId == "r1")
     }
 }

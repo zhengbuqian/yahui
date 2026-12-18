@@ -115,15 +115,15 @@ struct SidebarFilterTests {
         #expect(Self.ids(Self.flat(.needsYou, search: "codex", needsYou: sections)) == ["needs/p", "needs/agent:t1"])
     }
 
-    @Test func searchKeepsTheRuntimeHeaderAndUnplacedGroupAboveAMatch() {
+    @Test func searchKeepsTheRuntimesRowAndUnplacedGroupAboveAMatch() {
         let rts = [RuntimeInfo(id: "rt-a", backend: "herdr", sessionName: "default", epoch: "e", live: true, capabilities: []),
                    RuntimeInfo(id: "rt-b", backend: "herdr-core", sessionName: "default", epoch: "e", live: true, capabilities: [])]
         var t = Self.tree
         t.machines[0].children.append(T.ws("core1", "A", rt: "rt-b"))
         let headed = Self.flat(.machines, search: "core1", tree: t, runtimes: ["A": rts])
-        #expect(Self.ids(headed) == ["section:machines", "machine:A", "header:machine:A#rt-b", "workspace:core1"])
+        #expect(Self.ids(headed) == ["section:machines", "machine:A#rt-b", "workspace:core1"])
         let l1 = Self.flat(.machines, search: "l1", tree: t, runtimes: ["A": rts])
-        #expect(Self.ids(l1) == ["section:machines", "machine:A", "header:machine:A#rt-a", "workspace:l1"], "not the next runtime's header")
+        #expect(Self.ids(l1) == ["section:machines", "machine:A#rt-a", "workspace:l1"], "not the next runtime's row")
 
         let loose: [String: [String?: [TerminalInfo]]] = ["A": [nil: [TerminalInfo(id: "x9", runtimeId: "rt-a", label: "watcher")]]]
         let found = Self.flat(.machines, search: "watch", unplaced: loose)

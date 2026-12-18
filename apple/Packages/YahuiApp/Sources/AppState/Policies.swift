@@ -224,10 +224,12 @@ public struct StatusMark: Equatable, Sendable {
 
 /// The rows under a machine and its unplaced terminals that are in no workspace, grouped by
 /// runtime when the machine runs more than one (Herdr and herdr-core may both have `tb-alpha`):
-/// a small subheader names the backend and session. With one runtime, no header.
+/// `header` names the backend and session (the Mac sidebar: after the machine's name on that
+/// runtime's own machine row; iPhone and iPad: the runtime's section). With one runtime, no header.
 public struct SidebarGroup: Equatable, Identifiable, Sendable {
+    /// `<machine row id>#<runtime id>`: on the Mac also the id of the runtime's machine row.
     public var id: String
-    /// nil: no subheader.
+    /// nil: the machine runs one runtime.
     public var header: String?
     public var runtimeId: String?
     public var rows: [SidebarRow]
@@ -237,11 +239,12 @@ public struct SidebarGroup: Equatable, Identifiable, Sendable {
 
 public enum SidebarGrouping {
     /// A machine's groups: with more than one runtime (in the catalog, among the rows or among
-    /// the terminals), one group per runtime that has rows or terminals, in the catalog's order,
-    /// each under its subheader; with one, a single group without one. A row goes to the group of
-    /// the runtime it carries: the client library gives every row under a machine its runtime,
-    /// Home included (one Home row per runtime).
-    public static func groups(of machine: SidebarRow, runtimes: [RuntimeInfo], unplaced: [TerminalInfo] = []) -> [SidebarGroup] {
+    /// the terminals), one group per runtime that has rows or terminals (`everyRuntime`: every
+    /// runtime), in the catalog's order, each with its header; with one, a single group without
+    /// one. A row goes to the group of the runtime it carries: the client library gives every row
+    /// under a machine its runtime, Home included (one Home row per runtime).
+    public static func groups(of machine: SidebarRow, runtimes: [RuntimeInfo], unplaced: [TerminalInfo] = [],
+                              everyRuntime: Bool = false) -> [SidebarGroup] {
         let rows = machine.children
         var order = runtimes.map(\.id)
         for rid in rows.compactMap(\.runtimeId) + unplaced.map(\.runtimeId) where !order.contains(rid) { order.append(rid) }
@@ -252,10 +255,39 @@ public enum SidebarGrouping {
         return order.compactMap { rid in
             let mine = rows.filter { $0.runtimeId == rid }
             let loose = unplaced.filter { $0.runtimeId == rid }
-            guard !mine.isEmpty || !loose.isEmpty else { return nil }
+            guard everyRuntime || !mine.isEmpty || !loose.isEmpty else { return nil }
             let header = runtimes.first { $0.id == rid }?.displayName ?? mine.compactMap(\.backend).first ?? rid
             return SidebarGroup(id: "\(machine.id)#\(rid)", header: header, runtimeId: rid, rows: mine, unplaced: loose)
         }
+    }
+
+    /// The Mac sidebar's row of one runtime of a machine (a group with a header): the machine's row
+    /// with the group's id and runtime, without children. The library has no row of that id, so it
+    /// has no status or counts of its own: the machine's are of all its runtimes.
+    public static func row(of machine: SidebarRow, _ group: SidebarGroup) -> SidebarRow {
+        runtimeRow(machine, id: group.id, runtimeId: group.runtimeId)
+    }
+
+    /// The runtime's machine row with this id (`row(of:_:)`) of a machine in `tree` (Machines or a
+    /// project's), so selection and the inspector find it as they find a row of the library.
+    static func runtimeRow(_ id: String, in tree: SidebarTree) -> SidebarRow? {
+        for m in tree.machines + tree.sharedProjects.flatMap(\.children) where m.kind == .machine && id.hasPrefix(m.id + "#") {
+            let rid = String(id.dropFirst(m.id.count + 1))
+            if !rid.isEmpty, !rid.contains("#") { return runtimeRow(m, id: id, runtimeId: rid) }
+        }
+        return nil
+    }
+
+    private static func runtimeRow(_ machine: SidebarRow, id: String, runtimeId: String?) -> SidebarRow {
+        var r = machine
+        r.id = id
+        r.runtimeId = runtimeId
+        r.children = []
+        r.status = nil
+        r.attentionCount = 0
+        r.ownStatus = nil
+        r.ownAttentionCount = 0
+        return r
     }
 }
 

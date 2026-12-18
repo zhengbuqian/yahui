@@ -1008,6 +1008,7 @@ public enum L10n {
         "settings.showInspectorOnLaunch": "Show right sidebar on launch",
         "settings.showSidebarOnHover": "Show sidebar on hover at the left edge",
         "settings.showHomeFirst": "Show Home first",
+        "settings.showBackends": "Show backends",
         "settings.groupProjects": "Group matching projects across machines",
         "settings.groupProjectsDetail": "Workspaces with the same name on several machines are shown together under Projects.",
         "settings.groupHome": "Keep New Groups On",
