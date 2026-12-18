@@ -37,7 +37,6 @@ public enum PL10n {
         "pairing.doneDetail": "This iPhone now reaches its machines.",
         "pairing.again": "Try Again",
         "pairing.another": "Scan Another Code",
-        "pairing.keychain": "The pairing could not be kept on this device (Keychain).",
         "pairing.error.notPairing": "This isn't a Yahui pairing code",
         "pairing.error.expired": "This code has expired",
         "pairing.error.used": "This code was already used",

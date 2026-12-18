@@ -257,7 +257,7 @@ extension DevicePairing {
                 try save(credential)
                 phase = .paired(hubName: preview.hubName.isEmpty ? PL10n.t("pairing.theMac") : preview.hubName)
             } catch {
-                phase = .failed(.other(PL10n.t("pairing.keychain")))
+                phase = .failed(.other(PairingError.notSaved(from: error).message))
             }
         case .failure(let f):
             // A code whose time is up is answered as closed (the Mac's `pair`

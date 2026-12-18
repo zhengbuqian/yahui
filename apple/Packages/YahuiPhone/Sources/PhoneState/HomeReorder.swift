@@ -7,10 +7,13 @@ import Foundation
 public struct HomeReorderSet: Equatable, Sendable, Identifiable {
     public var id: String
     /// The section's header: the machine as the list names it ("studio", or with its runtime "build-box ·
-    /// herdr · nightly"); a group under it after the machine ("studio · Home"); a project on several
-    /// machines before the machine ("carousel · studio").
-    public var title: String
+    /// herdr · nightly"); a group under it after the machine and its runtime ("studio · Home"); a project on
+    /// several machines before the machine ("carousel · studio"). The runtime stays whole; the machine's name
+    /// gives way first (`RuntimeLabel`).
+    public var label: RuntimeLabel
     public var rows: [HomeReorderRow]
+    /// The header as one string.
+    public var title: String { label.text }
 }
 
 /// A workspace in a Home list's edit state.
@@ -61,11 +64,11 @@ public struct HomeReorderRow: Equatable, Sendable, Identifiable {
                 groups.isEmpty ? [(m.id, nil, m.children)] : groups.map { ($0.id, $0.header, $0.rows) }
             var under: [HomeReorderSet] = []
             for p in parts {
-                out += sets(p.rows, id: p.id, title: [m.title, p.header].compactMap { $0 }.joined(separator: " · "),
+                out += sets(p.rows, id: p.id, label: RuntimeLabel(machine: m.title, runtime: p.header),
                             runtimes: runtimes, model: model)
                 // A group in one runtime's section (each runtime has its own Home) names that runtime too.
                 for g in p.rows where g.kind != .workspace {
-                    under += sets(g.children, id: g.id, title: [m.title, p.header, g.title].compactMap { $0 }.joined(separator: " · "),
+                    under += sets(g.children, id: g.id, label: RuntimeLabel(machine: m.title, runtime: p.header, after: g.title),
                                   runtimes: runtimes, model: model)
                 }
             }
@@ -79,15 +82,16 @@ public struct HomeReorderRow: Equatable, Sendable, Identifiable {
         for p in model.sidebar.tree.sharedProjects {
             for m in p.children where m.kind == .machine {
                 let runtimes = m.machineId.flatMap { model.catalog.catalog($0)?.runtimes } ?? []
-                out += sets(m.children, id: m.id, title: "\(p.title) · \(m.title)", runtimes: runtimes, model: model)
+                out += sets(m.children, id: m.id, label: RuntimeLabel(machine: "\(p.title)\(RuntimeLabel.separator)\(m.title)"),
+                            runtimes: runtimes, model: model)
             }
         }
         return out
     }
 
     /// The workspaces among `rows` (one parent's), one section per runtime; with more than one, each
-    /// section's title names its runtime.
-    static func sets(_ rows: [SidebarRow], id: String, title: String, runtimes: [RuntimeInfo], model: AppModel) -> [HomeReorderSet] {
+    /// section's label names its runtime.
+    static func sets(_ rows: [SidebarRow], id: String, label: RuntimeLabel, runtimes: [RuntimeInfo], model: AppModel) -> [HomeReorderSet] {
         var parts: [(runtime: String?, rows: [HomeReorderRow])] = []
         for r in rows where r.kind == .workspace && !r.linkedWorktree {
             guard let m = r.machineId, let w = r.workspaceId, var row = HomeModel.row(r, model: model) else { continue }
@@ -107,8 +111,9 @@ public struct HomeReorderRow: Equatable, Sendable, Identifiable {
                 r.movable = part.rows.count > 1 && !r.row.disabled && model.canMoveWorkspace(r.ref).isEnabled
                 return r
             }
-            return HomeReorderSet(id: several ? "\(id)#\(part.runtime ?? "")" : id,
-                                  title: [title, runtime].compactMap { $0 }.joined(separator: " · "), rows: rows)
+            var label = label
+            if let runtime { label.runtime = [label.runtime, runtime].compactMap { $0 }.joined(separator: RuntimeLabel.separator) }
+            return HomeReorderSet(id: several ? "\(id)#\(part.runtime ?? "")" : id, label: label, rows: rows)
         }
     }
 

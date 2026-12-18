@@ -88,7 +88,11 @@ public final class KeychainVault: InviteVault {
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         add[kSecAttrSynchronizable as String] = kCFBooleanFalse
         let s = SecItemAdd(add as CFDictionary, nil)
-        guard s == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(s)) }
+        guard s == errSecSuccess else {
+            // The system's words for the status, which the pairing screen shows.
+            let why = SecCopyErrorMessageString(s, nil) as String?
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(s), userInfo: why.map { [NSLocalizedDescriptionKey: $0] } ?? [:])
+        }
     }
 
     public func clear() { SecItemDelete(query as CFDictionary) }
@@ -294,8 +298,7 @@ public final class KeychainVault: InviteVault {
     /// The pairing flow ends here; a pasted credential (test harnesses:
     /// `yahui-gateway hub device add --generate-key`) too.
     public func pair(_ text: String) throws(PairingError) {
-        let merged = try Pairing.merged(existing: vault.load(), adding: text)
-        do { try vault.save(merged) } catch { throw .notJSON }
+        try Pairing.keep(text, in: vault)
         start()
     }
 

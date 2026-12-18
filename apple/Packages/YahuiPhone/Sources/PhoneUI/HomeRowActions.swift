@@ -3,6 +3,7 @@ import AppState
 import DesignSystem
 import PaneLayout
 import PhoneState
+import SharedUI
 import ShellUI
 import SwiftUI
 
@@ -146,9 +147,9 @@ struct NewWorkspaceButton: ToolbarContent {
 }
 
 /// A section's header; New Workspace… on its machine on a long-press. A machine's runtime and its
-/// instance (Machines tab, a machine with several): in the iPad's sidebar (`stacked`) a smaller
-/// second line under the name, which is one line truncated in the middle; on iPhone Home after the
-/// name in the same text, "name · runtime · instance".
+/// instance (Machines tab, a machine with several) as every list writes them (`RuntimeLabel`): in the
+/// iPad's sidebar (`stacked`) a smaller second line under the name; on iPhone Home after the name on
+/// the same line, "name · runtime · instance". The name gives way, cut at its end; the runtime stays whole.
 struct MachineHeader: View {
     let model: AppModel
     let title: String
@@ -165,20 +166,8 @@ struct MachineHeader: View {
     }
 
     private var label: some View {
-        Group {
-            if stacked {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).lineLimit(1).truncationMode(.middle)
-                    if let detail {
-                        Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    }
-                }
-                .accessibilityElement(children: .combine)
-            } else {
-                Text(detail.map { "\(title) · \($0)" } ?? title)
-            }
-        }
-        .accessibilityIdentifier("home.section.\(title)")
+        RuntimeLabelText(RuntimeLabel(machine: title, runtime: detail), stacked: stacked)
+            .accessibilityIdentifier("home.section.\(title)")
     }
 }
 

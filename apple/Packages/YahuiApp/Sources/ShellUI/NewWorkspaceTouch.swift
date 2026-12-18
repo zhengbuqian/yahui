@@ -139,10 +139,9 @@ public struct NewWorkspaceTouchSheet: View {
         let perMachine = Dictionary(grouping: targets, by: { $0.machine.id }).mapValues(\.count)
         ForEach(Array(targets.enumerated()), id: \.offset) { _, t in
             let several = (perMachine[t.machine.id] ?? 0) > 1
-            let machine = model.machineName(t.machine.id)
-            let name = several ? "\(machine) · \(t.runtime.displayName)" : machine
-            choice(t.machine.reachable ? name : L10n.t("sheet.newWorkspace.machineOffline", name), systemImage: "desktopcomputer",
-                   chosen: t.machine.id == f.machineId && t.runtime.id == f.runtimeId, mono: false) {
+            let label = RuntimeLabel(machine: model.machineName(t.machine.id), runtime: several ? t.runtime.displayName : nil)
+            choice(t.machine.reachable ? label : label.within("sheet.newWorkspace.machineOffline"), systemImage: "desktopcomputer",
+                   chosen: t.machine.id == f.machineId && t.runtime.id == f.runtimeId) {
                 model.dialogs.newWorkspace?.switchMachine(t.machine.id, runtimeId: t.runtime.id)
             }
         }
@@ -201,11 +200,25 @@ public struct NewWorkspaceTouchSheet: View {
 
     /// A row of a pick-one list: a symbol, the title, a checkmark on the chosen one.
     private func choice(_ title: String, systemImage: String, chosen: Bool, mono: Bool, action: @escaping () -> Void) -> some View {
+        choiceRow(systemImage: systemImage, chosen: chosen, action: action) {
+            Text(title).font(mono ? .body.monospaced() : .body).foregroundStyle(theme.color(.text))
+                .lineLimit(1).truncationMode(.middle)
+        }
+    }
+
+    /// A machine's row: its name and runtime as every list writes them (`RuntimeLabel`).
+    private func choice(_ label: RuntimeLabel, systemImage: String, chosen: Bool, action: @escaping () -> Void) -> some View {
+        choiceRow(systemImage: systemImage, chosen: chosen, action: action) {
+            RuntimeLabelText(label).font(.body).foregroundStyle(theme.color(.text))
+        }
+    }
+
+    private func choiceRow(systemImage: String, chosen: Bool, action: @escaping () -> Void,
+                           @ViewBuilder title: () -> some View) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: systemImage).foregroundStyle(theme.color(.link)).frame(width: 22)
-                Text(title).font(mono ? .body.monospaced() : .body).foregroundStyle(theme.color(.text))
-                    .lineLimit(1).truncationMode(.middle)
+                title()
                 Spacer(minLength: 4)
                 if chosen { Image(systemName: "checkmark").foregroundStyle(theme.color(.link)) }
             }

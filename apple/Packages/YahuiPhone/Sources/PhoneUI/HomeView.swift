@@ -368,7 +368,7 @@ struct HomeList: View {
             }
             .onMove { from, to in drop(rows, of: set, from: from, to: to) }
         } header: {
-            Text(set.title).accessibilityIdentifier("home.section.\(set.title)")
+            RuntimeLabelText(set.label).accessibilityIdentifier("home.section.\(set.title)")
         }
     }
 

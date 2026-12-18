@@ -168,6 +168,8 @@ public enum L10n {
         "agents.shell": "Shell",
         "sheet.newWorkspace.machine": "Machine",
         "sheet.newWorkspace.machineOffline": "%@ (offline)",
+        "pairing.notSaved": "The pairing could not be saved on this device.",
+        "pairing.notSavedBecause": "The pairing could not be saved on this device: %@",
         "sheet.newWorkspace.folder": "Folder",
         "sheet.newWorkspace.folderPlaceholder": "~/ or /path on %@",
         "sheet.newWorkspace.folderInvalid": "Choose a folder on %@.",

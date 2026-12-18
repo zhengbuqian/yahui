@@ -32,6 +32,19 @@ import Testing
         for s in sets { for r in s.rows { #expect(m.siblings(r.ref) == s.rows.map(\.ref), "\(r.ref.workspaceId)") } }
     }
 
+    /// The sections' headers as the lists write a machine and its runtime (`RuntimeLabel`): the runtime whole,
+    /// the machine's name (after a project's) the piece that gives way first, a group after the runtime.
+    @Test func headersKeepTheRuntimeWhole() {
+        let m = model()
+        let sets = HomeReorder.sets(.machines, model: m)
+        #expect(sets[0].label == RuntimeLabel(machine: "machine-a"))
+        #expect(sets[1].label == RuntimeLabel(machine: "machine-a", after: "Home"))
+        #expect(sets[2].label == RuntimeLabel(machine: "machine-b", runtime: "herdr · main"))
+        #expect(sets[2].label.pieces == [RuntimeLabel.Piece(text: "machine-b", fit: .givesFirst),
+                                         RuntimeLabel.Piece(text: " · herdr · main", fit: .whole)])
+        #expect(HomeReorder.sets(.projects, model: m).map(\.label) == [RuntimeLabel(machine: "proj · machine-a")])
+    }
+
     /// Projects: each project's machines, after the project's name; the lists without Reorder have no sections.
     @Test func projectsListsEachProjectsMachines() {
         let m = model()

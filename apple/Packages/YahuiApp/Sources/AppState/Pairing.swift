@@ -31,13 +31,25 @@ public enum PairingError: Error, Equatable, Sendable {
     case empty
     case notJSON
     case missing(String)
+    /// The vault did not keep the pairing (the Keychain refused it): the system's words, when it has them.
+    case notSaved(String?)
 
     public var message: String {
         switch self {
         case .empty: "Paste a hub credential (`yahui-gateway hub device add --generate-key`)."
         case .notJSON: "This is not a hub credential. Phones pair with the Mac's pairing code instead."
         case .missing(let f): "This credential has no \(f)."
+        case .notSaved(let why?): L10n.t("pairing.notSavedBecause", why)
+        case .notSaved(nil): L10n.t("pairing.notSaved")
         }
+    }
+
+    /// A vault's failed save as a pairing error, with the system's words when the error carries them (the
+    /// description it was given, not a generic one made up from its code).
+    public static func notSaved(from error: any Error) -> PairingError {
+        if let e = error as? PairingError, case .notSaved = e { return e }
+        let why = (error as NSError).userInfo[NSLocalizedDescriptionKey] as? String
+        return .notSaved(why.flatMap { $0.isEmpty ? nil : $0 })
     }
 }
 
@@ -125,6 +137,13 @@ public enum Pairing {
         }
         guard let d = try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes]) else { throw .notJSON }
         return String(decoding: d, as: UTF8.self)
+    }
+
+    /// Keeps a credential: merged with the ones in `vault` and saved there. A save that fails is
+    /// `PairingError.notSaved`, never taken for a bad credential.
+    public static func keep(_ text: String, in vault: InviteVault) throws(PairingError) {
+        let all = try merged(existing: vault.load(), adding: text)
+        do { try vault.save(all) } catch { throw PairingError.notSaved(from: error) }
     }
 
     /// The kept invites without one hub (Settings › Machines › Forget), and

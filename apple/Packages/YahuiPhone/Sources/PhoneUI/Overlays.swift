@@ -605,11 +605,11 @@ struct RecentSection: View {
             HStack(spacing: 8) {
                 if let agent { AgentMark(kind: agent.agentKind, size: 14) }
                 VStack(alignment: .leading, spacing: 1) {
-                    // The name keeps its room; the machine's is cut first.
+                    // The name keeps its room; the machine's is cut first, the runtime stays whole.
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text(entry.name).font(.subheadline.weight(.semibold)).foregroundStyle(theme.color(.text)).lineLimit(1)
                             .layoutPriority(1)
-                        Text([entry.machine, entry.runtime].compactMap { $0 }.joined(separator: " · ")).font(.subheadline).foregroundStyle(theme.color(.secondary)).lineLimit(1)
+                        RuntimeLabelText(entry.label).font(.subheadline).foregroundStyle(theme.color(.secondary))
                     }
                     if let agent { Text(agent.status).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                 }

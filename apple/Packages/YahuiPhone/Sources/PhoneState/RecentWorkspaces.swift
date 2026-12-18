@@ -64,6 +64,8 @@ import Observation
         public var machine: String
         /// nil: the machine runs one runtime.
         public var runtime: String? = nil
+        /// The machine and its runtime as every list writes them: the runtime whole, the machine's name gives way.
+        public var label: RuntimeLabel { RuntimeLabel(machine: machine, runtime: runtime) }
     }
 
     /// The entry for `workspace`.
