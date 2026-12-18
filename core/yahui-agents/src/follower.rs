@@ -3,6 +3,14 @@
 //! [`Follower::poll`] reads what is new and returns the changes (one patch)
 //! or a reset (the file is no longer what was read; the projection starts
 //! over under a new generation).
+//!
+//! A session whose record continues another session's history without
+//! holding it ([`HistoryBase`]: a fork that refers to its parent's history)
+//! is read as one stream: the parent's record up to the fork point first
+//! (and, when the parent is itself such a fork, its own parent's before
+//! it), then the file. Offsets are the stream's: each record keeps its
+//! place after the bytes before it, so items keep their ids and positions
+//! on every read, and content reads find the record in its own file.
 
 use crate::content::{self, Render};
 use crate::projection::{Changes, Projection, Rec};
@@ -53,8 +61,27 @@ pub struct Child {
     pub ended_at: Option<i64>,
 }
 
+/// The history a session continues without holding it: the first `end`
+/// bytes of another session's record (a fork that refers to its parent's
+/// history instead of copying it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryBase {
+    /// That record; `None` when it is not found.
+    pub path: Option<PathBuf>,
+    /// The fork point: how many of that record's bytes are this session's
+    /// history.
+    pub end: u64,
+    /// How many records the history holds, when the session says.
+    pub records: Option<u32>,
+}
+
 /// One agent's session-file format.
 pub trait Format: Send {
+    /// The history the session continues without holding it, as its first
+    /// record `first` names it: read before the session's own records.
+    fn history_base(&self, _first: &Value) -> Option<HistoryBase> {
+        None
+    }
     /// Maps one parsed record.
     fn record(&mut self, p: &mut Projection, rec: &Rec) -> Outcome;
     /// After a batch of records: settle derived state (tasks, children).
@@ -199,6 +226,29 @@ pub struct Follower {
     base: String,
     /// The latest `timestamp` of a record read (Unix ms).
     last_at: Option<i64>,
+    /// The history read before the file's own records ([`HistoryBase`]):
+    /// each record and the stream offset its first byte has, oldest first.
+    inherited: Vec<(PathBuf, u64)>,
+    /// The stream offset of the file's first byte (the inherited bytes).
+    own_base: u64,
+    /// The file's first record was looked at for a [`HistoryBase`].
+    based: bool,
+}
+
+/// How many sessions back an inherited history is followed (a fork of a
+/// fork of …).
+const MAX_BASES: usize = 32;
+/// The longest first record read to find a parent's own history base.
+const FIRST_LINE_MAX: u64 = 16 * 1024 * 1024;
+
+/// A record's first line, when complete.
+fn first_line(path: &Path) -> Option<Vec<u8>> {
+    use std::io::{BufRead, Read};
+    let f = std::fs::File::open(path).ok()?;
+    let mut r = std::io::BufReader::new(f).take(FIRST_LINE_MAX);
+    let mut buf = Vec::new();
+    r.read_until(b'\n', &mut buf).ok()?;
+    (buf.last() == Some(&b'\n')).then_some(buf)
 }
 
 /// A short stable hash (generation prefixes).
@@ -239,6 +289,9 @@ impl Follower {
             exists: false,
             cache: None,
             last_at: None,
+            inherited: Vec::new(),
+            own_base: 0,
+            based: false,
         }
     }
 
@@ -295,6 +348,89 @@ impl Follower {
         self.gap = None;
         self.cache = None;
         self.last_at = None;
+        self.inherited.clear();
+        self.own_base = 0;
+        self.based = false;
+    }
+
+    /// Reads the history the file's first record `first` names
+    /// ([`Format::history_base`]) before the file's own records: each
+    /// session's record up to its fork point, the oldest first (a fork of a
+    /// fork names its parent, whose first record names its own parent).
+    fn inherit(&mut self, first: &[u8]) {
+        self.based = true;
+        let Ok(v) = serde_json::from_slice::<Value>(first) else { return };
+        let mut chain: Vec<HistoryBase> = Vec::new();
+        let mut next = self.format.history_base(&v);
+        while let Some(b) = next.take() {
+            let seen = |p: &PathBuf| *p == self.path || chain.iter().any(|c| c.path.as_ref() == Some(p));
+            if chain.len() == MAX_BASES || b.path.as_ref().is_some_and(seen) {
+                break;
+            }
+            next = b
+                .path
+                .as_deref()
+                .and_then(first_line)
+                .and_then(|l| serde_json::from_slice::<Value>(&l).ok())
+                .and_then(|v| self.format.history_base(&v));
+            chain.push(b);
+        }
+        let mut at = 0;
+        for b in chain.into_iter().rev() {
+            self.read_base(&b, at);
+            self.gap = None;
+            at += b.end;
+        }
+        self.own_base = at;
+    }
+
+    /// One session's record up to its fork point, its first byte at stream
+    /// offset `at`. What cannot be read is a gap: a record not found, or
+    /// shorter than the fork point, `missing` (reading again will not bring
+    /// it back); one that fails to read, `unreadable`.
+    fn read_base(&mut self, b: &HistoryBase, at: u64) {
+        let Some(path) = &b.path else {
+            self.base_gap(at, GapReason::Missing, None, b.records);
+            return;
+        };
+        let mut tail = Tail::bounded(path, b.end);
+        loop {
+            match tail.poll() {
+                Ok(TailEvent::Lines(lines)) if !lines.is_empty() => {
+                    for l in lines {
+                        self.line(at + l.offset, &l.bytes);
+                    }
+                }
+                Ok(TailEvent::Lines(_)) => break,
+                // Gone between finding it and reading it.
+                Ok(TailEvent::Missing) => {
+                    self.base_gap(at, GapReason::Missing, None, b.records);
+                    return;
+                }
+                // Replaced or removed while it was read, or an I/O error.
+                Ok(TailEvent::Reset(_)) | Err(_) => {
+                    let read = tail.consumed();
+                    self.inherited.push((path.clone(), at));
+                    self.base_gap(at + read, GapReason::Unreadable, Some(b.end - read), None);
+                    return;
+                }
+            }
+        }
+        self.inherited.push((path.clone(), at));
+        let read = tail.consumed();
+        if read < b.end {
+            self.base_gap(at + read, GapReason::Missing, Some(b.end - read), None);
+        }
+    }
+
+    fn base_gap(&mut self, at: u64, reason: GapReason, bytes: Option<u64>, records: Option<u32>) {
+        let retryable = reason == GapReason::Unreadable;
+        self.proj.upsert(
+            ItemId::from(format!("base{at}")),
+            at * 256,
+            None,
+            ItemBody::Gap(Gap { reason, bytes, records, retryable: Some(retryable) }),
+        );
     }
 
     fn line(&mut self, offset: u64, bytes: &[u8]) {
@@ -371,8 +507,11 @@ impl Follower {
                     if lines.is_empty() {
                         break;
                     }
+                    if !self.based {
+                        self.inherit(&lines[0].bytes);
+                    }
                     for l in lines {
-                        self.line(l.offset, &l.bytes);
+                        self.line(self.own_base + l.offset, &l.bytes);
                     }
                     self.format.settle(&mut self.proj);
                     if let Some(r) = self.format.wants_reset() {
@@ -417,6 +556,9 @@ impl Follower {
             exists: false,
             cache: None,
             last_at: None,
+            inherited: Vec::new(),
+            own_base: 0,
+            based: false,
         };
         // Everything there is now (a format's own reset starts it over).
         for _ in 0..8 {
@@ -447,7 +589,15 @@ impl Follower {
             Some((cid, b)) if cid == id => b.clone(),
             _ => {
                 let loc = self.proj.locator(id).ok_or(ContentError::NotFound)?.clone();
-                let line = self.tail.read_at(&self.path, loc.offset, loc.len).map_err(|e| match e.kind() {
+                // The record's own file: the session's, or the inherited
+                // record whose bytes hold that stream offset.
+                let read = if loc.offset >= self.own_base {
+                    self.tail.read_at(&self.path, loc.offset - self.own_base, loc.len)
+                } else {
+                    let (path, start) = self.inherited.iter().rev().find(|(_, start)| *start <= loc.offset).ok_or(ContentError::NotFound)?;
+                    Tail::read_line_at(path, loc.offset - start, loc.len)
+                };
+                let line = read.map_err(|e| match e.kind() {
                     std::io::ErrorKind::InvalidData => ContentError::Stale,
                     _ => ContentError::Unreadable(e.to_string()),
                 })?;

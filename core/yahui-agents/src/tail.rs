@@ -44,6 +44,8 @@ pub struct Tail {
     pending: Vec<u8>,
     identity: Option<(u64, u64)>,
     head: Option<(u64, [u8; 32])>,
+    /// Only the file's first bytes up to here are read ([`Tail::bounded`]).
+    limit: Option<u64>,
 }
 
 fn hash(b: &[u8]) -> [u8; 32] {
@@ -61,7 +63,14 @@ impl Tail {
             pending: Vec::new(),
             identity: None,
             head: None,
+            limit: None,
         }
+    }
+
+    /// A tail of the file's first `limit` bytes only: what is written after
+    /// them is never read (another session's history up to a fork point).
+    pub fn bounded(path: impl Into<PathBuf>, limit: u64) -> Self {
+        Tail { limit: Some(limit), ..Tail::new(path) }
     }
 
     pub fn path(&self) -> &Path {
@@ -71,6 +80,11 @@ impl Tail {
     /// Bytes read so far, including a held partial line.
     pub fn read_bytes(&self) -> u64 {
         self.offset + self.pending.len() as u64
+    }
+
+    /// Bytes read through the last complete line.
+    pub fn consumed(&self) -> u64 {
+        self.offset
     }
 
     /// Whether a partial line is held.
@@ -108,7 +122,7 @@ impl Tail {
         };
         let meta = f.metadata()?;
         let id = (meta.dev(), meta.ino());
-        let size = meta.len();
+        let size = self.limit.map_or(meta.len(), |l| meta.len().min(l));
         match self.identity {
             None => self.identity = Some(id),
             Some(prev) if prev != id => return Ok(TailEvent::Reset("file_replaced")),
@@ -206,6 +220,24 @@ mod tests {
         assert_eq!(l[0].bytes, b"{\"b\":2}");
         assert_eq!(l[1].offset, 17);
         assert_eq!(Tail::read_line_at(&p, 17, 7).unwrap(), b"{\"c\":3}");
+    }
+
+    #[test]
+    fn a_bounded_tail_reads_only_the_first_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        std::fs::write(&p, b"{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n").unwrap();
+        let mut t = Tail::bounded(&p, 16);
+        let TailEvent::Lines(l) = t.poll().unwrap() else { panic!() };
+        assert_eq!(l.iter().map(|l| l.bytes.as_slice()).collect::<Vec<_>>(), [b"{\"a\":1}", b"{\"b\":2}"]);
+        // Written later, past the bound: never read.
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"d\":4}\n").unwrap();
+        assert_eq!(t.poll().unwrap(), TailEvent::Lines(Vec::new()));
+        assert_eq!(t.consumed(), 16);
+        // A bound inside a line: that line is held, not read.
+        let mut t = Tail::bounded(&p, 12);
+        assert!(matches!(t.poll().unwrap(), TailEvent::Lines(l) if l.len() == 1));
+        assert_eq!((t.consumed(), t.read_bytes()), (8, 12));
     }
 
     #[test]

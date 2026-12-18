@@ -509,6 +509,19 @@ impl Projection {
         self.current_turn = Some(id);
     }
 
+    /// No turn is current any more (the records go on in another session): a
+    /// running one is left `unknown`, and what follows belongs to no turn
+    /// until the next one begins.
+    pub fn leave_turn(&mut self) {
+        if let Some(cur) = self.current_turn.take() {
+            self.turn_mut(&cur, |t| {
+                if t.state == TurnState::Running {
+                    t.state = TurnState::Unknown;
+                }
+            });
+        }
+    }
+
     /// Makes sure work has a turn: when none is open (or the open one has
     /// ended) a turn with an unknown origin starts here.
     pub fn ensure_turn(&mut self, id: impl Into<TurnId>, pos: u64, at: Option<&str>) {

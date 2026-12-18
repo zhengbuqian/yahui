@@ -9,9 +9,19 @@
 //! visible items come from the UI copy, tool calls from the response items
 //! (they are written in both modes), reasoning from the response item (it
 //! says when the content is encrypted).
+//!
+//! A fork (`/fork`, observed 0.177.3 with and without the background
+//! server) holds no copy of its parent's history: its `session_meta` names
+//! it (`history_base`: the parent thread, `end_byte_offset` the parent
+//! rollout's length at the fork, `end_ordinal_exclusive` its records),
+//! its own lines go on with the parent's line numbers, and the parent's
+//! later lines are not its history. The history is read from the parent's
+//! rollout (in `sessions/` or `archived_sessions/`) up to that length
+//! ([`HistoryBase`]); a fork of a fork names its parent fork. A `boundary`
+//! (`forked`) marks the fork point.
 
 use crate::content::{first_line, Render};
-use crate::follower::{Child, Format, Outcome};
+use crate::follower::{Child, Format, HistoryBase, Outcome};
 use crate::projection::{Projection, Rec};
 use crate::tools;
 use serde_json::Value;
@@ -725,12 +735,11 @@ fn tool_meta(name: &str, namespace: Option<&str>, args: &Value) -> (ToolKind, Op
 
 impl Codex {
     pub fn new(path: &Path) -> Self {
-        // sessions/YYYY/MM/DD/<file>
-        let root = path
-            .ancestors()
-            .nth(4)
-            .filter(|r| r.file_name().is_some_and(|n| n == "sessions"))
-            .map(Path::to_path_buf);
+        // sessions/YYYY/MM/DD/<file>, or archived_sessions/<file> beside it
+        let named = |p: &Path, name: &str| p.file_name().is_some_and(|n| n == name);
+        let root = path.ancestors().nth(4).filter(|r| named(r, "sessions")).map(Path::to_path_buf).or_else(|| {
+            path.parent().filter(|d| named(d, "archived_sessions")).and_then(Path::parent).map(|home| home.join("sessions"))
+        });
         Codex {
             sessions_root: root,
             tools: HashMap::new(),
@@ -2324,9 +2333,44 @@ impl Codex {
         }
         None
     }
+
+    /// An archived thread's rollout: `codex archive` moves it, unchanged,
+    /// into `archived_sessions/` beside `sessions/` (no date folders;
+    /// observed 0.177.3).
+    fn find_archived(&self, thread: &str) -> Option<PathBuf> {
+        let dir = self.sessions_root.as_ref()?.parent()?.join("archived_sessions");
+        let suffix = format!("-{thread}.jsonl");
+        std::fs::read_dir(dir).ok()?.flatten().take(20_000).find_map(|f| {
+            let n = f.file_name();
+            let n = n.to_string_lossy();
+            (n.starts_with("rollout-") && n.ends_with(&suffix)).then(|| f.path())
+        })
+    }
+}
+
+/// A fork's `session_meta` that names its parent's history (`history_base`).
+/// A sub-agent's context (`subagent_history_start_ordinal`) is never shown,
+/// so its base is not read.
+fn fork_base(meta: &Value) -> Option<&Value> {
+    let p = meta.get("payload")?;
+    if meta.get("type").and_then(Value::as_str) != Some("session_meta") || p.get("subagent_history_start_ordinal").is_some() {
+        return None;
+    }
+    p.get("history_base").filter(|b| b.is_object())
 }
 
 impl Format for Codex {
+    fn history_base(&self, first: &Value) -> Option<HistoryBase> {
+        let b = fork_base(first)?;
+        let thread = b.get("thread_id").and_then(Value::as_str).filter(|t| !t.is_empty())?;
+        let end = b.get("end_byte_offset").and_then(Value::as_u64).filter(|e| *e > 0)?;
+        Some(HistoryBase {
+            path: self.find_rollout(thread).or_else(|| self.find_archived(thread)),
+            end,
+            records: b.get("end_ordinal_exclusive").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()),
+        })
+    }
+
     fn label(&self, v: &Value) -> String {
         let t = v.get("type").and_then(Value::as_str).unwrap_or("<untyped>");
         match t {
@@ -2473,6 +2517,10 @@ impl Codex {
                     let v = v.to_owned();
                     p.set_facts(|f| f.agent_version = Some(v));
                 }
+                // A fork begins here, after its parent's history (read
+                // before it): the session started at the fork.
+                let fork = fork_base(rec.value).is_some();
+                let at = started.clone();
                 p.set_info(|i| {
                     if cwd.is_some() {
                         i.cwd = cwd;
@@ -2480,13 +2528,24 @@ impl Codex {
                     if account.is_some() {
                         i.account = account;
                     }
-                    if i.started_at.is_none() {
+                    if fork || i.started_at.is_none() {
                         i.started_at = started;
                     }
                     if branch.is_some() {
                         i.branch = branch;
                     }
                 });
+                if fork {
+                    // The parent's last turn is not the fork's: what follows
+                    // belongs to the fork's own turns.
+                    p.leave_turn();
+                    p.upsert(
+                        format!("b{}", rec.offset),
+                        rec.pos(),
+                        at.as_deref(),
+                        ItemBody::Boundary(Boundary { reason: BoundaryReason::Forked, detail: None, turns_hidden: None }),
+                    );
+                }
                 Outcome::Mapped
             }
             "turn_context" => {
