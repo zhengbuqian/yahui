@@ -294,7 +294,7 @@ import WebKit
         }
         guard let model, model.filesAPI != nil else { return }
         Task { [weak self] in
-            guard let r = try? await model.withFiles({ try await $0.filesResolve(machineId: from.machineId, link: path,
+            guard let r = try? await model.withFiles(machineId: from.machineId, { try await $0.filesResolve(machineId: from.machineId, link: path,
                                                                                  workspaceId: from.scope.workspaceId,
                                                                                  terminalId: nil, conversationId: nil) }),
                   let self else { return }
@@ -376,7 +376,7 @@ import WebKit
         reads[tab] = Task { [weak self] in
             do {
                 while let asked = self?.fileReads[tab], asked.readId == readId {
-                    let c = try await model.withFiles {
+                    let c = try await model.withFiles(machineId: f.machineId) {
                         try await $0.filesRead(machineId: f.machineId, scope: f.scope, path: f.path, offset: asked.offset,
                                                maxBytes: 256 * 1024, revision: asked.revision)
                     }
@@ -536,7 +536,7 @@ import WebKit
     private static func side(_ model: AppModel, machineId: String, workspaceId: String, _ s: GitSide?) async -> SideState {
         guard let s else { return .absent }
         do {
-            return .loaded(try await model.withGit { try await $0.readSide(machineId: machineId, workspaceId: workspaceId, side: s) })
+            return .loaded(try await model.withGit(machineId: machineId) { try await $0.readSide(machineId: machineId, workspaceId: workspaceId, side: s) })
         } catch {
             let e = error as? FilesError ?? FilesError(code: "failed")
             return .unavailable(code: e.code, message: e.message)

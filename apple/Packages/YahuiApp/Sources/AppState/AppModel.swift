@@ -43,8 +43,14 @@ import Observation
     @ObservationIgnored public var filesOverride: (any FilesAPI)? { didSet { clientReplaced() } }
     /// Tests: a git API instead of the client's.
     @ObservationIgnored public var gitOverride: (any GitAPI)? { didSet { clientReplaced() } }
-    /// Reads waiting for a client (ClientReads.swift).
-    @ObservationIgnored var clientWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// Reads waiting for a client or for their machine's link (ClientReads.swift).
+    @ObservationIgnored var readWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// When each machine this client shows unreachable was first shown so (ClientReads.swift).
+    @ObservationIgnored var linkDown: [String: Date] = [:]
+    /// When the client was attached (nil: none).
+    @ObservationIgnored var clientSince: Date?
+    /// How long after its machine's link went down a read that fails for it waits (tests shorten it).
+    @ObservationIgnored public var readLinkWait: TimeInterval = AppModel.readLinkWaitDefault
     /// The Files tab's tree (`fileTree`); one a replaced client made is closed, and the next client's
     /// tree of its root opens the folders it had open.
     @ObservationIgnored var tree: FileTreeModel?
@@ -347,6 +353,7 @@ import Observation
         let beforeTabs = tabs.map(\.id)
         endMoveFollowIfSelectionChanged()
         connection.refresh(from: client)
+        followLinks()
         machineStore?.hubListChanged(connection.hubLinks)
         catalog.setDisplayed(Set(connection.machines.map(\.id)))
         if d.all || d.connection {

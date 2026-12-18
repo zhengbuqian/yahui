@@ -28,13 +28,105 @@ final class CutOffFiles: FilesAPI, @unchecked Sendable {
     func watchFile(machineId: String, scope: FileScope, path: String) -> (any FileWatchHandle)? { nil }
 }
 
+/// The same client's files API on one machine: while `down` every call fails as one with no hub reaching the
+/// machine does (the client stays; its link is being dialled again), otherwise `inner` answers.
+final class LinkFiles: FilesAPI, @unchecked Sendable {
+    let inner: any FilesAPI
+    private let lock = NSLock()
+    private var isDown = true
+    private var calls = 0
+    var down: Bool {
+        get { lock.withLock { isDown } }
+        set { lock.withLock { isDown = newValue } }
+    }
+    var asked: Int { lock.withLock { calls } }
+    init(_ inner: any FilesAPI) { self.inner = inner }
+
+    private func route() throws {
+        try lock.withLock {
+            calls += 1
+            if isDown { throw FilesError(code: "no_route", message: "no hub reaches machine m") }
+        }
+    }
+
+    func fileTree(machineId: String, scope: FileScope) -> (any FileTreeHandle)? { inner.fileTree(machineId: machineId, scope: scope) }
+    func filesResolve(machineId: String, link: String, workspaceId: String?, terminalId: String?,
+                      conversationId: String?) async throws -> ResolvedFile {
+        try route()
+        return try await inner.filesResolve(machineId: machineId, link: link, workspaceId: workspaceId, terminalId: terminalId,
+                                            conversationId: conversationId)
+    }
+    func filesStat(machineId: String, scope: FileScope, path: String) async throws -> FileStat {
+        try route()
+        return try await inner.filesStat(machineId: machineId, scope: scope, path: path)
+    }
+    func filesRead(machineId: String, scope: FileScope, path: String, offset: UInt64, maxBytes: UInt64?,
+                   revision: String?) async throws -> FileChunk {
+        try route()
+        return try await inner.filesRead(machineId: machineId, scope: scope, path: path, offset: offset, maxBytes: maxBytes,
+                                         revision: revision)
+    }
+    func watchFile(machineId: String, scope: FileScope, path: String) -> (any FileWatchHandle)? {
+        inner.watchFile(machineId: machineId, scope: scope, path: path)
+    }
+}
+
 /// A read belongs to the client it was asked from: when the client is replaced, a read on its way is
-/// asked again from the new client, and the old client's failure is not the answer.
+/// asked again from the new client, and the old client's failure is not the answer. A failure because the
+/// machine's link is down is no answer either while the link went down less than `readLinkWait` ago.
 @MainActor @Suite struct ClientReadsTests {
     func settle() async { for _ in 0..<20 { await Task.yield() } }
 
     static func until(_ done: () -> Bool) async {
         for _ in 0..<400 where !done() { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    /// The machine `m` as the client shows it after the connection was read again.
+    static func link(_ m: AppModel, up: Bool) {
+        m.connection.machines = [MachineInfo(id: "m", label: "machine-a", reachable: up, link: up ? "online" : "offline")]
+        m.followLinks()
+    }
+
+    static func image(_ m: AppModel) async -> MessageImage {
+        await m.readMessageImage(machineId: "m", path: "/Users/example/proj/shot.png", attachment: false, workspaceId: "w1",
+                                 terminalId: "t1", conversationId: "c1", cap: nil)
+    }
+
+    /// The hub restarts while an image is read: the same client fails it with `no_route` and dials again. It
+    /// said unavailable; it is read once the link is back.
+    @Test func aReadTheLinkCutOffIsAskedAgainWhenTheLinkIsBack() async {
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 4, 5, 6])
+        let m = AppModel(storage: MemoryStorage())
+        let inner = FakeImageFiles()
+        inner.files["/Users/example/proj/shot.png"] = png
+        let files = LinkFiles(inner)
+        m.filesOverride = files
+        Self.link(m, up: true)
+        let read = Task { await Self.image(m) }
+        await Self.until { files.asked >= 1 }
+        // The client shows the machine unreachable: the read waits.
+        Self.link(m, up: false)
+        try? await Task.sleep(for: .milliseconds(300))
+        files.down = false
+        Self.link(m, up: true)
+        #expect(await read.value == .image(png, mime: "image/png"))
+    }
+
+    /// A machine whose link stays down: a read waits for it at most `readLinkWait` after it went down, and one
+    /// asked after that is answered with the failure at once (offline, not loading).
+    @Test func aMachineDownLongerThanTheWaitAnswersAtOnce() async {
+        let m = AppModel(storage: MemoryStorage())
+        m.readLinkWait = 0.5
+        let files = LinkFiles(FakeImageFiles())
+        m.filesOverride = files
+        Self.link(m, up: false)
+        let t0 = Date()
+        #expect(await Self.image(m) == .failed("no_route"))
+        #expect(Date().timeIntervalSince(t0) > 0.3, "it waited for the link")
+        #expect(files.asked > 1, "and asked again")
+        let t1 = Date()
+        #expect(await Self.image(m) == .failed("no_route"))
+        #expect(Date().timeIntervalSince(t1) < 0.3, "down longer than the wait: at once")
     }
 
     /// An image a message names, its resolve cut off by a reconnect (the client ended, a new one attached

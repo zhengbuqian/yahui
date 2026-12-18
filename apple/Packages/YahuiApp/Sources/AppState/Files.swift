@@ -299,7 +299,7 @@ extension AppModel {
         var target = path
         do {
             if !attachment {
-                let r = try await withFiles { try await $0.filesResolve(machineId: machineId, link: path, workspaceId: workspaceId,
+                let r = try await withFiles(machineId: machineId) { try await $0.filesResolve(machineId: machineId, link: path, workspaceId: workspaceId,
                                                                         terminalId: terminalId, conversationId: conversationId) }
                 if r.stat.size > UInt64(limit) { return .tooLarge }
                 scope = r.scope
@@ -307,7 +307,7 @@ extension AppModel {
             }
             var data = Data(), offset: UInt64 = 0, revision: String?, mime: String?
             while data.count <= limit {
-                let c = try await withFiles { try await $0.filesRead(machineId: machineId, scope: scope, path: target, offset: offset,
+                let c = try await withFiles(machineId: machineId) { try await $0.filesRead(machineId: machineId, scope: scope, path: target, offset: offset,
                                                                      maxBytes: 1024 * 1024, revision: revision) }
                 if revision == nil, c.kind != "image" && c.mime?.hasPrefix("image/") != true { return .failed("not_image") }
                 if revision == nil, !c.eof, c.kind == "image", let w = c.width, let h = c.height { sized?(w, h) }
@@ -337,7 +337,7 @@ extension AppModel {
                              conversationId: String?, line: Int?) async {
         guard filesAPI != nil else { return }
         do {
-            let r = try await withFiles { try await $0.filesResolve(machineId: machineId, link: link, workspaceId: workspaceId,
+            let r = try await withFiles(machineId: machineId) { try await $0.filesResolve(machineId: machineId, link: link, workspaceId: workspaceId,
                                                                     terminalId: terminalId, conversationId: conversationId) }
             filePanel.open(FileRef(machineId: machineId, scope: r.scope, path: r.path, absolute: r.absolute),
                            line: r.line ?? line, column: r.column, preview: false)

@@ -456,16 +456,20 @@ extension AppModel {
 
     /// A link's file in its workspace's Changes once they answered (a local link's Show Changes); nil when they
     /// do not list it, it is outside every workspace or does not resolve. Both reads are the client's attached
-    /// when they answer: a replaced client's resolve or list is asked again from the new client.
+    /// when they answer, from a client that reaches the machine: a replaced client's resolve or list is asked
+    /// again from the new client, one the machine's link cut off is asked again when it is back (ClientReads.swift).
     public func resolvedChange(machineId: String, link: String, workspaceId: String?, terminalId: String?,
                                conversationId: String?) async -> (workspaceId: String, file: ChangedFile)? {
         guard filesAPI != nil, gitAPI != nil,
-              let r = try? await withFiles({ try await $0.filesResolve(machineId: machineId, link: link, workspaceId: workspaceId,
-                                                                       terminalId: terminalId, conversationId: conversationId) }),
+              let r = try? await withFiles(machineId: machineId, { try await $0.filesResolve(machineId: machineId, link: link,
+                                                                                             workspaceId: workspaceId, terminalId: terminalId,
+                                                                                             conversationId: conversationId) }),
               let ws = r.scope.workspaceId else { return nil }
-        let listed = try? await withGit { _ -> ChangedFile? in
+        let listed = try? await withGit(machineId: machineId) { _ -> ChangedFile? in
             guard let c = changesModel(machineId: machineId, workspaceId: ws) else { return nil }
             await c.answered()
+            // No list because the machine's link is down: its failure, so the list is asked again (`withGit`).
+            if c.status == nil, let e = c.failure { throw e }
             return c.listed(r.path)
         }
         guard let file = listed ?? nil else { return nil }
@@ -475,6 +479,6 @@ extension AppModel {
     /// A changed file's patch from its workspace's Changes (`ChangesModel.patch`), asked again from the new
     /// client's when the client is replaced on its way.
     public func changesPatch(machineId: String, workspaceId: String, file: ChangedFile) async throws -> GitPatch? {
-        try await withGit { _ in try await changesModel(machineId: machineId, workspaceId: workspaceId)?.patch(file) }
+        try await withGit(machineId: machineId) { _ in try await changesModel(machineId: machineId, workspaceId: workspaceId)?.patch(file) }
     }
 }
