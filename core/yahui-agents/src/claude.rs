@@ -126,6 +126,8 @@ pub struct Claude {
     /// Inputs of task-list calls (`TaskCreate`, `TaskUpdate`, `TaskGet`,
     /// `TaskList`) until their result.
     task_inputs: HashMap<String, Value>,
+    /// The reports of `SubagentHandback` calls until their result.
+    handbacks: HashMap<String, Body>,
     /// The task list those calls built, in creation order.
     task_list: Vec<PlanEntry>,
     /// The Stop hooks' summary after the turn's final answer: (turn,
@@ -191,6 +193,10 @@ struct Notification {
     state: Option<TaskState>,
     summary: Option<String>,
 }
+
+/// `PeerMessage.message_type` of a sub-agent's report to its caller: the
+/// record's own word (`origin.handback`, the `SubagentHandback` call).
+const HANDBACK: &str = "handback";
 
 const NOTIFICATION_OPEN: &str = "<task-notification>";
 const NOTIFICATION_CLOSE: &str = "</task-notification>";
@@ -943,6 +949,7 @@ impl Claude {
             subagents_mtime: None,
             schedule_inputs: HashMap::new(),
             task_inputs: HashMap::new(),
+            handbacks: HashMap::new(),
             task_list: Vec::new(),
             stop_blocked: None,
             limit_notice: None,
@@ -1641,6 +1648,29 @@ impl Claude {
                 self.run_again(p, &key, TaskState::Running, ts);
             }
         }
+        // `SubagentHandback` (2.1.352, observed; only in the sub-agent's own
+        // record): the sub-agent hands its whole report (`input.message`) to
+        // its caller. Once its result says the report was delivered
+        // (`toolUseResult.success`), the call is that message, not a tool
+        // row. A call whose result failed stays the call (inferred, 03.04 R21).
+        if name.as_deref() == Some("SubagentHandback") {
+            let report = self.handbacks.remove(id);
+            let refused = tur.get("success").and_then(Value::as_bool) == Some(false);
+            if let Some(report) = report.filter(|_| !is_error && !denied && !interrupted && !refused) {
+                p.update(&item, |b| {
+                    *b = ItemBody::PeerMessage(PeerMessage {
+                        state: PeerState::Delivered,
+                        from: None,
+                        from_session: None,
+                        body: Some(report),
+                        to: None,
+                        message_type: Some(HANDBACK.to_owned()),
+                        encrypted: None,
+                        task_id: None,
+                    })
+                });
+            }
+        }
         true
     }
 
@@ -1880,7 +1910,11 @@ impl Claude {
 
     /// A message from another session or a teammate: `origin.body` when the
     /// record has it, else the `<teammate-message>` blocks of the text (one
-    /// item each), else the text. `base` is where the record
+    /// item each), else the text. A sub-agent's report (`origin.handback`,
+    /// 2.1.352, observed) is the report itself (`origin.handbackReportText`),
+    /// not `origin.body` (Claude Code's frame around it). A sender that is a
+    /// task of this conversation (`origin.from`: an agent id or name) is that
+    /// task (`task_id`). `base` is where the record
     /// keeps `origin` ("" or "/attachment"), `text` its text; `turn`: a
     /// delivered message wakes the agent (a turn of its own unless one runs
     /// and the record is the model's copy).
@@ -1894,12 +1928,16 @@ impl Claude {
         }
         let ts = rec.str("/timestamp");
         let uuid = rec.str("/uuid").unwrap_or_default();
-        let origin_body = format!("{base}/origin/body");
-        let named = rec.str(&format!("{base}/origin/name")).or_else(|| rec.str(&format!("{base}/origin/from"))).map(str::to_owned);
+        let report = format!("{base}/origin/handbackReportText");
+        let handback = rec.get(&format!("{base}/origin/handback")).as_bool() == Some(true) && !rec.get(&report).is_null();
+        let origin_body = if handback { report } else { format!("{base}/origin/body") };
+        let sender = rec.str(&format!("{base}/origin/from"));
+        let named = rec.str(&format!("{base}/origin/name")).or(sender).map(str::to_owned);
         let parsed = if rec.get(&origin_body).is_null() { plain_text(rec.get(text)).as_deref().and_then(teammate_messages) } else { None };
+        let task_id = sender.filter(|_| parsed.is_none()).and_then(|s| self.task_key(p.facts(), None, s)).map(TaskId::from);
         let messages: Vec<(Option<String>, Option<Body>, Option<String>)> = match parsed {
             Some(list) => list.into_iter().map(|t| (t.from.or_else(|| named.clone()), (!t.body.is_empty()).then(|| crate::content::bounded(&t.body)), t.kind)).collect(),
-            None => vec![(named, p.body(rec, &origin_body, Render::Text).or_else(|| p.body(rec, text, Render::Text)), None)],
+            None => vec![(named, p.body(rec, &origin_body, Render::Text).or_else(|| p.body(rec, text, Render::Text)), handback.then(|| HANDBACK.to_owned()))],
         };
         let first = ItemId::from(format!("p:{uuid}"));
         let pos = rec.pos();
@@ -1920,7 +1958,7 @@ impl Claude {
                     to: None,
                     message_type,
                     encrypted: None,
-                    task_id: None,
+                    task_id: task_id.clone(),
                 }),
             );
         }
@@ -2283,6 +2321,11 @@ impl Claude {
                     }
                     if matches!(name, "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList") {
                         self.task_inputs.insert(call.to_owned(), input.clone());
+                    }
+                    if name == "SubagentHandback" {
+                        if let Some(report) = p.body(rec, &format!("{bp}/input/message"), Render::Text) {
+                            self.handbacks.insert(call.to_owned(), report);
+                        }
                     }
                     p.upsert(
                         tool_item(call),
