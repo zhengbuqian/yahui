@@ -222,39 +222,40 @@ public struct StatusMark: Equatable, Sendable {
 
 // MARK: - Sidebar grouping
 
-/// The rows under a machine, grouped by runtime when the machine runs more
-/// than one (Herdr and herdr-core may both have `tb-alpha`): a small
-/// subheader names the backend and session. With one runtime, no header.
+/// The rows under a machine and its unplaced terminals that are in no workspace, grouped by
+/// runtime when the machine runs more than one (Herdr and herdr-core may both have `tb-alpha`):
+/// a small subheader names the backend and session. With one runtime, no header.
 public struct SidebarGroup: Equatable, Identifiable, Sendable {
     public var id: String
     /// nil: no subheader.
     public var header: String?
     public var runtimeId: String?
     public var rows: [SidebarRow]
+    /// The group's "Unplaced" terminals (the machine's own, in no workspace).
+    public var unplaced: [TerminalInfo] = []
 }
 
 public enum SidebarGrouping {
-    public static func groups(of machine: SidebarRow, runtimes: [RuntimeInfo]) -> [SidebarGroup] {
-        let ids = runtimes.map(\.id)
-        let used = Set(machine.children.compactMap(\.runtimeId))
-        let known = Set(ids)
-        let distinct = known.union(used)
-        guard distinct.count > 1 else {
-            return machine.children.isEmpty ? [] : [SidebarGroup(id: "\(machine.id)#all", header: nil, runtimeId: nil, rows: machine.children)]
+    /// A machine's groups: with more than one runtime (in the catalog, among the rows or among
+    /// the terminals), one group per runtime that has rows or terminals, in the catalog's order,
+    /// each under its subheader; with one, a single group without one. A row goes to the group of
+    /// the runtime it carries: the client library gives every row under a machine its runtime,
+    /// Home included (one Home row per runtime).
+    public static func groups(of machine: SidebarRow, runtimes: [RuntimeInfo], unplaced: [TerminalInfo] = []) -> [SidebarGroup] {
+        let rows = machine.children
+        var order = runtimes.map(\.id)
+        for rid in rows.compactMap(\.runtimeId) + unplaced.map(\.runtimeId) where !order.contains(rid) { order.append(rid) }
+        guard order.count > 1 else {
+            return rows.isEmpty && unplaced.isEmpty ? []
+                : [SidebarGroup(id: "\(machine.id)#all", header: nil, runtimeId: nil, rows: rows, unplaced: unplaced)]
         }
-        var out: [SidebarGroup] = []
-        let loose = machine.children.filter { $0.runtimeId == nil }
-        if !loose.isEmpty { out.append(SidebarGroup(id: "\(machine.id)#none", header: nil, runtimeId: nil, rows: loose)) }
-        var order = ids
-        for r in machine.children.compactMap(\.runtimeId) where !order.contains(r) { order.append(r) }
-        for rid in order {
-            let rows = machine.children.filter { $0.runtimeId == rid }
-            guard !rows.isEmpty else { continue }
-            let rt = runtimes.first { $0.id == rid }
-            let header = rt?.displayName ?? rows.first?.backend ?? rid
-            out.append(SidebarGroup(id: "\(machine.id)#\(rid)", header: header, runtimeId: rid, rows: rows))
+        return order.compactMap { rid in
+            let mine = rows.filter { $0.runtimeId == rid }
+            let loose = unplaced.filter { $0.runtimeId == rid }
+            guard !mine.isEmpty || !loose.isEmpty else { return nil }
+            let header = runtimes.first { $0.id == rid }?.displayName ?? mine.compactMap(\.backend).first ?? rid
+            return SidebarGroup(id: "\(machine.id)#\(rid)", header: header, runtimeId: rid, rows: mine, unplaced: loose)
         }
-        return out
     }
 }
 

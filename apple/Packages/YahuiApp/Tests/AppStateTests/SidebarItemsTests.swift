@@ -11,8 +11,9 @@ struct SidebarItemsTests {
                    linkedWorktree: linked, children: children)
     }
 
-    /// A shared project on A and B; A with Home, a repository with two worktrees and a plain
-    /// workspace; B reachable and empty; C unreachable and empty; two agents.
+    /// A shared project on A and B; A with Home (one runtime's, as the client library gives it), a
+    /// repository with two worktrees and a plain workspace; B reachable and empty; C unreachable
+    /// and empty; two agents.
     static let tree: SidebarTree = {
         let project = SidebarRow(id: "project:alpha", kind: .project, title: "alpha", children: [
             SidebarRow(id: "project:alpha/machine:A", kind: .machine, title: "A", machineId: "A",
@@ -20,7 +21,7 @@ struct SidebarItemsTests {
             SidebarRow(id: "project:alpha/machine:B", kind: .machine, title: "B", machineId: "B", children: [ws("b1", "B")]),
         ])
         let a = SidebarRow(id: "machine:A", kind: .machine, title: "A", machineId: "A", children: [
-            SidebarRow(id: "machine:A/home", kind: .home, title: "Home", machineId: "A", children: [ws("h1", "A")]),
+            SidebarRow(id: "machine:A/home/rt-a", kind: .home, title: "Home", machineId: "A", runtimeId: "rt-a", children: [ws("h1", "A")]),
             ws("r1", "A", children: [ws("r1-wt1", "A", linked: true), ws("r1-wt2", "A", linked: true)]),
             ws("l1", "A"),
         ])
@@ -50,7 +51,7 @@ struct SidebarItemsTests {
             "2 workspace:b1",
             "0 section:machines",
             "0 machine:A",
-            "1 machine:A/home",
+            "1 machine:A/home/rt-a",
             "2 workspace:h1",
             "1 workspace:r1",
             "2 workspace:r1-wt1", "2 workspace:r1-wt2",
@@ -75,7 +76,7 @@ struct SidebarItemsTests {
     @Test func aCollapsedRowsLinesAreAbsent() {
         let items = Self.flat(collapsed: ["machine:A", "project:alpha/machine:B"])
         let ids = items.map(\.id)
-        for gone in ["machine:A/home", "workspace:h1", "workspace:r1", "workspace:r1-wt1", "workspace:l1", "workspace:b1"] {
+        for gone in ["machine:A/home/rt-a", "workspace:h1", "workspace:r1", "workspace:r1-wt1", "workspace:l1", "workspace:b1"] {
             #expect(!ids.contains(gone), "\(gone) is under a collapsed row")
         }
         #expect(items.first { $0.id == "machine:A" }?.expanded == false)
@@ -89,18 +90,73 @@ struct SidebarItemsTests {
         #expect(nested.firstIndex(of: "workspace:r1")! + 1 == nested.firstIndex(of: "workspace:l1")!)
     }
 
-    @Test func aMachineWithTwoRuntimesHasSubheaders() {
-        let rts = [RuntimeInfo(id: "rt-a", backend: "herdr", sessionName: "default", epoch: "e", live: true, capabilities: []),
-                   RuntimeInfo(id: "rt-b", backend: "herdr-core", sessionName: "default", epoch: "e", live: true, capabilities: [])]
-        var t = Self.tree
-        t.machines[0].children.append(Self.ws("core1", "A", rt: "rt-b"))
-        let items = Self.flat(t, runtimes: ["A": rts])
+    static let twoRuntimes = [RuntimeInfo(id: "rt-a", backend: "herdr", sessionName: "default", epoch: "e", live: true, capabilities: []),
+                              RuntimeInfo(id: "rt-b", backend: "herdr-core", sessionName: "default", epoch: "e", live: true, capabilities: [])]
+
+    /// Machine A runs two runtimes, as the client library gives them: a Home row in each (rt-b's
+    /// with a workspace done and unseen), then rt-a's workspaces, then rt-b's own workspace; rt-b
+    /// also has two terminals in no workspace.
+    static let twoRuntimeTree: SidebarTree = {
+        var t = tree
+        var home = SidebarRow(id: "machine:A/home/rt-b", kind: .home, title: "Home", machineId: "A", runtimeId: "rt-b",
+                              children: [ws("hc", "A", rt: "rt-b")])
+        home.status = SidebarRowStatus(state: "done", attention: true, terminalId: "t-hc")
+        home.attentionCount = 1
+        t.machines[0].children.insert(home, at: 1)
+        t.machines[0].children.append(ws("core1", "A", rt: "rt-b"))
+        return t
+    }()
+
+    static func looseTerminal(_ id: String, rt: String = "rt-a", label: String? = nil, parent: String? = nil, ws: String? = nil) -> TerminalInfo {
+        TerminalInfo(id: id, runtimeId: rt, label: label ?? id, live: true, paneIds: [], workspaceId: ws, parentTerminalId: parent)
+    }
+
+    /// Every row under the subheader of the runtime it carries, Home rows included, each as the
+    /// library gave it; the machine's Unplaced group is the last line of its runtime's.
+    @Test func aMachineWithTwoRuntimesHasEverythingUnderItsRuntime() {
+        let loose: [String: [String?: [TerminalInfo]]] = ["A": [nil: [Self.looseTerminal("x1", rt: "rt-b"), Self.looseTerminal("x2", rt: "rt-b")]]]
+        let items = Self.flat(Self.twoRuntimeTree, open: ["machine:A#rt-b#unplaced"], runtimes: ["A": Self.twoRuntimes], unplaced: loose)
         let a = items.drop { $0.id != "machine:A" }.prefix { $0.id != "machine:B" }
-        // Home (no runtime) first without a header, then one group per runtime.
-        #expect(a.map(\.id) == ["machine:A", "machine:A/home", "workspace:h1", "header:machine:A#rt-a", "workspace:r1",
-                                "workspace:r1-wt1", "workspace:r1-wt2", "workspace:l1", "header:machine:A#rt-b", "workspace:core1"])
-        #expect(a.filter { $0.kind == .runtimeHeader }.map(\.id) == ["header:machine:A#rt-a", "header:machine:A#rt-b"])
+        #expect(Self.lines(Array(a)) == [
+            "0 machine:A",
+            "1 header:machine:A#rt-a",
+            "1 machine:A/home/rt-a", "2 workspace:h1",
+            "1 workspace:r1", "2 workspace:r1-wt1", "2 workspace:r1-wt2",
+            "1 workspace:l1",
+            "1 header:machine:A#rt-b",
+            "1 machine:A/home/rt-b", "2 workspace:hc",
+            "1 workspace:core1",
+            "1 machine:A#rt-b#unplaced", "2 terminal:A:x1", "2 terminal:A:x2",
+        ])
+        #expect(a.first { $0.id == "header:machine:A#rt-b" }?.text == "herdr-core · default")
         #expect(Set(items.map(\.id)).count == items.count)
+        // The Home row's status and attention are the library's, not summed again here.
+        let home = a.first { $0.id == "machine:A/home/rt-b" }?.row
+        #expect(home?.status == SidebarRowStatus(state: "done", attention: true, terminalId: "t-hc") && home?.attentionCount == 1)
+
+        // A search keeps a match's runtime subheader and Unplaced group above it.
+        let found = SidebarItems.flatten(Self.twoRuntimeTree, filter: .all, search: "x2", collapsed: [], expandedUnplaced: [],
+                                         runtimes: { $0 == "A" ? Self.twoRuntimes : [] }, unplaced: { loose[$0] ?? [:] })
+        #expect(found.map(\.id) == ["section:machines", "machine:A", "header:machine:A#rt-b", "machine:A#rt-b#unplaced", "terminal:A:x2"])
+    }
+
+    /// A runtime with terminals in no workspace and no workspace of its own still has its subheader.
+    @Test func aRuntimeWithOnlyUnplacedTerminalsHasItsSubheader() {
+        let loose: [String: [String?: [TerminalInfo]]] = ["A": [nil: [Self.looseTerminal("x1", rt: "rt-b")]]]
+        let ids = Self.flat(runtimes: ["A": Self.twoRuntimes], unplaced: loose).map(\.id)
+        let a = ids.drop { $0 != "machine:A" }.prefix { $0 != "machine:B" }
+        #expect(Array(a.suffix(2)) == ["header:machine:A#rt-b", "machine:A#rt-b#unplaced"])
+        #expect(!ids.contains("machine:A#unplaced"))
+    }
+
+    /// The grouping takes the rows as they come: one group per runtime with that runtime's rows,
+    /// in the library's order, none changed.
+    @Test func groupsHoldTheLibrarysRowsByTheirRuntime() {
+        let machine = Self.twoRuntimeTree.machines[0]
+        let groups = SidebarGrouping.groups(of: machine, runtimes: Self.twoRuntimes)
+        #expect(groups.map(\.runtimeId) == ["rt-a", "rt-b"])
+        #expect(groups.flatMap(\.rows).count == machine.children.count)
+        for g in groups { #expect(g.rows == machine.children.filter { $0.runtimeId == g.runtimeId }) }
     }
 
     @Test func unplacedGroupsStartClosed() {

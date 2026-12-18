@@ -548,6 +548,20 @@ impl ParseRev for &str {
     }
 }
 
+/// `Terminal.name` (protocol/catalog.md): read into its own field, written
+/// back as received, left out when the backend gives none.
+#[test]
+fn a_terminals_name_is_its_own_field() {
+    let s = state();
+    let named = s.terminal("term-3").unwrap();
+    assert_eq!(named.name.as_deref(), Some("build watcher"));
+    assert!(!named.extra.contains_key("name"));
+    assert_eq!(serde_json::to_value(named).unwrap()["name"], json!("build watcher"));
+    let plain = s.terminal("term-4").unwrap();
+    assert_eq!(plain.name, None);
+    assert!(serde_json::to_value(plain).unwrap().get("name").is_none());
+}
+
 #[test]
 fn unknown_fields_and_words_survive_state_and_patches() {
     let mut s = state();

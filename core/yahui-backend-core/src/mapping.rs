@@ -166,9 +166,6 @@ fn terminal_of(t: &TerminalInfo, statuses: &Statuses) -> Terminal {
         }
         None => None,
     };
-    if let Some(n) = t.name.as_ref().filter(|n| !n.is_empty()) {
-        extra.insert("name".into(), n.clone().into());
-    }
     if !t.labels.is_empty() {
         extra.insert("labels".into(), json!(t.labels));
     }
@@ -226,6 +223,7 @@ fn terminal_of(t: &TerminalInfo, statuses: &Statuses) -> Terminal {
         parent_terminal_id: parent,
         cwd: (!live_cwd.is_empty()).then_some(live_cwd),
         title: (!t.title.is_empty()).then(|| t.title.clone()),
+        name: t.name.clone().filter(|n| !n.is_empty()),
         status: t
             .status
             .as_ref()

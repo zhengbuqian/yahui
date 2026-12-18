@@ -103,7 +103,7 @@ struct SidebarFilterTests {
 
     @Test func searchUnderEachFilter() {
         #expect(Self.ids(Self.flat(.projects, search: "b1")) == ["section:projects", "project:alpha", "project:alpha/machine:B", "workspace:b1"])
-        #expect(Self.ids(Self.flat(.machines, search: "h1")) == ["section:machines", "machine:A", "machine:A/home", "workspace:h1"])
+        #expect(Self.ids(Self.flat(.machines, search: "h1")) == ["section:machines", "machine:A", "machine:A/home/rt-a", "workspace:h1"])
         #expect(Self.ids(Self.flat(.group("group:A/g1"), search: "b")) == ["workspace:b1"], "a member by its title or machine")
         #expect(Self.ids(Self.flat(.group("group:A/g1"), search: "  ")) == Self.ids(Self.flat(.group("group:A/g1"))), "blank is no search")
         let sections = [NeedsYouSection(id: "needs/p", title: "p", entries: [

@@ -438,6 +438,11 @@ pub struct Terminal {
     pub parent_terminal_id: Option<TerminalId>,
     pub cwd: Option<String>,
     pub title: Option<String>,
+    /// The name the backend gives the terminal (herdr-core's terminal name);
+    /// absent when it gives none. A terminal's label is its title, else this
+    /// name, else its agent's name, else the last component of its `cwd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub status: Option<TerminalStatus>,
     pub agent: Option<AgentInfo>,
     pub active_conversation_id: Option<ConversationId>,

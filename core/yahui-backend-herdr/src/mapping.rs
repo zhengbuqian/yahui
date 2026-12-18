@@ -413,6 +413,7 @@ pub fn map_snapshot(
                 .clone()
                 .or_else(|| p.terminal_title_stripped.clone())
                 .or_else(|| p.terminal_title.clone()),
+            name: None,
             status: Some(TerminalStatus {
                 state,
                 reason,

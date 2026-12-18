@@ -222,18 +222,20 @@ public enum SidebarItems {
                 let open = isOpen(machine.id)
                 line(machine, .machines, 0, expanded: open)
                 guard open else { continue }
-                let groups = SidebarGrouping.groups(of: machine, runtimes: machine.machineId.map(runtimes) ?? [])
+                // A runtime's rows, then its Unplaced group (the machine's own terminals, in no workspace).
+                let groups = SidebarGrouping.groups(of: machine, runtimes: machine.machineId.map(runtimes) ?? [],
+                                                    unplaced: machine.machineId.map { unplaced($0)[String?.none] ?? [] } ?? [])
+                if !groups.contains(where: { !$0.rows.isEmpty }), machine.reachable, !machine.stale {
+                    add(SidebarItem(id: "empty:\(machine.id)", kind: .noWorkspaces, section: .machines, depth: 1, machineId: machine.machineId))
+                }
                 for g in groups {
                     if let header = g.header {
                         add(SidebarItem(id: "header:\(g.id)", kind: .runtimeHeader, section: .machines, depth: 1, text: header,
                                         machineId: machine.machineId))
                     }
                     for r in g.rows { node(r, .machines, 1) }
+                    if let m = machine.machineId { unplacedGroup(g.header == nil ? machine.id : g.id, machineId: m, g.unplaced, .machines, 1) }
                 }
-                if groups.isEmpty, machine.reachable, !machine.stale {
-                    add(SidebarItem(id: "empty:\(machine.id)", kind: .noWorkspaces, section: .machines, depth: 1, machineId: machine.machineId))
-                }
-                if let m = machine.machineId { unplacedGroup(machine.id, machineId: m, unplaced(m)[String?.none] ?? [], .machines, 1) }
             }
             if tree.machines.isEmpty { add(SidebarItem(id: "empty:machines", kind: .noMachines, section: .machines, depth: 0)) }
         }
@@ -278,8 +280,10 @@ public enum SidebarItems {
         func level(_ i: SidebarItem) -> Double? {
             switch i.kind {
             case .section, .needsYouHeader: return -1
-            // Above the rows at its depth (a machine's runtime group; a machine's or a workspace's Unplaced group).
-            case .runtimeHeader, .unplaced: return Double(i.depth) - 0.5
+            // Above the rows at its depth: a machine's runtime group, and inside it (or alone) the
+            // machine's Unplaced group; a workspace's Unplaced group.
+            case .runtimeHeader: return Double(i.depth) - 0.75
+            case .unplaced: return Double(i.depth) - 0.5
             case .row, .terminal, .needsYou: return Double(i.depth)
             case .noWorkspaces, .noMachines, .noAgents, .noProjects, .nothingNeedsYou, .groupUnavailable, .noMembers, .noResults: return nil
             }

@@ -112,6 +112,7 @@ Layout: `{kind: "pane", pane_id}` or `{kind: "split", axis, ratio, first, second
 | `parent_terminal_id` | ID \| null | the terminal that started it; `null` when none or when that terminal is on another machine |
 | `cwd` | string \| null | its current directory |
 | `title` | string \| null | |
+| `name?` | string | the name the backend gives the terminal (herdr-core's terminal name); left out when it gives none. A terminal's label is its title, else this name, else its agent's name, else the last component of its `cwd`. GUI: display, through the label |
 | `status` | Status \| null | |
 | `agent` | Agent \| null | the agent running in it |
 | `active_conversation_id` | ID \| null | set while `chat_binding` is `bound` |
@@ -172,7 +173,7 @@ Fields one backend adds to the objects above (kept as unknown fields by readers 
 | herdr-core | Pane | `content_kind`, `content_name` | the document's content kind (`mod`, `tab`, `agent`, `unknown`) and a mod's name, for `other` content |
 | herdr-core | Pane | `missing_terminal` | the address of a terminal the document references but the core does not list |
 | herdr-core | Terminal | `remote_parent` | the parent's address when it is on another machine (`parent_terminal_id` is then `null`) |
-| herdr-core | Terminal | `name`, `labels`, `foreground`, `start_cwd` | the terminal's name, its labels (`herdr.space`, `herdr.tab`, …), the foreground process's name, and the directory it started in when `cwd` differs |
+| herdr-core | Terminal | `labels`, `foreground`, `start_cwd` | the terminal's labels (`herdr.space`, `herdr.tab`, …), the foreground process's name, and the directory it started in when `cwd` differs |
 | herdr-core | Terminal | `end_reason`, `exit_code`, `keep` | why it ended (for a kept live terminal: why its program was lost), its exit code, and `true` when the core replaces a lost program with a shell |
 | herdr-core | Terminal | `records` | the program's other status records by ID: `{state, reason, app}` |
 | herdr-core | Status | `app`, `message`, `title`, `progress` | what the program reported with its status (OSC 7501) |

@@ -256,11 +256,11 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
         let machineRows = machines.map { m in
             let own = m.work.indices.filter { !m.work[$0].home && !shared.contains(project(m, m.work[$0])) }
             var children = groups(m, own)
-            // Rule 5: the machine's Home group, first.
+            // Rule 5: the Home group of the machine's one runtime, first.
             let home = m.work.indices.filter { m.work[$0].home }
             if !home.isEmpty {
-                let row = SidebarRow(id: "machine:\(m.id)/home", kind: .home, title: "Home", machineId: m.id,
-                                     reachable: m.reachable, stale: !m.reachable, children: home.map { node(m, $0) })
+                let row = SidebarRow(id: "machine:\(m.id)/home/\(m.id)-r", kind: .home, title: "Home", machineId: m.id, runtimeId: m.id + "-r",
+                                     backend: "herdr", reachable: m.reachable, stale: !m.reachable, children: home.map { node(m, $0) })
                 if preferences.homeFirst { children.insert(row, at: 0) } else { children.append(row) }
             }
             return SidebarRow(id: "machine:\(m.id)", kind: .machine, title: m.label, machineId: m.id, runtimeId: m.id + "-r",

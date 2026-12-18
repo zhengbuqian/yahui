@@ -28,9 +28,12 @@
 //!    takes it out of Home, a `cd ~` brings it
 //!    back); the home is the one the machine's catalog reports (never
 //!    another machine's). Without either, it is not Home. Home groups are
-//!    never shared across machines, and with [`SidebarPrefs::home_first`]
-//!    (the default) Home is the first group of its machine; off, it takes
-//!    its place by its first workspace like any group.
+//!    never shared across machines, and each is one runtime's: a machine
+//!    has one Home group per runtime with such a workspace, holding that
+//!    runtime's only, with that runtime's id, its status and counts rolled
+//!    up from them. With [`SidebarPrefs::home_first`] (the default) the Home
+//!    groups are the first groups of their machine, in runtime order; off,
+//!    each takes its place by its first workspace like any group.
 //! 6. **Stale.** A machine that is unreachable or whose catalog is being
 //!    resynced keeps its last catalog, marked stale (shared projects are not
 //!    split); a machine never snapshotted is a machine row only.
@@ -173,13 +176,15 @@ pub struct SidebarAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SidebarNode {
     /// Stable across recomputations: `project:<name>`,
-    /// `project:<name>/machine:<id>`, `machine:<id>`, `machine:<id>/home`,
-    /// `workspace:<id>`, `agent:<terminal id>`.
+    /// `project:<name>/machine:<id>`, `machine:<id>`,
+    /// `machine:<id>/home/<runtime id>`, `workspace:<id>`, `agent:<terminal id>`.
     pub id: String,
     pub kind: NodeKind,
     pub title: String,
     pub subtitle: Option<String>,
     pub machine_id: Option<MachineId>,
+    /// The runtime the row is in: every workspace, Home and agent row; a
+    /// machine row only when its machine has one runtime; never a project.
     pub runtime_id: Option<RuntimeId>,
     pub workspace_id: Option<WorkspaceId>,
     pub terminal_id: Option<TerminalId>,
@@ -1053,34 +1058,48 @@ pub fn project_with_groups(
     let mut machine_nodes = Vec::new();
     let mut agents = Vec::new();
     for (i, p) in prepared.iter().enumerate() {
-        let mut groups: Vec<(Option<&String>, Vec<&Workspace>)> = Vec::new();
+        // A project's group, or a runtime's Home group (rule 5: a home
+        // workspace has no project name).
+        #[derive(PartialEq)]
+        enum Key<'a> {
+            Project(&'a String),
+            Home(&'a RuntimeId),
+        }
+        let mut groups: Vec<(Key, Vec<&Workspace>)> = Vec::new();
         for w in &p.order {
-            let key = names[i].get(&w.id);
-            if key.is_some_and(|k| shared.contains(k)) {
-                continue;
-            }
+            let key = match names[i].get(&w.id) {
+                Some(n) if shared.contains(n) => continue,
+                Some(n) => Key::Project(n),
+                None => Key::Home(&w.runtime_id),
+            };
             match groups.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, v)) => v.push(w),
                 None => groups.push((key, vec![w])),
             }
         }
         if prefs.home_first {
-            // A stable sort: only the Home group (key `None`) moves.
-            groups.sort_by_key(|(k, _)| k.is_some());
+            // A stable sort: only the Home groups move, keeping their order.
+            groups.sort_by_key(|(k, _)| matches!(k, Key::Project(_)));
         }
         let mut children = Vec::new();
         for (key, ws) in groups {
             match key {
-                Some(_) => children.extend(p.group_nodes(&ws, prefs)),
-                None => {
+                Key::Project(_) => children.extend(p.group_nodes(&ws, prefs)),
+                Key::Home(rt) => {
                     let nodes = ws.iter().map(|w| p.workspace_node(w, prefs)).collect();
-                    children.push(p.container(
-                        format!("machine:{}/home", p.src.id),
+                    let mut home = p.container(
+                        format!("machine:{}/home/{rt}", p.src.id),
                         NodeKind::Home,
                         "Home".into(),
                         nodes,
                         prefs,
-                    ));
+                    );
+                    home.runtime_id = Some(rt.clone());
+                    home.backend = p
+                        .st
+                        .and_then(|st| st.runtime(rt.as_str()))
+                        .map(|r| r.backend.as_str().to_owned());
+                    children.push(home);
                 }
             }
         }
@@ -1384,7 +1403,7 @@ mod tests {
         let ma = &s.machines[0];
         assert_eq!(
             ids(&ma.children),
-            ["machine:A/home", "workspace:a-solo", "workspace:a-orphan"]
+            ["machine:A/home/rt-A", "workspace:a-solo", "workspace:a-orphan"]
         );
         assert_eq!(ma.children[0].kind, NodeKind::Home);
         assert_eq!(ids(&ma.children[0].children), ["workspace:a-home"]);
@@ -1531,7 +1550,7 @@ mod tests {
         assert_eq!(
             ids(&m.children),
             [
-                "machine:A/home",
+                "machine:A/home/rt-A",
                 "workspace:w-proj",
                 "workspace:w-like",
                 "workspace:w-sub"
@@ -1539,6 +1558,9 @@ mod tests {
         );
         let home = &m.children[0];
         assert_eq!(home.kind, NodeKind::Home);
+        // One runtime: one Home, in it.
+        assert_eq!(home.runtime_id.as_ref().map(|r| r.as_str()), Some("rt-A"));
+        assert_eq!(home.backend.as_deref(), Some("herdr"));
         // Workspace order kept; each child shows its own (renamed) name.
         assert_eq!(
             ids(&home.children),
@@ -1589,7 +1611,7 @@ mod tests {
             (ids(&m.children).join(" "), home)
         };
         let in_home = (
-            "machine:A/home workspace:w-label workspace:w-none".to_owned(),
+            "machine:A/home/rt-A workspace:w-label workspace:w-none".to_owned(),
             vec!["workspace:w-made-home".to_owned()],
         );
         assert_eq!(at("/home/example"), in_home);
@@ -1603,6 +1625,98 @@ mod tests {
         assert_eq!(at("/home/example/"), in_home);
     }
 
+    /// `c` with a second runtime, `rt-core` (herdr-core), holding the
+    /// workspaces `moved` with their tabs, panes and terminals.
+    fn with_second_runtime(c: CatalogState, moved: &[&str]) -> CatalogState {
+        let mut v = serde_json::to_value(c.to_snapshot()).unwrap();
+        let mut rt = v["runtimes"][0].clone();
+        rt["id"] = json!("rt-core");
+        rt["backend"] = json!("herdr-core");
+        v["runtimes"].as_array_mut().unwrap().push(rt);
+        let is_moved = |x: &Value| moved.contains(&x.as_str().unwrap_or_default());
+        for w in v["workspaces"].as_array_mut().unwrap() {
+            if is_moved(&w["id"]) {
+                w["runtime_id"] = json!("rt-core");
+            }
+        }
+        let mut terms = Vec::new();
+        for p in v["panes"].as_array_mut().unwrap() {
+            if is_moved(&p["workspace_id"]) {
+                p["runtime_id"] = json!("rt-core");
+                terms.push(p["content"]["terminal_id"].clone());
+            }
+        }
+        for t in v["terminals"].as_array_mut().unwrap() {
+            if terms.contains(&t["id"]) {
+                t["runtime_id"] = json!("rt-core");
+            }
+        }
+        CatalogState::from_snapshot(serde_json::from_value(v).unwrap()).unwrap()
+    }
+
+    /// Rule 5 per runtime: a machine with home workspaces in two runtimes has
+    /// a Home row for each, carrying its runtime, holding that runtime's
+    /// workspaces only, with its status and counts rolled up from them.
+    #[test]
+    fn each_runtime_has_its_own_home_group() {
+        let a = MachineId::from("A");
+        let c = catalog(
+            "A",
+            &[],
+            vec![
+                ("h1", "~", 0, None, vec![("t1", true, Some("working"))]),
+                ("w-proj", "proj", 1, None, term("t2")),
+                ("h2", "notes", 2, None, vec![("t3", true, Some("done"))]),
+                ("h3", "scratch", 3, None, vec![("t4", true, Some("idle"))]),
+            ],
+        );
+        let home = "/Users/example";
+        let c = homed(
+            c,
+            home,
+            &[("h1", home), ("h2", home), ("h3", home), ("w-proj", "/Users/example/proj")],
+        );
+        let c = with_second_runtime(c, &["h2", "h3"]);
+        let s = project(&[src(&a, "A", Some(&c))], &SidebarPrefs::default());
+        let m = &s.machines[0];
+        assert_eq!(
+            ids(&m.children),
+            ["machine:A/home/rt-A", "machine:A/home/rt-core", "workspace:w-proj"]
+        );
+        let homes = &m.children[..2];
+        assert!(homes.iter().all(|h| h.kind == NodeKind::Home));
+        assert_eq!(
+            homes.iter().map(|h| h.runtime_id.as_ref().map(|r| r.as_str())).collect::<Vec<_>>(),
+            [Some("rt-A"), Some("rt-core")]
+        );
+        assert_eq!(
+            homes.iter().map(|h| h.backend.as_deref()).collect::<Vec<_>>(),
+            [Some("herdr"), Some("herdr-core")]
+        );
+        assert_eq!(ids(&homes[0].children), ["workspace:h1"]);
+        assert_eq!(ids(&homes[1].children), ["workspace:h2", "workspace:h3"]);
+        let state = |n: &SidebarNode| n.status.as_ref().map(|s| (s.state.clone(), s.terminal_id.to_string()));
+        assert_eq!(state(&homes[0]), Some(("working".into(), "t1".into())));
+        assert_eq!(state(&homes[1]), Some(("done".into(), "t3".into())));
+        assert_eq!(
+            homes.iter().map(|h| (h.counts.workspaces, h.counts.attention)).collect::<Vec<_>>(),
+            [(1, 0), (2, 1)]
+        );
+
+        // Off, each Home takes its place by its first workspace.
+        let off = project(
+            &[src(&a, "A", Some(&c))],
+            &SidebarPrefs {
+                home_first: false,
+                ..SidebarPrefs::default()
+            },
+        );
+        assert_eq!(
+            ids(&off.machines[0].children),
+            ["machine:A/home/rt-A", "workspace:w-proj", "machine:A/home/rt-core"]
+        );
+    }
+
     #[test]
     fn a_single_home_workspace_is_still_a_group() {
         let a = MachineId::from("A");
@@ -1612,7 +1726,7 @@ mod tests {
             &[("w-renamed", "/home/example")],
         );
         let s = project(&[src(&a, "A", Some(&c))], &SidebarPrefs::default());
-        assert_eq!(ids(&s.machines[0].children), ["machine:A/home"]);
+        assert_eq!(ids(&s.machines[0].children), ["machine:A/home/rt-A"]);
         assert_eq!(ids(&s.machines[0].children[0].children), ["workspace:w-renamed"]);
     }
 
@@ -1643,10 +1757,10 @@ mod tests {
             &SidebarPrefs::default(),
         );
         assert!(s.shared_projects.is_empty(), "{:?}", ids(&s.shared_projects));
-        assert_eq!(ids(&s.machines[0].children), ["machine:A/home"]);
+        assert_eq!(ids(&s.machines[0].children), ["machine:A/home/rt-A"]);
         assert_eq!(
             ids(&s.machines[1].children),
-            ["machine:B/home", "workspace:b-other"]
+            ["machine:B/home/rt-B", "workspace:b-other"]
         );
         assert_eq!(ids(&s.machines[1].children[0].children), ["workspace:b-notes"]);
     }
@@ -1675,7 +1789,7 @@ mod tests {
         let on = project(&srcs, &SidebarPrefs::default());
         assert_eq!(
             ids(&on.machines[0].children),
-            ["machine:A/home", "workspace:w-proj", "workspace:w-solo"]
+            ["machine:A/home/rt-A", "workspace:w-proj", "workspace:w-solo"]
         );
         let off = project(
             &srcs,
@@ -1686,7 +1800,7 @@ mod tests {
         );
         assert_eq!(
             ids(&off.machines[0].children),
-            ["workspace:w-proj", "machine:A/home", "workspace:w-solo"]
+            ["workspace:w-proj", "machine:A/home/rt-A", "workspace:w-solo"]
         );
     }
 

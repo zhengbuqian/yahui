@@ -1515,6 +1515,7 @@ impl SessionWorld {
                 parent_terminal_id: t.parent.clone().map(Into::into),
                 cwd: t.cwd.clone(),
                 title: t.title.clone(),
+                name: None,
                 status: t.status.as_ref().map(|st| TerminalStatus {
                     state: st.state.clone(),
                     reason: st.reason.clone(),

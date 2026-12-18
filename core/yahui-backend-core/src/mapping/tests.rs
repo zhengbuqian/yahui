@@ -472,8 +472,11 @@ fn status_agent_and_title() {
         "where it works now"
     );
     assert_eq!(x.extra["start_cwd"], "/home/u/proj");
-    assert_eq!(x.extra["name"], "work");
+    // The terminal's name is the protocol's `name`, not a backend extra.
+    assert_eq!(x.name.as_deref(), Some("work"));
+    assert!(!x.extra.contains_key("name"));
     let y = terminal(&n, "t2");
+    assert_eq!(y.name, None, "no name: none");
     assert_eq!(
         y.status.as_ref().unwrap().state,
         "thinking",

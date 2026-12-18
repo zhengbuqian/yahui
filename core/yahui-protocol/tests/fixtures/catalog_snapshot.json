@@ -168,6 +168,7 @@
       "parent_terminal_id": null,
       "cwd": "/tmp",
       "title": "background build",
+      "name": "build watcher",
       "status": {"state": "blocked", "reason": "permission", "source": "derived", "observed_at": "2026-11-16T08:00:00Z"},
       "agent": {"kind": "codex", "name": null, "identified_by": "self_reported"},
       "active_conversation_id": null,

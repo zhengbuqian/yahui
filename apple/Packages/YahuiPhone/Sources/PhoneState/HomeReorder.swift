@@ -63,8 +63,10 @@ public struct HomeReorderRow: Equatable, Sendable, Identifiable {
             for p in parts {
                 out += sets(p.rows, id: p.id, title: [m.title, p.header].compactMap { $0 }.joined(separator: " · "),
                             runtimes: runtimes, model: model)
+                // A group in one runtime's section (each runtime has its own Home) names that runtime too.
                 for g in p.rows where g.kind != .workspace {
-                    under += sets(g.children, id: g.id, title: "\(m.title) · \(g.title)", runtimes: runtimes, model: model)
+                    under += sets(g.children, id: g.id, title: [m.title, p.header, g.title].compactMap { $0 }.joined(separator: " · "),
+                                  runtimes: runtimes, model: model)
                 }
             }
             out += under

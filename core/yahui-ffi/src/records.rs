@@ -865,8 +865,9 @@ pub struct TerminalPlacement {
 pub struct Terminal {
     pub id: String,
     pub runtime_id: String,
-    /// Display label: the title, else the agent's name or kind, else the last
-    /// component of the working directory, else empty.
+    /// Display label: the title, else the name the backend gives the
+    /// terminal, else the agent's name or kind, else the last component of
+    /// the working directory, else empty.
     pub label: String,
     pub title: Option<String>,
     pub cwd: Option<String>,
@@ -977,6 +978,7 @@ pub struct Catalog {
 fn terminal_label(t: &pc::Terminal) -> String {
     let nonempty = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
     nonempty(&t.title)
+        .or_else(|| nonempty(&t.name))
         .or_else(|| {
             t.agent
                 .as_ref()
@@ -2436,5 +2438,35 @@ mod mute_tests {
         assert_eq!(mutes("t-own"), (true, true), "its own mute in an unmuted tab");
         assert_eq!(mutes("t-loose"), (false, false));
         assert_eq!(mutes("t-loose-own"), (true, true), "unplaced: its own mute");
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    //! A terminal's label (`Terminal.label`; protocol/catalog.md, Terminal
+    //! `name`): its title, else its name, else its agent's name, else its folder.
+    use super::*;
+    use serde_json::json;
+
+    fn label(title: Option<&str>, name: Option<&str>, agent: bool) -> String {
+        let mut t = json!({"id": "t1", "runtime_id": "rt", "lifecycle": "live", "parent_terminal_id": null,
+            "cwd": "/Users/example/src/meadow", "title": title,
+            "status": null, "agent": if agent { json!({"kind": "codex", "name": null, "identified_by": "self_reported"}) } else { json!(null) },
+            "active_conversation_id": null,
+            "chat_binding": {"state": "unavailable", "revision": "0", "reason": "x"},
+            "write_gate": "free", "transcript_state": "unsupported", "capabilities": [], "revision": "1"});
+        if let Some(n) = name {
+            t["name"] = json!(n);
+        }
+        terminal_label(&serde_json::from_value(t).unwrap())
+    }
+
+    #[test]
+    fn the_terminals_name_comes_after_its_title_and_before_its_agent_and_folder() {
+        assert_eq!(label(None, Some("build watcher"), false), "build watcher");
+        assert_eq!(label(None, Some("build watcher"), true), "build watcher");
+        assert_eq!(label(Some("vim notes.md"), Some("build watcher"), true), "vim notes.md");
+        assert_eq!(label(None, Some("  "), true), "codex");
+        assert_eq!(label(None, None, false), "meadow");
     }
 }

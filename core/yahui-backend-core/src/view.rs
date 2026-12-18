@@ -1122,6 +1122,7 @@ mod tests {
             parent_terminal_id: None,
             cwd: None,
             title: None,
+            name: None,
             status: None,
             agent: None,
             active_conversation_id: None,
