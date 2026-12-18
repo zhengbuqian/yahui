@@ -406,8 +406,9 @@ public struct PaneGrid: View {
                 .onChange(of: plates.panes, initial: true) { _, p in
                     drag.show(tab, plates: Dictionary(p.map { ($0.id, CGRect($0.rect)) }, uniquingKeysWith: { a, _ in a }), model: model)
                 }
-                // The next fit starts from this one (hysteresis); the shell sizes a session it shows by it.
-                .onChange(of: fit, initial: true) { _, f in model.window.setPaneFit(f, in: tab.id) }
+                // The next fit starts from this one (hysteresis); the shell sizes a session it shows by it. Keyed
+                // by the tab as well: the grid stays when the window shows another tab, whose fit may be equal.
+                .onChange(of: TabFit(tabId: tab.id, fit: fit), initial: true) { _, r in model.window.setPaneFit(r.fit, in: r.tabId) }
                 .onChange(of: tab.id, initial: true) { _, t in shownTab = t }
                 // A new grid size reports once it has stayed (the frames of a motion that sends no end).
                 .onChange(of: size) { _, _ in LayoutRest.shared.areaChanged() }
@@ -535,6 +536,12 @@ public struct PaneGrid: View {
         var maximized: String?
         var folded: Set<String>
         var stacked: Set<[SplitStep]>
+    }
+
+    /// The fit drawn and the tab it is drawn for (`WindowState.paneFits`).
+    struct TabFit: Equatable {
+        var tabId: String
+        var fit: PaneFit
     }
 
     /// The whole tab area in cells: the largest size whose layout fits every plate.
