@@ -314,7 +314,15 @@ import Observation
 
         func derive() {
             let c = value
-            let list = c.map { c in c.terminals.filter { $0.unplaced && (c.runtime($0.runtimeId)?.supports("terminal.unplace") ?? false) } } ?? []
+            // Live terminals first, then finished ones (they can only be removed); each by label as Finder
+            // compares names, then by id.
+            let list = (c.map { c in
+                c.terminals.filter { $0.unplaced && (c.runtime($0.runtimeId)?.supports("terminal.unplace") ?? false) }
+            } ?? []).sorted { a, b in
+                if a.live != b.live { return a.live }
+                let order = a.label.localizedStandardCompare(b.label)
+                return order == .orderedSame ? a.id < b.id : order == .orderedAscending
+            }
             let unplaced = Dictionary(grouping: list, by: \.workspaceId)
             if unplaced != self.unplaced { self.unplaced = unplaced }
             let runtimes = c?.runtimes ?? []

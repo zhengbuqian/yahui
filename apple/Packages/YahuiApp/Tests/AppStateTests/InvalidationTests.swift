@@ -83,6 +83,37 @@ struct InvalidationTests {
         #expect(m.unplacedTerminals(machineId: "m1").isEmpty)
     }
 
+    /// The unplaced terminals are in the order of their labels as Finder compares names (`t2` before `t10`),
+    /// terminals of the same label by id, whatever order the catalog lists them in.
+    @Test func unplacedTerminalsAreInLabelOrder() async {
+        let (c, m) = await twoMachines()
+        var cat = c.catalogs["m1"]!
+        cat.runtimes[0].capabilities.append("terminal.unplace")
+        for (id, label) in [("x1", "t10"), ("x5", "beta"), ("x3", "t2"), ("x4", "alpha"), ("x0", "t2")] {
+            cat.terminals.append(TerminalInfo(id: id, runtimeId: "r1", label: label, workspaceId: "w1"))
+        }
+        cat.revision = "2"
+        c.catalogs["m1"] = cat
+        m.catalog.refresh(["m1"], from: c)
+        #expect(m.unplacedTerminals(machineId: "m1")["w1"]?.map(\.id) == ["x4", "x5", "x0", "x3", "x1"])
+    }
+
+    /// Live unplaced terminals come before finished ones (which stay listed: Remove Terminal is there), each part
+    /// in label order.
+    @Test func finishedUnplacedTerminalsComeAfterLiveOnes() async {
+        let (c, m) = await twoMachines()
+        var cat = c.catalogs["m1"]!
+        cat.runtimes[0].capabilities.append("terminal.unplace")
+        for (id, label, live) in [("x1", "alpha", false), ("x2", "zeta", true), ("x3", "t10", false), ("x4", "beta", true),
+                                  ("x5", "t2", false)] {
+            cat.terminals.append(TerminalInfo(id: id, runtimeId: "r1", label: label, live: live, workspaceId: "w1"))
+        }
+        cat.revision = "2"
+        c.catalogs["m1"] = cat
+        m.catalog.refresh(["m1"], from: c)
+        #expect(m.unplacedTerminals(machineId: "m1")["w1"]?.map(\.id) == ["x4", "x2", "x1", "x5", "x3"])
+    }
+
     /// An agent's status change reaches its row's status only: the sidebar's shape (its list)
     /// and the other rows are not invalidated; a renamed row changes the shape.
     @Test func aStatusChangeInvalidatesThatRowOnly() async {
