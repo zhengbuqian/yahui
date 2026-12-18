@@ -1552,7 +1552,8 @@ impl AgentService {
     /// `gate`: the terminal's write gate. Answering requests is not offered
     /// in this phase; nothing can be attached.
     /// `signed_out`: the live state's `auth` is present. `asked`: a
-    /// question only the record shows is pending (03.03 §6).
+    /// question only the record shows is pending (03.03 §6), answered from
+    /// Yahui (`Some(true)`: by a row's number) or in the terminal.
     #[allow(clippy::too_many_arguments)]
     fn capabilities_of(
         c: &Conv,
@@ -1563,7 +1564,7 @@ impl AgentService {
         moved: Option<Moved>,
         unverified: bool,
         signed_out: bool,
-        asked: bool,
+        asked: Option<bool>,
     ) -> Capabilities {
         let unclear = moved.is_some();
         let mut caps = Self::capabilities_inner(c, t, rt, gate, obs, moved, signed_out, asked);
@@ -1645,7 +1646,7 @@ impl AgentService {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn capabilities_inner(c: &Conv, t: Option<&Terminal>, rt: Option<&RuntimeView>, gate: Option<&Gate>, obs: Option<&ScreenObs>, moved: Option<Moved>, signed_out: bool, asked: bool) -> Capabilities {
+    fn capabilities_inner(c: &Conv, t: Option<&Terminal>, rt: Option<&RuntimeView>, gate: Option<&Gate>, obs: Option<&ScreenObs>, moved: Option<Moved>, signed_out: bool, asked: Option<bool>) -> Capabilities {
         let mut caps = Capabilities::default();
         // What the screen showed under the status the terminal has now.
         let status = t.and_then(|t| t.status.as_ref()).map(|s| s.state.clone());
@@ -1653,7 +1654,7 @@ impl AgentService {
         let dialog = screen.and_then(ScreenState::dialog);
         // `request.answer` is listed while a request is pending: a dialog's,
         // or the question only the record shows (answered in the terminal).
-        let answer = c.agent.screen.is_some() && (dialog.is_some() || asked);
+        let answer = c.agent.screen.is_some() && (dialog.is_some() || asked.is_some());
         let intents: &[&str] = if answer { &[PROMPT_SUBMIT, AGENT_INTERRUPT, REQUEST_ANSWER] } else { &[PROMPT_SUBMIT, AGENT_INTERRUPT] };
         let all = |r: UnavailableReason, caps: &mut Capabilities| {
             for k in intents {
@@ -1707,6 +1708,7 @@ impl AgentService {
         }
         if answer {
             match dialog {
+                _ if asked == Some(true) => caps.available.push(REQUEST_ANSWER.into()),
                 Some(d) if d.answerable() => caps.available.push(REQUEST_ANSWER.into()),
                 _ => {
                     caps.unavailable.insert(REQUEST_ANSWER.into(), UnavailableReason::AnswerInTerminal);
@@ -2087,13 +2089,18 @@ impl AgentService {
                 .is_some_and(|b| b.token.is_some() && b.conversation.as_ref() == Some(id) && b.moved.is_none());
             let waits = state.as_deref() == Some("blocked") && rt.as_ref().is_some_and(|rt| rt.live);
             let unread = obs.as_ref().is_some_and(|o| (o.status == state || o.status.is_none()) && screen::no_known_dialog(&o.state));
+            // Answered by a row's number where the agent's pickers take one
+            // and the screen read shows the question's options as numbered
+            // rows (no box drawn).
+            let picks = inner.convs.get(id).is_some_and(|c| c.agent.picks_by_number) && obs.as_ref().is_some_and(|o| screen::pickable(&o.state));
+            let shown_screen = native.as_ref().filter(|_| picks).and_then(|n| inner.shown.get(n)).cloned();
             let asked = match (&header.binding, r.follower.as_ref()) {
-                (Some(token), Some(f)) if own && bound_here && turn_runs && waits && unread => screen::record_question(token.as_str(), f.projection()),
+                (Some(token), Some(f)) if own && bound_here && turn_runs && waits && unread => screen::record_question(token.as_str(), f.projection(), shown_screen.as_deref()),
                 _ => None,
             };
             match inner.convs.get(id) {
                 Some(c) => (
-                    Self::capabilities_of(c, terminal.as_ref(), rt.as_ref(), gate, obs.as_ref(), moved, unverified, c.signed_out, asked.is_some()),
+                    Self::capabilities_of(c, terminal.as_ref(), rt.as_ref(), gate, obs.as_ref(), moved, unverified, c.signed_out, asked.as_ref().map(|q| q.unavailable.is_none())),
                     obs,
                     shown,
                     held,
@@ -3966,7 +3973,7 @@ mod prompt_capability_tests {
             reverse: Default::default(),
         };
         let obs = ScreenObs { state: screen, status: Some(state.into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: None };
-        let caps = AgentService::capabilities_of(&c, Some(&terminal(state, reason)), Some(&rt), None, Some(&obs), None, false, false, false);
+        let caps = AgentService::capabilities_of(&c, Some(&terminal(state, reason)), Some(&rt), None, Some(&obs), None, false, false, None);
         match caps.unavailable.get(PROMPT_SUBMIT) {
             Some(r) => Err(*r),
             None => {
@@ -4042,7 +4049,7 @@ mod prompt_capability_tests {
         };
         let rt = RuntimeView { runtime_id: "rt-1".into(), session: "main".into(), epoch: "e1".into(), live: true, capabilities: vec![AGENT_INPUT_CAPABILITY.into()], reverse: Default::default() };
         let obs = ScreenObs { state: claude_screen("❯\u{a0}"), status: Some("unknown".into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: None };
-        let caps = AgentService::capabilities_of(&c, Some(&terminal("unknown", None)), Some(&rt), None, Some(&obs), None, false, false, false);
+        let caps = AgentService::capabilities_of(&c, Some(&terminal("unknown", None)), Some(&rt), None, Some(&obs), None, false, false, None);
         assert_eq!(caps.unavailable.get(AGENT_INTERRUPT), Some(&UnavailableReason::StatusUnknown));
     }
 }
@@ -4296,7 +4303,7 @@ mod self_status_tests {
         let def = agents::find("claude").unwrap();
         let c = Conv { agent: def, session_id: "s1".into(), path: None, parent: None, terminal: Some(id), binding: Some(BindingToken::from("b_1")), reader: None, turn_runs: false, signed_out: false };
         let rt = RuntimeView { runtime_id: "rt-1".into(), session: "main".into(), epoch: "e1".into(), live: true, capabilities: vec![AGENT_INPUT_CAPABILITY.into()], reverse: Default::default() };
-        let caps = AgentService::capabilities_of(&c, Some(&t), Some(&rt), None, None, None, false, false, false);
+        let caps = AgentService::capabilities_of(&c, Some(&t), Some(&rt), None, None, None, false, false, None);
         let prompt = match caps.unavailable.get(PROMPT_SUBMIT) {
             Some(r) => Err(*r),
             None => Ok(()),
@@ -4810,7 +4817,7 @@ mod gate_command_tests {
             extra: Default::default(),
         };
         let rt = RuntimeView { runtime_id: "rt-1".into(), session: "main".into(), epoch: "e1".into(), live: true, capabilities: vec![AGENT_INPUT_CAPABILITY.into()], reverse: Default::default() };
-        AgentService::capabilities_of(&c, Some(&t), Some(&rt), gate, None, None, false, false, false)
+        AgentService::capabilities_of(&c, Some(&t), Some(&rt), gate, None, None, false, false, None)
     }
 
     #[test]
@@ -5003,7 +5010,7 @@ mod delivery_tests {
             let rt = self.engine.locate(IdKind::Terminal, self.id.as_str()).map(|(rt, _)| rt);
             let inner = self.svc.inner.lock().unwrap();
             let c = inner.convs.get(&ConversationId::from("c_1")).unwrap();
-            let caps = AgentService::capabilities_of(c, t.as_ref(), rt.as_ref(), inner.gates.get(&self.id), inner.screens.get(&self.id), None, false, false, false);
+            let caps = AgentService::capabilities_of(c, t.as_ref(), rt.as_ref(), inner.gates.get(&self.id), inner.screens.get(&self.id), None, false, false, None);
             caps.unavailable.get(PROMPT_SUBMIT).copied()
         }
 
@@ -5379,7 +5386,7 @@ mod delivery_tests {
             let rt = r.engine.locate(IdKind::Terminal, r.id.as_str()).map(|(rt, _)| rt);
             let inner = r.svc.inner.lock().unwrap();
             let c = inner.convs.get(&ConversationId::from("c_1")).unwrap();
-            AgentService::capabilities_of(c, t.as_ref(), rt.as_ref(), inner.gates.get(&r.id), inner.screens.get(&r.id), None, false, false, false)
+            AgentService::capabilities_of(c, t.as_ref(), rt.as_ref(), inner.gates.get(&r.id), inner.screens.get(&r.id), None, false, false, None)
         };
         Rig::screen_rpc(r.svc.clone(), r.id.clone()).await;
         assert!(caps(&r).overridable.is_empty(), "Send is on");
@@ -5553,12 +5560,13 @@ mod delivery_tests {
         assert_eq!(caps.unavailable.get(REQUEST_ANSWER), Some(&UnavailableReason::AnswerInTerminal));
         assert!(!caps.allows(REQUEST_ANSWER));
 
-        // Nothing answers it: an answer naming it presses no key.
+        // Nothing answers it: an answer naming it presses no key (its rows
+        // are not numbered: answered in the terminal).
         let mut adm = r.admitted("");
         adm.message = false;
         adm.answer = Some(RequestAnswer { request_id: req.id.clone(), option_id: OptionId::from("q0o1"), text: None, answers: Vec::new() });
         let e = r.svc.answer(&adm).await.unwrap_err();
-        assert_eq!(reason(&e).as_deref(), Some("dialog_unreadable"));
+        assert_eq!(reason(&e).as_deref(), Some("answer_in_terminal"));
         assert!(r.typed().is_empty(), "{:?}", r.typed());
 
         // Read and polled again: the same request.
@@ -5573,6 +5581,91 @@ mod delivery_tests {
         assert!(live.requests.is_empty(), "{:?}", live.requests);
         assert_eq!(caps.unavailable.get(REQUEST_ANSWER), None);
         assert_eq!(caps.unavailable.get(PROMPT_SUBMIT), Some(&UnavailableReason::AtTerminalPrompt));
+    }
+
+    /// The same question under a picker the reader does not know, whose
+    /// numbered rows are the question's options (hand-written: another
+    /// header and hint row than any release observed).
+    const NUMBERED_FORM: &str = "────────────────────────────────────────────────────────────\n  Question · Colour\n\n  Which colour should the banner use?\n\n  ❯ 1. Red\n       Warm\n    2. Green\n       Calm\n    3. Type something else\n\n  Press a number to choose, Esc to cancel\n";
+
+    /// The answer `option` to the request `req`, admitted.
+    fn answer_to(r: &Rig, req: &RequestId, option: &str) -> Admitted {
+        let mut adm = r.admitted("");
+        adm.message = false;
+        adm.answer = Some(RequestAnswer { request_id: req.clone(), option_id: OptionId::from(option), text: None, answers: Vec::new() });
+        adm
+    }
+
+    /// Answers `option` while the record is polled; once its number key was
+    /// typed, `result` (the call's result as Claude Code writes it) is
+    /// written to the record.
+    async fn answer_with_record(r: &Rig, path: &std::path::Path, adm: Admitted, result: Value) -> Result<AnswerResult, ApiError> {
+        let svc = r.svc.clone();
+        let task = tokio::spawn(async move { svc.answer(&adm).await });
+        let mut written = false;
+        while !task.is_finished() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if !written && !r.typed().is_empty() {
+                super::sub_agent_tests::append(path, &[result.clone()]);
+                written = true;
+            }
+            r.poll();
+        }
+        task.await.unwrap()
+    }
+
+    /// Where the screen shows the record's question as numbered rows, the
+    /// question only the record shows is answered from Yahui by the
+    /// option's number key, confirmed when the record shows that option.
+    /// Text is refused before any key. Before: answered in the terminal
+    /// (`unknown_dialog`), an answer refused `dialog_unreadable`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_only_the_record_shows_is_answered_by_its_rows_number() {
+        let r = rig("blocked", true).await;
+        let path = r.record(&asks(one_question(), true));
+        r.set_screen(json!({"text": NUMBERED_FORM}));
+        let (w, _q) = r.watch().await;
+        let live = w.snapshot.live.expect("live");
+        let [req] = live.requests.as_slice() else { panic!("one request: {live:?}") };
+        assert_eq!((req.unavailable, req.unavailable_detail.as_deref(), req.answer_by.clone()), (None, None, None), "{req:?}");
+        assert_eq!(req.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["q0o0", "q0o1"]);
+        assert!(w.snapshot.capabilities.allows(REQUEST_ANSWER));
+
+        let mut adm = answer_to(&r, &req.id, "q0o1");
+        adm.answer.as_mut().unwrap().text = Some("teal".into());
+        assert_eq!(reason(&r.svc.answer(&adm).await.unwrap_err()).as_deref(), Some("text_unsupported"));
+        assert!(r.typed().is_empty(), "{:?}", r.typed());
+
+        let out = answer_with_record(&r, &path, answer_to(&r, &req.id, "q0o1"), answered()).await.unwrap();
+        assert_eq!((out.outcome, out.reason, out.confirmed), (AnswerOutcome::Sent, None, Some(true)));
+        assert_eq!(r.typed(), vec![("key".to_owned(), String::new(), "2".to_owned())]);
+        let (live, _) = r.poll();
+        assert!(live.requests.is_empty(), "{:?}", live.requests);
+    }
+
+    /// The record shows another answer than the one chosen (a wrong row
+    /// taken): sent, not confirmed, `answer_differs`. Rows that are not the
+    /// question's options: answered in the terminal, no key.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_by_number_the_record_does_not_show_is_reported() {
+        let r = rig("blocked", true).await;
+        let path = r.record(&asks(one_question(), true));
+        r.set_screen(json!({"text": NUMBERED_FORM.replace("2. Green", "2. Teal")}));
+        let (w, _q) = r.watch().await;
+        let live = w.snapshot.live.expect("live");
+        let [req] = live.requests.as_slice() else { panic!("one request: {live:?}") };
+        assert_eq!(req.unavailable_detail.as_deref(), Some("unknown_dialog"));
+        assert_eq!(reason(&r.svc.answer(&answer_to(&r, &req.id, "q0o0")).await.unwrap_err()).as_deref(), Some("answer_in_terminal"));
+        assert!(r.typed().is_empty(), "{:?}", r.typed());
+
+        r.set_screen(json!({"text": NUMBERED_FORM}));
+        Rig::screen_rpc(r.svc.clone(), r.id.clone()).await;
+        let (live, _) = r.poll();
+        let [req] = live.requests.as_slice() else { panic!("one request: {live:?}") };
+        assert_eq!(req.unavailable, None);
+        let out = answer_with_record(&r, &path, answer_to(&r, &req.id, "q0o0"), answered()).await.unwrap();
+        assert_eq!((out.outcome, out.reason, out.confirmed), (AnswerOutcome::Sent, Some(NotSentReason::AnswerDiffers), Some(false)));
+        assert_eq!(r.typed(), vec![("key".to_owned(), String::new(), "1".to_owned())]);
     }
 
     /// While the screen shows the form as the reader knows it, its request
@@ -6095,7 +6188,7 @@ mod delivery_tests {
             let inner = self.svc.inner.lock().unwrap();
             let c = inner.convs.get(&ConversationId::from(id)).unwrap();
             let moved = inner.bindings.get(&self.id).and_then(|b| b.moved.clone());
-            let caps = AgentService::capabilities_of(c, t.as_ref(), rt.as_ref(), inner.gates.get(&self.id), inner.screens.get(&self.id), moved, false, false, false);
+            let caps = AgentService::capabilities_of(c, t.as_ref(), rt.as_ref(), inner.gates.get(&self.id), inner.screens.get(&self.id), moved, false, false, None);
             (caps.allows(AGENT_VERIFY_SESSION), caps.unavailable.get(AGENT_VERIFY_SESSION).copied())
         }
     }
@@ -7219,7 +7312,7 @@ mod sub_agent_tests {
             capabilities: vec![AGENT_INPUT_CAPABILITY.into()],
             reverse: Default::default(),
         };
-        let caps = AgentService::capabilities_of(&c, Some(&terminal("idle")), Some(&rt), None, None, None, false, false, false);
+        let caps = AgentService::capabilities_of(&c, Some(&terminal("idle")), Some(&rt), None, None, None, false, false, None);
         assert!(caps.allows(PROMPT_SUBMIT), "{caps:?}");
         for k in [AGENT_INTERRUPT, AGENT_STEER, AGENT_EDIT_QUEUED] {
             assert_eq!(caps.unavailable.get(k), Some(&UnavailableReason::NotWorking), "{k}: {caps:?}");

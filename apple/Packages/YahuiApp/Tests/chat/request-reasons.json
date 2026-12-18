@@ -19,7 +19,8 @@
     "option_gone",
     "answer_in_terminal",
     "text_unsupported",
-    "selection_not_confirmed"
+    "selection_not_confirmed",
+    "answer_differs"
   ],
   "unavailable": [
     "view_only",

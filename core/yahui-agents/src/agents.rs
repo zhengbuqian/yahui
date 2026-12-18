@@ -57,6 +57,11 @@ pub struct AgentDef {
     /// operations): an empty record queue is the answer, and the screen's
     /// held rows never fill it.
     pub queue_from_records: bool,
+    /// Its pickers choose a row and answer with the row's number key (1–9).
+    /// A question only the record shows, under a dialog the reader does not
+    /// know, is answered by that key when the screen shows the question's
+    /// options as numbered rows ([`crate::screen::numbered_pick`]).
+    pub picks_by_number: bool,
     /// The slash commands, command files and settings choices.
     pub commands: Option<&'static crate::commands::CommandsDef>,
     /// How Yahui applies a model or effort (a typed command or the agent's
@@ -144,6 +149,9 @@ pub static AGENTS: &[AgentDef] = &[
         // Held messages above its box (observed on 2.1.332).
         queue: Some(crate::screen::claude::queue),
         queue_from_records: true,
+        // A row's number key chooses the row and answers (observed on its
+        // question form, 2.1.352).
+        picks_by_number: true,
         // Claude Code 2.1.332's menu and the official reference.
         commands: Some(&crate::commands::CLAUDE_COMMANDS),
         // Every typed switch saves the user's default: Yahui drives its
@@ -172,6 +180,7 @@ pub static AGENTS: &[AgentDef] = &[
         status_line: Some(crate::screen::codex::status_line),
         queue: None,
         queue_from_records: false,
+        picks_by_number: false,
         commands: Some(&crate::commands::CODEX_COMMANDS),
         switch: Some(&crate::commands::CODEX_SWITCH),
         integration: Some("herdr integration install codex"),
@@ -195,6 +204,7 @@ pub static AGENTS: &[AgentDef] = &[
         status_line: Some(crate::screen::pi::status_line_pi),
         queue: None,
         queue_from_records: false,
+        picks_by_number: false,
         commands: Some(&crate::commands::PI_COMMANDS),
         switch: Some(&crate::commands::PI_SWITCH),
         integration: Some("herdr integration install pi"),
@@ -219,6 +229,7 @@ pub static AGENTS: &[AgentDef] = &[
         status_line: Some(crate::screen::pi::status_line_omp),
         queue: None,
         queue_from_records: false,
+        picks_by_number: false,
         commands: Some(&crate::commands::OMP_COMMANDS),
         switch: Some(&crate::commands::OMP_SWITCH),
         integration: Some("herdr integration install omp"),
@@ -243,6 +254,7 @@ pub static AGENTS: &[AgentDef] = &[
         status_line: Some(crate::screen::opencode::status_line),
         queue: None,
         queue_from_records: false,
+        picks_by_number: false,
         commands: Some(&crate::commands::OPENCODE_COMMANDS),
         // The variant is switched in opencode's picker (it remembers the
         // choice per model for later sessions too): no typed switch.
@@ -269,6 +281,7 @@ pub static AGENTS: &[AgentDef] = &[
         status_line: Some(crate::screen::agy::status_line),
         queue: Some(crate::screen::agy::queue),
         queue_from_records: false,
+        picks_by_number: false,
         commands: Some(&crate::commands::AGY_COMMANDS),
         // `/model` and `/effort` save the user's choice for later sessions
         // (agy's reference): Yahui drives them, and says so (`scope`).

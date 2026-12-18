@@ -545,6 +545,11 @@ open_enum! {
         /// not land on the option after the arrow keys, or it moved before
         /// the key (nothing was confirmed; the dialog is still open).
         SelectionNotConfirmed => "selection_not_confirmed",
+        /// With `sent`, not confirmed: the key went, and the record shows
+        /// another answer than the option chosen (a question answered by a
+        /// row's number under a dialog the reader does not know). The
+        /// record's answer stands.
+        AnswerDiffers => "answer_differs",
     }
 }
 

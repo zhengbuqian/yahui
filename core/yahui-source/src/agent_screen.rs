@@ -567,17 +567,39 @@ pub(super) fn no_known_dialog(state: &ScreenState) -> bool {
     }
 }
 
-/// The question the record says the agent asks, as a request answered in
-/// the terminal (03.03 §6 "A question only the record shows"): the one
-/// open question call of the current turn ([`scr::pages::open_calls`]),
-/// every question with options; none for no such call, or several. Its id
-/// comes from the binding `token` and the call. When it stands (the
-/// screen, the status, the binding) is the caller's.
-pub(super) fn record_question(token: &str, record: &yahui_agents::Projection) -> Option<Request> {
+/// Whether a read that shows no dialog its reader knows can show a picker
+/// to answer by a row's number: nothing recognised, or a dialog of a kind
+/// the reader does not know; not the input box (a picker replaces it).
+pub(super) fn pickable(state: &ScreenState) -> bool {
+    no_known_dialog(state) && !matches!(state, ScreenState::Input { .. })
+}
+
+/// Whether the questions of the record's one open call can be answered by
+/// a row's number on `screen` ([`scr::numbered_pick`]): one question of
+/// one choice whose options are the screen's numbered rows. Why not, else.
+pub(super) fn picked(questions: &[Question], screen: &scr::Screen) -> Result<(), &'static str> {
+    let [q] = questions else { return Err("multiple_questions") };
+    if q.multi_select == Some(true) {
+        return Err("multi_select");
+    }
+    scr::numbered_pick(screen, &q.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>())
+}
+
+/// The question the record says the agent asks (03.03 §6 "A question only
+/// the record shows"): the one open question call of the current turn
+/// ([`scr::pages::open_calls`]), every question with options; none for no
+/// such call, or several. Its id comes from the binding `token` and the
+/// call. Answered in the terminal, unless `screen` (the screen read, of an
+/// agent whose pickers take a row's number, showing no dialog its reader
+/// knows) shows its options as numbered rows ([`picked`]): then answered
+/// from Yahui by the option's number key. When it stands (the screen, the
+/// status, the binding) is the caller's.
+pub(super) fn record_question(token: &str, record: &yahui_agents::Projection, screen: Option<&scr::Screen>) -> Option<Request> {
     let [call] = <[scr::pages::OpenCall; 1]>::try_from(scr::pages::open_calls(record)).ok()?;
     if call.questions.iter().any(|q| q.options.is_empty()) {
         return None;
     }
+    let by_number = screen.is_some_and(|s| picked(&call.questions, s).is_ok());
     let key = format!("{token}\u{1f}record\u{1f}{}", call.item);
     let id = RequestId::from(format!("rq_{}", yahui_agents::follower::short_hash(key.as_bytes()).trim_start_matches('g')));
     // One question: its options, with its own ids, are the request's (the
@@ -613,12 +635,32 @@ pub(super) fn record_question(token: &str, record: &yahui_agents::Projection) ->
         deadline: None,
         default_option: None,
         blocking: Some(true),
-        unavailable: Some(UnavailableReason::AnswerInTerminal),
-        unavailable_detail: Some("unknown_dialog".to_owned()),
+        unavailable: (!by_number).then_some(UnavailableReason::AnswerInTerminal),
+        unavailable_detail: (!by_number).then(|| "unknown_dialog".to_owned()),
         types_text: None,
         answer_by: None,
     })
 }
+
+/// What the record shows answered to the first question of call `item`
+/// (the labels chosen and any text): `None` while the call has no answer
+/// and has not ended; empty when it ended without one (declined,
+/// interrupted).
+pub(super) fn recorded_choice(record: &yahui_agents::Projection, item: &ItemId) -> Option<Vec<String>> {
+    let ItemBody::ToolCall(t) = &record.item(item)?.body else { return None };
+    let ended = !matches!(t.state, ToolState::Running | ToolState::Preparing);
+    let answer = match &t.display {
+        Some(ToolDisplay::Question { questions, answers }) => {
+            let q = questions.first()?;
+            answers.iter().find(|a| a.question_id.as_ref() == Some(&q.id) || a.question.as_deref().map(scr::squash) == Some(scr::squash(&q.text))).map(|a| a.answers.clone())
+        }
+        _ => None,
+    };
+    answer.or_else(|| ended.then(Vec::new))
+}
+
+/// How long an answer by a row's number waits for the record to show it.
+const RECORD_WAIT: Duration = Duration::from_secs(5);
 
 /// The option of a paged dialog's request (`answer_by: questions`): it
 /// sends the answers given for every question.
@@ -1389,6 +1431,10 @@ impl AgentService {
             .await
             .map_err(|_| not_sent(NotSentReason::DialogUnreadable, None, "the terminal's screen could not be read"))?;
         self.observe(&adm.terminal, Some(&token), state.clone(), begun, None, 0);
+        // The question only the record shows, answered by a row's number.
+        if let Some(req) = self.numbered_question(adm, &state).filter(|r| r.id == ans.request_id) {
+            return self.answer_by_number(adm, req).await;
+        }
         let mut d = match state {
             ScreenState::Dialog { dialog } => dialog,
             ScreenState::Unknown { .. } => return Err(not_sent(NotSentReason::DialogUnreadable, None, "the screen shows nothing Yahui can read")),
@@ -1470,6 +1516,77 @@ impl AgentService {
             return Err(not_sent(NotSentReason::TextUnsupported, None, "Yahui does not type into a dialog's text entry; answer in the terminal"));
         }
         self.carry_out(&t, d, target).await
+    }
+
+    /// The question only the record shows ([`record_question`]) as the screen
+    /// just read (`state`, recorded in `shown`) and the record make it now,
+    /// where the terminal's agent picks by number: `None` when the read shows
+    /// something its reader knows or a box, or the record no such question.
+    fn numbered_question(&self, adm: &Admitted, state: &ScreenState) -> Option<Request> {
+        if !pickable(state) {
+            return None;
+        }
+        let screen = {
+            let inner = self.inner.lock().unwrap();
+            let picks = inner.convs.values().any(|c| c.parent.is_none() && c.terminal.as_ref() == Some(&adm.terminal) && c.agent.picks_by_number);
+            inner.shown.get(&adm.native).filter(|_| picks).cloned()?
+        };
+        self.with_record(&adm.terminal, |p| record_question(adm.token.as_str(), p?, Some(&screen)))
+    }
+
+    /// Answers the question only the record shows by the chosen option's
+    /// number key (`req`: the request as the read just now made it). Refused
+    /// before any key: a question answered in the terminal (the rows do not
+    /// match), an option it does not offer, text, or rows that changed by
+    /// the read right before the key. After the key the record decides:
+    /// confirmed when the call's answer is the option chosen; another
+    /// answer (a wrong row taken) is `sent`, not confirmed, `answer_differs`;
+    /// none within [`RECORD_WAIT`] is `sent`, not confirmed.
+    async fn answer_by_number(&self, adm: &Admitted, req: Request) -> Result<AnswerResult, ApiError> {
+        let ans = adm.answer.as_ref().expect("an answer");
+        if req.unavailable.is_some() {
+            return Err(not_sent(NotSentReason::AnswerInTerminal, None, "this question is answered in the terminal"));
+        }
+        let oid = ans.answers.first().and_then(|a| a.option_ids.first()).unwrap_or(&ans.option_id).clone();
+        let Some(i) = req.options.iter().position(|o| o.id == oid) else {
+            return Err(not_sent(NotSentReason::OptionGone, None, "no such option on the question"));
+        };
+        if ans.text.as_deref().is_some_and(|t| !t.is_empty()) || ans.answers.iter().any(|a| a.text.is_some()) {
+            return Err(not_sent(NotSentReason::TextUnsupported, None, "this question's typed answer is given in the terminal"));
+        }
+        let label = req.options[i].label.clone();
+        let (Some(key), Some(call)) = (scr::number_key(i + 1), req.tool_call.clone()) else {
+            return Err(not_sent(NotSentReason::AnswerInTerminal, None, "this option has no number key"));
+        };
+        // The read right before the key: the same question, its rows still
+        // matched.
+        tokio::time::sleep(KEY_SETTLE).await;
+        let reader = adm.reader.expect("admitted with a screen reader");
+        let (state, begun) = self
+            .read_screen(&adm.terminal, &adm.session, &adm.native, reader)
+            .await
+            .map_err(|_| not_sent(NotSentReason::DialogUnreadable, None, "the screen could not be read before the key; nothing was pressed"))?;
+        self.observe(&adm.terminal, Some(&adm.token), state.clone(), begun, None, 0);
+        match self.numbered_question(adm, &state) {
+            Some(now) if now.id == req.id && now.unavailable.is_none() => {}
+            Some(now) if now.id == req.id => return Err(not_sent(NotSentReason::SelectionNotConfirmed, None, "the numbered rows changed before the key; nothing was pressed")),
+            _ => return Err(not_sent(NotSentReason::RequestGone, None, "the question is no longer shown; nothing was pressed")),
+        }
+        debug!(terminal = %adm.terminal, key, "answer by a row's number");
+        Bound(adm).input(self, AgentInput::Key { key }).await?;
+        let deadline = Instant::now() + RECORD_WAIT;
+        while Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            match self.with_record(&adm.terminal, |p| p.and_then(|p| recorded_choice(p, &call))) {
+                Some(got) if got.iter().map(|g| scr::squash(g)).eq([scr::squash(&label)]) => return Ok(sent(true)),
+                Some(got) => {
+                    warn!(terminal = %adm.terminal, chosen = %oid, recorded = got.len(), "answer by a row's number: the record shows another answer");
+                    return Ok(AnswerResult { outcome: AnswerOutcome::Sent, reason: Some(NotSentReason::AnswerDiffers), current_request_id: None, confirmed: Some(false) });
+                }
+                None => {}
+            }
+        }
+        Ok(sent(false))
     }
 
     /// Answers a question form in one action (`answer_by: questions`; `d`
@@ -2216,7 +2333,7 @@ mod tests {
     fn a_question_only_the_record_shows_is_its_one_open_call() {
         let one = serde_json::json!([question("Which colour?", &["Red", "Green"])]);
         let (_d, f) = claude_asks(std::slice::from_ref(&one), &[]);
-        let req = record_question("b_1", f.projection()).expect("a question");
+        let req = record_question("b_1", f.projection(), None).expect("a question");
         assert_eq!((req.kind.clone(), req.unavailable, req.unavailable_detail.as_deref()), (RequestKind::Question, Some(UnavailableReason::AnswerInTerminal), Some("unknown_dialog")));
         assert_eq!((req.answer_by.clone(), req.types_text, req.blocking, req.title.clone(), req.message.clone()), (None, None, Some(true), None, None));
         assert_eq!(req.questions.len(), 1);
@@ -2224,30 +2341,104 @@ mod tests {
         let call = f.projection().item(req.tool_call.as_ref().expect("its call")).unwrap();
         assert!(matches!(&call.body, ItemBody::ToolCall(t) if t.call_id == "toolu_0"), "{call:?}");
         assert_eq!(req.created_at, call.created_at);
-        assert_eq!(record_question("b_1", f.projection()).unwrap().id, req.id, "the same while the call is open");
-        assert_ne!(record_question("b_2", f.projection()).unwrap().id, req.id, "another binding, another id");
+        assert_eq!(record_question("b_1", f.projection(), None).unwrap().id, req.id, "the same while the call is open");
+        assert_ne!(record_question("b_2", f.projection(), None).unwrap().id, req.id, "another binding, another id");
 
         let two = serde_json::json!([question("Which colour?", &["Red", "Green"]), question("Which size?", &["Small", "Large"])]);
         let (_d, f) = claude_asks(std::slice::from_ref(&two), &[]);
-        let req = record_question("b_1", f.projection()).expect("a question");
+        let req = record_question("b_1", f.projection(), None).expect("a question");
         assert_eq!(req.questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["Which colour?", "Which size?"]);
         assert!(req.options.is_empty());
 
         // Answered: nothing open. Two open calls: none. One of two answered:
         // the other.
         let (_d, f) = claude_asks(std::slice::from_ref(&one), &[0]);
-        assert_eq!(record_question("b_1", f.projection()), None);
+        assert_eq!(record_question("b_1", f.projection(), None), None);
         let (_d, f) = claude_asks(&[one.clone(), two.clone()], &[]);
-        assert_eq!(record_question("b_1", f.projection()), None);
+        assert_eq!(record_question("b_1", f.projection(), None), None);
         let (_d, f) = claude_asks(&[one.clone(), two.clone()], &[0]);
-        assert_eq!(record_question("b_1", f.projection()).map(|q| q.questions.len()), Some(2));
+        assert_eq!(record_question("b_1", f.projection(), None).map(|q| q.questions.len()), Some(2));
         // A question without options (a typed answer only): none.
         let bare = serde_json::json!([question("Which colour?", &["Red"]), {"question": "Anything else?", "header": "More", "options": []}]);
         let (_d, f) = claude_asks(&[bare], &[]);
-        assert_eq!(record_question("b_1", f.projection()), None);
+        assert_eq!(record_question("b_1", f.projection(), None), None);
         // No call in the record: none.
         let (_d, f) = long_form_record(1);
-        assert_eq!(record_question("b_1", f.projection()), None);
+        assert_eq!(record_question("b_1", f.projection(), None), None);
+    }
+
+    /// A screen Claude Code's reader does not know (another header and hint
+    /// row than any release observed) with the options of the record's
+    /// question "Which colour?" (Red, Green) as numbered rows, the agent's
+    /// typed-answer row after them; `rows` replaces them.
+    fn unknown_picker(rows: &str) -> scr::Screen {
+        let rule = "─".repeat(60);
+        scr::Screen::from_text(&format!("{rule}\n  Question · H\n\n  Which colour?\n{rows}\n\n  Press a number to choose, Esc to cancel\n"))
+    }
+
+    /// Where the agent's pickers take a row's number and the screen shows
+    /// the record's one question as numbered rows, the question only the
+    /// record shows is answered from Yahui (no `unavailable`), with the same
+    /// id and options; else in the terminal as before: rows that differ,
+    /// several questions, several choices.
+    #[test]
+    fn a_question_only_the_record_shows_is_answered_by_number_when_its_rows_match() {
+        let picker = unknown_picker("  ❯ 1. Red\n       d\n    2. Green\n       d\n    3. Type something else");
+        assert!(matches!(scr::claude::read(&picker), ScreenState::Unknown { .. }));
+        assert!(pickable(&scr::claude::read(&picker)));
+        assert!(!pickable(&EMPTY), "the input box: no picker");
+        let one = serde_json::json!([question("Which colour?", &["Red", "Green"])]);
+        let (_d, f) = claude_asks(std::slice::from_ref(&one), &[]);
+        let terminal = record_question("b_1", f.projection(), None).unwrap();
+        let req = record_question("b_1", f.projection(), Some(&picker)).expect("a question");
+        assert_eq!((req.unavailable, req.unavailable_detail.as_deref()), (None, None));
+        assert_eq!((req.id.clone(), req.options.clone(), req.questions.clone()), (terminal.id, terminal.options, terminal.questions));
+        // Rows that are not the options: in the terminal.
+        let other = unknown_picker("  ❯ 1. Green\n    2. Red");
+        assert_eq!(record_question("b_1", f.projection(), Some(&other)).unwrap().unavailable_detail.as_deref(), Some("unknown_dialog"));
+        assert_eq!(picked(&record_question("b_1", f.projection(), None).unwrap().questions, &other), Err("label_differs"));
+        // Several questions, several choices: in the terminal.
+        let two = serde_json::json!([question("Which colour?", &["Red", "Green"]), question("Which size?", &["Red", "Green"])]);
+        let (_d, f) = claude_asks(&[two], &[]);
+        assert_eq!(record_question("b_1", f.projection(), Some(&picker)).unwrap().unavailable, Some(UnavailableReason::AnswerInTerminal));
+        let mut multi = question("Which colour?", &["Red", "Green"]);
+        multi["multiSelect"] = serde_json::json!(true);
+        let (_d, f) = claude_asks(&[serde_json::json!([multi])], &[]);
+        let req = record_question("b_1", f.projection(), Some(&picker)).unwrap();
+        assert_eq!((req.unavailable, picked(&req.questions, &picker)), (Some(UnavailableReason::AnswerInTerminal), Err("multi_select")));
+    }
+
+    /// What the record shows answered to an open call: nothing while it
+    /// runs, the label chosen once its result is written (Claude Code's
+    /// `toolUseResult.answers`, keyed by the question's text), nothing
+    /// chosen for a call that ended without an answer.
+    #[test]
+    fn an_answer_by_number_is_confirmed_by_the_label_the_record_shows() {
+        use serde_json::json;
+        let one = json!([question("Which colour?", &["Red", "Green"])]);
+        let (_d, f) = claude_asks(std::slice::from_ref(&one), &[]);
+        let item = record_question("b_1", f.projection(), None).unwrap().tool_call.unwrap();
+        assert_eq!(recorded_choice(f.projection(), &item), None, "open: no answer yet");
+        let (_d, f) = claude_asks(std::slice::from_ref(&one), &[0]);
+        let item = scr::pages::open_calls(f.projection()).first().map(|c| c.item.clone());
+        assert_eq!(item, None, "answered: not open");
+        // The answer as Claude Code writes it.
+        let ts = "2026-01-01T00:00:00.000Z";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("0199a0a0-0000-7000-8000-0000000000a6.jsonl");
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "sessionId": "s1", "timestamp": ts, "cwd": "/w", "message": {"role": "user", "content": "Ask me"}}),
+            json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "sessionId": "s1", "timestamp": ts, "requestId": "req-1",
+                   "message": {"id": "msg-1", "model": "model-x", "role": "assistant", "stop_reason": "tool_use",
+                               "content": [{"type": "tool_use", "id": "toolu_0", "name": "AskUserQuestion", "input": {"questions": one}}]}}),
+            json!({"type": "user", "uuid": "r0", "parentUuid": "a1", "sessionId": "s1", "timestamp": ts,
+                   "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_0", "content": "User has answered your questions: \"Which colour?\"=\"Green\"."}]},
+                   "toolUseResult": {"questions": one, "answers": {"Which colour?": "Green"}}}),
+        ];
+        std::fs::write(&path, lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+        let f = yahui_agents::read_all(&path, yahui_agents::claude::factory).unwrap();
+        let item = f.projection().page(None, 10).0.iter().find(|it| matches!(&it.body, ItemBody::ToolCall(t) if t.call_id == "toolu_0")).map(|it| it.id.clone()).unwrap();
+        assert_eq!(recorded_choice(f.projection(), &item), Some(vec!["Green".to_owned()]));
     }
 
     /// The screens that leave a question to the record: nothing recognised

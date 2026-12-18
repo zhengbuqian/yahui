@@ -90,6 +90,29 @@ for (const engine of ['chromium', 'webkit']) {
     } finally { await t.browser.close(); }
   });
 
+  // The source matched the question's options to numbered rows on the screen (03.03 §6): the same request
+  // without `unavailable`, `request.answer` offered. The card is the one-question card: its choices to pick,
+  // Submit sends the option's own id; no reason, no Open terminal.
+  test(`${engine}: one question answered from here: its choices to pick, Submit sends the chosen option`, {skip: skipped}, async () => {
+    const t = await openPage({engine});
+    try {
+      const here = Object.assign({}, one, {unavailable: undefined, unavailable_detail: undefined});
+      await load(t.page, Object.assign(conv(here), {capabilities: {available: ['request.answer'], unavailable: {'prompt.submit': 'at_terminal_prompt'}}}));
+      await t.frame();
+      const card = t.page.locator(CARD);
+      assert.equal(await card.count(), 1);
+      assert.doesNotMatch(await card.getAttribute('class'), /\bro\b/, 'not drawn flat');
+      assert.equal(await card.locator('.ronote').count(), 0, 'no reason');
+      assert.deepEqual(await card.locator('.yx-choice').evaluateAll(cs => cs.map(c => c.dataset.opt)), ['q0o0', 'q0o1']);
+      await card.locator('.yx-choice[data-opt="q0o1"]').click();
+      await t.frame();
+      await card.locator('[data-act="submit"]').click();
+      await t.frame();
+      assert.deepEqual(answers(t).map(a => [a.requestId, a.optionId]), [['rq_rec', 'q0o1']]);
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
   test(`${engine}: several questions: each in the request's order, drawn as the one question is, several choices the same way; no answer that sends, the reason, Open terminal`, {skip: skipped}, async () => {
     const t = await openPage({engine});
     try {

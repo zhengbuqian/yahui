@@ -749,6 +749,110 @@ pub(crate) fn split_key(label: &str) -> (String, Option<String>) {
 }
 
 // ---------------------------------------------------------------------------
+// Numbered rows
+
+/// One row of a numbered list as a terminal picker draws it ("❯ 2. Green"):
+/// its number, its label (the rest of the row), and whether a cursor mark
+/// stands before the number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NumberedRow {
+    pub number: u32,
+    pub label: String,
+    pub cursor: bool,
+}
+
+/// The marks pickers draw before the row under their cursor.
+const CURSOR_MARKS: &[char] = &['❯', '›', '>', '▶', '→', '➜'];
+
+/// A numbered row ("  2. Green", "❯ 1. Red"): at most six columns in, an
+/// optional cursor mark, a number of one or two digits, ". ", a label.
+/// Returns the row and the column of its number.
+fn numbered_row(t: &str) -> Option<(NumberedRow, usize)> {
+    let lead = t.chars().take_while(|c| *c == ' ').count();
+    if lead > 6 {
+        return None;
+    }
+    let r = &t[lead..];
+    let (cursor, r) = match r.chars().next().filter(|c| CURSOR_MARKS.contains(c)) {
+        Some(c) => (true, r[c.len_utf8()..].trim_start()),
+        None => (false, r),
+    };
+    let dot = r.find(". ")?;
+    let digits = &r[..dot];
+    if digits.is_empty() || digits.len() > 2 || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let label = squash(&r[dot + 2..]);
+    if label.is_empty() {
+        return None;
+    }
+    let col = t.chars().count() - r.chars().count();
+    Some((NumberedRow { number: digits.parse().ok()?, label, cursor }, col))
+}
+
+/// A row between two numbered rows of one list: blank, a rule (`─`, `╌`,
+/// `-`), or text deeper than the numbers (an option's description).
+fn inside_list(t: &str, col: usize) -> bool {
+    let tt = t.trim();
+    tt.is_empty() || (tt.chars().count() >= 3 && tt.chars().all(|c| matches!(c, '─' | '╌' | '-'))) || t.chars().take_while(|c| *c == ' ').count() > col
+}
+
+/// The numbered lists on the screen, top first: rows numbered 1, 2, … in
+/// order, with only blank rows, rules and deeper rows between them.
+pub fn numbered_lists(s: &Screen) -> Vec<Vec<NumberedRow>> {
+    let mut out: Vec<Vec<NumberedRow>> = Vec::new();
+    let mut cur: Option<(Vec<NumberedRow>, usize)> = None;
+    for r in &s.rows {
+        let t = r.text.as_str();
+        match (numbered_row(t), cur.as_mut()) {
+            (Some((row, _)), Some((list, _))) if row.number as usize == list.len() + 1 => list.push(row),
+            (Some((row, col)), _) => {
+                out.extend(cur.take().map(|(l, _)| l));
+                if row.number == 1 {
+                    cur = Some((vec![row], col));
+                }
+            }
+            (None, Some((_, col))) if inside_list(t, *col) => {}
+            (None, _) => out.extend(cur.take().map(|(l, _)| l)),
+        }
+    }
+    out.extend(cur.map(|(l, _)| l));
+    out
+}
+
+/// Whether a question whose options are `labels` (as its record gives
+/// them, in order) stands on a screen its agent's reader does not know as
+/// a picker of numbered rows, so that the number key of an option's row
+/// chooses it ([`crate::agents::AgentDef::picks_by_number`]): exactly one
+/// numbered list with a cursor mark on exactly one row, whose first rows
+/// are the labels in order (white space collapsed). Rows after them (the
+/// agent's own: a typed answer, a way out) are allowed and never pressed.
+/// Refused, with why: more than nine labels (no single key), no such list
+/// (`no_numbered_rows`), several (`several_lists`), fewer rows than labels
+/// (`fewer_rows`), a label that differs (`label_differs`).
+pub fn numbered_pick(s: &Screen, labels: &[&str]) -> Result<(), &'static str> {
+    if labels.is_empty() || labels.len() > 9 {
+        return Err("not_one_key");
+    }
+    let lists: Vec<Vec<NumberedRow>> = numbered_lists(s).into_iter().filter(|l| l.iter().filter(|r| r.cursor).count() == 1).collect();
+    let [list] = lists.as_slice() else {
+        return Err(if lists.is_empty() { "no_numbered_rows" } else { "several_lists" });
+    };
+    if list.len() < labels.len() {
+        return Err("fewer_rows");
+    }
+    if list.iter().zip(labels).any(|(r, l)| r.label != squash(l)) {
+        return Err("label_differs");
+    }
+    Ok(())
+}
+
+/// The key that chooses row `n` (1–9) of a picker that takes a row's number.
+pub fn number_key(n: usize) -> Option<&'static str> {
+    ["1", "2", "3", "4", "5", "6", "7", "8", "9"].get(n.checked_sub(1)?).copied()
+}
+
+// ---------------------------------------------------------------------------
 // Answering
 
 /// The text of an answer as it is typed into a dialog: line endings as LF,
@@ -955,6 +1059,66 @@ mod tests {
         assert_eq!((r.fg(4), r.bg(4)), (Some(BASIC | 31), Some(BASIC | 44)));
         assert_eq!((r.fg(5), r.bg(5)), (Some(DEFAULT), Some(DEFAULT)));
         assert_eq!(Screen::from_text("a").rows[0].fg(0), None);
+    }
+
+    /// A question picker drawn in a way Claude Code's reader does not know
+    /// (another header and hint row than any observed release): a rule, a
+    /// header, the question, numbered options with descriptions under them,
+    /// the agent's own typed-answer row, a hint. `rows` replaces the
+    /// options block.
+    fn new_look(rows: &str) -> Screen {
+        let rule = "─".repeat(60);
+        Screen::from_text(&format!(
+            "● I'll ask you a question.\n\n  Steps:\n  1. Read the files\n  2. Ask you\n\n{rule}\n  Question · Colour\n\n  Which colour?\n{rows}\n\n  Press a number to choose, Esc to cancel\n"
+        ))
+    }
+
+    const PICKER: &str = "  ❯ 1. Red\n       Warm\n    2. Green\n       Calm\n    3. Blue\n    4. Type something else";
+
+    /// The record's options as numbered rows on a screen the reader does not
+    /// know: the one list with a cursor, its first rows the labels in
+    /// order; the row's number is the key. The transcript's numbered list
+    /// above (no cursor) is not a candidate; the typed-answer row after the
+    /// labels is allowed.
+    #[test]
+    fn a_question_the_reader_does_not_know_is_picked_by_its_rows_numbers() {
+        let s = new_look(PICKER);
+        assert!(matches!(claude::read(&s), ScreenState::Unknown { .. }), "{:?}", claude::read(&s));
+        let lists = numbered_lists(&s);
+        assert_eq!(lists.len(), 2, "{lists:?}");
+        assert_eq!(lists[1].iter().map(|r| (r.number, r.label.as_str(), r.cursor)).collect::<Vec<_>>(), [(1, "Red", true), (2, "Green", false), (3, "Blue", false), (4, "Type something else", false)]);
+        assert_eq!(numbered_pick(&s, &["Red", "Green", "Blue"]), Ok(()));
+        assert_eq!((number_key(1), number_key(3), number_key(9), number_key(10), number_key(0)), (Some("1"), Some("3"), Some("9"), None, None));
+        // The cursor elsewhere, another mark: the same.
+        assert_eq!(numbered_pick(&new_look("    1. Red\n  › 2. Green\n    3. Blue"), &["Red", "Green", "Blue"]), Ok(()));
+        // Claude Code's own picker rows as observed (its question form, 120
+        // and 40 columns): the same rows; a choice made earlier ("Turbo ✔")
+        // is not the label.
+        let fixture = |name: &str| Screen::from_text(&std::fs::read_to_string(format!("{}/tests/fixtures/screens/claude/{name}.txt", env!("CARGO_MANIFEST_DIR"))).unwrap());
+        assert_eq!(numbered_pick(&fixture("ask346-day"), &["Monday", "Friday"]), Ok(()));
+        assert_eq!(numbered_pick(&fixture("ask346-mode-w40"), &["Fast", "Safe"]), Ok(()));
+        assert_eq!(numbered_pick(&fixture("ask346-mode-w40"), &["Fast", "Safe", "Turbo"]), Err("label_differs"));
+    }
+
+    /// Anything but an exact match is refused before any key: fewer rows
+    /// than options, a label that differs (a mark beside it, a label a
+    /// narrow pane wrapped), the order changed, no cursor, two lists with a
+    /// cursor, more options than single keys.
+    #[test]
+    fn numbered_rows_that_do_not_match_exactly_are_refused() {
+        let labels = ["Red", "Green", "Blue"];
+        assert_eq!(numbered_pick(&new_look("  ❯ 1. Red\n    2. Green"), &labels), Err("fewer_rows"));
+        assert_eq!(numbered_pick(&new_look("  ❯ 1. Red\n    2. Green ✔\n    3. Blue"), &labels), Err("label_differs"));
+        assert_eq!(numbered_pick(&new_look("  ❯ 1. Green\n    2. Red\n    3. Blue"), &labels), Err("label_differs"));
+        // 40 columns: a long label wraps under itself.
+        let long = ["A colour like the sea at night", "Red"];
+        assert_eq!(numbered_pick(&new_look("  ❯ 1. A colour like the sea at\n       night\n    2. Red"), &long), Err("label_differs"));
+        assert_eq!(numbered_pick(&new_look("    1. Red\n    2. Green\n    3. Blue"), &labels), Err("no_numbered_rows"));
+        assert_eq!(numbered_pick(&new_look(&format!("{PICKER}\n\n  ❯ 1. Red\n    2. Green\n    3. Blue")), &labels), Err("several_lists"));
+        let ten: Vec<String> = (1..=10).map(|n| format!("Option {n}")).collect();
+        let rows: String = ten.iter().enumerate().map(|(i, l)| format!("  {} {}. {l}\n", if i == 0 { '❯' } else { ' ' }, i + 1)).collect();
+        assert_eq!(numbered_pick(&new_look(&rows), &ten.iter().map(String::as_str).collect::<Vec<_>>()), Err("not_one_key"));
+        assert_eq!(numbered_pick(&new_look(PICKER), &[]), Err("not_one_key"));
     }
 
     #[test]
