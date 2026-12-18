@@ -6,9 +6,11 @@ import Foundation
 /// popup, the dim behind it and the content stepping back follow one
 /// progress, the finger's distance from where it came down, both ways: back in
 /// the start region the popup has gone again, and out once more it comes back,
-/// in the same gesture. Letting go picks what is under the finger (a row, a
-/// tile, a recent workspace); with nothing there the popup stays open (a tap
-/// then picks); in the start region the popup closes and nothing else changes.
+/// in the same gesture. The tab list's pull counts only down; the pane
+/// switcher's any way except up above the pane button (`Direction`). Letting
+/// go picks what is under the finger (a row, a tile, a recent workspace); with
+/// nothing there the popup stays open (a tap then picks); in the start region
+/// the popup closes and nothing else changes.
 /// With Reduce Motion nothing grows or slides: the popup and the dim are there
 /// or not, by the phase, and fade.
 public struct PopupPull: Equatable, Sendable {
@@ -16,7 +18,9 @@ public struct PopupPull: Equatable, Sendable {
     public enum Direction: Equatable, Sendable {
         /// Down only (the tab capsule: the list comes down under it); a finger above where it came down is in the start region.
         case down
-        /// Any way (the pane button: the switcher's tiles are below it and beside it).
+        /// Any way except up above the control (the pane button: the switcher's tiles are below it and beside it,
+        /// nothing above it). At and below the control's top edge the distance is the finger's in any direction;
+        /// above it the distance shrinks with the finger and is 0 `startRadius` above the edge (the start region).
         case away
     }
 
@@ -59,9 +63,13 @@ public struct PopupPull: Equatable, Sendable {
         self.reduceMotion = reduceMotion
     }
 
-    /// The finger is `dx`, `dy` (down) from where it came down, over `target` (nil: nothing to pick there).
-    public mutating func move(dx: Double, dy: Double, over target: String?) {
-        distance = direction == .down ? max(0, dy) : hypot(dx, dy)
+    /// The finger is `dx`, `dy` (down) from where it came down, `above` over the top edge of the control the pull
+    /// came from (0 when it is not above it), over `target` (nil: nothing to pick there).
+    public mutating func move(dx: Double, dy: Double, above: Double = 0, over target: String?) {
+        switch direction {
+        case .down: distance = max(0, dy)
+        case .away: distance = hypot(dx, dy) * max(0, 1 - above / Self.startRadius)
+        }
         if distance >= Self.openDistance {
             phase = .open
         } else if distance <= Self.startRadius {

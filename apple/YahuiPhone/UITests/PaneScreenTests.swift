@@ -9,7 +9,8 @@ import XCTest
 // tab's), Home's tab bar on the way back, a pull from the tab capsule taken back up in one press (the list
 // goes with the finger) and its selection ticks, a tab row carried to another place in the list at rest
 // (drawn opaque), the new-tab capsule pulled out past the last tab, a long tab list scrolled by a swipe that
-// starts on a row, and a long tab list opened with the shown tab's row in view.
+// starts on a row, a long tab list opened with the shown tab's row in view, and the pane switcher's pull from the
+// pane button, which a finger up above the button does not count.
 // meadow on studio has five tabs: bench (an agent waiting: a Needs-you row), logs, notes (two panes: a
 // shell, zsh, and Scratch), deploy, docs. kingfish is on build-box.
 
@@ -90,6 +91,44 @@ final class PaneScreenTests: XCTestCase {
             s = (debugState("pull"), dim())
         }
         return s
+    }
+
+    /// One phase of the pull in a run of samples: when it was first and last seen, and the dim at each sample.
+    struct PullStretch {
+        let pull: String
+        let from: Date
+        var to: Date
+        var dims: [(at: Date, dim: Double)]
+        var seconds: TimeInterval { to.timeIntervalSince(from) }
+        /// The longest time the dim stayed at 0 in this stretch.
+        var longestUndimmed: TimeInterval {
+            var best = 0.0, start: Date?
+            for s in dims {
+                if s.dim > 0.001 { start = nil; continue }
+                if start == nil { start = s.at }
+                best = max(best, s.at.timeIntervalSince(start!))
+            }
+            return best
+        }
+    }
+
+    /// The pull's phases while the finger of `touch` is down, in turn (sampled until it lifts; `none`, before the
+    /// pull begins and after it ends, left out).
+    func pullStretches(_ touch: TouchPath.Running) -> [PullStretch] {
+        var out: [PullStretch] = []
+        while !touch.done {
+            let now = Date(), pull = debugState("pull"), d = dim()
+            if pull != "none" {
+                if out.last?.pull == pull {
+                    out[out.count - 1].to = now
+                    out[out.count - 1].dims.append((now, d))
+                } else {
+                    out.append(PullStretch(pull: pull, from: now, to: now, dims: [(now, d)]))
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        return out
     }
 
     /// The selection ticks played on the pane screen so far.
@@ -567,6 +606,66 @@ final class PaneScreenTests: XCTestCase {
         let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = "panescreen-14-carried-row"
         add(attachment)
+    }
+
+    /// One press on the pane button: out down-left, the switcher open with the dim in full; back onto the button,
+    /// closed; on up into the status bar and held there, still closed with no dim (up above the button is not a
+    /// pull); down onto the button and out down-left again, open; then left along the bar onto the tab capsule, still
+    /// open, and let go there: the switcher stays. Then one press straight up from the button into the status bar,
+    /// let go there: the switcher closed, the pane menu not opened, nothing asked for.
+    func test15PaneButtonPullNotAboveTheButton() throws {
+        launch()
+        let capsule = openMeadow()
+        let button = wait(el("pane.map"), 5, "the pane button").frame
+        let start = CGPoint(x: button.midX, y: button.midY)
+        let out = CGPoint(x: start.x - 80, y: start.y + 140)
+        let statusBar = CGPoint(x: start.x, y: button.minY * 0.4)
+        XCTAssertGreaterThan(button.minY - statusBar.y, 24, "the status bar point well above the button: \(button)")
+        let onCapsule = CGPoint(x: capsule.frame.midX, y: start.y)
+        XCTAssertGreaterThan(start.x - onCapsule.x, 80, "the tab capsule left of the button: \(capsule.frame)")
+        let last = debugState("last")
+
+        var path = TouchPath(down: screen(start), hold: 0.1)
+        path.move(to: screen(out), speed: 400, rest: 1.0)
+        path.move(to: screen(start), speed: 400, rest: 0.6)
+        path.move(to: screen(statusBar), speed: 400, rest: 3.0)
+        path.move(to: screen(start), speed: 400, rest: 0.4)
+        path.move(to: screen(out), speed: 400, rest: 0.8)
+        path.move(to: screen(CGPoint(x: start.x - 60, y: start.y)), speed: 400)
+        path.move(to: screen(onCapsule), speed: 400, rest: 1.0)
+        let touch = try path.start(in: app)
+        var stretches = pullStretches(touch)
+        try touch.wait()
+        // Before the finger is out of the start region the pull is closed: from its first opening on.
+        if stretches.first?.pull == "closed" { stretches.removeFirst() }
+        let phases = stretches.map(\.pull)
+        XCTAssertEqual(phases, ["open", "closed", "open"],
+                       "out, back and up into the status bar, out again: \(stretches.map { "\($0.pull) \(String(format: "%.1f", $0.seconds))s" })")
+        guard phases == ["open", "closed", "open"] else { return }
+        XCTAssertGreaterThan(stretches[0].dims.map(\.dim).max() ?? 0, 0.9, "out: the dim in full")
+        // The closed stretch holds the 3 s in the status bar (rests keep their length; the moves only run late).
+        XCTAssertGreaterThan(stretches[1].seconds, 2.5, "up in the status bar: still closed (\(stretches[1].seconds) s)")
+        XCTAssertGreaterThan(stretches[1].longestUndimmed, 2.0, "up in the status bar: no dim (\(stretches[1].longestUndimmed) s)")
+        XCTAssertGreaterThan(stretches[2].dims.last?.dim ?? 0, 0.9, "on the tab capsule: open in full")
+        XCTAssertTrue(waitFor(3) { self.debugState("pull") == "none" }, "the pull ended")
+        XCTAssertTrue(el("switcher.done").exists, "let go on the tab capsule: the switcher stays")
+        shot("panescreen-15-switcher-stays")
+        el("switcher.done").tap()
+        XCTAssertTrue(waitFor(3) { !self.el("switcher.done").exists }, "the switcher closed")
+
+        // Straight up into the status bar, let go there.
+        var up = TouchPath(down: screen(start), hold: 0.1)
+        up.move(to: screen(statusBar), speed: 400, rest: 1.0)
+        let touch2 = try up.start(in: app)
+        let held = pullStretches(touch2)
+        try touch2.wait()
+        XCTAssertFalse(held.contains { $0.pull == "open" }, "up above the button: never open: \(held.map(\.pull))")
+        XCTAssertLessThanOrEqual(held.last?.dims.last?.dim ?? 0, 0.001, "in the status bar: no dim")
+        XCTAssertTrue(waitFor(3) { self.debugState("pull") == "none" && !self.el("switcher.done").exists }, "let go there: the switcher closed")
+        XCTAssertFalse(el("pane.menu").exists, "and the pane menu not opened")
+        XCTAssertEqual(dim(), 0, accuracy: 0.001, "no dim")
+        XCTAssertEqual(tabTitle(), "bench", "the same tab")
+        XCTAssertEqual(debugState("last"), last, "nothing asked for")
     }
 
     /// The screen's colours (red, green, blue) down the vertical line at `x` from `from` to `to` (window points), a

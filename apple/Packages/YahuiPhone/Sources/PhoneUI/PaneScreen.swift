@@ -217,11 +217,11 @@ struct PaneScreen: View {
         ticker.begin()
     }
 
-    /// The pulling finger is `dx`, `dy` from where it came down, over `target` (what a release there would pick):
-    /// a selection tick each time the marked target changes to another.
-    func move(dx: CGFloat, dy: CGFloat, over target: String?) {
+    /// The pulling finger is `dx`, `dy` from where it came down, `above` over the top edge of what it came down on,
+    /// over `target` (what a release there would pick): a selection tick each time the marked target changes to another.
+    func move(dx: CGFloat, dy: CGFloat, above: CGFloat = 0, over target: String?) {
         guard var p = pull else { return }
-        p.move(dx: Double(dx), dy: Double(dy), over: target)
+        p.move(dx: Double(dx), dy: Double(dy), above: Double(above), over: target)
         pull = p
         if hover != p.target { hover = p.target }
         ticker.over(p.target)
@@ -680,9 +680,10 @@ struct TabCapsule: View {
 /// The collapsed pane map: the tab's split tree in miniature, the current
 /// pane filled; always shown. A tap opens the pane menu; a
 /// drag from it shows the pane switcher under the finger and back to the
-/// button hides it again (`PopupPull`), and letting go on a pane switches to
-/// it at once, and on a recent capsule opens that workspace (elsewhere: the
-/// switcher stays open; back where it began: it closes).
+/// button, or up above it, hides it again (`PopupPull`), and letting go on a
+/// pane switches to it at once, and on a recent capsule opens that workspace
+/// (elsewhere: the switcher stays open; back where it began, or above it: it
+/// closes).
 struct PaneButton: View {
     let env: PhoneEnvironment
     let ref: WorkspaceRef
@@ -690,6 +691,9 @@ struct PaneButton: View {
     let current: String
     let stage: PopupStage
     @State private var dragging = false
+    /// The button's top edge in the screen's coordinate space (`PopupStage.space`) at rest: a finger above it does
+    /// not pull. Kept while a drag is under way (the button steps back with the content behind the switcher).
+    @State private var top: CGFloat = 0
     /// A finger is on the button (reset when the touch ends or is taken away).
     @GestureState private var touching = false
     @Environment(\.theme) private var theme
@@ -702,6 +706,7 @@ struct PaneButton: View {
             .frame(width: 44, height: 44)
             .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 12))
             .contentShape(Rectangle())
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(PopupStage.space)).minY } action: { if !dragging { top = $0 } }
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(PopupStage.space))
                 .updating($touching) { _, t, _ in t = true }
                 .onChanged { v in
@@ -716,7 +721,8 @@ struct PaneButton: View {
                         }
                     }
                     guard dragging else { return }
-                    stage.move(dx: dx, dy: dy, over: stage.tile(at: v.location) ?? stage.capsule(at: v.location, in: .paneSwitcher))
+                    stage.move(dx: dx, dy: dy, above: max(0, top - v.location.y),
+                               over: stage.tile(at: v.location) ?? stage.capsule(at: v.location, in: .paneSwitcher))
                 }
                 .onEnded { _ in
                     guard dragging else {

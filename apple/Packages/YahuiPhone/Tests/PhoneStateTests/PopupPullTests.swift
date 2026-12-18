@@ -97,6 +97,29 @@ import Testing
         #expect(down.distance == 0)
     }
 
+    /// The pane switcher's pull does not count a finger up above the pane button: out to the left on the bar's row
+    /// it is open; the same point `startRadius` or more above the button's top edge is the start region (closed,
+    /// nothing drawn, a release closes); halfway there the popup has shrunk with the finger; back down it is open
+    /// again in the same gesture. The tab list's pull ignores `above`.
+    @Test func theSwitchersPullDoesNotCountAboveTheButton() {
+        var p = Pull(.away)
+        p.move(dx: -60, dy: 0, over: nil)
+        let onRow = p.progress
+        #expect(p.phase == .open && onRow > 0)
+        p.move(dx: -60, dy: -30, above: Pull.startRadius / 2, over: nil)
+        #expect(p.phase == .open && p.progress > 0 && p.progress < onRow, "halfway: smaller than on the row")
+        p.move(dx: -60, dy: -40, above: Pull.startRadius, over: "recent:switcher:all:m1/w1")
+        #expect(p.phase == .closed && p.progress == 0 && p.distance == 0 && p.target == nil)
+        #expect(p.release == .close)
+        p.move(dx: 0, dy: -60, above: 40, over: nil)
+        #expect(p.phase == .closed && p.progress == 0 && p.release == .close, "far above: still closed")
+        p.move(dx: -60, dy: 0, over: nil)
+        #expect(p.phase == .open && p.progress == onRow, "back down on the row: open again")
+        var down = Pull(.down)
+        down.move(dx: 0, dy: 80, above: 40, over: nil)
+        #expect(down.distance == 80 && down.phase == .open)
+    }
+
     /// Reduce Motion: no progress in between: the popup and the dim are there (1) or not (0), at the same
     /// thresholds; a release does the same.
     @Test func reduceMotionShowsOrHidesAtTheThresholds() {
