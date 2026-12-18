@@ -2,17 +2,25 @@
 //!
 //! A supervisor task per session:
 //!
-//! 1. connects an [`hc_backend::Backend`] (retrying with a short backoff
-//!    while the core is down: the runtime is published `stale` meanwhile);
+//! 1. waits for the core: once a second while its socket file is absent it
+//!    looks for the file (one `stat`), and while the file is there it
+//!    connects an [`hc_backend::Backend`] (retrying with a short backoff);
 //! 2. then follows hc-backend's change channel. Every change is an
 //!    invalidation hint for the engine; a change of epoch, capabilities,
-//!    liveness or the core's version is also a runtime change. hc-backend
-//!    itself reconnects when the line drops and tells a restarted core by
-//!    its pid (new epoch), so there is no polling here.
+//!    liveness, the core's version or whether the runtime is listed at all
+//!    is also a runtime change. hc-backend itself reconnects when the line
+//!    drops and tells a restarted core by its pid (new epoch).
+//!
+//! The runtime is listed only once the source has reached this core
+//! ([`listed`]): a machine without herdr-core, or whose core does not run,
+//! shows nothing for it. A core that stops removes its socket file, and its
+//! runtime goes away; a core that went away leaving its socket file behind
+//! (a crash) keeps its runtime, stale, until it is back.
 //!
 //! Reading never writes to the core: the snapshot is a pure function of
 //! what hc-backend observed ([`crate::mapping`]).
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -34,24 +42,21 @@ pub const NO_EPOCH: &str = "none";
 const BACKOFF_MIN: Duration = Duration::from_millis(100);
 const BACKOFF_MAX: Duration = Duration::from_millis(1000);
 
-/// The runtime of session `name` from what hc-backend observed: `None`
-/// before the first connection, else the epoch and the snapshot. The
-/// backend version is the one the core said in its `hello`; hc-backend
-/// keeps it while the line is down.
-fn runtime_info(name: &str, observed: Option<(Option<String>, hc_backend::Snapshot)>) -> RuntimeInfo {
-    let (epoch, doc, liveness, backend_version) = match observed {
-        None => (NO_EPOCH.to_owned(), DocKind::Missing, Liveness::Stale, None),
-        Some((epoch, s)) => (
-            epoch.unwrap_or_else(|| NO_EPOCH.to_owned()),
-            s.document.state.kind(),
-            if s.connected {
-                Liveness::Online
-            } else {
-                Liveness::Stale
-            },
-            s.core.map(|c| c.version).filter(|v| !v.is_empty()),
-        ),
-    };
+/// Whether the runtime is listed: the source has reached the core in this
+/// process (`seen`), and the core is connected or its socket file is still
+/// there (herdr-core removes it when it stops; a crash leaves it).
+pub(crate) fn listed(seen: bool, connected: bool, socket_present: bool) -> bool {
+    seen && (connected || socket_present)
+}
+
+/// The runtime of session `name` from what hc-backend observed (the epoch
+/// and the snapshot). The backend version is the one the core said in its
+/// `hello`; hc-backend keeps it while the line is down.
+fn runtime_info(name: &str, epoch: Option<String>, s: hc_backend::Snapshot) -> RuntimeInfo {
+    let epoch = epoch.unwrap_or_else(|| NO_EPOCH.to_owned());
+    let doc: DocKind = s.document.state.kind();
+    let liveness = if s.connected { Liveness::Online } else { Liveness::Stale };
+    let backend_version = s.core.map(|c| c.version).filter(|v| !v.is_empty());
     RuntimeInfo {
         backend: yahui_protocol::catalog::Backend::HerdrCore,
         session_name: name.to_owned(),
@@ -80,18 +85,25 @@ pub struct SessionConfig {
 
 pub struct Session {
     cfg: SessionConfig,
+    /// The core's socket file (`None`: the environment names none).
+    socket: Option<PathBuf>,
     backend: Mutex<Option<hc_backend::Backend>>,
     sink: OnceLock<EventSink>,
-    /// The runtime as last reported to the engine.
+    /// The runtime as last reported to the engine (`None`: not listed).
     last: Mutex<Option<RuntimeInfo>>,
     statuses: Mutex<Statuses>,
-    /// The first connection attempt has finished (either way).
+    /// The first look for the core has finished (either way).
     tried: watch::Sender<bool>,
 }
 
 impl Session {
     pub fn new(cfg: SessionConfig) -> Arc<Session> {
         Arc::new(Session {
+            socket: cfg
+                .backend
+                .socket
+                .clone()
+                .or_else(|| hc_backend::paths::socket_path(&hc_backend::paths::ProcessEnv).ok()),
             cfg,
             backend: Mutex::new(None),
             sink: OnceLock::new(),
@@ -131,21 +143,32 @@ impl Session {
         mapping::map_arrangement(&a, &a.document, &Statuses::new())
     }
 
-    fn compute(&self) -> RuntimeInfo {
-        runtime_info(&self.cfg.name, self.current().map(|b| (b.epoch(), b.snapshot())))
+    fn socket_present(&self) -> bool {
+        self.socket.as_deref().is_some_and(|p| std::fs::symlink_metadata(p).is_ok())
+    }
+
+    /// The runtime, when it is listed ([`listed`]).
+    fn compute(&self) -> Option<RuntimeInfo> {
+        let b = self.current()?;
+        let s = b.snapshot();
+        listed(true, s.connected, self.socket_present()).then(|| runtime_info(&self.cfg.name, b.epoch(), s))
     }
 
     /// Something changed: hint the engine, and report the runtime itself
-    /// when its epoch, capabilities, liveness or the core's version moved.
+    /// when it was listed or delisted, or its epoch, capabilities, liveness
+    /// or the core's version moved.
     fn changed(&self) {
         let info = self.compute();
         let moved = {
             let mut last = self.last.lock().unwrap();
-            let moved = last.as_ref() != Some(&info);
+            let moved = *last != info;
             if moved {
-                info!(session = %self.cfg.name, epoch = %info.epoch, liveness = ?info.liveness,
-                    capabilities = info.capabilities.len(), "herdr-core runtime");
-                *last = Some(info);
+                match &info {
+                    Some(i) => info!(session = %self.cfg.name, epoch = %i.epoch, liveness = ?i.liveness,
+                        capabilities = i.capabilities.len(), "herdr-core runtime"),
+                    None => info!(session = %self.cfg.name, "herdr-core stopped; runtime not listed"),
+                }
+                *last = info;
             }
             moved
         };
@@ -160,16 +183,16 @@ impl Session {
     async fn supervise(self: Arc<Self>) {
         let mut delay = BACKOFF_MIN;
         let b = loop {
-            match hc_backend::Backend::connect(self.cfg.backend.clone()).await {
-                Ok(b) => break b,
-                Err(e) => {
-                    debug!(session = %self.cfg.name, error = %e, "herdr-core not reachable");
-                    self.changed();
-                    let _ = self.tried.send(true);
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(BACKOFF_MAX);
+            // No socket file, no core: nothing to connect to (one stat).
+            if self.socket_present() {
+                match hc_backend::Backend::connect(self.cfg.backend.clone()).await {
+                    Ok(b) => break b,
+                    Err(e) => debug!(session = %self.cfg.name, error = %e, "herdr-core not reachable"),
                 }
             }
+            let _ = self.tried.send(true);
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(BACKOFF_MAX);
         };
         let mut rx = b.changes();
         *self.backend.lock().unwrap() = Some(b);
@@ -181,10 +204,10 @@ impl Session {
         }
     }
 
-    /// The runtime as the engine sees it. Waits (bounded) for the first
-    /// connection attempt so a starting daemon does not publish a spurious
-    /// stale runtime.
-    pub async fn info(&self) -> RuntimeInfo {
+    /// The runtime as the engine sees it, when it is listed. Waits (bounded)
+    /// for the first look for the core so a starting daemon lists a running
+    /// core at once.
+    pub async fn info(&self) -> Option<RuntimeInfo> {
         let mut rx = self.tried.subscribe();
         let _ = tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|t| *t)).await;
         self.compute()
@@ -256,23 +279,62 @@ mod tests {
     /// none for an empty one.
     #[test]
     fn the_runtime_reports_the_cores_version() {
-        let observed = |connected: bool, version: &str| {
+        let snap = |connected: bool, version: &str| {
             let core = hc_backend::CoreIdentity {
                 id: "core-1".into(),
                 name: "default".into(),
                 version: version.into(),
                 pid: 7,
             };
-            let s = hc_backend::Snapshot { connected, core: Some(core), ..Default::default() };
-            Some((Some("core-1-7".to_owned()), s))
+            hc_backend::Snapshot { connected, core: Some(core), ..Default::default() }
         };
-        let rt = runtime_info("default", None);
-        assert_eq!((rt.liveness, rt.backend_version), (Liveness::Stale, None));
-        let rt = runtime_info("default", observed(true, "0.1.21"));
+        let epoch = || Some("core-1-7".to_owned());
+        let rt = runtime_info("default", None, hc_backend::Snapshot::default());
+        assert_eq!((rt.liveness, rt.backend_version, rt.epoch.as_str()), (Liveness::Stale, None, NO_EPOCH));
+        let rt = runtime_info("default", epoch(), snap(true, "0.1.21"));
         assert_eq!((rt.liveness, rt.backend_version.as_deref()), (Liveness::Online, Some("0.1.21")));
         assert_eq!(rt.epoch, "core-1-7");
-        let rt = runtime_info("default", observed(false, "0.1.21"));
+        let rt = runtime_info("default", epoch(), snap(false, "0.1.21"));
         assert_eq!((rt.liveness, rt.backend_version.as_deref()), (Liveness::Stale, Some("0.1.21")));
-        assert_eq!(runtime_info("default", observed(true, "")).backend_version, None);
+        assert_eq!(runtime_info("default", epoch(), snap(true, "")).backend_version, None);
+    }
+
+    /// Listed once reached; a stop (socket file removed) delists it, a
+    /// crash (socket file left) keeps it stale.
+    #[test]
+    fn the_runtime_is_listed_once_reached_until_the_core_stops() {
+        // (seen, connected, socket file) → listed
+        for (seen, connected, present, want) in [
+            (false, false, false, false), // not installed / never started
+            (false, false, true, false),  // a socket file nobody answers on
+            (true, true, true, true),     // running
+            (true, false, true, true),    // gone, socket file left: stale
+            (true, false, false, false),  // stopped: its socket file removed
+            (true, true, false, true),    // connected while the file was unlinked
+        ] {
+            assert_eq!(listed(seen, connected, present), want, "{seen} {connected} {present}");
+        }
+    }
+
+    /// A session whose core never ran is not listed, and the source never
+    /// tries to connect to it (no socket file).
+    #[tokio::test]
+    async fn a_core_that_does_not_run_lists_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Session::new(SessionConfig {
+            name: "default".into(),
+            backend: hc_backend::Config {
+                socket: Some(dir.path().join("absent/default.sock")),
+                home: dir.path().to_owned(),
+                ..hc_backend::Config::default()
+            },
+        });
+        let sink = EventSink::new();
+        s.start(sink.clone());
+        assert_eq!(s.info().await, None);
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(s.info().await, None);
+        assert!(s.backend().is_none());
+        assert!(!sink.take().runtimes, "no runtime change for a core that is not there");
     }
 }

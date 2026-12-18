@@ -5,7 +5,7 @@ import Testing
 /// A machine manager whose answers the test sets.
 final class FakeMachines: MachineManaging, @unchecked Sendable {
     private let lock = NSLock()
-    var herdr: Result<HerdrPresence, SetupProblem> = .success(.running)
+    var presence: Result<BackendPresence, SetupProblem> = .success(.running)
     var machines: [ManagedMachine] = []
     var addResult: Result<ManagedMachine, SetupProblem>?
     var steps: [SetupProgress] = []
@@ -16,18 +16,18 @@ final class FakeMachines: MachineManaging, @unchecked Sendable {
 
     private func note(_ c: String) { lock.lock(); calls.append(c); lock.unlock() }
 
-    func herdrStatus() async -> Result<HerdrPresence, SetupProblem> { note("herdr"); return herdr }
+    func backendStatus() async -> Result<BackendPresence, SetupProblem> { note("status"); return presence }
 
     func herdrProfiles() async -> [HerdrProfile] { note("profiles"); return profiles }
 
     func addThisMac() async -> Result<ManagedMachine, SetupProblem> {
         note("addThisMac")
-        switch herdr {
+        switch presence {
         case .success(.running):
             let m = ManagedMachine(id: "this-mac", label: "This Mac", isThisMac: true)
             machines.insert(m, at: 0)
             return .success(m)
-        case .success(let p): return .failure(HerdrAdvice.problem(p)!)
+        case .success(let p): return .failure(BackendAdvice.problem(p)!)
         case .failure(let e): return .failure(e)
         }
     }
@@ -137,23 +137,28 @@ struct MachineSetupTests {
         #expect(store.machines.isEmpty)
     }
 
-    @Test func herdrMissingOrStoppedSaysWhatToDoAndCheckAgainFindsIt() async {
+    /// Neither backend there, then neither running: one sentence names both,
+    /// the remedy says how upstream installs and starts each.
+    @Test func backendsMissingOrStoppedSayWhatToDoAndCheckAgainFindsThem() async {
         let f = FakeMachines()
-        f.herdr = .success(.notInstalled)
+        f.presence = .success(.notInstalled)
         let store = MachineStore(manager: f)
         let s = SetupFlow(store: store)
         await s.next()
         guard case .missing(let p) = s.thisMac else { Issue.record("\(s.thisMac)"); return }
-        #expect(p.message == "Herdr is not installed on this Mac.")
-        #expect(p.remedy.contains("herdr.dev/install.sh"))
+        #expect(p.message == "Neither Herdr nor herdr-core is installed on this Mac.")
+        #expect(p.code == "backend_not_installed")
+        #expect(p.remedy.contains("https://herdr.dev/install.sh"))
+        #expect(p.remedy.contains("https://releases.herdr.dev/core/install.sh"))
         await s.addThisMac()
-        #expect(f.calls.filter { $0 == "addThisMac" }.isEmpty, "nothing to add while Herdr is missing")
-        f.herdr = .success(.notRunning)
+        #expect(f.calls.filter { $0 == "addThisMac" }.isEmpty, "nothing to add while neither is there")
+        f.presence = .success(.notRunning)
         await s.check()
         guard case .missing(let q) = s.thisMac else { Issue.record("\(s.thisMac)"); return }
-        #expect(q.code == "herdr_not_running")
-        #expect(q.remedy.contains("`herdr`"))
-        f.herdr = .success(.running)
+        #expect(q.code == "backend_not_running")
+        #expect(q.message == "Neither Herdr nor herdr-core is running on this Mac.")
+        #expect(q.remedy.contains("`herdr`") && q.remedy.contains("`hc server start`"))
+        f.presence = .success(.running)
         await s.check()
         #expect(s.thisMac == .found)
     }
@@ -166,7 +171,7 @@ struct MachineSetupTests {
         let s = SetupFlow(store: store)
         await s.next()
         #expect(s.thisMac == .added)
-        #expect(!f.calls.contains("herdr"))
+        #expect(!f.calls.contains("status"))
     }
 
     @Test func addMachineValidatesShowsStepsAndFailsWithTheRemedy() async {

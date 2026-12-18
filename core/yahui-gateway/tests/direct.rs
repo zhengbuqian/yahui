@@ -69,7 +69,7 @@ done
 target="$1"; shift
 cmd="$*"
 if [ -e "$FAKE_BLOCK" ]; then echo "ssh: connect to host box port 22: Connection refused" >&2; exit 255; fi
-cmd=$(printf '%s' "$cmd" | sed "s|--backend herdr|--backend fake --fake-world $FAKE_WORLD|")
+cmd=$(printf '%s' "$cmd" | sed -e "s| bridge | bridge --backend fake --fake-world $FAKE_WORLD |" -e "s| machine-hub sync | machine-hub sync --backend fake --fake-world $FAKE_WORLD |")
 HOME="$FAKE_REMOTE_HOME" exec /bin/sh -c "$cmd"
 "#;
 

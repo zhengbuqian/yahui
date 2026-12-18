@@ -7,16 +7,17 @@
 //!   daemon is running it starts one detached (same binary, `source`
 //!   subcommand, same options) and waits for its socket.
 //!
-//! `--backend` is repeatable (or comma-separated): `--backend herdr
-//! --backend herdr-core` serves both runtimes of the machine from one source
-//! (`yahui_source::composite`). The bridge passes the same selection to a
-//! daemon it starts.
+//! A source serves both backends of its machine by default, Herdr and
+//! herdr-core (`yahui_source::composite`), one session each; a backend that
+//! is not there shows nothing. `--backend` (repeatable or comma-separated)
+//! names the backends explicitly instead (tests, `fake`). The bridge passes
+//! the same selection to a daemon it starts.
 //!
 //! - `yahui-gateway app-hub --home DIR` is the Mac app's own hub (on the
 //!   owner's local socket) and `yahui-gateway machines …` manages its
 //!   machines ([`machines`]); `remote-bridge` reaches a machine added over
 //!   ssh and keeps its gateway at this build's version ([`remote`]);
-//!   `herdr-status` says whether this user's Herdr runs; `stop` stops the
+//!   `backend-status` says whether this user's Herdr or herdr-core runs; `stop` stops the
 //!   source daemon of one state directory ([`daemonctl`]).
 //! - `yahui-gateway testrun hub|ctl|watch` is Test Run, the app's
 //!   developer window: a hub of its own and a fake source that plays
@@ -32,11 +33,11 @@ mod herdr_profiles;
 /// depends on a socket being closed: on macOS a socket's close-on-exec
 /// flag is set after socket() (not atomically), so a child spawned by a
 /// concurrent test in between inherits the descriptor and keeps the
-/// socket open (herdr_status's "stale socket" step answered as running
+/// socket open (backend_status's "stale socket" step answered as running
 /// under a full `cargo test --workspace` on macOS).
 #[cfg(test)]
 pub(crate) static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-mod herdr_status;
+mod backend_status;
 mod hubctl;
 mod localsrc;
 mod machinehub;
@@ -132,8 +133,9 @@ enum Cmd {
         #[arg(long, default_value_t = 10_000)]
         timeout_ms: u64,
     },
-    /// Whether this OS user's Herdr (default session) runs; one JSON object.
-    HerdrStatus,
+    /// Whether this OS user's Herdr (default session) or herdr-core (the
+    /// session `hc` would use) runs; one JSON object.
+    BackendStatus,
     /// What this gateway is (version, build number, the managers it
     /// accepts); one JSON line. A managing Mac reads it over ssh.
     BuildInfo,
@@ -420,12 +422,12 @@ enum DevicesCmd {
 enum MachinesCmd {
     /// The machines and their links.
     List,
-    /// Add this Mac (the logged-in user's Herdr, default session).
+    /// Add this Mac (the logged-in user's Herdr and herdr-core).
     AddLocal {
         #[arg(long)]
         label: Option<String>,
         #[arg(long)]
-        even_without_herdr: bool,
+        even_without_backend: bool,
     },
     /// Add a machine over ssh (`user@host`).
     Add {
@@ -438,7 +440,7 @@ enum MachinesCmd {
         #[arg(long)]
         payload_dir: Option<PathBuf>,
         #[arg(long)]
-        even_without_herdr: bool,
+        even_without_backend: bool,
     },
     /// Allow (or not) paired devices to connect to this machine directly.
     Direct {
@@ -502,9 +504,9 @@ pub struct DaemonArgs {
     /// Socket path. Default: $XDG_RUNTIME_DIR/yahui/source.sock, else <state-dir>/run/source.sock.
     #[arg(long)]
     socket: Option<PathBuf>,
-    /// Runtime backend; repeat (or separate with commas) to serve several,
-    /// e.g. `--backend herdr --backend herdr-core`. `fake` only alone.
-    #[arg(long, value_enum, value_delimiter = ',', default_values_t = [BackendArg::Herdr])]
+    /// Runtime backends; repeat (or separate with commas) to name several.
+    /// Default: both Herdr and herdr-core. `fake` only alone.
+    #[arg(long, value_enum, value_delimiter = ',', default_values_t = [BackendArg::Herdr, BackendArg::HerdrCore])]
     backend: Vec<BackendArg>,
     /// Persist the fake backend's world here (`--backend fake` only).
     #[arg(long)]
@@ -706,8 +708,8 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Cmd::HerdrStatus => {
-            println!("{}", herdr_status::status().to_json());
+        Cmd::BackendStatus => {
+            println!("{}", backend_status::status().to_json());
             ExitCode::SUCCESS
         }
         Cmd::AppHub { home, log_level } => match machines::Home::resolve(home.as_deref()) {
@@ -815,21 +817,21 @@ fn main() -> ExitCode {
                 MachinesCmd::List => machines::list(&home),
                 MachinesCmd::AddLocal {
                     label,
-                    even_without_herdr,
-                } => machines::add_local(&home, label.as_deref(), even_without_herdr),
+                    even_without_backend,
+                } => machines::add_local(&home, label.as_deref(), even_without_backend),
                 MachinesCmd::Add {
                     target,
                     label,
                     install_dir,
                     payload_dir,
-                    even_without_herdr,
+                    even_without_backend,
                 } => machines::add_ssh(
                     &home,
                     &target,
                     label.as_deref(),
                     &install_dir,
                     payload_dir.as_deref(),
-                    even_without_herdr,
+                    even_without_backend,
                 ),
                 MachinesCmd::Rename { id, label } => machines::rename(&home, &id, &label),
                 MachinesCmd::Direct { id, set } => {
@@ -1002,10 +1004,12 @@ mod tests {
             cache_dir: "/c".into(),
             socket: "/s/run/source.sock".into(),
         };
-        // Default: Herdr alone, as before.
+        // Default: both backends of the machine, forwarded by the bridge.
         let a = parse(&[]);
-        assert_eq!(a.backends(), [BackendArg::Herdr]);
-        assert_eq!(backends_of(&a.daemon_argv(&r)), ["herdr"]);
+        assert_eq!(a.backends(), [BackendArg::Herdr, BackendArg::HerdrCore]);
+        assert_eq!(backends_of(&a.daemon_argv(&r)), ["herdr", "herdr-core"]);
+        // An explicit choice still means exactly that.
+        assert_eq!(parse(&["--backend", "herdr"]).backends(), [BackendArg::Herdr]);
         // Repeated, comma-separated, duplicates folded; the bridge forwards the same set.
         let a = parse(&["--backend", "herdr", "--backend", "herdr-core,herdr"]);
         assert_eq!(a.backends(), [BackendArg::Herdr, BackendArg::HerdrCore]);
@@ -1049,6 +1053,43 @@ mod tests {
         assert!(parse(&["--backend", "herdr", "--testrun-home", "/t"])
             .backend_choice()
             .is_err());
+    }
+
+    /// A machine with Herdr and without herdr-core: the default source (both
+    /// backends) lists exactly what Herdr alone lists, with the same runtime
+    /// identity, both while Herdr's session is not running (its runtime
+    /// stale, epoch `none`) and with nothing at all from herdr-core.
+    /// Connects only to paths in a temporary folder (nothing listens there).
+    #[tokio::test]
+    async fn a_machine_with_only_herdr_lists_what_herdr_alone_lists() {
+        use yahui_source::backend::{EventSink, Liveness};
+        let dir = tempfile::tempdir().unwrap();
+        let herdr = || -> Arc<dyn Backend> {
+            Arc::new(yahui_backend_herdr::HerdrBackend::new(vec![yahui_backend_herdr::SessionConfig {
+                name: "default".into(),
+                sockets: herdr_client::SessionSockets::in_dir(dir.path().join("herdr")),
+                reconcile: std::time::Duration::from_secs(30),
+            }]))
+        };
+        let core: Arc<dyn Backend> = Arc::new(yahui_backend_core::CoreBackend::new(vec![yahui_backend_core::SessionConfig {
+            name: "default".into(),
+            backend: hc_backend::Config {
+                socket: Some(dir.path().join("herdr-core/default.sock")),
+                home: dir.path().to_owned(),
+                ..hc_backend::Config::default()
+            },
+        }]));
+        let alone = herdr();
+        alone.start(EventSink::new());
+        let both = CompositeBackend::new(vec![(BackendKind::Herdr, herdr()), (BackendKind::HerdrCore, core)]).unwrap();
+        both.start(EventSink::new());
+        let a = alone.runtimes().await.unwrap();
+        let b = both.runtimes().await.unwrap();
+        assert_eq!(a, b);
+        assert_eq!(b.len(), 1);
+        assert_eq!((b[0].backend.as_str(), b[0].session_name.as_str()), ("herdr", "default"));
+        // (The runtime id is derived from backend and session name, equal here.)
+        assert_eq!((b[0].liveness, b[0].epoch.as_str()), (Liveness::Stale, "none"));
     }
 }
 

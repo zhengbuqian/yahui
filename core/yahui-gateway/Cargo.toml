@@ -26,12 +26,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 libc = "0.2"
 herdr-client = { path = "../herdr-client" }
+# Where herdr-core's socket is, for backend-status.
+hc-backend = { path = "../hc-backend" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
 # tests/live_both.rs reuses the live-test harnesses of both backend crates.
-hc-backend = { path = "../hc-backend" }
 hc-client = { path = "../hc-client" }
 yahui-client = { path = "../yahui-client" }
 yahui-relay = { path = "../yahui-relay", features = ["test-server"] }

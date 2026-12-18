@@ -55,7 +55,7 @@ while [ $# -gt 0 ]; do
 done
 target="$1"; shift
 cmd="$*"
-cmd=$(printf '%s' "$cmd" | sed "s|--backend herdr|--backend fake --fake-world $FAKE_WORLD|")
+cmd=$(printf '%s' "$cmd" | sed -e "s| bridge | bridge --backend fake --fake-world $FAKE_WORLD |" -e "s| machine-hub sync | machine-hub sync --backend fake --fake-world $FAKE_WORLD |")
 HOME="$FAKE_REMOTE_HOME" exec /bin/sh -c "$cmd"
 "#;
 

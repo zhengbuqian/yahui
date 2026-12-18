@@ -851,28 +851,29 @@ fn replace(
     })
 }
 
-/// The shell line that runs the bridge in `dir` (Herdr only, the default session).
+/// The shell line that runs the bridge in `dir` (the source's default
+/// backends: Herdr and herdr-core, one session each).
 pub fn bridge_script(dir: &InstallDir) -> String {
     format!(
-        "D={}; exec \"$D/yahui-gateway\" bridge --backend herdr --state-dir \"$D/state\" \
+        "D={}; exec \"$D/yahui-gateway\" bridge --state-dir \"$D/state\" \
          --cache-dir \"$D/cache\" --socket \"$D/run/source.sock\"",
         dir.sh()
     )
 }
 
-/// Herdr's state on the remote (its `herdr-status`).
-pub fn herdr_status(ssh: &Ssh, dir: &InstallDir) -> Result<Value, Problem> {
+/// Herdr's and herdr-core's state on the remote (its `backend-status`).
+pub fn backend_status(ssh: &Ssh, dir: &InstallDir) -> Result<Value, Problem> {
     let out = ssh.run_ok(
-        &format!("D={}; \"$D/yahui-gateway\" herdr-status", dir.sh()),
+        &format!("D={}; \"$D/yahui-gateway\" backend-status", dir.sh()),
         None,
         Duration::from_secs(30),
-        "Looking for Herdr",
+        "Looking for Herdr and herdr-core",
     )?;
     serde_json::from_str(last_line(&out).unwrap_or_default()).map_err(|_| {
         Problem::new(
             "probe_failed",
             format!(
-                "Yahui could not read Herdr's state on {}.",
+                "Yahui could not read the state of Herdr and herdr-core on {}.",
                 host_of(&ssh.target)
             ),
             "",

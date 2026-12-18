@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 // The Mac app's own machines: the app carries its hub, and the
-// user adds this Mac (their Herdr's default session) and other machines
+// user adds this Mac (their Herdr and herdr-core) and other machines
 // over their own ssh. The work is done by the bundled gateway
 // (`yahui-gateway machines …`, YahuiMac's GatewayMachines); these are the
 // states the screens show, testable without it.
@@ -18,8 +18,9 @@ public struct SetupProblem: Error, Equatable, Sendable {
     }
 }
 
-/// Whether this OS user's Herdr (its default session) is there.
-public enum HerdrPresence: String, Equatable, Sendable {
+/// Whether this OS user's backends are there (`backend-status`): the best of
+/// Herdr's default session and the herdr-core session `hc` would use.
+public enum BackendPresence: String, Equatable, Sendable {
     case running
     case notRunning = "not_running"
     case notInstalled = "not_installed"
@@ -29,7 +30,7 @@ public enum HerdrPresence: String, Equatable, Sendable {
 public struct ManagedMachine: Equatable, Sendable, Identifiable {
     public var id: String
     public var label: String
-    /// This Mac (the logged-in user's Herdr) rather than a machine over ssh.
+    /// This Mac (the logged-in user's Herdr and herdr-core) rather than a machine over ssh.
     public var isThisMac: Bool
     /// `user@host` for a machine over ssh.
     public var target: String?
@@ -113,7 +114,7 @@ public struct MachineRemoval: Equatable, Sendable {
 public protocol MachineManaging: AnyObject, Sendable {
     /// The ssh machines this Mac's Herdr has saved; empty without Herdr.
     func herdrProfiles() async -> [HerdrProfile]
-    func herdrStatus() async -> Result<HerdrPresence, SetupProblem>
+    func backendStatus() async -> Result<BackendPresence, SetupProblem>
     func addThisMac() async -> Result<ManagedMachine, SetupProblem>
     func add(target: String, label: String?, progress: @escaping @Sendable (SetupProgress) -> Void) async -> Result<ManagedMachine, SetupProblem>
     func list() async -> Result<[ManagedMachine], SetupProblem>
@@ -160,15 +161,18 @@ public enum MachineLinkStatus: Equatable, Sendable {
     }
 }
 
-/// What to tell the user about this Mac's Herdr.
-public enum HerdrAdvice {
-    public static func problem(_ p: HerdrPresence) -> SetupProblem? {
+/// What to tell the user when neither Herdr nor herdr-core runs on this Mac.
+public enum BackendAdvice {
+    /// The gateway's codes for it (`machines add-local`).
+    public static let codes: Set<String> = ["backend_not_running", "backend_not_installed"]
+
+    public static func problem(_ p: BackendPresence) -> SetupProblem? {
         switch p {
         case .running: nil
-        case .notRunning: SetupProblem(code: "herdr_not_running", message: L10n.t("setup.herdr.notRunning"),
-                                       remedy: L10n.t("setup.herdr.notRunningRemedy"))
-        case .notInstalled: SetupProblem(code: "herdr_not_installed", message: L10n.t("setup.herdr.notInstalled"),
-                                         remedy: L10n.t("setup.herdr.notInstalledRemedy"))
+        case .notRunning: SetupProblem(code: "backend_not_running", message: L10n.t("setup.backend.notRunning"),
+                                       remedy: L10n.t("setup.backend.notRunningRemedy"))
+        case .notInstalled: SetupProblem(code: "backend_not_installed", message: L10n.t("setup.backend.notInstalled"),
+                                         remedy: L10n.t("setup.backend.notInstalledRemedy"))
         }
     }
 }
@@ -272,7 +276,7 @@ public enum HerdrAdvice {
         }
     }
 
-    /// Adds this Mac; the problem when Herdr is not running or not there.
+    /// Adds this Mac; the problem when neither Herdr nor herdr-core runs.
     public func addThisMac() async -> SetupProblem? {
         switch await manager.addThisMac() {
         case .success: await refresh(); return nil
@@ -409,11 +413,11 @@ public enum HerdrAdvice {
     public enum Page: Equatable, Sendable { case welcome, thisMac, another, finished }
 
     public enum ThisMac: Equatable, Sendable {
-        /// Looking for Herdr.
+        /// Looking for Herdr and herdr-core.
         case checking
-        /// Herdr runs; it can be added.
+        /// One of them runs; it can be added.
         case found
-        /// Herdr is missing or stopped (what to do in the problem).
+        /// Neither runs (what to do in the problem).
         case missing(SetupProblem)
         case adding
         case added
@@ -428,7 +432,7 @@ public enum HerdrAdvice {
 
     public init(store: MachineStore) { self.store = store }
 
-    /// Welcome → this Mac (Herdr is looked for at once).
+    /// Welcome → this Mac (its backends are looked for at once).
     public func next() async {
         switch page {
         case .welcome:
@@ -455,14 +459,14 @@ public enum HerdrAdvice {
         page = .another
     }
 
-    /// Looks for this Mac's Herdr (also "Check Again").
+    /// Looks for this Mac's Herdr and herdr-core (also "Check Again").
     public func check() async {
         guard let store else { return }
         if store.thisMac != nil { thisMac = .added; return }
         thisMac = .checking
-        switch await store.manager.herdrStatus() {
+        switch await store.manager.backendStatus() {
         case .success(let p):
-            if let problem = HerdrAdvice.problem(p) { thisMac = .missing(problem) } else { thisMac = .found }
+            if let problem = BackendAdvice.problem(p) { thisMac = .missing(problem) } else { thisMac = .found }
         case .failure(let p):
             thisMac = .failed(p)
         }
@@ -472,7 +476,7 @@ public enum HerdrAdvice {
         guard let store, thisMac == .found || isFailed else { return }
         thisMac = .adding
         if let p = await store.addThisMac() {
-            if p.code == "herdr_not_running" || p.code == "herdr_not_installed" {
+            if BackendAdvice.codes.contains(p.code) {
                 thisMac = .missing(p)
             } else {
                 thisMac = .failed(p)

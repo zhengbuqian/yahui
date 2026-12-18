@@ -589,7 +589,8 @@ struct RecentSection: View {
         .accessibilityIdentifier("\(place.rawValue).recent.\(key)")
     }
 
-    /// A recent workspace: its name and its machine's and, when the pane it opens on runs an agent, that
+    /// A recent workspace: its name and its machine's (and runtime's, when the machine runs more than
+    /// one) and, when the pane it opens on runs an agent, that
     /// agent's mark and state (the tiles' own facts).
     private func capsule(_ column: String, _ entry: RecentWorkspaces.Entry) -> some View {
         let model = env.model
@@ -608,7 +609,7 @@ struct RecentSection: View {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text(entry.name).font(.subheadline.weight(.semibold)).foregroundStyle(theme.color(.text)).lineLimit(1)
                             .layoutPriority(1)
-                        Text(entry.machine).font(.subheadline).foregroundStyle(theme.color(.secondary)).lineLimit(1)
+                        Text([entry.machine, entry.runtime].compactMap { $0 }.joined(separator: " · ")).font(.subheadline).foregroundStyle(theme.color(.secondary)).lineLimit(1)
                     }
                     if let agent { Text(agent.status).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                 }

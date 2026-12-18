@@ -302,7 +302,7 @@ fn sync_one(
         f.write_all(registry).map_err(|e| e.to_string())?;
     }
     let mut script = format!(
-        "D={}; exec \"$D/yahui-gateway\" machine-hub sync --home \"$D\" --backend herdr --manager {manager} --listen {}",
+        "D={}; exec \"$D/yahui-gateway\" machine-hub sync --home \"$D\" --manager {manager} --listen {}",
         dir.sh(),
         if listen { "on" } else { "off" }
     );

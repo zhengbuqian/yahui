@@ -63,9 +63,9 @@ final class GatewayMachines: MachineManaging, @unchecked Sendable {
         return .failure(problem(v))
     }
 
-    func herdrStatus() async -> Result<HerdrPresence, SetupProblem> {
-        let v = await run(["herdr-status"])
-        guard let s = v?["state"] as? String, let p = HerdrPresence(rawValue: s) else { return .failure(Self.problem(v)) }
+    func backendStatus() async -> Result<BackendPresence, SetupProblem> {
+        let v = await run(["backend-status"])
+        guard let s = v?["state"] as? String, let p = BackendPresence(rawValue: s) else { return .failure(Self.problem(v)) }
         return .success(p)
     }
 

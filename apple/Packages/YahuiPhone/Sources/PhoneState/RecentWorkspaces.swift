@@ -56,17 +56,23 @@ import Observation
 
     /// A recent workspace as an entry shows it: its name, and its machine's as the rest of the app
     /// names that machine (`AppModel.machineName`: the name this device showed last when the connection does
-    /// not list it, never its id).
+    /// not list it, never its id), and its runtime's (backend and session) when the machine runs more than
+    /// one, as Home's sections do.
     public struct Entry: Equatable, Sendable {
         public var workspace: WorkspaceRef
         public var name: String
         public var machine: String
+        /// nil: the machine runs one runtime.
+        public var runtime: String? = nil
     }
 
     /// The entry for `workspace`.
     public static func entry(_ workspace: WorkspaceRef, model: AppModel) -> Entry {
-        Entry(workspace: workspace, name: model.workspaceName(model.catalog.workspace(workspace)),
-              machine: model.machineName(workspace.machineId))
+        let w = model.catalog.workspace(workspace)
+        let c = model.catalog.catalog(workspace.machineId)
+        let runtime = (c?.runtimes.count ?? 0) > 1 ? w.flatMap { c?.runtime($0.runtimeId)?.displayName } : nil
+        return Entry(workspace: workspace, name: model.workspaceName(w), machine: model.machineName(workspace.machineId),
+                     runtime: runtime)
     }
 
     /// The recent workspaces under the pane switcher's layout and the tab list's tabs: every

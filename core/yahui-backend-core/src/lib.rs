@@ -3,7 +3,8 @@
 //!
 //! An adapter over `hc-backend`, which already behaves as a peer herdr-app
 //! instance (document, labels, reconcile, commands, worktrees): one runtime
-//! per configured core session, its catalog mapped from hc-backend's
+//! per configured core session, listed once the source has reached that
+//! core and until the core stops ([`session`]), its catalog mapped from hc-backend's
 //! arrangement ([`mapping`]), its changes taken from hc-backend's change
 //! channel, its commands delegated with native IDs ([`session`]).
 //!
@@ -134,11 +135,13 @@ impl Backend for CoreBackend {
         }
     }
 
+    /// The sessions the source has reached and whose core has not stopped
+    /// ([`session::listed`]); none at all on a machine without herdr-core.
     fn runtimes(&self) -> BoxFuture<'_, Result<Vec<RuntimeInfo>, BackendError>> {
         Box::pin(async move {
             let mut out = Vec::new();
             for s in &self.sessions {
-                out.push(s.info().await);
+                out.extend(s.info().await);
             }
             Ok(out)
         })

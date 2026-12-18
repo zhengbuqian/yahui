@@ -55,7 +55,7 @@ case "$target" in
   *nowhere*) echo "ssh: Could not resolve hostname nowhere: Name or service not known" >&2; exit 255 ;;
 esac
 echo "$target" >> "$FAKE_LOG"
-cmd=$(printf '%s' "$cmd" | sed "s|--backend herdr|--backend fake --fake-world $FAKE_WORLD|")
+cmd=$(printf '%s' "$cmd" | sed -e "s| bridge | bridge --backend fake --fake-world $FAKE_WORLD |" -e "s| machine-hub sync | machine-hub sync --backend fake --fake-world $FAKE_WORLD |")
 HOME="$FAKE_REMOTE_HOME" exec /bin/sh -c "$cmd"
 "#;
 
@@ -250,7 +250,7 @@ fn add_a_machine_over_ssh_update_it_remove_it_and_restart() {
     assert!(!ok);
     let e = lines.last().unwrap();
     assert_eq!(e["event"], "error");
-    assert_eq!(e["code"], "herdr_not_installed", "{e}");
+    assert_eq!(e["code"], "backend_not_installed", "{e}");
     assert!(
         e["remedy"]
             .as_str()
@@ -278,7 +278,7 @@ fn add_a_machine_over_ssh_update_it_remove_it_and_restart() {
     );
     let done = lines.last().unwrap();
     assert_eq!(done["event"], "done", "{done}");
-    assert_eq!(done["herdr"], "running");
+    assert_eq!(done["backend_state"], "running");
     let id = done["machine"]["id"].as_str().unwrap().to_owned();
     assert_eq!(
         done["machine"]["label"], "me@box",
@@ -405,7 +405,7 @@ fn this_mac_needs_its_herdr_running_and_stops_with_the_hub() {
     let (ok, e) = w.last(&["add-local"]);
     assert!(!ok);
     assert!(
-        e["code"] == "herdr_not_installed" || e["code"] == "herdr_not_running",
+        e["code"] == "backend_not_installed" || e["code"] == "backend_not_running",
         "{e}"
     );
     // The user's Herdr (default session) answers: added, first in the list.

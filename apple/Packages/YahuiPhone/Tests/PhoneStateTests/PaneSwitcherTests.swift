@@ -144,6 +144,29 @@ import Testing
         #expect(RecentWorkspaces.entry(ws("m9", "x"), model: m).machine == "Unknown machine", "an unknown machine: never its id")
     }
 
+    /// A machine running two runtimes (Herdr and herdr-core may both have `tb-alpha`): each entry names
+    /// its runtime, backend and session, after the machine; a machine with one runtime: none.
+    @Test func entriesOnAMachineOfTwoRuntimesNameTheirRuntime() {
+        let rows = [SidebarRow(id: "ws:a", kind: .workspace, title: "tb-alpha", machineId: "m1", runtimeId: "r1", workspaceId: "a"),
+                    SidebarRow(id: "ws:b", kind: .workspace, title: "tb-alpha", machineId: "m1", runtimeId: "r2", workspaceId: "b")]
+        let tree = SidebarTree(machines: [SidebarRow(id: "machine:m1", kind: .machine, title: "studio", machineId: "m1", children: rows)],
+                               groups: [])
+        let c = CatalogSnapshot(
+            machineId: "m1",
+            runtimes: [RuntimeInfo(id: "r1", backend: "herdr", sessionName: "default"),
+                       RuntimeInfo(id: "r2", backend: "herdr-core", sessionName: "work")],
+            workspaces: [WorkspaceInfo(id: "a", runtimeId: "r1", label: "tb-alpha", tabIds: []),
+                         WorkspaceInfo(id: "b", runtimeId: "r2", label: "tb-alpha", tabIds: [])],
+            tabs: [], panes: [], terminals: [])
+        let m = AppModel(storage: MemoryStorage())
+        m.attach(StaticClient(catalogs: ["m1": c], tree: tree, machines: [MachineInfo(id: "m1", label: "studio", reachable: true)]))
+        m.flushNow()
+        let a = RecentWorkspaces.entry(ws("m1", "a"), model: m), b = RecentWorkspaces.entry(ws("m1", "b"), model: m)
+        #expect([a.name, a.machine, a.runtime] == ["tb-alpha", "studio", "herdr · default"])
+        #expect([b.name, b.machine, b.runtime] == ["tb-alpha", "studio", "herdr-core · work"])
+        #expect(RecentWorkspaces.entry(ws("m1", "w1"), model: model()).runtime == nil, "one runtime: not named")
+    }
+
     /// A capsule opens its workspace on the pane it showed last, in place of the shown workspace
     /// (no way through Home); a pane closed since: the workspace's own pane.
     @Test func openOnTheLastPaneElseTheWorkspacesOwn() {

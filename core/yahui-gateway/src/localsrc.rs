@@ -246,34 +246,6 @@ pub fn bridge(dir: &Path, args: &[String]) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// An older entry's bridge command on the shared source: the wanted prefix
-/// (`{self} local-bridge --dir D --`), then the old bridge's arguments with
-/// its folders (`--state-dir`, `--cache-dir`, `--socket`) the wanted ones.
-fn rewritten(old: &[String], want: &[String]) -> Vec<String> {
-    let (Some(k), Some(w)) = (
-        old.iter().position(|a| a == "bridge"),
-        want.iter().position(|a| a == "--"),
-    ) else {
-        return want.to_vec();
-    };
-    let wanted = |flag: &str| {
-        want.iter()
-            .position(|a| a == flag)
-            .and_then(|i| want.get(i + 1))
-            .cloned()
-    };
-    let mut out: Vec<String> = want[..=w].to_vec();
-    let mut tail = old[k + 1..].iter();
-    while let Some(a) = tail.next() {
-        out.push(a.clone());
-        if matches!(a.as_str(), "--state-dir" | "--cache-dir" | "--socket") {
-            let v = tail.next();
-            out.push(wanted(a).or_else(|| v.cloned()).unwrap_or_default());
-        }
-    }
-    out
-}
-
 /// The app's This Mac entry, rewritten to the shared source when an older
 /// app stored its own (see the module). Returns whether the file changed.
 pub fn migrate(home: &crate::machines::Home) -> Result<bool, String> {
@@ -313,9 +285,9 @@ pub fn migrate(home: &crate::machines::Home) -> Result<bool, String> {
                 }
             }
         }
-        // The same id, label and settings; the shared source's paths and command
-        // (the old bridge's other arguments kept: its backend).
-        e.bridge_command = rewritten(&e.bridge_command, &want.bridge_command);
+        // The same id, label and settings; the shared source's paths and this
+        // build's command (`machines::derive_bridge_commands`).
+        e.bridge_command = want.bridge_command;
         e.state_dir = want.state_dir;
         changed = true;
     }

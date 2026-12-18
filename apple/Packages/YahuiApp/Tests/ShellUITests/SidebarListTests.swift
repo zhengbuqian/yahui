@@ -217,7 +217,7 @@ struct SidebarListTests {
     final class NoMachines: MachineManaging, @unchecked Sendable {
         private let none = SetupProblem(code: "none", message: "")
         func herdrProfiles() async -> [HerdrProfile] { [] }
-        func herdrStatus() async -> Result<HerdrPresence, SetupProblem> { .failure(none) }
+        func backendStatus() async -> Result<BackendPresence, SetupProblem> { .failure(none) }
         func addThisMac() async -> Result<ManagedMachine, SetupProblem> { .failure(none) }
         func add(target: String, label: String?, progress: @escaping @Sendable (SetupProgress) -> Void) async -> Result<ManagedMachine, SetupProblem> {
             .failure(none)

@@ -181,7 +181,7 @@ fn absolute(p: &Path) -> Result<PathBuf, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    /// This Mac: the logged-in user's Herdr (default session).
+    /// This Mac: the logged-in user's Herdr and herdr-core.
     Local,
     /// A machine reached with the user's ssh.
     Ssh,
@@ -382,8 +382,6 @@ pub fn local_entry(home: &Home, label: &str) -> Entry {
         transport: "local".into(),
         bridge_command: {
             let args: Vec<String> = vec![
-                "--backend".into(),
-                "herdr".into(),
                 "--state-dir".into(),
                 s(home.mac_state()),
                 "--cache-dir".into(),
@@ -391,6 +389,17 @@ pub fn local_entry(home: &Home, label: &str) -> Entry {
                 "--socket".into(),
                 s(home.mac_socket()),
             ];
+            // Tests play the machine's backends with the fake one (debug builds only).
+            #[cfg(debug_assertions)]
+            let args: Vec<String> = args
+                .into_iter()
+                .chain(
+                    std::env::var("YAHUI_GATEWAY_TEST_SOURCE_ARGS")
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .map(str::to_owned),
+                )
+                .collect();
             // The usual home: the user's one source in `~/.yahui`, through the
             // never-downgrade rule (crate::localsrc); a test home: its own.
             match home.shared_source_dir() {
@@ -439,6 +448,38 @@ pub fn ssh_entry(id: &str, label: &str, target: &str, dir: &InstallDir) -> Entry
         relay_enabled: None,
         relay_id: None,
     }
+}
+
+/// A saved machine's bridge command is not a fact of the machine: it is
+/// what this build writes for it (`local_entry`, `ssh_entry`) from what the
+/// machine is (its kind, label, ssh target and Yahui's folder there). At hub
+/// start every entry's command becomes that, so nothing an earlier build put
+/// there (such as the backends its source served) outlives that build.
+/// Returns whether the file changed.
+pub fn derive_bridge_commands(home: &Home) -> Result<bool, String> {
+    let _l = lock_home(home)?;
+    let mut f = MachinesFile::load(home)?;
+    let mut changed = false;
+    for e in f.machines.iter_mut() {
+        let want = match e.kind {
+            Kind::Local => local_entry(home, &e.label).bridge_command,
+            Kind::Ssh => match (
+                e.target.as_deref(),
+                e.install_dir.as_deref().map(InstallDir::parse),
+            ) {
+                (Some(t), Some(Ok(d))) => ssh_entry(&e.id, &e.label, t, &d).bridge_command,
+                _ => continue,
+            },
+        };
+        if e.bridge_command != want {
+            e.bridge_command = want;
+            changed = true;
+        }
+    }
+    if changed {
+        f.save(home)?;
+    }
+    Ok(changed)
 }
 
 /// Serializes writers of one home (`machines.lock`).
@@ -505,15 +546,15 @@ fn plain(msg: impl Into<String>) -> Problem {
     Problem::new("failed", msg, "")
 }
 
-/// `machines add-local`: this Mac's Herdr (default session).
-pub fn add_local(home: &Home, label: Option<&str>, even_without_herdr: bool) -> ExitCode {
-    let status = crate::herdr_status::status();
+/// `machines add-local`: this Mac's Herdr and herdr-core.
+pub fn add_local(home: &Home, label: Option<&str>, even_without_backend: bool) -> ExitCode {
+    let status = crate::backend_status::status();
     step(
-        "herdr",
-        format!("Herdr on this Mac: {}", status.state.word()),
+        "backend",
+        format!("Herdr and herdr-core on this Mac: {}", status.state().word()),
     );
-    if status.state != crate::herdr_status::State::Running && !even_without_herdr {
-        return problem(&herdr_problem("this Mac", &status.to_json(), None));
+    if status.state() != crate::backend_status::State::Running && !even_without_backend {
+        return problem(&backend_problem("this Mac", &status.to_json(), None));
     }
     let r = (|| -> Result<Entry, Problem> {
         let _l = lock_home(home).map_err(plain)?;
@@ -542,22 +583,24 @@ pub fn add_local(home: &Home, label: Option<&str>, even_without_herdr: bool) -> 
     }
 }
 
-/// What to tell the user when Herdr is missing or stopped on a machine.
-pub fn herdr_problem(machine: &str, status: &Value, target: Option<&str>) -> Problem {
+/// What to tell the user when neither Herdr nor herdr-core runs on a
+/// machine (`backend-status` says `not_running` or `not_installed`).
+pub fn backend_problem(machine: &str, status: &Value, target: Option<&str>) -> Problem {
     let on = match target {
         Some(t) => format!(" (in a terminal on that machine, e.g. after `ssh {t}`)"),
         None => " in Terminal".into(),
     };
     match status["state"].as_str() {
         Some("not_running") => Problem::new(
-            "herdr_not_running",
-            format!("Herdr is installed on {machine} but not running."),
-            format!("Start it{on} with `herdr`, then check again. Yahui never starts Herdr itself."),
+            "backend_not_running",
+            format!("Neither Herdr nor herdr-core is running on {machine}."),
+            format!("Start one{on} (`herdr`, or `hc server start` for herdr-core), then check again. Yahui never starts them itself."),
         ),
+        // herdr-core's installer puts `herdr-core` in ~/.local/bin, with `hc` beside it.
         _ => Problem::new(
-            "herdr_not_installed",
-            format!("Herdr is not installed on {machine}."),
-            format!("Install it{on} with `curl -fsSL https://herdr.dev/install.sh | sh` (or `brew install herdr`), start it with `herdr`, then check again. Yahui never installs Herdr itself."),
+            "backend_not_installed",
+            format!("Neither Herdr nor herdr-core is installed on {machine}."),
+            format!("Install one{on}: Herdr with `curl -fsSL https://herdr.dev/install.sh | sh` (or `brew install herdr`), herdr-core with `curl -fsSL https://releases.herdr.dev/core/install.sh | sh`. Start it (`herdr`, or `hc server start`), then check again. Yahui never installs or starts them itself."),
         ),
     }
 }
@@ -570,7 +613,7 @@ pub fn add_ssh(
     label: Option<&str>,
     dir: &str,
     payloads: Option<&Path>,
-    even_without_herdr: bool,
+    even_without_backend: bool,
 ) -> ExitCode {
     let target = match remote::validate_target(target) {
         Ok(t) => t,
@@ -619,13 +662,13 @@ pub fn add_ssh(
         json!({"event": "step", "step": "detect", "message": format!("{} {}", ensured.info.os, ensured.info.arch),
                 "os": ensured.info.os, "arch": ensured.info.arch, "uploaded": ensured.uploaded}),
     );
-    step("herdr", format!("Looking for Herdr on {target}…"));
-    let herdr = match remote::herdr_status(&ssh, &dir) {
+    step("backend", format!("Looking for Herdr and herdr-core on {target}…"));
+    let backends = match remote::backend_status(&ssh, &dir) {
         Ok(v) => v,
         Err(p) => return problem(&p),
     };
-    if herdr["state"] != "running" && !even_without_herdr {
-        return problem(&herdr_problem(&target, &herdr, Some(&target)));
+    if backends["state"] != "running" && !even_without_backend {
+        return problem(&backend_problem(&target, &backends, Some(&target)));
     }
     let r = (|| -> Result<Entry, Problem> {
         let _l = lock_home(home).map_err(plain)?;
@@ -643,7 +686,7 @@ pub fn add_ssh(
         Ok(e) => {
             emit(
                 json!({"event": "done", "machine": e, "hub_key": e.hub_key(),
-                        "herdr": herdr["state"], "version": ensured.version}),
+                        "backend_state": backends["state"], "version": ensured.version}),
             );
             ExitCode::SUCCESS
         }
@@ -911,6 +954,11 @@ pub fn app_hub(home: &Home, log_level: Option<&str>) -> ExitCode {
         Ok(false) => {}
         Err(e) => tracing::warn!("this Mac's entry could not be moved to the shared source: {e}"),
     }
+    match derive_bridge_commands(home) {
+        Ok(true) => tracing::info!("the machines' bridge commands are this build's"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("the machines' bridge commands could not be written: {e}"),
+    }
     let default_tcp = "127.0.0.1:0".parse().expect("valid");
     let mut cfg = yahui_hub::HubConfig::new(home.hub_state(), default_tcp);
     cfg.listen = None;
@@ -997,5 +1045,80 @@ mod tests {
         assert_ne!(specs[1].bridge[0], "{self}");
         assert_eq!(&specs[1].bridge[1..3], ["remote-bridge", "--target"]);
         assert_eq!(MachinesFile::load(&home).unwrap().machines, f.machines);
+    }
+
+    /// Neither backend: one sentence names both; the remedy is upstream's
+    /// install line of each and how each is started.
+    #[test]
+    fn without_a_backend_the_remedy_names_both_as_upstream_installs_and_starts_them() {
+        let p = backend_problem("box", &json!({"state": "not_installed"}), Some("me@box"));
+        assert_eq!(p.code, "backend_not_installed");
+        assert_eq!(p.message, "Neither Herdr nor herdr-core is installed on box.");
+        for s in [
+            "https://herdr.dev/install.sh",
+            "https://releases.herdr.dev/core/install.sh",
+            "`hc server start`",
+            "`ssh me@box`",
+        ] {
+            assert!(p.remedy.contains(s), "{s}: {}", p.remedy);
+        }
+        let p = backend_problem("this Mac", &json!({"state": "not_running"}), None);
+        assert_eq!(p.code, "backend_not_running");
+        assert_eq!(p.message, "Neither Herdr nor herdr-core is running on this Mac.");
+        assert!(p.remedy.contains("`herdr`") && p.remedy.contains("`hc server start`"), "{}", p.remedy);
+    }
+
+    /// Which backends a source serves is not a fact of a saved machine: This
+    /// Mac as the previous build saved it (`--backend herdr` in its bridge
+    /// command) starts, once the hub has started, a source that serves both
+    /// Herdr and herdr-core. Only a file in a temporary folder is written.
+    #[test]
+    fn a_machine_saved_by_an_earlier_build_starts_a_source_of_both_backends() {
+        let t = tempfile::tempdir().unwrap();
+        let home = Home::resolve(Some(t.path())).unwrap();
+        let mut local = local_entry(&home, "My Mac");
+        let at = local
+            .bridge_command
+            .iter()
+            .position(|a| a == "--state-dir")
+            .unwrap();
+        local
+            .bridge_command
+            .splice(at..at, ["--backend".to_owned(), "herdr".to_owned()]);
+        let ssh = ssh_entry(
+            "m-1",
+            "box",
+            "me@box",
+            &InstallDir::parse("~/.yahui").unwrap(),
+        );
+        MachinesFile {
+            machines: vec![local, ssh.clone()],
+        }
+        .save(&home)
+        .unwrap();
+
+        // The hub's start.
+        let changed = derive_bridge_commands(&home).unwrap();
+        let f = MachinesFile::load(&home).unwrap();
+        let e = f.get(LOCAL_ID).unwrap();
+        assert_eq!(e.label, "My Mac");
+        // What the hub runs: `{self} bridge ARGS` (a test home), or
+        // `{self} local-bridge --dir D -- ARGS`, which runs `bridge ARGS`.
+        let cmd = &e.bridge_command;
+        let k = cmd.iter().position(|a| a == "bridge" || a == "--").unwrap();
+        let argv = ["yahui-gateway", "bridge"]
+            .into_iter()
+            .chain(cmd[k + 1..].iter().map(String::as_str));
+        let crate::Cmd::Bridge { daemon, .. } = <crate::Cli as clap::Parser>::parse_from(argv).cmd
+        else {
+            panic!("{cmd:?}");
+        };
+        assert_eq!(
+            daemon.backends(),
+            [crate::BackendArg::Herdr, crate::BackendArg::HerdrCore]
+        );
+        assert_eq!(f.get("m-1"), Some(&ssh), "an ssh machine's is this build's already");
+        assert!(changed);
+        assert!(!derive_bridge_commands(&home).unwrap(), "written once");
     }
 }

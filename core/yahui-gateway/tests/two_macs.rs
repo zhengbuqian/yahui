@@ -63,7 +63,8 @@ target="$1"; shift
 cmd="$*"
 name="${target#*@}"
 echo "$target $cmd" >> "$FAKE_ROOT/ssh.log"
-cmd=$(printf '%s' "$cmd" | sed "s|--backend herdr|--backend fake --fake-world $FAKE_ROOT/$name-world.json|")
+world="$FAKE_ROOT/$name-world.json"
+cmd=$(printf '%s' "$cmd" | sed -e "s| bridge | bridge --backend fake --fake-world $world |" -e "s| machine-hub sync | machine-hub sync --backend fake --fake-world $world |")
 HOME="$FAKE_ROOT/$name-home" exec /bin/sh -c "$cmd"
 "#;
 
@@ -232,6 +233,24 @@ impl Mac {
             )
             .env("YAHUI_GATEWAY_TEST_SYNC_MS", "300")
             .env("YAHUI_LOG", "debug");
+        // A Mac that is also a machine (its HOME is that machine's): its
+        // This Mac plays that machine's Herdr with the fake backend.
+        if self.app_home.is_none() {
+            if let Some(m) = self
+                .home_env
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix("-home"))
+            {
+                c.env(
+                    "YAHUI_GATEWAY_TEST_SOURCE_ARGS",
+                    format!(
+                        "--backend fake --fake-world {}",
+                        self.root.join(format!("{m}-world.json")).display()
+                    ),
+                );
+            }
+        }
         if let Some(v) = &self.version {
             c.env("YAHUI_GATEWAY_TEST_VERSION", v);
         }
@@ -855,16 +874,7 @@ fn macs_that_are_each_others_machines_share_sources_and_do_not_collide_or_recurs
     // "This Mac" on each, before the hub starts (Herdr is played by the
     // fake backend).
     for (m, name) in [(&a, "maca"), (&b, "macb")] {
-        let r = m.last(&["machines", "add-local", "--even-without-herdr"]);
-        assert_eq!(r["event"], "done", "{r}");
-        let f = m.app_home().join("machines.json");
-        let mut v: Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
-        let cmd = v["machines"][0]["bridge_command"].as_array_mut().unwrap();
-        let i = cmd.iter().position(|x| x == "herdr").unwrap();
-        cmd[i] = json!("fake");
-        cmd.insert(i + 1, json!("--fake-world"));
-        cmd.insert(i + 2, json!(w.world(name).to_str().unwrap()));
-        std::fs::write(&f, serde_json::to_vec(&v).unwrap()).unwrap();
+        let v = this_mac_with_fake(m, &w, name);
         // The app's "This Mac" is the user's one source in ~/.yahui.
         assert!(
             v["machines"][0]["state_dir"]
@@ -1051,18 +1061,23 @@ fn start_source(exe: &Path, world: &Path, state: &Path, socket: &Path) -> i32 {
     })
 }
 
-/// This Mac's entry with the fake backend (Herdr is played by it).
+/// This Mac's entry, with the fake backend playing `machine`'s Herdr (the
+/// Mac's `YAHUI_GATEWAY_TEST_SOURCE_ARGS`).
 fn this_mac_with_fake(m: &Mac, w: &World, machine: &str) -> Value {
-    let r = m.last(&["machines", "add-local", "--even-without-herdr"]);
+    let r = m.last(&["machines", "add-local", "--even-without-backend"]);
     assert_eq!(r["event"], "done", "{r}");
-    let f = m.app_home().join("machines.json");
-    let mut v: Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
-    let cmd = v["machines"][0]["bridge_command"].as_array_mut().unwrap();
-    let i = cmd.iter().position(|x| x == "herdr").unwrap();
-    cmd[i] = json!("fake");
-    cmd.insert(i + 1, json!("--fake-world"));
-    cmd.insert(i + 2, json!(w.world(machine).to_str().unwrap()));
-    std::fs::write(&f, serde_json::to_vec(&v).unwrap()).unwrap();
+    let v: Value =
+        serde_json::from_slice(&std::fs::read(m.app_home().join("machines.json")).unwrap())
+            .unwrap();
+    let world = w.world(machine);
+    assert!(
+        v["machines"][0]["bridge_command"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a.as_str() == world.to_str()),
+        "{v}"
+    );
     v
 }
 
@@ -1091,13 +1106,12 @@ fn an_older_apps_this_mac_and_an_older_shared_source_become_one_upgraded_source(
     let e = &mut v["machines"][0];
     e["label"] = json!("My Mac");
     e["state_dir"] = json!(app.join("mac/state").to_str().unwrap());
+    // As that app wrote it: its source served Herdr alone.
     e["bridge_command"] = json!([
         "{self}",
         "bridge",
         "--backend",
-        "fake",
-        "--fake-world",
-        w.world("macb").to_str().unwrap(),
+        "herdr",
         "--state-dir",
         app.join("mac/state").to_str().unwrap(),
         "--cache-dir",
@@ -1122,7 +1136,8 @@ fn an_older_apps_this_mac_and_an_older_shared_source_become_one_upgraded_source(
     assert!(!alive(old_private), "the old private source was stopped");
     let now = source_pid(&d).unwrap();
     assert!(alive(now) && now != old_shared);
-    // The entry: same id and name, the shared source, the backend kept.
+    // The entry: same id and name, the shared source, this build's command
+    // (the older app's choice of backend gone; here the test's fake one).
     let e = b.machine("this-mac");
     assert_eq!(e["label"], "My Mac");
     assert!(
@@ -1134,7 +1149,8 @@ fn an_older_apps_this_mac_and_an_older_shared_source_become_one_upgraded_source(
     );
     let cmd: Vec<String> = serde_json::from_value(e["bridge_command"].clone()).unwrap();
     assert_eq!(cmd[1], "local-bridge", "{cmd:?}");
-    assert!(cmd.iter().any(|a| a == "fake"), "{cmd:?}");
+    assert!(!cmd.iter().any(|a| a == "herdr"), "{cmd:?}");
+    assert_eq!(cmd.iter().filter(|a| *a == "fake").count(), 1, "{cmd:?}");
     assert!(
         !cmd.iter()
             .any(|a| a.contains("mac/state") || a.contains("mac.sock")),

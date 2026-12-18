@@ -45,11 +45,11 @@ pub fn parse(text: &str) -> Vec<Profile> {
         .collect()
 }
 
-/// The `herdr` this Mac's user runs (the same search as `herdr-status`).
+/// The `herdr` this Mac's user runs (the same search as `backend-status`).
 fn herdr() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let path = std::env::var("PATH").ok();
-    crate::herdr_status::find_herdr(path.as_deref(), home.as_deref())
+    crate::backend_status::find_executable("herdr", path.as_deref(), home.as_deref())
 }
 
 /// Runs `herdr machine list --json` (at most a few seconds; a pane's
