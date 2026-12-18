@@ -994,6 +994,8 @@ extension StateDump {
         }
         let sheetKeys = ["sheet", "field-", "open-it", "worktree-row:", "worktree-options", "alert-",
                          "toggle-worktree", "worktree-caption", "machine:", "recent:", "crumb:", "new-workspace-",
+                         // The agent choice (AgentPick.swift) in New Workspace, New Worktree, New Tab and the splits.
+                         "agent-tile:", "agent-yolo", "agent-pick",
                          // The folder list under New Workspace's and New Worktree's Folder (PathSuggestionsList).
                          "folder-",
                          // The app's own machines (Machines.swift): first launch, Add Machine, removal (from the
