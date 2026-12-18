@@ -48,7 +48,7 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [03.01.01 Pane agent 协议](03-agents/03.01-session/03.01.01-agent-session-protocol.md) | ACP 覆盖范围、Yahui 扩展、Source/Hub/客户端职责、不变量。 |
+| [03.01.01 Agent 会话协议](03-agents/03.01-session/03.01.01-agent-session-protocol.md) | 以 terminal 和会话为键：聊天绑定、ACP 覆盖范围、Yahui 扩展、Source/Hub/客户端职责、不变量。 |
 | [03.01.02 能力覆盖与验收](03-agents/03.01-session/03.01.02-agent-capability-coverage.md) | 必须实现的能力族、防回归门槛、当前证据与限制。 |
 | [03.01.03 实时 pane-agent 输入](03-agents/03.01-session/03.01.03-pane-agent-input.md) | 没有 native 会话记录的 agent 如何接收输入与附件。 |
 | [03.01.04 Composer 后端契约](03-agents/03.01-session/03.01.04-composer-backend.md) | 输入框支持的操作、提交意图、附件。 |

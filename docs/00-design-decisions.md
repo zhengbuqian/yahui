@@ -71,7 +71,7 @@ flowchart LR
 | 协议 | 管什么 | 要点 |
 | --- | --- | --- |
 | **目录** | 机器、runtime、workspace、tab、pane、布局 | 按机器划分，revision 由 source 给出；Herdr 是结构的唯一权威 |
-| **Agent 会话** | 一个 pane 里的 agent：消息、工具、计划、权限请求、配置、用量、输入 | 以 ACP 为基础，加上与 agent 无关的 Yahui 扩展 |
+| **Agent 会话** | 一个 terminal 里的 agent 和它绑定的会话：消息、工具、计划、权限请求、配置、用量、输入 | 以 ACP 为基础，加上与 agent 无关的 Yahui 扩展 |
 | **终端** | TUI 的画面与输入 | 沿用 Herdr 官方客户端的模型，hub 只转发 |
 
 - **不把一份协议的内容塞进另一份。** 工作区和 tab 布局不属于 agent 会话；终端帧不进目录；聊天内容不走终端。
@@ -94,7 +94,7 @@ flowchart LR
 ### Agent 会话协议
 
 - **Source 做双向转换。** 原生适配器和 ACP 适配器都在 source 里：向上把各种来源转成统一协议，向下把客户端的统一意图转成对应 agent 的原生动作。
-- **按能力开放，不按品牌。** 每个 pane 的绑定带一份精确的能力清单，界面按它开放操作。Provider 名称只是来源信息。
+- **按能力开放，不按品牌。** 每个会话带一份精确的能力清单，界面按它开放操作。Provider 名称只是来源信息。
 - **观察不等于控制。** 从原生历史读到的审批、队列或子会话记录，不产生对它们的操作权限。
 - **会话跟随：已决定，暂缓实现；第一版在进程启动时绑定。** 第一版：聊天绑定 agent 进程启动时的会话，在该进程存活期间不变；退出再启动 agent（新进程）就是新的绑定、新的会话。TUI 内切换会话（`/clear`、`/new`、`/resume`、分叉、回退）第一版不跟随，聊天仍显示进程启动时的会话；唯一的例外是共享后台服务上的 Codex：能归到恰好一个终端的切换跟过去（见下面“共享后台服务上的 agent”）。已决定、等聊天界面跑通后再做的跟随：TUI 内切换后聊天界面换到新会话，所有有原生适配的 agent 都做。除了共享后台服务上的 Codex（切换的跟随和按键匹配的改绑，见下），用户确认会话是第一版里唯一的换绑：绑定进程同时持有别的会话、Yahui 分不清输入进哪一个时（`session_moved`、`session_unclear`），用户可以让 Yahui 用 agent 自己的命令（Codex `/status`）问它当前会话，Yahui 只在它说出的 ID 恰好是该进程持有、有记录的会话时把终端绑到这个会话；这次确认在进程持有的会话不变、终端里没出现菜单或选择器时有效，否则回到按进程持有的会话判断（03.03 §2.1）。
   - 各 agent 的信号：Claude 用它为每个进程写的记录文件（旧实现已有）；Codex 用进程持有的会话文件和锁，可选让用户把会话 ID 放进终端标题作为精确信号；其余 agent 的信号还要逐个补调研。
@@ -122,7 +122,7 @@ flowchart LR
   - 待办：herdr-core 后端的后台 tab 视图保持连接（现在只有 Herdr 后端支持；herdr-core 后端不提供隐藏视图，客户端照旧关闭后台 tab 的视图），用到 herdr-core 机器时再做。
 - **扩展保持与 agent 无关。** ACP 没有覆盖的语义（送达结果未知、历史分页、compaction、recap、完成记录、context 用量）用通用扩展表达，不出现某个 agent 专用的字段。
 
-详见 [Pane agent 协议](03-agents/03.01-session/03.01.01-agent-session-protocol.md)。统一的消息表示见 [Agent 消息表示](03-agents/03.03-message-representation.md)，启动 agent 见其中 §2.2。
+详见 [Agent 会话协议](03-agents/03.01-session/03.01.01-agent-session-protocol.md)。统一的消息表示见 [Agent 消息表示](03-agents/03.03-message-representation.md)，启动 agent 见其中 §2.2。
 
 ### 终端协议
 
