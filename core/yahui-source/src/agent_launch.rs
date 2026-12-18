@@ -24,16 +24,18 @@
 //! The shell back in the foreground ends a launch (`agent_exited`; after a
 //! decline, removed) only after the agent was there: its own process
 //! ([`Front::Agent`]: its adapter's process test, the one its binding
-//! uses), or its own screen offered ([`Track::offered`]: its input box held,
-//! the launch became `ready`; or its startup ask, `asking`). What the shell
-//! runs on its own while it starts or draws its prompt (a startup file's
-//! command, a forked shell, command substitutions in the shell's own group)
-//! never counts. An agent whose process the test does not know (an alias's
-//! or a wrapper's; Claude Code before its folder is trusted, which has no
-//! record yet) ends by the shell back once it offered its box or an ask,
-//! whatever its last frame still shows on the screen (Claude Code leaves
-//! its trust dialog above the prompt after "No, exit"), else by the screen
-//! (the prompt back after the command line) or by `launch_timeout`.
+//! uses), or its own screen ([`Track::own_screen`]: its input box held, the
+//! launch became `ready`; its startup ask, `asking`; its sign-in or
+//! first-run setup, `needs_terminal`). What the shell runs on its own while
+//! it starts or draws its prompt (a startup file's command, a forked shell,
+//! command substitutions in the shell's own group) never counts. An agent
+//! whose process the test does not know (an alias's or a wrapper's; Claude
+//! Code before its first-run setup is done and its folder trusted, which
+//! has no record yet) ends by the shell back once it showed one of those
+//! screens, whatever its last frame still shows on the screen (Claude Code
+//! leaves its trust dialog above the prompt after "No, exit", and its
+//! first-run screen when it is ended there), else by the screen (the prompt
+//! back after the command line) or by `launch_timeout`.
 //! `launch.send` never types while the shell alone is in the foreground.
 //!
 //! # An agent started by hand
@@ -168,9 +170,9 @@ pub(super) struct Launch {
     /// hand: the watcher reads.
     typed: bool,
     /// The agent's own process was in the terminal's foreground
-    /// ([`Front::Agent`]). With [`Track::offered`] (its box held or its ask
-    /// shown), the agent was there: the shell alone in front since ends the
-    /// launch.
+    /// ([`Front::Agent`]). With [`Track::own_screen`] (its box held, its ask,
+    /// its sign-in or first-run setup shown), the agent was there: the shell
+    /// alone in front since ends the launch.
     agent_seen: bool,
     /// The agent was started by hand (no line typed by Yahui): its process.
     adopted: Option<ProcessKey>,
@@ -721,10 +723,10 @@ impl AgentService {
                 _ if ended => Step::Remove,
                 Ok(Ok(text)) => {
                     let screen = screen_of(text);
-                    // The agent was there (its own process, or its box or an
-                    // ask offered) and the shell is alone in front: it ended,
+                    // The agent was there (its own process, or its own
+                    // screen) and the shell is alone in front: it ended,
                     // whatever its last frame still shows.
-                    let was_there = l.agent_seen || l.track.offered();
+                    let was_there = l.agent_seen || l.track.own_screen();
                     let shell = Shell { command: &l.command, before: l.before.as_deref(), returned: was_there && front == Some(Front::Shell) };
                     let seen = l.def.read(&screen, &shell);
                     empty_box = matches!(seen, LaunchScreen::Ready { input: Some(InputBox::Empty), .. });
@@ -1653,6 +1655,41 @@ mod tests {
                 let l = w.watch("agent_exited", |l| l.is_some_and(|l| l.state.is_final())).await.unwrap();
                 assert_eq!(l.state, LaunchState::NeedsTerminal { reason: LaunchReason::AgentExited, detail: None, overridable: false, diagnosis: None });
             }
+        }
+    }
+
+    /// Claude Code's first-run text style choice as drawn under the command
+    /// line (the adapter's `launch-theme` screen without its first row).
+    fn claude_theme_frame() -> String {
+        let t = include_str!("../../yahui-agents/tests/fixtures/screens/claude/launch-theme.txt");
+        t.split_once('\n').unwrap().1.trim_end().to_owned()
+    }
+
+    /// Claude Code stopped at its first-run setup (its text style choice),
+    /// its process not recognised (it has no record before that setup is
+    /// done), then ended from outside: the shell alone in front, the choice
+    /// still on the screen and the shell's prompt under it not told apart (a
+    /// prompt of one character; or the agent had cleared the screen, so the
+    /// command line is gone). The launch is `agent_exited`. Before: it stayed
+    /// `needs_terminal` `first_run_setup` (only the box or an ask counted as
+    /// the agent's own screen).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_shell_back_after_a_first_run_screen_ends_the_launch() {
+        let frame = claude_theme_frame();
+        // The prompt before the line is typed, and the screen while the agent runs.
+        let shapes = [("$", format!("$ {}\n\n{frame}", claude_command(false))), (PROMPT, frame.clone())];
+        for (prompt, running) in shapes {
+            let w = world().await;
+            w.screen(prompt, None);
+            w.launch(1, "claude", false).await.expect("typed");
+            w.ctl("fake.set_terminal", json!({"busy": null}));
+            w.screen(&running, None);
+            w.front(SHELL, &[(SHELL + 9, "claude")]);
+            w.watch("first_run_setup", |l| l.is_some_and(|l| matches!(l.state, LaunchState::NeedsTerminal { reason: LaunchReason::FirstRunSetup, .. }))).await;
+            w.screen(&format!("{running}\n{prompt}"), None);
+            w.front(SHELL, &[(SHELL, "bash")]);
+            let l = w.watch("agent_exited", |l| l.is_some_and(|l| l.state.is_final())).await.unwrap();
+            assert_eq!(l.state, LaunchState::NeedsTerminal { reason: LaunchReason::AgentExited, detail: None, overridable: false, diagnosis: None }, "prompt {prompt}");
         }
     }
 

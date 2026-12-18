@@ -86,9 +86,10 @@ pub struct Track {
     /// Yahui did not type the command line: an agent started by hand, found
     /// waiting for its first message.
     pub adopted: bool,
-    /// The launch offered the agent's input box (`ready`) or an ask
-    /// (`asking`) ([`Track::offered`]). An adopted launch is published since.
-    offered: bool,
+    /// The agent's own screen was there ([`Track::own_screen`]). An adopted
+    /// launch is published since (it never needs the terminal: only its
+    /// box or an ask count for it).
+    own_screen: bool,
     /// A message went in through the launch (`launch.send`).
     pub sent: bool,
     /// Since when every read of an adopted launch that offered something
@@ -109,7 +110,7 @@ impl Track {
             hold,
             ready_since: None,
             adopted: false,
-            offered: false,
+            own_screen: false,
             sent: false,
             lost_since: None,
         }
@@ -123,14 +124,15 @@ impl Track {
     /// Whether the state is published (`Terminal.launch`): a launch Yahui
     /// typed always; an adopted one once it offered something.
     pub fn published(&self) -> bool {
-        !self.adopted || self.offered
+        !self.adopted || self.own_screen
     }
 
-    /// Whether the launch offered the agent's input box (`ready`: it held)
-    /// or an ask (`asking`): the agent's own screen was there, so the agent
-    /// ran, whatever process runs it.
-    pub fn offered(&self) -> bool {
-        self.offered
+    /// Whether the agent's own screen was there: the launch was `ready` (its
+    /// input box held), `asking` (its startup ask) or `needs_terminal` for
+    /// its sign-in or first-run setup. Only the agent draws these, so the
+    /// agent ran, whatever process runs it.
+    pub fn own_screen(&self) -> bool {
+        self.own_screen
     }
 
     /// Time spent `starting` (or `asking`) since the line was typed, the
@@ -155,7 +157,10 @@ impl Track {
         if next == LaunchState::Ready {
             self.declined = false;
         }
-        self.offered |= matches!(next, LaunchState::Ready | LaunchState::Asking { .. });
+        self.own_screen |= matches!(
+            next,
+            LaunchState::Ready | LaunchState::Asking { .. } | LaunchState::NeedsTerminal { reason: LaunchReason::SignedOut | LaunchReason::FirstRunSetup, .. }
+        );
         self.state = next;
     }
 
@@ -167,7 +172,7 @@ impl Track {
         }
         if self.adopted {
             let offers = matches!(seen, LaunchScreen::Ready { .. } | LaunchScreen::Ask(_));
-            if offers || !self.offered || self.sent {
+            if offers || !self.own_screen || self.sent {
                 self.lost_since = None;
             } else if now.saturating_duration_since(*self.lost_since.get_or_insert(now)) >= LOST_HOLD {
                 return Step::Remove;
@@ -441,6 +446,34 @@ mod tests {
         let mut t = track(t0);
         assert!(matches!(t.see(nf, 1, "l", t0), Step::Set(_)));
         assert!(t.state.is_final());
+    }
+
+    /// Only the agent draws its input box, its asks, its sign-in and its
+    /// first-run setup: each makes the launch's screen the agent's own (the
+    /// shell alone in front ends the launch from then on). An unrecognised
+    /// screen and a timeout do not. Before: a sign-in or first-run screen
+    /// did not count.
+    #[test]
+    fn the_agents_own_screens() {
+        let t0 = Instant::now();
+        for reason in [LaunchReason::SignedOut, LaunchReason::FirstRunSetup] {
+            let mut t = track(t0);
+            assert!(!t.own_screen());
+            assert!(matches!(t.see(LaunchScreen::NeedsTerminal { reason, detail: None }, 1, "l", t0), Step::Set(_)));
+            assert!(t.own_screen(), "{reason:?}");
+        }
+        for seen in [ask(), ready()] {
+            let mut t = track(t0);
+            assert!(matches!(t.see(seen, 1, "l", t0), Step::Set(_)));
+            assert!(t.own_screen(), "{:?}", t.state);
+        }
+        let mut t = track(t0);
+        assert_eq!(t.see(unknown("Loading"), 1, "l", t0), Step::Keep);
+        assert!(matches!(t.see(unknown("Loading"), 1, "l", t0 + UNKNOWN_LIMIT), Step::Set(LaunchState::NeedsTerminal { reason: LaunchReason::ScreenUnknown, .. })));
+        assert!(!t.own_screen());
+        let mut t = track(t0);
+        assert!(matches!(t.timed_out(t0 + START_LIMIT), Step::Set(LaunchState::NeedsTerminal { reason: LaunchReason::LaunchTimeout, .. })));
+        assert!(!t.own_screen());
     }
 
     /// A box holding a draft (a startup dialog read as one) or a menu over

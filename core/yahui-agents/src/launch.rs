@@ -11,7 +11,7 @@
 //! - the shell's own lines first ([`read_shell`]): its "command not found"
 //!   line after the command line, or its prompt back after it, or (the main
 //!   signal, from the backend) the shell in the foreground again after the
-//!   agent's own process was there: `needs_terminal`, final;
+//!   agent was there ([`Shell::returned`]): `needs_terminal`, final;
 //! - then the agent's launch reader ([`LaunchDef::screen`]): its input box
 //!   (`ready`), a startup confirmation or offer Yahui answers by keys
 //!   ([`LaunchAsk`], `asking`: a folder or hooks to trust, YOLO mode, an
@@ -450,14 +450,14 @@ pub struct Shell<'a> {
     pub before: Option<&'a Screen>,
     /// The agent was there since the command was typed (the backend showed
     /// its own process in the terminal's foreground: its adapter's process
-    /// test, [`crate::agents::AgentDef::own_process`]; or its input box held
-    /// for the ready hold; or one of its startup asks was read), and the
-    /// backend shows the shell alone there again ([`is_shell`]): the agent
-    /// ended, whatever its last frame still shows. The main signal. What
-    /// the shell runs on its own while it starts or draws its prompt never
-    /// counts; an agent whose process the test does not know (an alias's or
-    /// a wrapper's, or one that has no record yet) counts only once its box
-    /// held or it asked.
+    /// test, [`crate::agents::AgentDef::own_process`]; or its own screen was
+    /// read: its input box held for the ready hold, one of its startup
+    /// asks, its sign-in or first-run setup), and the backend shows the
+    /// shell alone there again ([`is_shell`]): the agent ended, whatever its
+    /// last frame still shows. The main signal. What the shell runs on its
+    /// own while it starts or draws its prompt never counts; an agent whose
+    /// process the test does not know (an alias's or a wrapper's, or one
+    /// that has no record yet) counts only once its own screen was read.
     pub returned: bool,
 }
 
