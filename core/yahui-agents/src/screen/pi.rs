@@ -1,5 +1,5 @@
 //! pi's and omp's screens (written against pi 1.6.1 and 1.10.0 and omp
-//! 18.22.2 to 19.6.1; captures in `tests/fixtures/screens/{pi,omp}/`).
+//! 18.22.2 to 19.7.1; captures in `tests/fixtures/screens/{pi,omp}/`).
 //!
 //! pi: the input box is the rows between the last two horizontal rules
 //! (`────`, the upper one may carry a label such as `── ⠙ Working ──`),
@@ -20,10 +20,15 @@
 //! blank (19.6.1 pads some boxes with a blank row under it): `Ask` (one or
 //! more questions with radio options and a Submit row), `Plan Review` and
 //! `Exit plan mode?` (19.6.1); the lowest such box on the screen with no
-//! input box under it, whatever is drawn under the box. A box whose Esc
-//! closes it (`⎋ close`: the `/model` selector, 19.6.1) is a selector the
-//! user opened, not a dialog. Boxes in the transcript (tool rows) have no
-//! key hint row and no `❯` cursor, and are above the input box.
+//! input box under it, whatever is drawn under the box. A box is found by
+//! its frame at any column: 19.7.1 draws a notice over the middle of the
+//! screen at launch, over the status line and the input row. A box whose
+//! Esc closes it (`⎋ close`: the `/model` selector, 19.6.1) is a selector
+//! the user opened, not a dialog; one whose Esc puts it off (`⎋ Not now`:
+//! 19.7.1's notice) is a notice omp offers by itself, read the same way,
+//! with Esc as the key that takes it away. Boxes in the transcript (tool
+//! rows) have no key hint row and no `❯` cursor, and are above the input
+//! box.
 //! omp 19.4.9 draws its `Ask` form above the status line and the input box
 //! instead, without the key hint row: a box with a dialog's title (`Ask`,
 //! `Ask · 1 of 2 answered`), ending right above the status line (blank rows
@@ -153,10 +158,44 @@ fn omp_box_row(s: &Screen) -> Result<usize, &'static str> {
     rows.find(|&b| b > 0 && s.text(b - 1).contains(" > ")).ok_or("no_status_line")
 }
 
+/// The box whose bottom border is row `end`, found by its frame at any
+/// column, as a screen of its own ([`omp_box`] and [`interactive_box`]
+/// read it): its bottom row `╰─…╯`, the nearest row above it starting `╭`
+/// at the same column, the left border of every row between in that
+/// column, and nothing but blanks left of it on any of these rows. omp
+/// draws its dialogs and selectors at column 0 in the input box's place;
+/// 19.7.1 draws a notice over the middle of the screen (blank to its left,
+/// the status line it covers still showing right of its top corner). The
+/// box's screen keeps the row indices: the box's rows from its left border
+/// on, the top row up to its corner `╮`, every other row blank, no styles
+/// (omp's boxes are read by their text).
+fn omp_frame(s: &Screen, end: usize) -> Option<Screen> {
+    let col = s.text(end).chars().position(|c| !c.is_whitespace())?;
+    // Row `i` from the frame's column on, when only blanks are left of it.
+    let from = |i: usize| -> Option<&str> {
+        let t = s.text(i);
+        let (k, _) = t.char_indices().nth(col)?;
+        t[..k].chars().all(char::is_whitespace).then(|| &t[k..])
+    };
+    let bottom = from(end)?;
+    if !(end > 0 && bottom.starts_with('╰') && bottom.ends_with('╯')) {
+        return None;
+    }
+    let top = (0..end).rev().find(|&i| from(i).is_some_and(|r| r.starts_with('╭')))?;
+    let mut rows = vec![Row::default(); s.rows.len()];
+    for (i, row) in rows.iter_mut().enumerate().take(end + 1).skip(top) {
+        let r = from(i)?;
+        let r = if i == top { r.find('╮').map_or(r, |k| &r[..k + '╮'.len_utf8()]) } else { r };
+        *row = Row::new(r);
+    }
+    Some(Screen { rows, styled: false })
+}
+
 /// The bottom border `end` of a box omp asks or offers a choice in (its
-/// dialogs and selectors): framed by `│` rows (`├` for a separator), its
-/// key hint row ([`box_hint`]) naming `⏎` or `↑/↓`, or a row with omp's
-/// `❯` cursor in it.
+/// dialogs, selectors and notices), on the box's screen ([`omp_frame`]):
+/// framed by `│` rows (`├` for a separator), its key hint row
+/// ([`box_hint`]) naming `⏎` or `↑/↓`, or a row with omp's `❯` cursor in
+/// it.
 fn interactive_box(s: &Screen, end: usize) -> bool {
     let t = s.text(end);
     if !(end > 0 && t.starts_with('╰') && t.ends_with('╯')) {
@@ -190,8 +229,9 @@ pub fn read_omp(s: &Screen) -> ScreenState {
     // The live part of the screen: under the input box row when there is
     // one (what is above it is the transcript), else all of it.
     let live = omp_box_row(s).map_or(0, |b| b + 1);
-    if let Some(end) = s.lowest_from(live, |i| interactive_box(s, i)) {
-        return omp_box(s, end);
+    let lowest = (live..s.rows.len()).rev().find_map(|i| omp_frame(s, i).filter(|f| interactive_box(f, i)).map(|f| (i, f)));
+    if let Some((end, frame)) = lowest {
+        return omp_box(&frame, end);
     }
     // The rewind / history view: a hint row with "⏎ rewind".
     if s.lowest_from(live, |i| s.text(i).contains("⏎ rewind")).is_some() {
@@ -419,7 +459,11 @@ fn omp_key_hint(r: &Row) -> Option<usize> {
     (keys_end.is_some_and(|k| k > start) && words.is_some()).then_some(start)
 }
 
-/// A box omp asks in, its bottom border at `end` ([`interactive_box`]).
+/// The key that puts off a notice omp offers by itself ([`omp_box`]).
+const OMP_NOT_NOW: &str = "esc";
+
+/// A box omp asks in, its bottom border at `end` ([`interactive_box`]), on
+/// the box's screen ([`omp_frame`]).
 fn omp_box(s: &Screen, end: usize) -> ScreenState {
     let Some(top) = (0..end).rev().find(|&i| s.text(i).starts_with('╭')) else {
         return ScreenState::Unknown { why: "box_without_top" };
@@ -441,6 +485,16 @@ fn omp_box(s: &Screen, end: usize) -> ScreenState {
             r.strip_prefix("❯ ").is_some_and(|x| !x.starts_with(['◉', '○', '●']))
         })
     };
+    // A notice omp offers by itself, not the agent asking: Esc puts it off
+    // (`⎋ Not now`; 19.7.1's yearly "Wrapped" notice over the screen at
+    // launch, whose Enter plays a full-screen show). It covers the input
+    // box and takes the keys typed, as a selector does. Its Esc is the key
+    // that takes it away and gives the box back (the hint's own words: not
+    // pressed in a test session; a forced send checks that the empty box
+    // came back before it types).
+    if hint.to_lowercase().contains("⎋ not now") {
+        return ScreenState::Menu { menu: MenuKind::Picker, dismiss: Some(OMP_NOT_NOW) };
+    }
     if hint.contains("⎋ close") || (!keys && list()) {
         return ScreenState::Menu { menu: MenuKind::Picker, dismiss: None };
     }
@@ -903,6 +957,7 @@ fn pi_trust(s: &Screen) -> Option<(Dialog, Option<String>)> {
 /// | the setup wizard "Setup step n of 6", step 1 "Sign in to your providers" | `signed_out` |
 /// | its other steps (default model, glyphs, composer, theme, updates) | `first_run_setup` |
 /// | the input box | ready |
+/// | a notice over the input box that Esc puts off ("⏎ Play  ⎋ Not now", 19.7.1, observed) | ready with a menu over the box (`menu_open`) |
 pub fn launch_omp(s: &Screen) -> crate::launch::LaunchScreen {
     use crate::launch::{self as l, unbox, LaunchScreen};
     use yahui_protocol::agent::LaunchReason;
