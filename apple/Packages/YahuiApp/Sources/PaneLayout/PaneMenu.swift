@@ -78,9 +78,9 @@ public struct PaneMenu: View {
 }
 
 /// Pane menu sections as SwiftUI menu items, with dividers between them. A
-/// disabled submenu is a disabled `Menu` with its reason as the help tag on
-/// the Mac; by touch, where an empty submenu is not shown at all, a plain
-/// disabled item that says why.
+/// disabled submenu is a plain disabled item with its reason (the help tag on
+/// the Mac), on every platform (`PaneMenuEntry.opens`): a disabled `Menu` in
+/// the menu bar would still be offered, with nothing in it.
 private struct PaneMenuEntries: View {
     let sections: [[PaneMenuEntry]]
     let shortcuts: ShortcutStore
@@ -94,23 +94,16 @@ private struct PaneMenuEntries: View {
     }
 
     @ViewBuilder private func item(_ e: PaneMenuEntry) -> some View {
-        switch e.kind {
-        case .action(let action):
-            ActionItem(e.title, e.availability, symbol: e.symbol, shortcut: e.command.flatMap { shortcuts.chord($0) },
-                       role: e.destructive ? .destructive : nil) { run(action) }
-        case .submenu(let children):
-            if !Platform.isMac, !e.availability.isEnabled {
-                Button {} label: { MenuItemLabel(e.title, symbol: e.symbol, reason: e.availability.reason) }
-                    .disabled(true)
-            } else {
-                Menu {
-                    AnyView(PaneMenuEntries(sections: children, shortcuts: shortcuts, run: run))
-                } label: {
-                    MenuItemLabel(e.title, symbol: e.symbol, reason: e.availability.reason)
-                }
-                .disabled(!e.availability.isEnabled)
-                .help(e.availability.reason ?? "")
+        if let children = e.opens {
+            Menu {
+                AnyView(PaneMenuEntries(sections: children, shortcuts: shortcuts, run: run))
+            } label: {
+                MenuItemLabel(e.title, symbol: e.symbol, reason: nil)
             }
+        } else {
+            let action: PaneMenuAction? = if case .action(let a) = e.kind { a } else { nil }
+            ActionItem(e.title, e.availability, symbol: e.symbol, shortcut: e.command.flatMap { shortcuts.chord($0) },
+                       role: e.destructive ? .destructive : nil) { if let action { run(action) } }
         }
     }
 }
@@ -130,7 +123,7 @@ private struct PaneMenuEntries: View {
 
     private static func element(_ e: PaneMenuEntry, _ run: @escaping @MainActor @Sendable (PaneMenuAction) -> Void) -> UIMenuElement {
         let image = e.symbol.flatMap { UIImage(systemName: $0) }
-        if case .submenu(let children) = e.kind, e.availability.isEnabled {
+        if let children = e.opens {
             return UIMenu(title: e.title, image: image, children: inline(children, run))
         }
         var attributes: UIMenuElement.Attributes = []

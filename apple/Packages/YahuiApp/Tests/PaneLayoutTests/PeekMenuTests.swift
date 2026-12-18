@@ -76,4 +76,24 @@ struct PeekMenuTests {
         m.closePeek()
         #expect(m.entry(.splitRight, on: Self.pane).availability == .enabled)
     }
+
+    /// Swap With and Move to Tab under the peek are drawn as disabled items with the reason, not as submenus
+    /// (a disabled submenu in the menu bar is still offered, empty); without the peek they open.
+    @Test func theSubmenusUnderThePeekAreDisabledItems() async throws {
+        let (m, _) = try await model()
+        let tab = try #require(m.displayedTab)
+        func entries() -> [String: PaneMenuEntry] {
+            Dictionary(m.paneMenu("A", tab: tab, paneId: "p1", maximized: false).flatMap { $0 }.map { ($0.id, $0) },
+                       uniquingKeysWith: { a, _ in a })
+        }
+        let before = entries()
+        #expect(before["swapWith"]?.opens != nil && before["moveToTab"]?.opens != nil)
+        m.showPeek(terminalId: "x9", machineId: "A")
+        let under = entries()
+        let off = Availability.disabled(L10n.t("availability.peekShown"))
+        for id in ["swapWith", "moveToTab", "hidePane"] {
+            #expect(under[id]?.opens == nil && under[id]?.availability == off, "\(id)")
+        }
+        #expect(under["closePane"]?.availability == .enabled)
+    }
 }

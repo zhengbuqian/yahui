@@ -42,6 +42,13 @@ public struct PaneMenuEntry: Equatable, Sendable, Identifiable {
         if case .action(.command(let c)) = kind { return c }
         return nil
     }
+
+    /// The sections of a submenu drawn as one: an enabled submenu. Every other entry, a disabled submenu
+    /// included, is drawn as an item (disabled with its reason where it is), on every platform.
+    public var opens: [[PaneMenuEntry]]? {
+        guard case .submenu(let sections) = kind, availability.isEnabled else { return nil }
+        return sections
+    }
 }
 
 /// The pane menu (a plate header's long press and its •••, the Mac header's
