@@ -103,16 +103,18 @@ public struct ChatPhoneView: UIViewRepresentable {
     let coversSafeArea: Bool
     /// The page's text size on top of Dynamic Type (`PageZoom`): an iPad plate's chat text size, else 1.
     let textScale: CGFloat
+    let automaticallyHideComposer: Bool
 
     public init(controller: ChatWebController, session: ChatSession?, launchJSON: String? = nil, metaJSON: String, themeId: String,
                 interactive: Bool = true, terminalId: String? = nil, failure: String? = nil, coversSafeArea: Bool = true,
-                textScale: CGFloat = 1) {
+                textScale: CGFloat = 1, automaticallyHideComposer: Bool = false) {
         self.controller = controller; self.session = session; self.launchJSON = launchJSON; self.metaJSON = metaJSON; self.themeId = themeId
         self.interactive = interactive
         self.terminalId = terminalId
         self.failure = failure
         self.coversSafeArea = coversSafeArea
         self.textScale = textScale
+        self.automaticallyHideComposer = automaticallyHideComposer
     }
 
     public func makeUIView(context: Context) -> ChatPhoneHostView { ChatPhoneHostView() }
@@ -120,6 +122,7 @@ public struct ChatPhoneView: UIViewRepresentable {
     public func updateUIView(_ view: ChatPhoneHostView, context: Context) {
         view.exposesContent = interactive
         view.isUserInteractionEnabled = interactive
+        controller.setAutomaticallyHidden(automaticallyHideComposer)
         let controller = controller, terminalId = terminalId, interactive = interactive
         view.onWindow = {
             guard interactive, KeyboardHandoff.toComposer(terminalId: terminalId, nothingHoldsNow: true) else { return }
@@ -235,6 +238,7 @@ public struct ChatPaneContent: View {
     let metaJSON: String
     let themeId: String
     let focused: Bool
+    let automaticallyHideComposer: Bool
     let terminalId: String?
     /// The window's chat text size (View › Increase, Decrease and Reset Text Size: `AppPreferences.chatZoomPercent`),
     /// on top of Dynamic Type.
@@ -245,10 +249,11 @@ public struct ChatPaneContent: View {
     /// iPad: the Mac's in-pane context menu has no counterpart (the plate header's menu serves), nor its
     /// keyboard claim (`stillWants`: a tap in the page or the box takes the keyboard).
     public init(controller: ChatWebController, session: ChatSession?, launchJSON: String? = nil, metaJSON: String, themeId: String,
-                focused: Bool, terminalId: String? = nil, contextMenu: (@MainActor () -> Void)? = nil,
+                focused: Bool, automaticallyHideComposer: Bool = false, terminalId: String? = nil, contextMenu: (@MainActor () -> Void)? = nil,
                 stillWants: (@MainActor () -> Bool)? = nil) {
         self.controller = controller; self.session = session; self.launchJSON = launchJSON; self.metaJSON = metaJSON
         self.themeId = themeId; self.focused = focused
+        self.automaticallyHideComposer = automaticallyHideComposer
         self.terminalId = terminalId
     }
 
@@ -263,7 +268,8 @@ public struct ChatPaneContent: View {
         let scale = CGFloat(zoomPercent) / 100
         VStack(spacing: 0) {
             ChatPhoneView(controller: controller, session: session, launchJSON: launchJSON, metaJSON: Self.native(metaJSON),
-                          themeId: themeId, terminalId: terminalId, coversSafeArea: false, textScale: scale)
+                          themeId: themeId, terminalId: terminalId, coversSafeArea: false, textScale: scale,
+                          automaticallyHideComposer: automaticallyHideComposer)
             if let app = controller.model {
                 // A wide plate: the box under the page's text column, as wide as the tray above it.
                 let _ = typeSize

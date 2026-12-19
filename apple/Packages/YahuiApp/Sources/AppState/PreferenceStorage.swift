@@ -101,6 +101,8 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         var showInspectorOnLaunch = false
         var showUnrenderable = false
         var showHooks = false
+        var hideInputOfMutedPanes = false
+        var showInputOnlyInFocusedPane = false
         var showMessageTimes = false
         var keepInnerScroll = false
         var scrollToBottomOnSend = false
@@ -121,6 +123,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         var hiddenUsageGroups: Set<String> = []
 
         init(showAgentStatus: Bool = true, showInspectorOnLaunch: Bool = false, showUnrenderable: Bool = false, showHooks: Bool = false,
+             hideInputOfMutedPanes: Bool = false, showInputOnlyInFocusedPane: Bool = false,
              showMessageTimes: Bool = false, keepInnerScroll: Bool = false, scrollToBottomOnSend: Bool = false, showCopyFinal: Bool = false,
              copyMarkdown: Bool = true, dimCompacted: Bool = true, autoDismissTasks: Bool = false, projectIconsFromGitHub: Bool = true, showSidebarOnHover: Bool = true, showHomeFirst: Bool = true,
              showBackends: Bool = true, groupProjects: Bool = false, messageWidth: MessageWidth = .standard, reducedPreloadOnCellular: Bool = true,
@@ -130,6 +133,8 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
             self.showInspectorOnLaunch = showInspectorOnLaunch
             self.showUnrenderable = showUnrenderable
             self.showHooks = showHooks
+            self.hideInputOfMutedPanes = hideInputOfMutedPanes
+            self.showInputOnlyInFocusedPane = showInputOnlyInFocusedPane
             self.showMessageTimes = showMessageTimes
             self.keepInnerScroll = keepInnerScroll
             self.scrollToBottomOnSend = scrollToBottomOnSend
@@ -158,6 +163,8 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
             showInspectorOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .showInspectorOnLaunch) ?? false
             showUnrenderable = try c.decodeIfPresent(Bool.self, forKey: .showUnrenderable) ?? false
             showHooks = try c.decodeIfPresent(Bool.self, forKey: .showHooks) ?? false
+            hideInputOfMutedPanes = try c.decodeIfPresent(Bool.self, forKey: .hideInputOfMutedPanes) ?? false
+            showInputOnlyInFocusedPane = try c.decodeIfPresent(Bool.self, forKey: .showInputOnlyInFocusedPane) ?? false
             showMessageTimes = try c.decodeIfPresent(Bool.self, forKey: .showMessageTimes) ?? false
             keepInnerScroll = try c.decodeIfPresent(Bool.self, forKey: .keepInnerScroll) ?? false
             scrollToBottomOnSend = try c.decodeIfPresent(Bool.self, forKey: .scrollToBottomOnSend) ?? false
@@ -193,6 +200,14 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
     /// default: left out at display time (the page filters; the record and the hooks themselves
     /// are unchanged).
     public var showHooks: Bool { didSet { save() } }
+    public var hideInputOfMutedPanes: Bool { didSet { save() } }
+    public var showInputOnlyInFocusedPane: Bool { didSet { save() } }
+
+    /// Visibility follows the pane's selection, independent of keyboard focus.
+    public func automaticallyHidesInput(paneMuted: Bool, tabMuted: Bool, multiPaneOnTouch: Bool, focused: Bool) -> Bool {
+        (hideInputOfMutedPanes && (paneMuted || tabMuted)) ||
+            (showInputOnlyInFocusedPane && multiPaneOnTouch && !focused)
+    }
     /// The chat shows each message's time under it. Off by default.
     public var showMessageTimes: Bool { didSet { save() } }
     /// Scrolling inside an inner scroll area of the chat (tool output, code)
@@ -281,6 +296,8 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         showInspectorOnLaunch = s.showInspectorOnLaunch
         showUnrenderable = s.showUnrenderable
         showHooks = s.showHooks
+        hideInputOfMutedPanes = s.hideInputOfMutedPanes
+        showInputOnlyInFocusedPane = s.showInputOnlyInFocusedPane
         showMessageTimes = s.showMessageTimes
         keepInnerScroll = s.keepInnerScroll
         scrollToBottomOnSend = s.scrollToBottomOnSend
@@ -303,7 +320,8 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
 
     private func save() {
         storage.save(Saved(showAgentStatus: showAgentStatus, showInspectorOnLaunch: showInspectorOnLaunch,
-                           showUnrenderable: showUnrenderable, showHooks: showHooks, showMessageTimes: showMessageTimes, keepInnerScroll: keepInnerScroll,
+                           showUnrenderable: showUnrenderable, showHooks: showHooks,
+                           hideInputOfMutedPanes: hideInputOfMutedPanes, showInputOnlyInFocusedPane: showInputOnlyInFocusedPane, showMessageTimes: showMessageTimes, keepInnerScroll: keepInnerScroll,
                            scrollToBottomOnSend: scrollToBottomOnSend, showCopyFinal: showCopyFinal, copyMarkdown: copyMarkdown, dimCompacted: dimCompacted,
                            autoDismissTasks: autoDismissTasks,
                            projectIconsFromGitHub: projectIconsFromGitHub, showSidebarOnHover: showSidebarOnHover,

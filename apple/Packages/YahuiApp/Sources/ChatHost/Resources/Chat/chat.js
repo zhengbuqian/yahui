@@ -5222,9 +5222,10 @@
     focusComposer() { focusComposer(); return document.activeElement === $('#composer-input'); },
     /** Show or Hide Composer: hidden, the messages take its space (queued rows and the live-work bar stay);
      *  shown again, it takes the keyboard. Answers whether the composer is shown and focused. */
-    setComposerHidden(h) {
+    setComposerHidden(h, takeFocus = true) {
       document.body.classList.toggle('composer-hidden', !!h);
-      if (!h) focusComposer();
+      if (h && document.activeElement?.closest('#composer')) document.activeElement.blur();
+      if (!h && takeFocus) focusComposer();
       return !h && document.activeElement === $('#composer-input');
     },
     /** The native box (meta.nativeComposer): what the user does there, through the same

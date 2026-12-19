@@ -22,6 +22,8 @@ import UniformTypeIdentifiers
     public var focusPending = false
     /// Show or Hide Composer: the user hid this pane's box (the page's `composerHidden`).
     public internal(set) var hidden = false
+    public internal(set) var automaticallyHidden = false
+    public var isHidden: Bool { hidden || automaticallyHidden }
 
     @ObservationIgnored weak var controller: ChatWebController?
     @ObservationIgnored private var thumbs: [String: CGImage] = [:]

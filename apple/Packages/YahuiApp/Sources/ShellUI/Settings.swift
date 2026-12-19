@@ -223,6 +223,12 @@ private struct AppearancePage: View {
                 }
             }
             Section(L10n.t("settings.sectionChat")) {
+                Toggle(L10n.t("settings.hideInputOfMutedPanes"), isOn: Binding(get: { preferences.hideInputOfMutedPanes }, set: { preferences.hideInputOfMutedPanes = $0 }))
+                    .accessibilityIdentifier("settings.hideInputOfMutedPanes")
+                #if os(iOS)
+                Toggle(L10n.t("settings.showInputOnlyInFocusedPane"), isOn: Binding(get: { preferences.showInputOnlyInFocusedPane }, set: { preferences.showInputOnlyInFocusedPane = $0 }))
+                    .accessibilityIdentifier("settings.showInputOnlyInFocusedPane")
+                #endif
                 #if os(macOS)
                 Picker(L10n.t("settings.messageWidth"), selection: Binding(get: { preferences.messageWidth }, set: { preferences.messageWidth = $0 })) {
                     ForEach(MessageWidth.allCases) { Text($0.name).tag($0) }

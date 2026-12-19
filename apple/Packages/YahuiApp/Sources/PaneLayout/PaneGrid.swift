@@ -1075,12 +1075,20 @@ struct PanePlate: View {
     @ViewBuilder private var contentView: some View {
         switch content {
         case .chat:
+            #if os(iOS)
+            let multiPaneOnTouch = tab.paneIds.count > 1
+            #else
+            let multiPaneOnTouch = false
+            #endif
+            let hideInput = model.preferences.automaticallyHidesInput(
+                paneMuted: model.isPaneMuted(machineId, paneId), tabMuted: tab.muted,
+                multiPaneOnTouch: multiPaneOnTouch, focused: focused)
             let chat = ChatPaneContent(controller: ChatViewRegistry.shared.controller(machineId: machineId, paneId: paneId, model: model),
                                        session: model.chatSession(machineId, paneId),
                                        launchJSON: model.paneLaunch(machineId, paneId)?.json,
                                        metaJSON: ChatMeta.json(model: model, machineId: machineId, paneId: paneId),
                                        themeId: theme.id, focused: focused && model.focusArea == .panes,
-                                       terminalId: pane?.terminalId, contextMenu: paneMenuItems, stillWants: stillWants)
+                                       automaticallyHideComposer: hideInput, terminalId: pane?.terminalId, contextMenu: paneMenuItems, stillWants: stillWants)
             chat.chatZoom(model.preferences.chatZoomPercent)
                 .debugFrame("chat:\(paneId)")
                 .accessibilityLabel(L10n.t("plate.chat"))

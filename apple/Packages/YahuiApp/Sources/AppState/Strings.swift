@@ -1020,6 +1020,8 @@ public enum L10n {
         "settings.groupHome.automatic": "Automatic",
         "settings.groupHome.automaticOn": "Automatic (%@)",
         "settings.sectionChat": "Chat",
+        "settings.hideInputOfMutedPanes": "Hide input of muted panes",
+        "settings.showInputOnlyInFocusedPane": "Show input only in focused pane",
         "settings.showUnrenderable": "Show items Yahui can't display",
         "settings.showUnrenderableDetail": "Placeholders for records Yahui can't read or doesn't support yet. Requests and errors always show.",
         "settings.showHooks": "Show hook events",

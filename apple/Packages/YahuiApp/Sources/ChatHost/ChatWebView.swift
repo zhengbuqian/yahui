@@ -352,6 +352,22 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     var composerFocusPending = false
     /// The user hid this pane's composer (Show or Hide Composer).
     public internal(set) var composerHidden = false { didSet { composerLink.hidden = composerHidden } }
+
+    private var composerIsHidden: Bool { composerLink.isHidden }
+
+    /// Appearance rules are independent of a pane's manual Show/Hide toggle.
+    func setAutomaticallyHidden(_ hidden: Bool) {
+        guard composerLink.automaticallyHidden != hidden else { return }
+        let wasHidden = composerIsHidden
+        composerLink.automaticallyHidden = hidden
+        if composerIsHidden {
+            composerFocusPending = false
+            composerLink.focusPending = false
+        }
+        if wasHidden != composerIsHidden {
+            call("yahuiChat.setComposerHidden(\(composerIsHidden), false)")
+        }
+    }
     #if os(iOS)
     /// The page draws under the safe areas (`TouchChatPage.viewport`): set by each host as it takes the web
     /// view (the iPhone's full-screen pane, not an iPad plate), so a kept page moved to another host follows it.
@@ -411,7 +427,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
             // The attachments of this device's recent sends (their images are answered from memory when read).
             call("yahuiChat.sentAttachments(\(Self.jsonAny(SentAttachments.shared.pagePayload(machineId: machineId, paths: []))))")
             if launchJSON != nil { call(ChatLaunchContract.setLaunch(launchJSON)) }
-            if composerHidden { call("yahuiChat.setComposerHidden(true)") }
+            if composerIsHidden { call("yahuiChat.setComposerHidden(true, false)") }
             if composerFocusPending {
                 composerFocusPending = false
                 focusComposer()
@@ -818,15 +834,16 @@ extension ChatWebController {
         composerHidden.toggle()
         #if os(macOS)
         // Shown from the menu bar with the keyboard elsewhere: the page takes it, then its composer.
-        if !composerHidden, let w = webView.window, !ChatPaneContent.holds(w, webView) { w.makeFirstResponder(webView) }
+        if !composerIsHidden, let w = webView.window, !ChatPaneContent.holds(w, webView) { w.makeFirstResponder(webView) }
         #endif
-        call("yahuiChat.setComposerHidden(\(composerHidden))")
+        call("yahuiChat.setComposerHidden(\(composerIsHidden))")
         // The native box shown again takes the keyboard, as the page's composer does.
-        if nativeComposer, !composerHidden { composerLink.requestFocus() }
+        if nativeComposer, !composerIsHidden { composerLink.requestFocus() }
     }
 
     /// Focuses the composer (caret in it): the keyboard handoff from the pane's terminal, and checks.
     public func focusComposer() {
+        guard !composerIsHidden else { return }
         // The native box (touch): its field.
         if nativeComposer { composerLink.requestFocus(); return }
         // A page still loading takes it once ready (the handoff comes as the pane's chat first appears).
@@ -847,17 +864,19 @@ public struct ChatPaneContent: NSViewRepresentable {
     let metaJSON: String
     let themeId: String
     let focused: Bool
+    let automaticallyHideComposer: Bool
     /// The pane's terminal: when it held the keyboard as the pane switched to this chat, the composer takes it.
     let terminalId: String?
     let contextMenu: (@MainActor () -> [NSMenuItem])?
     /// Asked when a later claim runs: this pane is still the focused one (`focused` is the last update's).
     let stillWants: (@MainActor () -> Bool)?
 
-    public init(controller: ChatWebController, session: ChatSession?, launchJSON: String? = nil, metaJSON: String, themeId: String, focused: Bool,
+    public init(controller: ChatWebController, session: ChatSession?, launchJSON: String? = nil, metaJSON: String, themeId: String, focused: Bool, automaticallyHideComposer: Bool = false,
                 terminalId: String? = nil, contextMenu: (@MainActor () -> [NSMenuItem])? = nil,
                 stillWants: (@MainActor () -> Bool)? = nil) {
         self.controller = controller; self.session = session; self.launchJSON = launchJSON; self.metaJSON = metaJSON
         self.themeId = themeId; self.focused = focused
+        self.automaticallyHideComposer = automaticallyHideComposer
         self.terminalId = terminalId
         self.contextMenu = contextMenu
         self.stillWants = stillWants
@@ -878,6 +897,7 @@ public struct ChatPaneContent: NSViewRepresentable {
         (controller.webView as? ChatWKWebView)?.paneMenu = contextMenu
         controller.setTheme(themeId)
         controller.setMeta(metaJSON)
+        controller.setAutomaticallyHidden(automaticallyHideComposer)
         controller.attach(session, launch: launchJSON)
         let focused = focused, terminalId = terminalId, stillWants = stillWants
         view.onWindow = { @MainActor [weak view, controller] in
