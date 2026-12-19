@@ -814,7 +814,10 @@ struct PaneBody: View {
                                   session: model.chatSession(machineId, paneId),
                                   launchJSON: model.paneLaunch(machineId, paneId)?.json,
                                   metaJSON: ChatMeta.json(model: model, machineId: machineId, paneId: paneId, extra: ["nativeComposer": true]),
-                                  themeId: theme.id, interactive: active, terminalId: pane?.terminalId)
+                                  themeId: theme.id, interactive: active, terminalId: pane?.terminalId,
+                                  automaticallyHideComposer: model.preferences.automaticallyHidesInput(
+                                      paneMuted: model.isPaneMuted(machineId, paneId), tabMuted: tab.muted,
+                                      multiPaneOnTouch: false, focused: true))
                         .accessibilityIdentifier(active ? "pane.chat" : "pane.chat.neighbour")
                     ComposerBoxView(app: model, link: controller.composerLink, interactive: active)
                 }

@@ -44,7 +44,17 @@ public struct ComposerBoxView: View {
 
     public var body: some View {
         // Show or Hide Composer: hidden, the page's messages take its place.
-        if !link.hidden { content }
+        Group {
+            if !link.isHidden { content }
+        }
+        .onChange(of: link.isHidden) { _, hidden in
+            if hidden { focused = false }
+        }
+        .onChange(of: focused) { _, on in
+            // Which chat holds the keyboard (KeyboardHandoff): the box is not inside the page's web view.
+            if let key = link.paneKey { KeyboardHandoff.chatFocus(key, on) }
+            if on { link.focused() }
+        }
     }
 
     private var content: some View {
@@ -112,11 +122,6 @@ public struct ComposerBoxView: View {
         .onChange(of: ObjectIdentifier(link)) { model.attach(link) }
         .onChange(of: model.text) { model.edited() }
         .onChange(of: model.focusTick) { if active { focused = true } }
-        .onChange(of: focused) { _, on in
-            // Which chat holds the keyboard (KeyboardHandoff): the box is not inside the page's web view.
-            if let key = link.paneKey { KeyboardHandoff.chatFocus(key, on) }
-            if on { link.focused() }
-        }
         // Another plate took the focus: the keyboard leaves this box unless that pane took it already.
         .onChange(of: focusedPane) { _, f in
             guard !f else { return }

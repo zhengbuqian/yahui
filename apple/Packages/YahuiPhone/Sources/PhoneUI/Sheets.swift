@@ -509,6 +509,12 @@ struct AppearanceView: View {
                 }
             }
             Section(L10n.t("settings.sectionChat")) {
+                Toggle(L10n.t("settings.hideInputOfMutedPanes"), isOn: Binding(get: { preferences.hideInputOfMutedPanes }, set: { preferences.hideInputOfMutedPanes = $0 }))
+                    .accessibilityIdentifier("settings.hideInputOfMutedPanes")
+                if window {
+                    Toggle(L10n.t("settings.showInputOnlyInFocusedPane"), isOn: Binding(get: { preferences.showInputOnlyInFocusedPane }, set: { preferences.showInputOnlyInFocusedPane = $0 }))
+                        .accessibilityIdentifier("settings.showInputOnlyInFocusedPane")
+                }
                 Toggle(isOn: Binding(get: { preferences.showUnrenderable }, set: { preferences.showUnrenderable = $0 })) {
                     Text(L10n.t("settings.showUnrenderable"))
                     Text(L10n.t("settings.showUnrenderableDetail"))
