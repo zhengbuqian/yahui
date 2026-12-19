@@ -65,6 +65,9 @@ public protocol ClientAPI: AnyObject, Sendable {
     func unwatchCatalog(machineId: String)
     /// The sidebar projection under `preferences` (the library computes it).
     func sidebar(preferences: SidebarPreferences) -> SidebarTree
+    /// A dedicated cursor for one store. Its first read is always a snapshot.
+    func makeCatalogReader(machineId: String) -> CatalogReader?
+    func makeSidebarReader() -> SidebarReader?
     /// Submits one management command; the library generates the command id
     /// and never resubmits. `runtimeId` nil lets the library pick the runtime
     /// from the entities the input names.
@@ -154,6 +157,8 @@ public protocol ClientAPI: AnyObject, Sendable {
 }
 
 extension ClientAPI {
+    public func makeCatalogReader(machineId: String) -> CatalogReader? { nil }
+    public func makeSidebarReader() -> SidebarReader? { nil }
     public func unresolvedMachines() -> [UnresolvedMachineInfo] { [] }
     public func followedCommands() -> [String]? { nil }
     public func usage() -> [ProviderUsageInfo] { [] }

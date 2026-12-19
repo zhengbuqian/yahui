@@ -48,7 +48,6 @@ import ObjectiveC
         #if DEBUG
         webView.isInspectable = true
         #endif
-        PageZoom.apply(webView)
     }
 }
 
@@ -63,7 +62,7 @@ import ObjectiveC
 /// the right edge with an empty area under the composer (and overflowed at a
 /// larger size). CSS zoom on the root element scales lengths while the root's
 /// 100% boxes still fill the view.
-@MainActor enum PageZoom {
+@MainActor struct PageZoom {
     static func factor(_ category: UIContentSizeCategory) -> CGFloat {
         let body = UIFontMetrics(forTextStyle: .body).scaledValue(for: 17, compatibleWith: UITraitCollection(preferredContentSizeCategory: category))
         return min(max(body / 17, 0.85), 1.5)
@@ -76,10 +75,14 @@ import ObjectiveC
         "document.documentElement.style.zoom = '\(String(format: "%.3f", z))';"
     }
 
-    /// On every update of the hosting view (cheap; a text size change applies at once).
-    static func apply(_ webView: WKWebView, scale: CGFloat = 1) {
+    private var applied: CGFloat?
+
+    mutating func apply(_ webView: WKWebView, scale: CGFloat = 1, newDocument: Bool = false) {
         if webView.pageZoom != 1 { webView.pageZoom = 1 }
-        webView.evaluateJavaScript(script(current() * scale), completionHandler: nil)
+        let value = Self.current() * scale
+        guard newDocument || applied != value else { return }
+        applied = value
+        webView.evaluateJavaScript(Self.script(value), completionHandler: nil)
     }
 }
 
@@ -145,6 +148,7 @@ public struct ChatPhoneView: UIViewRepresentable {
 /// the web view's own scroll view at the origin.
 public final class ChatPhoneHostView: UIView {
     private weak var hosted: WKWebView?
+    private weak var viewport: WebViewport?
     private var offsetWatch: NSKeyValueObservation?
     /// Runs once the view is in a window (the keyboard handoff from the pane's terminal).
     var onWindow: (@MainActor () -> Void)?
@@ -173,15 +177,16 @@ public final class ChatPhoneHostView: UIView {
     }
 
     func host(_ v: WKWebView?) {
-        if hosted === v { return }
-        if let h = hosted, h.superview === self { h.removeFromSuperview() }
+        if hosted === v, viewport?.superview === self { return }
+        if viewport?.superview === self { viewport?.removeFromSuperview() }
+        viewport = nil
         offsetWatch = nil
         hosted = v
-        guard let v else { return }
-        v.removeFromSuperview()
-        v.frame = bounds
-        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addSubview(v)
+        guard let v, let parent = v.superview as? WebViewport else { return }
+        viewport = parent
+        addSubview(parent)
+        parent.fit(in: self)
+        setNeedsLayout()
         offsetWatch = v.scrollView.observe(\.contentOffset, options: [.new]) { sv, _ in
             MainActor.assumeIsolated { if sv.contentOffset != .zero { sv.contentOffset = .zero } }
         }
@@ -190,7 +195,8 @@ public final class ChatPhoneHostView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        if let h = hosted, h.frame != bounds { h.frame = bounds }
+        guard let viewport, viewport.superview === self else { return }
+        viewport.fit(in: self)
         if let h = hosted { NoFormAccessoryBar.apply(h) }
     }
 }

@@ -484,6 +484,21 @@ void uniffi_yahui_ffi_fn_method_catalogevents_close(uint64_t ptr, RustCallStatus
 uint64_t uniffi_yahui_ffi_fn_method_catalogevents_next(uint64_t ptr
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_CLONE_CATALOGREADER
+#define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_CLONE_CATALOGREADER
+uint64_t uniffi_yahui_ffi_fn_clone_catalogreader(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_FREE_CATALOGREADER
+#define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_FREE_CATALOGREADER
+void uniffi_yahui_ffi_fn_free_catalogreader(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_CATALOGREADER_READ
+#define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_CATALOGREADER_READ
+RustBuffer uniffi_yahui_ffi_fn_method_catalogreader_read(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_CLONE_CLIENTEVENTS
 #define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_CLONE_CLIENTEVENTS
 uint64_t uniffi_yahui_ffi_fn_clone_clientevents(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -572,6 +587,11 @@ RustBuffer uniffi_yahui_ffi_fn_method_yahuiclient_catalog(uint64_t ptr, RustBuff
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_YAHUICLIENT_CATALOG_EVENTS
 #define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_YAHUICLIENT_CATALOG_EVENTS
 uint64_t uniffi_yahui_ffi_fn_method_yahuiclient_catalog_events(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_YAHUICLIENT_CATALOG_READER
+#define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_YAHUICLIENT_CATALOG_READER
+uint64_t uniffi_yahui_ffi_fn_method_yahuiclient_catalog_reader(uint64_t ptr, RustBuffer machine_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_YAHUICLIENT_COMMAND_GET
@@ -1122,6 +1142,11 @@ uint64_t uniffi_yahui_ffi_fn_clone_sidebarmodel(uint64_t handle, RustCallStatus 
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_FREE_SIDEBARMODEL
 #define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_FREE_SIDEBARMODEL
 void uniffi_yahui_ffi_fn_free_sidebarmodel(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_SIDEBARMODEL_REFRESH
+#define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_SIDEBARMODEL_REFRESH
+RustBuffer uniffi_yahui_ffi_fn_method_sidebarmodel_refresh(uint64_t ptr, RustBuffer prefs, int8_t force, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_FN_METHOD_SIDEBARMODEL_UPDATE
@@ -1929,6 +1954,12 @@ uint16_t uniffi_yahui_ffi_checksum_method_catalogevents_next(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_CATALOGREADER_READ
+#define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_CATALOGREADER_READ
+uint16_t uniffi_yahui_ffi_checksum_method_catalogreader_read(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_CLIENTEVENTS_CLOSE
 #define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_CLIENTEVENTS_CLOSE
 uint16_t uniffi_yahui_ffi_checksum_method_clientevents_close(void
@@ -1998,6 +2029,12 @@ uint16_t uniffi_yahui_ffi_checksum_method_yahuiclient_catalog(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_YAHUICLIENT_CATALOG_EVENTS
 #define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_YAHUICLIENT_CATALOG_EVENTS
 uint16_t uniffi_yahui_ffi_checksum_method_yahuiclient_catalog_events(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_YAHUICLIENT_CATALOG_READER
+#define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_YAHUICLIENT_CATALOG_READER
+uint16_t uniffi_yahui_ffi_checksum_method_yahuiclient_catalog_reader(void
     
 );
 #endif
@@ -2562,6 +2599,12 @@ uint16_t uniffi_yahui_ffi_checksum_method_networkdebugfeed_next(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_NETWORKDEBUGFEED_RESET
 #define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_NETWORKDEBUGFEED_RESET
 uint16_t uniffi_yahui_ffi_checksum_method_networkdebugfeed_reset(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_SIDEBARMODEL_REFRESH
+#define UNIFFI_FFIDEF_UNIFFI_YAHUI_FFI_CHECKSUM_METHOD_SIDEBARMODEL_REFRESH
+uint16_t uniffi_yahui_ffi_checksum_method_sidebarmodel_refresh(void
     
 );
 #endif

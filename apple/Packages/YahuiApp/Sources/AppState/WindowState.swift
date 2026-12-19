@@ -28,6 +28,18 @@ public struct WorkspaceRef: Equatable, Hashable, Sendable, Codable {
 
     public let id: String
     public private(set) var selectedRowId: String?
+
+    /// A visible line observes its own key. A switch touches just the old
+    /// and new keys, without keeping a dictionary of previously seen rows.
+    public subscript(selected id: String?) -> Bool {
+        guard let id else { return false }
+        access(keyPath: \.[selected: id])
+        return _selectedRowId == id
+    }
+    public subscript(picked ref: WorkspaceRef) -> Bool {
+        access(keyPath: \.[picked: ref])
+        return _selectedWorkspace == ref
+    }
     public private(set) var selectedWorkspace: WorkspaceRef?
     /// workspace id -> tab id
     public private(set) var selectedTabs: [String: String]
@@ -108,8 +120,21 @@ public struct WorkspaceRef: Equatable, Hashable, Sendable, Codable {
     /// Selects a sidebar row; a workspace row (or an agent's workspace) also
     /// becomes the displayed workspace.
     public func select(row: SidebarRow?, workspace: WorkspaceRef?) {
-        selectedRowId = row?.id
-        selectedWorkspace = workspace
+        let old = selectedRowId, new = row?.id
+        if old != new {
+            withMutation(keyPath: \.[selected: old]) {
+                withMutation(keyPath: \.[selected: new]) { selectedRowId = new }
+            }
+        }
+        if selectedWorkspace != workspace {
+            func selectNew() {
+                if let workspace {
+                    withMutation(keyPath: \.[picked: workspace]) { selectedWorkspace = workspace }
+                } else { selectedWorkspace = nil }
+            }
+            if let old = selectedWorkspace { withMutation(keyPath: \.[picked: old]) { selectNew() } }
+            else { selectNew() }
+        }
         save()
     }
 

@@ -9,6 +9,30 @@ import Observation
 import SwiftUI
 import WebKit
 
+#if os(macOS)
+typealias WebViewportBase = NSView
+#else
+typealias WebViewportBase = UIView
+#endif
+
+/// The page stays in this view for its lifetime. Only the viewport changes
+/// hosts. Wait for real bounds before reflowing a long document.
+final class WebViewport: WebViewportBase {
+    func install(_ page: WKWebView) {
+        #if os(macOS)
+        page.autoresizingMask = [.width, .height]
+        #else
+        page.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        #endif
+        addSubview(page)
+    }
+
+    func fit(in host: WebViewportBase) {
+        guard superview === host, !host.bounds.isEmpty, frame != host.bounds else { return }
+        frame = host.bounds
+    }
+}
+
 /// The chat pane: one transparent web view per pane (Resources/Chat), fed by
 /// the pane's `ChatSession`. The page renders and keeps the reading position;
 /// this side owns the watch, content reads, sending and the bridge.
@@ -85,6 +109,8 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     /// The pane's id; a pending pane's page moves to the id its create returned (`handOver`).
     public private(set) var paneId: String
     public let webView: WKWebView
+    // Keep the page in its own viewport even while its tab has no SwiftUI host.
+    private let viewport = WebViewport()
     weak var model: AppModel?
     public private(set) var session: ChatSession?
     private(set) var child: ChatSession?
@@ -172,6 +198,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
             MainActor.assumeIsolated { self?.call("yahuiChat.setLatencyTracing(\(on))") }
         }
         followLaunch()
+        viewport.install(webView)
         #if os(macOS)
         ChatPopupDismissal.install()
         ChatEditMenu.install()
@@ -382,11 +409,12 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     /// The page's text size on top of Dynamic Type (`PageZoom`): set by each host on every update (an iPad
     /// plate's chat text size, 1 elsewhere), so a kept page moved to another host follows it. `ready` sets it again
     /// over the zoom the page loaded with.
+    private var zoom = PageZoom()
     private(set) var textScale: CGFloat = 1
 
     func setTextScale(_ scale: CGFloat) {
         textScale = scale
-        PageZoom.apply(webView, scale: scale)
+        if ready { zoom.apply(webView, scale: scale) }
     }
     #endif
 
@@ -414,7 +442,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
             composerLink.pageLoaded()
             #if os(iOS)
             call(TouchChatPage.viewport(cover: coversSafeArea))
-            if textScale != 1 { call(PageZoom.script(PageZoom.current() * textScale)) }
+            zoom.apply(webView, scale: textScale, newDocument: true)
             #endif
             if let theme { call("yahuiChat.setTheme(\(Self.js(theme)))") }
             if let metaJSON { call("yahuiChat.setMeta(\(metaJSON))") }
@@ -954,6 +982,7 @@ public struct ChatPaneContent: NSViewRepresentable {
 /// (Reload, Inspect Element, Look Up, Translate, Search, Share, Speech, Back,
 /// Forward, link and image items) are removed.
 public final class ChatWKWebView: WKWebView, PaneKeyboardView {
+
     var paneMenu: (@MainActor () -> [NSMenuItem])?
     /// `machine/pane`: which chat holds the keyboard (KeyboardHandoff).
     var paneKey = ""
@@ -1150,8 +1179,22 @@ extension KeyboardHandoff {
     }
 }
 
+
+
 public final class ChatHostView: NSView {
     private weak var hosted: WKWebView?
+    private var viewport: NSView?
+    public override func layout() {
+        super.layout()
+        fitViewport()
+    }
+
+    /// A replacement host can start at zero size. Preserve the last useful
+    /// viewport until layout instead of reflowing the transcript twice.
+    private func fitViewport() {
+        guard let viewport, viewport.superview === self, !bounds.isEmpty else { return }
+        if viewport.frame != bounds { viewport.frame = bounds }
+    }
     /// The pane's claim of the keyboard, run again once the view is in a window (the switch's first update
     /// comes before it is).
     var onWindow: (@MainActor () -> Void)?
@@ -1162,14 +1205,16 @@ public final class ChatHostView: NSView {
     }
 
     func host(_ v: WKWebView?) {
-        if hosted === v { return }
-        if let h = hosted, h.superview === self { h.removeFromSuperview() }
+        if hosted === v, viewport?.superview === self { return }
+        if viewport?.superview === self { viewport?.removeFromSuperview() }
+        viewport = nil
         hosted = v
         guard let v else { return }
-        v.removeFromSuperview()
-        v.frame = bounds
-        v.autoresizingMask = [.width, .height]
-        addSubview(v)
+        let parent = v.superview as? WebViewport ?? v
+        viewport = parent
+        addSubview(parent)
+        fitViewport()
+        needsLayout = true
     }
 }
 

@@ -183,6 +183,7 @@ private struct SidebarContent: View {
                     scrollbar.update(m)
                 }
                 .overlay(alignment: .topTrailing) { SidebarScrollThumb(scrollbar: scrollbar) }
+                .coordinateSpace(name: "workspace-list")
                 // Where its rows can be seen: only there they take a dragged row.
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rowDrag.list = $0 }
                 #endif
@@ -484,7 +485,7 @@ private struct SidebarLine: View {
     }
 
     private func rowLine(_ row: SidebarRow) -> some View {
-        let selected = SidebarPick.marks(line: item.id, row: row.id, cursorLine: cursorLine, selectedRowId: model.window.selectedRowId)
+        let selected = cursorLine.map { $0 == item.id } ?? model.window[selected: row.id]
         // A group's list is not ordered by the catalog: nothing is dragged or dropped there.
         let ref = item.section == .group ? nil : workspaceRef(row)
         let drop = dropLine(ref)
@@ -534,7 +535,7 @@ private struct SidebarLine: View {
     /// A Needs You line: "pane · tab", then the workspace (when it is not the project's own) and
     /// what the agent waits for. A click opens the agent's workspace on its tab and pane.
     private func needsLine(_ e: NeedsYouEntry, row: SidebarRow?) -> some View {
-        let selected = SidebarPick.marks(line: item.id, row: row?.id, cursorLine: cursorLine, selectedRowId: model.window.selectedRowId)
+        let selected = cursorLine.map { $0 == item.id } ?? model.window[selected: row?.id]
         return indented {
             HStack(spacing: 8) {
                 AgentMark(kind: e.agentKind, size: 15)
@@ -674,6 +675,9 @@ private struct SidebarRowHover: ViewModifier {
 /// renamed, a row that cannot move, and every row on the iPad (it drags by the system's drag,
 /// `WorkspaceDragDrop`): a tap.
 private struct RowPress: ViewModifier {
+    #if os(macOS)
+    @GestureState private var press: SidebarRowPress?
+    #endif
     let model: AppModel
     let row: SidebarRow
     /// The row's workspace (nil: not a workspace row, or a member line of a group's list).
@@ -689,8 +693,19 @@ private struct RowPress: ViewModifier {
         if let ref, model.catalog.isMovable(ref), !renaming {
             let (model, rowDrag, ghost, pick) = (model, rowDrag, ghost, pick)
             content.gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .updating($press) { v, state, _ in
+                    if state == nil { state = SidebarRowPress(at: v.startLocation) }
+                    _ = state?.moved(to: v.location)
+                }
                 .onChanged { v in rowDrag.changed(ref, at: v.location, from: v.startLocation, model: model, ghost: ghost) }
                 .onEnded { v in if rowDrag.ended(ref, at: v.location, from: v.startLocation) { pick() } })
+                // Move only the capsule on press. The gesture resets on cancellation,
+                // and a drag gives the capsule back to the selected row.
+                .transformAnchorPreference(key: SidebarSelectionAnchorKey.self, value: .bounds) { anchor, bounds in
+                    if press?.dragging == false {
+                        anchor = SidebarSelectionAnchor(rowId: row.id, bounds: bounds, pressed: true)
+                    }
+                }
         } else {
             content.onTapGesture(perform: pick)
         }
@@ -722,7 +737,7 @@ private struct WorkspaceDragDrop: ViewModifier {
             #if os(macOS)
             let rowDrag = rowDrag
             content
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rowDrag.frame(ref, $0) }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("workspace-list")) } action: { rowDrag.frame(ref, $0) }
                 .onAppear { rowDrag.shown(ref, true) }
                 .onDisappear { rowDrag.shown(ref, false) }
             #else
@@ -995,6 +1010,7 @@ struct SidebarLabel: View {
 
     /// Why the row offers no actions, in words.
     private var stateText: String? {
+        guard row.upgradeRequired || !row.reachable || row.stale else { return nil }
         let label = row.machineId.map { model.machineName($0) } ?? row.title
         if row.upgradeRequired {
             let notes = row.machineId.flatMap { connection.machine($0) }?.upgradeNotices ?? []
@@ -1061,6 +1077,7 @@ struct SidebarLabel: View {
         let _ = PerfProbe.count("SidebarLabel")
         let busy = target.map { model.commands.busy($0) } ?? false
         let caption = self.caption
+        let stateText = self.stateText
         let renaming = self.renaming
         Label {
             HStack(spacing: DesignTokens.Layout.macSidebarAttentionSpacing) {
@@ -1073,7 +1090,7 @@ struct SidebarLabel: View {
                             // Too narrow: the name is cut at its end, the runtime stays whole.
                             line1.lineLimit(1)
                                 .foregroundStyle(theme.color(row.disabled ? .nativeSecondary : .nativeText))
-                                .modifier(TruncationProbe(text: line1, cut: $titleCut))
+                                .modifier(TruncationProbe(cut: $titleCut))
                             if let runtime {
                                 Text(runtime).font(.yahui(.macCaption))
                                     .foregroundStyle(theme.color(.nativeTertiary))
@@ -1086,7 +1103,7 @@ struct SidebarLabel: View {
                     if let caption {
                         let line2 = Text(caption).font(.yahui(.macCaption))
                         line2.foregroundStyle(theme.color(.nativeSecondary)).lineLimit(1)
-                            .modifier(TruncationProbe(text: line2, cut: $captionCut))
+                            .modifier(TruncationProbe(cut: $captionCut))
                     } else if row.kind == .machine, row.machineId.flatMap({ connection.machine($0) })?.isUpdating == true {
                         // A quiet note while Yahui's own gateway there is replaced.
                         Text(L10n.t("machines.updating")).font(.yahui(.macCaption)).foregroundStyle(theme.color(.nativeSecondary))
@@ -1142,35 +1159,16 @@ struct SidebarLabel: View {
     }
 }
 
-/// Whether a one-line text is cut off where it is laid out: its laid-out width against its ideal
-/// width, the same text unconstrained measured hidden behind it (`SidebarRowHelp.isCut`).
-private struct TruncationProbe: ViewModifier {
-    /// The text as drawn (its font).
-    let text: Text
+/// Use the layout of the displayed text. A hidden copy would add a second
+/// layout and two geometry observers per line to every visible row.
+struct TruncationProbe: ViewModifier {
     @Binding var cut: Bool
-    /// The two widths, once measured.
-    @State private var laidOut: CGFloat?
-    @State private var ideal: CGFloat?
 
     func body(content: Content) -> some View {
-        content
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
-                laidOut = w
-                report(laidOut: w, ideal: ideal)
-            }
-            .background(alignment: .leading) {
-                text.lineLimit(1).fixedSize().hidden()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
-                        ideal = w
-                        report(laidOut: laidOut, ideal: w)
-                    }
-            }
-    }
-
-    private func report(laidOut: CGFloat?, ideal: CGFloat?) {
-        guard let laidOut, let ideal else { return }
-        let now = SidebarRowHelp.isCut(laidOut: Double(laidOut), ideal: Double(ideal))
-        if now != cut { cut = now }
+        content.onPreferenceChange(Text.LayoutKey.self) { layouts in
+            let truncated = layouts.contains { $0.layout.isTruncated }
+            if cut != truncated { cut = truncated }
+        }
     }
 }
 

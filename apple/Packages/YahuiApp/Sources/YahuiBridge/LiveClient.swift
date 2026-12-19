@@ -196,26 +196,60 @@ public final class LiveClient: ClientAPI, @unchecked Sendable {
 
     public func forgetMachine(_ machineId: String) { client.forgetMachine(machineId: machineId) }
 
+    public func makeCatalogReader(machineId: String) -> AppState.CatalogReader? {
+        let reader = client.catalogReader(machineId: machineId)
+        return {
+            switch reader.read() {
+            case .unchanged: return .unchanged
+            case .snapshot(let snapshot): return .snapshot(snapshot.map(Self.catalog))
+            }
+        }
+    }
+
     public func catalog(machineId: String) -> CatalogSnapshot? { client.catalog(machineId: machineId).map(Self.catalog) }
 
     public func watchCatalog(machineId: String) { try? client.watchCatalog(machineId: machineId) }
 
     public func unwatchCatalog(machineId: String) { client.unwatchCatalog(machineId: machineId) }
 
+    private static func prefs(_ preferences: SidebarPreferences) -> SidebarPrefs {
+        SidebarPrefs(machineOrder: preferences.machineOrder, collapsed: preferences.collapsed,
+                     homeFirst: preferences.homeFirst, groupHome: preferences.groupHome,
+                     groupProjects: preferences.groupProjects)
+    }
+
     public func sidebar(preferences: SidebarPreferences) -> SidebarTree {
-        let u = sidebarModel.update(prefs: SidebarPrefs(machineOrder: preferences.machineOrder, collapsed: preferences.collapsed,
-                                                             homeFirst: preferences.homeFirst, groupHome: preferences.groupHome,
-                                                             groupProjects: preferences.groupProjects))
+        Self.tree(sidebarModel.update(prefs: Self.prefs(preferences)).sidebar)
+    }
+
+    public func makeSidebarReader() -> SidebarReader? {
+        let cursor = client.sidebarModel()
+        var first = true
+        return { preferences in
+            defer { first = false }
+            switch cursor.refresh(prefs: Self.prefs(preferences), force: first) {
+            case .snapshot(let tree): return .snapshot(Self.tree(tree))
+            case .marks(let rows):
+                return .marks(rows.map {
+                    SidebarRead.Mark(index: Int($0.index), status: $0.status.map(Self.rowStatus),
+                                     ownStatus: $0.ownStatus.map(Self.rowStatus),
+                                     attention: Int($0.attention), ownAttention: Int($0.ownAttention))
+                })
+            }
+        }
+    }
+
+    private static func tree(_ sidebar: Sidebar) -> SidebarTree {
         // (AppState has a `SidebarGroup` of its own: the record's type is left unnamed here.)
-        let groups = u.sidebar.groups.map { g in
+        let groups = sidebar.groups.map { g in
             SidebarGroupRow(id: g.id, groupId: g.groupId, storeMachineId: g.storeMachineId, name: g.name, editable: g.editable,
                             offline: g.offline, members: g.members.map(Self.row), closed: g.closed.map(Self.memberRef),
                             unavailable: Int(g.unavailable))
         }
-        return SidebarTree(sharedProjects: u.sidebar.sharedProjects.map(Self.row),
-                           machines: u.sidebar.machines.map(Self.row),
-                           agents: u.sidebar.agents.map(Self.row),
-                           groups: groups, groupHome: u.sidebar.groupHome)
+        return SidebarTree(sharedProjects: sidebar.sharedProjects.map(Self.row),
+                           machines: sidebar.machines.map(Self.row),
+                           agents: sidebar.agents.map(Self.row),
+                           groups: groups, groupHome: sidebar.groupHome)
     }
 
     // MARK: - Workspace Groups (docs/01-overview/01.08-workspace-groups.md)

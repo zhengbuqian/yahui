@@ -33,9 +33,39 @@ import Testing
         #expect(!KeyboardHandoff.focusedPaneTakes(from: KeyboardHandoff.holder(of: w, for: new)))
     }
 
-    /// A chat pane that takes the keyboard from another pane (⌥⌘←, Back) gives it to its composer, not the
-    /// page's body (typing went nowhere). The page is not loaded here: the composer's focus
-    /// is kept for when it is ready.
+    @Test func fileViewerSurvivesEmptyAndReplacedHosts() {
+        let model = AppModel(storage: MemoryStorage())
+        let c = ViewerController(model: model, platform: "mac")
+        let old = ViewerHostView(frame: NSRect(x: 0, y: 0, width: 480, height: 320))
+        old.host(c)
+        let parent = c.webView.superview
+        let next = ViewerHostView(frame: .zero)
+        next.host(c)
+        old.host(nil)
+        #expect(c.webView.superview === parent)
+        #expect(c.webView.frame.size == old.bounds.size)
+        next.frame.size = NSSize(width: 640, height: 420)
+        next.layoutSubtreeIfNeeded()
+        #expect(c.webView.frame.size == next.bounds.size)
+    }
+
+    @Test func movingAChatIntoAnUnlaidOutHostKeepsItsViewport() {
+        let c = ChatWebController(machineId: "m", paneId: "p", model: AppModel(storage: MemoryStorage()))
+        let first = ChatHostView(frame: NSRect(x: 0, y: 0, width: 480, height: 360))
+        first.host(c.webView)
+        let parent = c.webView.superview
+        first.host(nil)
+        let next = ChatHostView()
+        next.host(c.webView)
+        first.host(nil)
+        #expect(c.webView.frame.size == first.bounds.size)
+        #expect(c.webView.superview === parent)
+        #expect(c.webView.isDescendant(of: next))
+        next.frame.size = NSSize(width: 640, height: 480)
+        next.layoutSubtreeIfNeeded()
+        #expect(c.webView.frame.size == next.bounds.size)
+    }
+
     @Test func aChatPaneTakingTheKeyboardGivesItToTheComposer() async {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: true)
         let other = PaneView()

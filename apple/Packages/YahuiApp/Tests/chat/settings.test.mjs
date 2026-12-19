@@ -118,6 +118,31 @@ for (const engine of ['chromium', 'webkit']) {
     } finally { await t.browser.close(); }
   });
 
+  test(`${engine}: the blocking wheel listener follows the inner scroll setting`, {skip: sk}, async () => {
+    const t = await openPage({engine});
+    try {
+      await t.page.addInitScript(() => {
+        const active = new Set();
+        for (const method of ['addEventListener', 'removeEventListener']) {
+          const original = document[method];
+          document[method] = function (type, listener, options) {
+            if (type === 'wheel' && options?.capture && !options.passive) {
+              if (method === 'addEventListener') active.add(listener);
+              else active.delete(listener);
+            }
+            return original.apply(this, arguments);
+          };
+        }
+        window.blockingWheels = () => active.size;
+      });
+      await t.page.reload();
+      for (const enabled of [false, true, true, false]) {
+        await meta(t.page, {keepInnerScroll: enabled});
+        assert.equal(await t.page.evaluate(() => window.blockingWheels()), Number(enabled));
+      }
+    } finally { await t.browser.close(); }
+  });
+
   test(`${engine}: scrolling a tool's output stays there at its end; a new gesture moves the conversation`, {skip: sk}, async () => {
     const t = await openPage({engine, height: 600});
     try {

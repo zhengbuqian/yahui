@@ -1002,6 +1002,123 @@ public func FfiConverterTypeCatalogEvents_lower(_ value: CatalogEvents) -> UInt6
 
 
 
+public protocol CatalogReaderProtocol: AnyObject, Sendable {
+    
+    func read()  -> CatalogRead
+    
+}
+open class CatalogReader: CatalogReaderProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_yahui_ffi_fn_clone_catalogreader(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_yahui_ffi_fn_free_catalogreader(handle, $0) }
+    }
+
+    
+
+    
+open func read() -> CatalogRead  {
+    return try!  FfiConverterTypeCatalogRead_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yahui_ffi_fn_method_catalogreader_read(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCatalogReader: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = CatalogReader
+
+    public static func lift(_ handle: UInt64) throws -> CatalogReader {
+        return CatalogReader(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: CatalogReader) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CatalogReader {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: CatalogReader, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCatalogReader_lift(_ handle: UInt64) throws -> CatalogReader {
+    return try FfiConverterTypeCatalogReader.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCatalogReader_lower(_ value: CatalogReader) -> UInt64 {
+    return FfiConverterTypeCatalogReader.lower(value)
+}
+
+
+
+
+
+
 /**
  * The Changes cache of one workspace (Mac Changes tab, phone sheet):
  * `load()` loads the status and watches the repository; `open` loads a
@@ -3694,6 +3811,11 @@ public func FfiConverterTypePairingAttempt_lower(_ value: PairingAttempt) -> UIn
 public protocol SidebarModelProtocol: AnyObject, Sendable {
     
     /**
+     * One model per reader. Ask for a snapshot on first use and on reset.
+     */
+    func refresh(prefs: SidebarPrefs, force: Bool)  -> SidebarRefresh
+    
+    /**
      * The projection now under `prefs`, and what changed since the
      * previous call (everything is `added` the first time).
      */
@@ -3759,6 +3881,20 @@ open class SidebarModel: SidebarModelProtocol, @unchecked Sendable {
 
     
 
+    
+    /**
+     * One model per reader. Ask for a snapshot on first use and on reset.
+     */
+open func refresh(prefs: SidebarPrefs, force: Bool) -> SidebarRefresh  {
+    return try!  FfiConverterTypeSidebarRefresh_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yahui_ffi_fn_method_sidebarmodel_refresh(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeSidebarPrefs_lower(prefs),
+        FfiConverterBool.lower(force),uniffiCallStatus
+    )
+})
+}
     
     /**
      * The projection now under `prefs`, and what changed since the
@@ -4669,6 +4805,12 @@ public protocol YahuiClientProtocol: AnyObject, Sendable {
     func catalogEvents()  -> CatalogEvents
     
     /**
+     * One per watched machine and consumer, so a second window cannot
+     * consume another window's updates.
+     */
+    func catalogReader(machineId: String)  -> CatalogReader
+    
+    /**
      * The journal record of a command (`command.get`).
      */
     func commandGet(machineId: String, commandId: String) async throws  -> CommandRecord
@@ -5311,6 +5453,20 @@ open func catalogEvents() -> CatalogEvents  {
         uniffiCallStatus in
     uniffi_yahui_ffi_fn_method_yahuiclient_catalog_events(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * One per watched machine and consumer, so a second window cannot
+     * consume another window's updates.
+     */
+open func catalogReader(machineId: String) -> CatalogReader  {
+    return try!  FfiConverterTypeCatalogReader_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_yahui_ffi_fn_method_yahuiclient_catalog_reader(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(machineId),uniffiCallStatus
     )
 })
 }
@@ -12619,6 +12775,76 @@ public func FfiConverterTypeSidebarGroup_lower(_ value: SidebarGroup) -> RustBuf
 
 
 /**
+ * One display-only update. Positions distinguish the same workspace in
+ * the tree and in several groups (whose members have no children).
+ */
+public struct SidebarMark: Equatable, Hashable {
+    public var index: UInt64
+    public var status: SidebarStatus?
+    public var ownStatus: SidebarStatus?
+    public var attention: UInt32
+    public var ownAttention: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(index: UInt64, status: SidebarStatus?, ownStatus: SidebarStatus?, attention: UInt32, ownAttention: UInt32) {
+        self.index = index
+        self.status = status
+        self.ownStatus = ownStatus
+        self.attention = attention
+        self.ownAttention = ownAttention
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SidebarMark: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSidebarMark: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SidebarMark {
+        return
+            try SidebarMark(
+                index: FfiConverterUInt64.read(from: &buf), 
+                status: FfiConverterOptionTypeSidebarStatus.read(from: &buf), 
+                ownStatus: FfiConverterOptionTypeSidebarStatus.read(from: &buf), 
+                attention: FfiConverterUInt32.read(from: &buf), 
+                ownAttention: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SidebarMark, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.index, into: &buf)
+        FfiConverterOptionTypeSidebarStatus.write(value.status, into: &buf)
+        FfiConverterOptionTypeSidebarStatus.write(value.ownStatus, into: &buf)
+        FfiConverterUInt32.write(value.attention, into: &buf)
+        FfiConverterUInt32.write(value.ownAttention, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSidebarMark_lift(_ buf: RustBuffer) throws -> SidebarMark {
+    return try FfiConverterTypeSidebarMark.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSidebarMark_lower(_ value: SidebarMark) -> RustBuffer {
+    return FfiConverterTypeSidebarMark.lower(value)
+}
+
+
+/**
  * One row of the sidebar tree.
  */
 public struct SidebarNode: Equatable, Hashable {
@@ -15806,6 +16032,75 @@ public func FfiConverterTypeCatalogChangeKind_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeCatalogChangeKind_lower(_ value: CatalogChangeKind) -> RustBuffer {
     return FfiConverterTypeCatalogChangeKind.lower(value)
+}
+
+
+
+
+public enum CatalogRead: Equatable, Hashable {
+    
+    case unchanged
+    case snapshot(value: Catalog?
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CatalogRead: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCatalogRead: FfiConverterRustBuffer {
+    typealias SwiftType = CatalogRead
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CatalogRead {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .unchanged
+        
+        case 2: return .snapshot(value: try FfiConverterOptionTypeCatalog.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CatalogRead, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .unchanged:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .snapshot(value):
+            writeInt(&buf, Int32(2))
+            FfiConverterOptionTypeCatalog.write(value, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCatalogRead_lift(_ buf: RustBuffer) throws -> CatalogRead {
+    return try FfiConverterTypeCatalogRead.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCatalogRead_lower(_ value: CatalogRead) -> RustBuffer {
+    return FfiConverterTypeCatalogRead.lower(value)
 }
 
 
@@ -19242,6 +19537,78 @@ public func FfiConverterTypeSidebarKind_lower(_ value: SidebarKind) -> RustBuffe
 
 
 
+
+public enum SidebarRefresh: Equatable, Hashable {
+    
+    case snapshot(tree: Sidebar
+    )
+    case marks(rows: [SidebarMark]
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SidebarRefresh: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSidebarRefresh: FfiConverterRustBuffer {
+    typealias SwiftType = SidebarRefresh
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SidebarRefresh {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .snapshot(tree: try FfiConverterTypeSidebar.read(from: &buf)
+        )
+        
+        case 2: return .marks(rows: try FfiConverterSequenceTypeSidebarMark.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SidebarRefresh, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .snapshot(tree):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeSidebar.write(tree, into: &buf)
+            
+        
+        case let .marks(rows):
+            writeInt(&buf, Int32(2))
+            FfiConverterSequenceTypeSidebarMark.write(rows, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSidebarRefresh_lift(_ buf: RustBuffer) throws -> SidebarRefresh {
+    return try FfiConverterTypeSidebarRefresh.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSidebarRefresh_lower(_ value: SidebarRefresh) -> RustBuffer {
+    return FfiConverterTypeSidebarRefresh.lower(value)
+}
+
+
+
 /**
  * Where a terminal status came from.
  */
@@ -21893,6 +22260,31 @@ fileprivate struct FfiConverterSequenceTypeSidebarGroup: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSidebarMark: FfiConverterRustBuffer {
+    typealias SwiftType = [SidebarMark]
+
+    public static func write(_ value: [SidebarMark], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSidebarMark.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SidebarMark] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SidebarMark]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSidebarMark.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSidebarNode: FfiConverterRustBuffer {
     typealias SwiftType = [SidebarNode]
 
@@ -22664,6 +23056,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_yahui_ffi_checksum_method_catalogevents_next() != 61509) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_yahui_ffi_checksum_method_catalogreader_read() != 7100) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_yahui_ffi_checksum_method_clientevents_close() != 60844) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22698,6 +23093,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yahui_ffi_checksum_method_yahuiclient_catalog_events() != 4974) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_yahui_ffi_checksum_method_yahuiclient_catalog_reader() != 64953) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yahui_ffi_checksum_method_yahuiclient_command_get() != 39100) {
@@ -22980,6 +23378,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yahui_ffi_checksum_method_networkdebugfeed_reset() != 36866) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_yahui_ffi_checksum_method_sidebarmodel_refresh() != 19640) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_yahui_ffi_checksum_method_sidebarmodel_update() != 23981) {

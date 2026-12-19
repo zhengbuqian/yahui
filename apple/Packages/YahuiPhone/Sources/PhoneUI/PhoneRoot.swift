@@ -61,9 +61,26 @@ public struct PhoneRoot: View {
             t.disablesAnimations = true
             withTransaction(t) { env.showsWindow = w == .regular }
         }
-        .onChange(of: env.model.refreshCount) { _, _ in env.prune() }
+        .onChange(of: NavigationInputs(env.model), initial: true) { _, _ in env.prune() }
         // The pane modes chosen (or dropped) anywhere come back with the stack.
         .onChange(of: env.model.chats.modes) { _, m in env.nav.followModes(m) }
+    }
+}
+
+/// Navigation depends on membership and freshness, never on agent activity.
+private struct NavigationInputs: Equatable {
+    let revision: Int
+    let rows: Set<String>
+    let groups: [String]
+    let settled: Bool
+    let pending: [PendingPane]
+
+    @MainActor init(_ model: AppModel) {
+        revision = model.catalog.navigationRevision
+        rows = model.sidebar.navigationRows
+        groups = model.sidebar.groupIDs
+        settled = model.connection.discoverySettled
+        pending = model.pendingPanes.panes
     }
 }
 

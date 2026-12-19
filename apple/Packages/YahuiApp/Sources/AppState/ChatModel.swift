@@ -168,8 +168,16 @@ extension AppModel {
 
     /// The terminal as status marks draw it: with its pending request, if any.
     public func withRequests(_ t: TerminalInfo, machineId: String) -> TerminalInfo {
+        let live = withRequests(TerminalInfo.Attention(t), machineId: machineId)
         var t = t
-        if let conv = t.chatBinding?.conversationId {
+        t.status = live.status
+        t.request = live.request
+        return t
+    }
+
+    func withRequests(_ t: TerminalInfo.Attention, machineId: String) -> TerminalInfo.Attention {
+        var t = t
+        if let conv = t.conversation {
             t.request = chats.need(machineId: machineId, conversationId: conv)
             // A watched conversation whose live activity says it works is not idle, whatever the backend says.
             if t.request == nil, chats.isWorking(machineId: machineId, conversationId: conv), t.status != "blocked" { t.status = "working" }

@@ -65,7 +65,9 @@ struct PadSidebar: View {
         .environment(\.homeSidebarPick, HomeSidebarPick(open: { [env, overlays] row, ref in
             Self.open(row, ref, env: env, overlays: overlays)
         }, isPicked: { row in
-            HomeModel.isPicked(row, selectedWorkspace: model.window.selectedWorkspace, selectedRowId: model.window.selectedRowId)
+            guard case .workspace(let ref) = row.kind else { return false }
+            if let agent = HomeModel.needsAgent(row.id) { return model.window[selected: agent] }
+            return model.window[picked: ref]
         }))
         .sheet(isPresented: $showConnection) { ConnectionSheet(env: env) }
         // A workspace's new name from a row's menu (the window presents the other dialogs).

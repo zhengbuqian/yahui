@@ -400,7 +400,22 @@ public struct TerminalInfo: Equatable, Hashable, Sendable, Identifiable {
 
     /// The status asks for the user (blocked, error, done), or a request is pending; never while its
     /// alerts are muted.
-    public var needsAttention: Bool { !alertsMuted && (request != nil || ["blocked", "error", "done"].contains(status ?? "")) }
+    public var needsAttention: Bool { !alertsMuted && Attention(self).needed }
+
+    /// Only these fields participate in the live status and the Needs You count.
+    struct Attention: Equatable {
+        let conversation: String?
+        var status: String?
+        var request: RequestNeed?
+
+        init(_ terminal: TerminalInfo) {
+            conversation = terminal.chatBinding?.conversationId
+            status = terminal.status
+            request = terminal.request
+        }
+
+        var needed: Bool { request != nil || ["blocked", "error", "done"].contains(status ?? "") }
+    }
 
     /// An agent that is working or waiting on the user: stopping it loses work.
     public var agentBusy: Bool { agentKind != nil && live && (request != nil || ["working", "blocked"].contains(status ?? "")) }
