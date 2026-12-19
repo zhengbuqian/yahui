@@ -1613,7 +1613,8 @@
     const caps = store.header.capabilities || {};
     if ((caps.available || []).includes('agent.verify_session')) return { on: true };
     const why = (caps.unavailable || {})['agent.verify_session'];
-    return why ? { on: false, why } : null;
+    // No hub reaches the machine: the line above the box says so; no check is offered.
+    return why && why !== 'unreachable' ? { on: false, why } : null;
   }
   /** Why "Check session" is off, in words ('' while it is on, checking, or not offered). */
   function verifyOff(st) { return st && !st.on && !(verify && verify.busy) ? reasonText(st.why) : ''; }
@@ -2097,7 +2098,7 @@
     const trayReceipt = receipt && receipt.tray && !(hint && hint.reason === receipt.reason);
     const confirm = anyway && !nativeBox();
     if (!shown.length && !line && !trayReceipt && !heldMsgs.length && !confirm) { t.innerHTML = ''; return; }
-    const term = '<a class="lnk" data-act="open-terminal">Open terminal</a>';
+    const term = may('open-terminal') ? '<a class="lnk" data-act="open-terminal">Open terminal</a>' : '';
     const anywayLnk = act => `<a class="lnk" role="button" tabindex="0" data-act="${act}">Send anyway</a>`;
     let h = '';
     // Send anyway, asked: its one sentence and the two buttons, first.
@@ -2129,7 +2130,7 @@
       if (o.unconfirmed) {
         // The client stopped following the send without a final record (03.03 §9): the conversation was read
         // again and does not show it. Not a failure: the user retries it (a new command) or lets it go; never resent by itself.
-        const retry = o.kind !== 'agent.edit_queued' && o.kind !== 'request.answer' && !meta.readOnly
+        const retry = o.kind !== 'agent.edit_queued' && o.kind !== 'request.answer' && !meta.readOnly && may('retry')
           ? `<a class="lnk" data-act="retry" data-target="${e(o.command_id)}" title="Sends it again as a new message">Retry</a>` : '';
         h += `<div class="unkb" role="status" data-unconfirmed="${e(o.unconfirmed)}"><b>Couldn't confirm delivery</b><span>· ${e(R.firstLine(what).slice(0, 80))} · ${e(meta.agentName)} may not have it</span>` +
           `${retry}<a class="lnk" data-act="dismiss" data-target="${e(o.command_id)}">Dismiss</a></div>`;
@@ -2137,11 +2138,11 @@
         // Typed into the agent's input box, the submit key not pressed (03.03 §7.3): the text waits there.
         h += `<div class="unkb" role="status" data-typed="1"><b>${TYPED_HEAD}</b><span>· ${e(R.firstLine(what).slice(0, 80))} · ${e(typedWords())}</span>` +
           (meta.canOpenTerminal !== false ? term : '') +
-          (o.resolved ? '' : `<a class="lnk" data-act="resolve" data-target="${e(o.command_id)}" title="${e(TYPED_UNBLOCK)}">Unblock</a>`) + `</div>`;
+          (o.resolved || !may('resolve') ? '' : `<a class="lnk" data-act="resolve" data-target="${e(o.command_id)}" title="${e(TYPED_UNBLOCK)}">Unblock</a>`) + `</div>`;
       } else if (o.receipt === 'unknown') {
         h += `<div class="unkb" role="status"><b>Result unknown</b><span>· ${e(R.firstLine(what).slice(0, 80))} · may or may not have reached ${e(meta.agentName)}</span>` +
-          `<a class="lnk" data-act="check" data-target="${e(o.command_id)}">Check status</a>` +
-          (o.resolved ? '' : `<a class="lnk" data-act="resolve" data-target="${e(o.command_id)}" title="Takes input again. This will not resend and does not mean it succeeded.">Unblock</a>`) + `</div>`;
+          (may('check') ? `<a class="lnk" data-act="check" data-target="${e(o.command_id)}">Check status</a>` : '') +
+          (o.resolved || !may('resolve') ? '' : `<a class="lnk" data-act="resolve" data-target="${e(o.command_id)}" title="Takes input again. This will not resend and does not mean it succeeded.">Unblock</a>`) + `</div>`;
       } else if (o.receipt === 'refused') {
         h += `<div class="unkb bad" role="status"><b>Not delivered</b><span>· ${e(reasonText(o.reason, o.message))}</span>${Q.helpsInTerminal(o.reason) ? term : ''}<a class="lnk" data-act="dismiss" data-target="${e(o.command_id)}">Dismiss</a></div>`;
       } else if (heldWord(o) === 'steer') {
@@ -2269,7 +2270,7 @@
   /** Its line (the transcript's note, the composer's status line): Open terminal where this device can, and Unblock. */
   function typedNote(o, term) {
     return { bad: false, head: TYPED_HEAD, words: typedWords(),
-      acts: [...(term ? [{ act: 'open-terminal', label: 'Open terminal' }] : []), ...(o.resolved ? [] : [{ act: 'resolve', label: 'Unblock', title: TYPED_UNBLOCK }])] };
+      acts: offered([...(term ? [{ act: 'open-terminal', label: 'Open terminal' }] : []), ...(o.resolved ? [] : [{ act: 'resolve', label: 'Unblock', title: TYPED_UNBLOCK }])]) };
   }
   /** A send in the transcript, and what is known of it in a line under it. */
   function sentEntry(o) {
@@ -2286,6 +2287,7 @@
     else if (o.unseen) note = { head: 'Not in the conversation', words: `${n} doesn't show it`, acts: [...(term ? [a('open-terminal', 'Open terminal')] : []), a('dismiss', 'Dismiss')] };
     // Answered only in the agent's terminal: nothing in the chat to wait for.
     else if (o.receipt === 'delivered' && C.answeredInTerminal(o.text, cmd.list)) note = { cls: 'ok', head: 'Sent', words: `${n} answers it in its terminal`, acts: term ? [a('open-terminal', 'Open terminal')] : [] };
+    if (note) note.acts = offered(note.acts);
     return { id: cid(o), text: o.text || '', state: o.unconfirmed ? 'unconfirmed' : o.receipt, note, atts: sentAtts.get(cid(o)) || null };
   }
   /** The sends drawn in the transcript now, for `project`. A delivered one whose record is drawn already is not drawn again. */
@@ -2379,6 +2381,11 @@
   // unconfirmed, or why the last send was not sent. Made when first needed. `statusLine` says what it
   // holds (the web composer's line and the native box's): {bad, head, words, acts: [{act, label, title?}]}.
   function statusLine(hint) {
+    const s = statusLineOf(hint);
+    if (s) s.acts = offered(s.acts);
+    return s;
+  }
+  function statusLineOf(hint) {
     const n = meta.agentName, a = (act, label, title) => (title ? { act, label, title } : { act, label });
     const ent = own && own.id ? outbox.find(o => cid(o) === own.id) : null;
     if (locked() && own.state === 'unknown' && ent && ent.typed) return typedNote(ent, meta.canOpenTerminal !== false);
@@ -2560,10 +2567,18 @@
     const o = (store.header.capabilities || {}).overridable;
     return !meta.readOnly && Array.isArray(o) && o.includes('prompt.submit');
   }
-  /** The composer's refusal may be sent anyway: its `overridable`, on a device that may write. */
-  function receiptAnyway() { return !!(receipt && receipt.overridable && !meta.readOnly && composer.mode === 'send'); }
-  /** A refused message in the transcript that may be sent anyway (its refusal's `overridable`). */
-  function entryAnyway(o) { return o.kind === 'prompt.submit' && o.overridable === true && !meta.readOnly && cid(o) !== anywayEntry; }
+  /** The composer's refusal may be sent anyway: its `overridable`, on a device that may write, while the machine
+   *  can be reached. */
+  function receiptAnyway() { return !!(receipt && receipt.overridable && !meta.readOnly && composer.mode === 'send') && !unreachable(); }
+  /** A refused message in the transcript that may be sent anyway (its refusal's `overridable`), while the machine
+   *  can be reached. */
+  function entryAnyway(o) { return o.kind === 'prompt.submit' && o.overridable === true && !meta.readOnly && cid(o) !== anywayEntry && !unreachable(); }
+  /** No hub reaches the machine: the client holds every intent off for `unreachable` (03.03 §8 "Unreachable"). */
+  function unreachable() { return Object.values((store.header.capabilities || {}).unavailable || {}).includes('unreachable'); }
+  /** What a note or the tray offers that needs the machine (a command to the source, its terminal): not offered while
+   *  no hub reaches it. What is the page's own stays (Dismiss, Edit of a message never typed). */
+  function may(act) { return !(['retry', 'check', 'resolve', 'resolve-gate', 'open-terminal'].includes(act) && unreachable()); }
+  function offered(acts) { return acts.filter(a => may(a.act)); }
   /** A refusal as the page keeps it: its word and message, whether it may be sent anyway and its diagnosis. */
   function refused(reason, message, x, extra) {
     return Object.assign({ reason, message, overridable: !!(x && x.overridable === true), diagnosis: (x && x.diagnosis) || null }, extra || {});
@@ -4135,12 +4150,24 @@
   // ----------------------------------------------------------------
   // Elapsed times and countdowns tick in place (no re-layout).
 
+  // The live state as last received while its activity is stale (`activity.freshness`: the source's word, or the
+  // client's while no hub reaches the machine, 03.03 §8 "Unreachable"): nothing that draws the agent as working
+  // moves. Spinners and tickers stop (chat.css `.stale`); elapsed times count only to when it went stale.
+  let staleSince = null;
+  function markStale() {
+    const a = store.header.live && store.header.live.activity;
+    const stale = !!a && a.freshness === 'stale';
+    if (!stale) staleSince = null;
+    else if (staleSince == null) staleSince = Date.now();
+    document.getElementById('pane').classList.toggle('stale', stale);
+  }
+
   function tickElapsed(root) {
     const now = Date.now();
     for (const el of root.querySelectorAll('[data-elapsed]')) {
       const t = Date.parse(el.dataset.elapsed);
       if (isNaN(t)) continue;
-      const ms = now - t;
+      const ms = (staleSince != null ? staleSince : now) - t;
       el.textContent = el.dataset.fmt === 'dur' ? P.fmtDur(ms) : R.fmtClock(ms);
     }
     for (const el of root.querySelectorAll('[data-until]')) {
@@ -5428,6 +5455,7 @@
       }
       if (p.header && p.header.has_more === false) loadingEarlier = false;
       if (p.header && 'live' in p.header) {
+        markStale();
         onAnswer({ type: 'live', requests: (p.header.live && p.header.live.requests) || [] });
         const asked = askingTools();
         if (asked !== askedBefore) for (const r of list.rows) if (r.items && r.items.some(x => askedBefore.includes(x.id) || asked.includes(x.id))) list.invalidate(r.key);

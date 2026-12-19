@@ -131,7 +131,7 @@
     "Activity.turn_id": {"use": "unused", "note": "The page finds the running turn from its items."},
     "Activity.since": {"use": "shown", "note": "Elapsed time of the working row."},
     "Activity.observed_at": {"use": "shown", "note": "Time on the stale banner.", "via": {"file": "projection.js", "symbol": "observed_at"}},
-    "Activity.freshness": {"use": "shown", "note": "Stale banner.", "via": {"file": "projection.js", "symbol": "freshness"}},
+    "Activity.freshness": {"use": "shown", "note": "Stale banner; while stale the transcript and the dock hold still (chat.js markStale).", "via": {"file": "projection.js", "symbol": "freshness"}},
     "Activity.source": {"use": "unused", "note": "Where the status came from; diagnostics."},
     "QueueEntry.id": {"use": "unused", "note": "Identity in the source."},
     "QueueEntry.text": {"use": "shown", "note": "Held message text; without a command_id, paired by exact text (white space run together) with one send at most (heldpairs.test.mjs)."},

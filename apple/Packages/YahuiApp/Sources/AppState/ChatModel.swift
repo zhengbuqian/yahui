@@ -16,6 +16,23 @@ extension AppModel {
                    launching: paneLaunch(machineId, paneId) != nil)
     }
 
+    /// Whether the pane draws its chat: it is in chat mode and its machine is reachable, or the client holds its
+    /// conversation. While no hub reaches the machine what the client holds stays on screen, every action off
+    /// (03.03 §8 "Unreachable"); a conversation it never read leaves the pane to its unreachable placeholder.
+    public func drawsChat(_ machineId: String, _ paneId: String) -> Bool {
+        guard paneMode(machineId, paneId) == .chat else { return false }
+        if connection.machine(machineId)?.reachable != false { return true }
+        guard let conv = chatBinding(machineId, paneId)?.conversationId else { return false }
+        return chats.existing(machineId, conv)?.holdsConversation == true || preloads.holds(machineId: machineId, conversationId: conv)
+    }
+
+    /// A pane in chat mode whose machine no hub reaches and whose conversation the client never read: it has
+    /// nothing to draw until the machine is back, so it says the machine can't be reached (the pane plate's
+    /// unreachable placeholder) rather than loading.
+    public func chatUnreachable(_ machineId: String, _ paneId: String) -> Bool {
+        paneMode(machineId, paneId) == .chat && !drawsChat(machineId, paneId)
+    }
+
     /// The toggle is enabled where there is a conversation (or a launch) to
     /// show; on an agent pane without one it is shown disabled with the
     /// reason and the remedy in words; elsewhere it is hidden.
@@ -161,8 +178,15 @@ extension AppModel {
     }
 
     /// An Agents row as the sidebar shows it: its status "working", with no reason word, while its watched
-    /// conversation says so.
+    /// conversation says so. A row whose machine no hub reaches, or whose catalog is stale, shows what it last
+    /// knew but never as working: that is not current (03.03 §8 "Unreachable").
     public func withLiveStatus(_ row: SidebarRow) -> SidebarRow {
+        if row.kind == .agent, !row.reachable || row.stale {
+            guard row.status?.state == "working" else { return row }
+            var r = row
+            r.status = nil
+            return r
+        }
         guard row.kind == .agent, let m = row.machineId, let tid = row.terminalId,
               let conv = catalog.conversationId(m, tid),
               chats.isWorking(machineId: m, conversationId: conv), var s = row.status, s.state == "idle", !s.attention else { return row }

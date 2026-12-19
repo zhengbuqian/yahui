@@ -574,6 +574,8 @@ public enum ChatPush: Equatable, Sendable {
 
     public init(machineId: String, conversationId: String, handle: any ConversationHandle) {
         self.machineId = machineId; self.conversationId = conversationId; self.handle = handle
+        // What the handle already holds (a preload's state, handed over): `holdsConversation` before the first refresh.
+        header = handle.header()
         let h = handle
         pump = Task { [weak self] in
             while let s = await h.next() {
@@ -585,13 +587,19 @@ public enum ChatPush: Equatable, Sendable {
 
     public var outbox: [OutboxEntryValue] { handle.outbox() }
 
+    /// Whether it holds the conversation (a snapshot was read): what it holds stays readable while the machine
+    /// can't be reached.
+    public var holdsConversation: Bool { header != nil }
+
     func on(_ s: ConversationSignal) {
         switch s {
         case .snapshot, .patched: scheduleRefresh()
         // Events were dropped: an outbox change may be among them.
         case .lagged: scheduleRefresh(); pushOutbox()
         case .outbox: pushOutbox()
-        case .resync: break
+        // Watching again: what it holds may have changed in place (held as unreachable while no hub reaches the
+        // machine, 03.03 §8 "Unreachable").
+        case .resync: scheduleRefresh()
         case .closed(let r): closedReason = r; sink?(.closed(r))
         }
     }
@@ -685,7 +693,8 @@ public enum ChatPush: Equatable, Sendable {
     public nonisolated static func liveWorking(liveJSON: String?) -> Bool {
         guard let liveJSON, let obj = (try? JSONSerialization.jsonObject(with: Data(liveJSON.utf8))) as? [String: Any],
               let a = obj["activity"] as? [String: Any] else { return false }
-        return a["state"] as? String == "working"
+        // A stale activity (the source's word, or the client's while no hub reaches the machine) is not current.
+        return a["state"] as? String == "working" && a["freshness"] as? String != "stale"
     }
 
     public nonisolated static func requestKinds(liveJSON: String?) -> [String] {

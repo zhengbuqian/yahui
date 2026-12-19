@@ -382,6 +382,10 @@ pub enum UnavailableReason {
     /// queued, or all of it already on its way); `agent.edit_queued`: it
     /// does not hold that message (any more).
     NothingHeld,
+    /// No hub reaches the machine now. Set by a client on the conversation
+    /// it holds while it has no route to the machine
+    /// ([`Capabilities::unreachable`]), never by a source.
+    Unreachable,
 }
 
 impl UnavailableReason {
@@ -423,7 +427,8 @@ impl UnavailableReason {
             | R::SessionMoved
             | R::SessionUnclear
             | R::SessionUnverified
-            | R::NothingHeld => false,
+            | R::NothingHeld
+            | R::Unreachable => false,
         }
     }
 }
@@ -490,6 +495,27 @@ impl Capabilities {
             available,
             unavailable,
             attachments: None,
+            gate_command: None,
+            overridable: Vec::new(),
+        }
+    }
+
+    /// The capabilities a client holds while no hub reaches the machine:
+    /// every intent kind listed (available or not), and `agent.reread`, is
+    /// unavailable with `unreachable`; nothing may be sent anyway and no
+    /// command holds the write gate as far as the client can tell. What may
+    /// be attached stays: a draft keeps its attachments.
+    pub fn unreachable(&self) -> Capabilities {
+        let unavailable = self
+            .available
+            .iter()
+            .chain(self.unavailable.keys())
+            .map(|k| (k.clone(), UnavailableReason::Unreachable))
+            .collect();
+        Capabilities {
+            available: Vec::new(),
+            unavailable,
+            attachments: self.attachments.clone(),
             gate_command: None,
             overridable: Vec::new(),
         }
@@ -626,5 +652,33 @@ mod tests {
         let vo = gated().view_only();
         assert_eq!(vo.gate_command, None);
         assert_eq!(vo.reason(PROMPT_SUBMIT), Some(UnavailableReason::ViewOnly));
+    }
+
+    /// While no hub reaches the machine every intent the conversation lists,
+    /// available or not, and reading the record again are off with
+    /// `unreachable`; nothing is overridable and no gate command is named.
+    /// What may be attached stays.
+    #[test]
+    fn an_unreachable_machine_turns_every_intent_off() {
+        let policy = AttachmentPolicy { mime_types: vec!["*/*".into()], max_bytes: 1, max_count: 1 };
+        let caps = Capabilities {
+            available: vec![PROMPT_SUBMIT.into(), AGENT_INTERRUPT.into(), crate::agent::AGENT_REREAD.into()],
+            unavailable: [("request.answer".to_owned(), UnavailableReason::AnswerInTerminal), ("agent.steer".to_owned(), UnavailableReason::DraftPresent)]
+                .into_iter()
+                .collect(),
+            attachments: Some(policy.clone()),
+            gate_command: None,
+            overridable: vec![PROMPT_SUBMIT.into()],
+        };
+        let u = caps.unreachable();
+        assert!(u.available.is_empty());
+        for k in [PROMPT_SUBMIT, AGENT_INTERRUPT, crate::agent::AGENT_REREAD, "request.answer", "agent.steer"] {
+            assert_eq!(u.reason(k), Some(UnavailableReason::Unreachable), "{k}");
+        }
+        assert!(u.overridable.is_empty() && !u.may_force(PROMPT_SUBMIT));
+        assert_eq!(u.attachments, Some(policy));
+        assert_eq!(gated().unreachable().gate_command, None);
+        assert_eq!(serde_json::to_value(&u).unwrap()["unavailable"][PROMPT_SUBMIT], json!("unreachable"));
+        assert!(!UnavailableReason::Unreachable.overridable());
     }
 }

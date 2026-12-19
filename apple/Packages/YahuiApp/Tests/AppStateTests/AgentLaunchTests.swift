@@ -574,6 +574,32 @@ struct AgentLaunchFlowTests {
         #expect(m.paneHasChatPage("m1", "p3"), "bound: the conversation's page")
     }
 
+    /// A pane in chat mode on a machine no hub reaches draws its chat while the client holds the conversation
+    /// (what it read stays readable, every action off: 03.03 §8 "Unreachable"); one the client never read
+    /// leaves the pane to the unreachable placeholder.
+    @Test func aChatPaneStaysOnAnUnreachableMachineWhileItsConversationIsHeld() async {
+        let c = launchClient {
+            $0.terminals[2].chatBinding = .bound(conversationId: "conv-9", token: "t", agentKind: "claude", agentName: "Claude Code")
+        }
+        let fake = FakeConversation()
+        c.conversation = fake
+        let m = await startedModel(c)
+        #expect(m.paneMode("m1", "p3") == .chat)
+        #expect(m.drawsChat("m1", "p3") && !m.chatUnreachable("m1", "p3"), "reachable")
+        let s = m.chatSession("m1", "p3")
+        c.machineList = [MachineInfo(id: "m1", label: "mac", reachable: false)]
+        c.send(.machines)
+        await settle { m.connection.machine("m1")?.reachable == false }
+        #expect(m.chatBinding("m1", "p3")?.conversationId == "conv-9")
+        #expect(!m.drawsChat("m1", "p3"), "nothing read: the placeholder")
+        #expect(m.chatUnreachable("m1", "p3"), "the iPhone's pane says the machine can't be reached")
+        fake.head = ConversationHeaderValue(conversationId: "conv-9", agentKind: "claude", generation: "g1", revision: "1")
+        s?.refresh()
+        #expect(m.drawsChat("m1", "p3") && !m.chatUnreachable("m1", "p3"), "what the client holds stays on screen")
+        #expect(!m.drawsChat("m1", "p1") && !m.chatUnreachable("m1", "p1"), "a shell pane is no chat")
+        fake.close()
+    }
+
     @Test func newWorkspaceStartsTheChosenAgent() async {
         let c = launchClient()
         c.submitResult = created

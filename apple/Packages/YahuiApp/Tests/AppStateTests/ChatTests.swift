@@ -539,6 +539,31 @@ struct ChatTests {
         store.closeAll()
     }
 
+    /// Watching again (`resync`) may change what the watch holds in place (held as unreachable while no hub
+    /// reaches the machine, 03.03 §8 "Unreachable"): the session reads it again and the view gets Send off with
+    /// that reason. What the handle holds counts as held before the first refresh (a preload handed over).
+    @Test func aResyncPushesWhatTheWatchHoldsNow() async {
+        let fake = FakeConversation()
+        fake.head = ConversationHeaderValue(conversationId: "c", agentKind: "codex", generation: "g1", revision: "1",
+                                            capabilitiesJSON: #"{"available":["prompt.submit"]}"#)
+        let s = ChatSession(machineId: "m", conversationId: "c", handle: fake)
+        #expect(s.holdsConversation)
+        var composers: [ComposerState] = []
+        var headers: [String] = []
+        s.sink = { p in
+            if case .composer(let c) = p { composers.append(c) }
+            if case .apply(let h, _, _) = p { headers.append(h) }
+        }
+        #expect(composers.last == ComposerState(mode: "send", canSend: true))
+        fake.head?.capabilitiesJSON = #"{"unavailable":{"prompt.submit":"unreachable","agent.interrupt":"unreachable"}}"#
+        fake.emit(.resync("no route to the machine"))
+        await settle { composers.last?.sendReason == "unreachable" }
+        #expect(composers.last == ComposerState(mode: "send", canSend: false, sendReason: "unreachable"), "typing stays, Send is off")
+        #expect(headers.last?.contains(#""agent.interrupt":"unreachable""#) == true, "the page gets every reason")
+        #expect(!ChatSession(machineId: "m", conversationId: "c2", handle: FakeConversation()).holdsConversation, "nothing read")
+        fake.close()
+    }
+
     @Test func draftsPersistPerConversation() {
         let storage = MemoryStorage()
         let a = ChatStore(storage: storage)

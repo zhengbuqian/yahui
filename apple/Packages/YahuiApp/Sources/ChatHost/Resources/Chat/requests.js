@@ -31,6 +31,8 @@
     exits_agent: "Yahui doesn't send commands that quit {agent}: use the terminal", multiline_unsupported: "{agent} can't take line breaks from here",
     session_moved: '{agent} moved to another session in its terminal. This chat shows the session it started with; restart {agent} to follow it',
     setting_value_unknown: "{agent} doesn't offer that value",
+    // Set by the client while no hub reaches the machine (03.03 §8 "Unreachable").
+    unreachable: "The machine can't be reached",
     // A session check that bound nothing (`agent.verify_session`, NotVerifiedReason).
     panel_not_seen: "{agent} didn't show which session it's in. Look at the terminal: the command may be in its input box",
     session_unreadable: "Yahui couldn't read the session on {agent}'s panel. A wider pane may help",
@@ -133,7 +135,8 @@
     const caps = env.capabilities || {};
     if ((caps.available || []).includes('request.answer')) return { ok: true };
     const u = (caps.unavailable || {})['request.answer'];
-    if (u === 'view_only') return { ok: false, flat: true, why: words('view_only', agent), terminal: false };
+    // Neither the card nor the terminal can answer from here.
+    if (u === 'view_only' || u === 'unreachable') return { ok: false, flat: true, why: words(u, agent), terminal: false };
     if (u === 'answer_in_terminal' || u === 'dialog_unreadable') return { ok: false, flat: true, why: words(u, agent), terminal: true };
     if (u) return Object.assign({ ok: false, terminal: true }, known(u, agent));
     return { ok: false, why: `${agent || 'This agent'} can't be answered from Yahui · answer in the terminal`, terminal: true };

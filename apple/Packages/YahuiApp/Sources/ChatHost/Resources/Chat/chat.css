@@ -299,6 +299,9 @@ body:not(.sa-beside) #child .sa-panel:not([data-input="touch"] .kf-pane *) { bac
 #composer.asking textarea::placeholder { color: var(--attention); }
 #tray .tb.hint { margin-bottom: 6px; white-space: normal; }
 #tray .tb.hint .ki { flex: none; }
+/* The live state is stale (chat.js markStale): the transcript and the dock hold still, as last received. */
+#pane.stale :is(#rows, #dock-activity) *, #pane.stale :is(#rows, #dock-activity) *::before, #pane.stale :is(#rows, #dock-activity) *::after {
+  animation-play-state: paused !important; }
 /* Why Send is off when the terminal is no way out (offline, another send on its way): quiet. */
 #tray .tb.hint:not(.warn) { color: var(--secondary); }
 #tray .tb.hint .lnk + .lnk { margin-left: 10px; }

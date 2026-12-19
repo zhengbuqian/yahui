@@ -800,6 +800,11 @@ struct PaneBody: View {
                     .accessibilityIdentifier(active ? "pane.newTerminal" : "pane.newTerminal.neighbour")
             } else if case .other(let kind)? = pane?.content {
                 Text(PL10n.t("pane.notTerminal", kind)).foregroundStyle(.secondary).padding().frame(maxHeight: .infinity)
+            } else if model.chatUnreachable(machineId, paneId) {
+                // A conversation never read on a machine no hub reaches: nothing to draw until it is back.
+                ContentUnavailableView(L10n.t("plate.unreachable", model.machineName(machineId)), systemImage: "network.slash",
+                                       description: Text(L10n.t("plate.unreachableMessage")))
+                    .accessibilityIdentifier(active ? "pane.unreachable" : "pane.unreachable.neighbour")
             } else if model.paneMode(machineId, paneId) == .chat {
                 // A bound conversation, or an agent being started (the page draws its launch):
                 // the page above, the native message box under it.

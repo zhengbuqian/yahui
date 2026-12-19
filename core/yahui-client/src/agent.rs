@@ -6,6 +6,9 @@
 //! closed watch, a sequence gap or a lost connection means "watch again"
 //! (03.03 §8); the new snapshot replaces the state and the watcher sees
 //! [`AgentWatchEvent::Resync`]. Nothing is replayed or guessed in between.
+//! While no hub reaches the machine the watch keeps what it has, held as
+//! unreachable ([`ConversationState::hold_unreachable`]: every intent off,
+//! the live state stale) until the next snapshot replaces it.
 //! Except: a watch the source ended to make room (`watch.closed` reason
 //! `evicted`), and a preload watch the source refused, end for good
 //! ([`AgentWatchEvent::Closed`]); the caller decides whether to watch again
@@ -277,6 +280,16 @@ struct Shared {
     /// Watch again now (a send ended unconfirmed: the conversation is read
     /// afresh so the record can settle it).
     refresh: tokio::sync::Notify,
+}
+
+impl Shared {
+    /// No hub reaches the machine: what the watch holds stays readable,
+    /// held as unreachable until the next snapshot (03.03 §8 "Unreachable").
+    fn hold_unreachable(&self) {
+        if let Some(s) = self.state.lock().unwrap().as_mut() {
+            s.hold_unreachable();
+        }
+    }
 }
 
 /// A watched conversation. Dropping it closes the watch.
@@ -686,6 +699,8 @@ enum Outcome {
 /// The pause after a watch's first failure in a row, and after its
 /// connection closed under it.
 const FIRST_PAUSE: Duration = Duration::from_millis(200);
+/// The `Resync` reason of a watch whose machine no hub reaches.
+const NO_ROUTE: &str = "no route to the machine";
 /// The longest pause, after many failures of its own in a row; also how
 /// long a watch follows after its snapshot before the count starts again.
 const MAX_PAUSE: Duration = Duration::from_secs(5);
@@ -760,7 +775,10 @@ async fn once(sh: &Arc<Shared>) -> (Outcome, bool) {
     let route = || {
         let conn = sh.client.route_conn(&sh.machine);
         if conn.is_none() && !std::mem::replace(&mut told, true) {
-            let _ = sh.events.send(AgentWatchEvent::Resync { reason: "no route to the machine".into() });
+            // What it holds stays readable, held as unreachable until the
+            // next snapshot (03.03 §8 "Unreachable").
+            sh.hold_unreachable();
+            let _ = sh.events.send(AgentWatchEvent::Resync { reason: NO_ROUTE.into() });
         }
         conn
     };
@@ -839,7 +857,9 @@ fn take_snapshot(sh: &Shared, conn: &Arc<Connection>, v: Value, tx: mpsc::Unboun
 async fn follow(sh: &Arc<Shared>, conn: &Arc<Connection>, mut rx: mpsc::UnboundedReceiver<Value>) -> Outcome {
     // The machine's route can move to a better hub (direct to the machine
     // after via the Mac, step 2) while this connection lives on: the watch
-    // then follows it (a resync on the new route).
+    // then follows it (a resync on the new route). A machine its hub lists
+    // as not reachable any more has no route: the watch stops following
+    // and waits for one, holding what it has as unreachable.
     let mut route_check = tokio::time::interval(Duration::from_millis(500));
     route_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -848,14 +868,14 @@ async fn follow(sh: &Arc<Shared>, conn: &Arc<Connection>, mut rx: mpsc::Unbounde
             _ = conn.closed() => return Outcome::Lost("connection closed".into()),
             _ = sh.refresh.notified() => return Outcome::Again("a send ended unconfirmed".into()),
             _ = route_check.tick() => {
-                let moved = sh
-                    .client
-                    .route_conn(&sh.machine)
-                    .is_some_and(|c| !Arc::ptr_eq(&c, conn));
-                if moved {
-                    return Outcome::Again("route moved".into());
+                match sh.client.route_conn(&sh.machine) {
+                    None => {
+                        sh.hold_unreachable();
+                        return Outcome::Lost(NO_ROUTE.into());
+                    }
+                    Some(c) if !Arc::ptr_eq(&c, conn) => return Outcome::Again("route moved".into()),
+                    Some(_) => continue,
                 }
-                continue;
             }
         };
         let Some(raw) = ev else {
@@ -1961,6 +1981,64 @@ mod order_tests {
         let (a, _) = hub.next_conversation().await;
         let (b, _) = hub.next_conversation().await;
         assert_eq!([a.as_str(), b.as_str()], ["conv-b1", "conv-v"]);
+        c.shutdown();
+    }
+
+    /// Waits for the watch's `Resync` for no route to its machine.
+    async fn told_no_route(ev: &mut broadcast::Receiver<AgentWatchEvent>) {
+        tokio::time::timeout(WAIT, async {
+            while ev.recv().await.unwrap() != (AgentWatchEvent::Resync { reason: NO_ROUTE.into() }) {}
+        })
+        .await
+        .expect("no route said");
+    }
+
+    /// The link drops: the conversation stays readable as it was, every
+    /// intent off with `unreachable` and the activity stale; the snapshot
+    /// after the reconnect puts the source's state back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_link_holds_the_conversation_as_unreachable_until_the_next_snapshot() {
+        let (c, hub, w) = watching(&["conv-1"]).await;
+        let w = &w[0];
+        let items = w.with_state(|s| s.item_count()).unwrap();
+        assert!(w.with_state(|s| s.capabilities().allows("prompt.submit")).unwrap());
+        let mut ev = w.subscribe();
+        drop_link(&c, hub).await;
+        told_no_route(&mut ev).await;
+        w.with_state(|s| {
+            assert!(s.held_unreachable());
+            assert_eq!(s.item_count(), items);
+            assert_eq!(s.capabilities().reason("prompt.submit"), Some(yahui_protocol::agent::UnavailableReason::Unreachable));
+            assert_eq!(s.capabilities().reason("request.answer"), Some(yahui_protocol::agent::UnavailableReason::Unreachable));
+            assert_eq!(s.live().unwrap().activity.freshness, yahui_protocol::catalog::Freshness::Stale);
+        })
+        .unwrap();
+        let mut hub = PlayedHub::connect(&c, false).await;
+        let (_, id) = hub.next_conversation().await;
+        hub.answer(&id, "conv-1");
+        tokio::time::timeout(WAIT, async {
+            while !matches!(ev.recv().await.unwrap(), AgentWatchEvent::Snapshot { .. }) {}
+        })
+        .await
+        .expect("a snapshot");
+        w.with_state(|s| {
+            assert!(!s.held_unreachable());
+            assert!(s.capabilities().allows("prompt.submit"));
+            assert_eq!(s.live().unwrap().activity.freshness, yahui_protocol::catalog::Freshness::Live);
+        })
+        .unwrap();
+        c.shutdown();
+    }
+
+    /// The hub stays connected and lists the machine as not reachable: the
+    /// watch stops following and holds the conversation as unreachable.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_machine_its_hub_lists_unreachable_holds_the_conversation_as_unreachable() {
+        let (c, hub, w) = watching(&["conv-1"]).await;
+        let mut ev = w[0].subscribe();
+        hub.list(false);
+        told_no_route(&mut ev).await;
+        assert_eq!(w[0].with_state(|s| s.held_unreachable()), Some(true));
         c.shutdown();
     }
 

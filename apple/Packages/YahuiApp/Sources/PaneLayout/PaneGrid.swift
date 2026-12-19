@@ -1036,8 +1036,9 @@ struct PanePlate: View {
             }
             return .placeholder(symbol: "hourglass", title: L10n.t("plate.loading"), message: nil, progress: true, retry: false)
         }
-        // The chat: a bound conversation shown in chat mode (read devices may watch it).
-        if model.paneMode(machineId, paneId) == .chat, model.selectedMachine?.reachable != false {
+        // The chat: a bound conversation shown in chat mode (read devices may watch it); while its machine can't
+        // be reached, what the client holds of it.
+        if model.drawsChat(machineId, paneId) {
             return .chat(paneId)
         }
         guard case .terminal(let tid) = pane.content else {

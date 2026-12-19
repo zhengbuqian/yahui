@@ -312,6 +312,24 @@ impl ConversationState {
     pub fn capabilities(&self) -> &Capabilities {
         &self.capabilities
     }
+
+    /// The conversation as a client holds it while no hub reaches its
+    /// machine (03.03 §8 "Unreachable"): items, turns and info as last
+    /// received; every intent off with `unreachable`
+    /// ([`Capabilities::unreachable`]); the live state as last received,
+    /// with its activity's freshness `stale`. Only the next snapshot puts
+    /// the source's state back.
+    pub fn hold_unreachable(&mut self) {
+        self.capabilities = self.capabilities.unreachable();
+        if let Some(l) = self.live.as_mut() {
+            l.activity.freshness = crate::catalog::Freshness::Stale;
+        }
+    }
+
+    /// Whether the client holds it as unreachable ([`Self::hold_unreachable`]).
+    pub fn held_unreachable(&self) -> bool {
+        self.capabilities.unavailable.values().any(|r| *r == super::session::UnavailableReason::Unreachable)
+    }
     pub fn page(&self) -> &PageInfo {
         &self.page
     }
@@ -1100,5 +1118,30 @@ mod tests {
         let items = serde_json::json!([user("i1", "100", "t1", "earlier"), user("i2", "200", "t2", "something else"), user("i3", "300", "t3", "tidy up")]);
         ob.settle(&conversation(items, serde_json::json!([turn("t1", "100", "ended"), turn("t2", "200", "ended"), turn("t3", "300", "ended")]), "idle"));
         assert!(ob.get("p1").is_none());
+    }
+
+    /// Held while the machine is unreachable: the items, turns, revision and
+    /// the activity as last received, the activity stale, every intent off
+    /// with `unreachable`; the next snapshot puts the source's state back.
+    #[test]
+    fn a_conversation_held_while_unreachable_keeps_what_it_had_and_turns_stale() {
+        let items = serde_json::json!([user("i1", "100", "t1", "hello")]);
+        let turns = serde_json::json!([turn("t1", "100", "running")]);
+        let mut s = conversation(items.clone(), turns.clone(), "working");
+        assert!(!s.held_unreachable());
+        s.hold_unreachable();
+        assert!(s.held_unreachable());
+        assert_eq!(s.item_count(), 1);
+        assert!(s.turn("t1").is_some());
+        assert_eq!(s.revision().to_string(), "1");
+        let a = &s.live().unwrap().activity;
+        assert_eq!(a.state, ActivityState::Working);
+        assert_eq!(a.freshness, crate::catalog::Freshness::Stale);
+        assert_eq!(a.observed_at.to_string(), "2026-01-02T03:04:05Z");
+        assert_eq!(s.capabilities().reason("prompt.submit"), Some(super::super::session::UnavailableReason::Unreachable));
+        assert!(!s.capabilities().allows("prompt.submit"));
+        let again = conversation(items, turns, "working");
+        assert!(!again.held_unreachable());
+        assert!(again.capabilities().allows("prompt.submit"));
     }
 }

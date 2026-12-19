@@ -31,6 +31,28 @@ import Testing
         #expect(m.withLiveStatus(row).status?.state == "idle")
     }
 
+    /// No hub reaches the machine (or its catalog is stale): the Agents row never shows its agent as working, neither
+    /// by the backend's last status nor by its conversation, whose held activity is stale (03.03 §8 "Unreachable").
+    /// Other states stay as last known.
+    @Test func aRowOfAnUnreachableMachineIsNeverShownWorking() async {
+        let m = await startedModel(zoomClient())
+        let t = m.catalog.catalog("m1")!.terminals[1]
+        func row(_ state: String, reachable: Bool = false, stale: Bool = false) -> SidebarRow {
+            SidebarRow(id: "a2", kind: .agent, title: "claude", machineId: "m1", runtimeId: "r1", terminalId: t.id,
+                       reachable: reachable, stale: stale, status: SidebarRowStatus(state: state, attention: false, terminalId: t.id))
+        }
+        #expect(m.withLiveStatus(row("working", reachable: true)).status?.state == "working")
+        #expect(m.withLiveStatus(row("working")).status == nil, "unreachable: not working")
+        #expect(SidebarCaption.of(m.withLiveStatus(row("working")), showAgentStatus: true)?.hasSuffix("working") != true)
+        #expect(m.withLiveStatus(row("working", reachable: true, stale: true)).status == nil, "stale: not working")
+        #expect(m.withLiveStatus(row("blocked")).status?.state == "blocked")
+        m.chats.setWorking(true, key: ChatStore.key("m1", "conv-2"))
+        #expect(m.withLiveStatus(row("idle")).status?.state == "idle", "its conversation's last word is not current either")
+        // The activity the client holds while the machine is unreachable is stale: not working.
+        #expect(ChatSession.liveWorking(liveJSON: #"{"activity":{"state":"working","freshness":"live"}}"#))
+        #expect(!ChatSession.liveWorking(liveJSON: #"{"activity":{"state":"working","freshness":"stale"}}"#))
+    }
+
     /// The main session is idle while two background shells and a sub-agent waiting on them still run: the
     /// live state is not working, and the Agents row keeps the backend's idle.
     @Test func tasksStillRunningDoNotMakeTheRowWorking() async {

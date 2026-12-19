@@ -265,6 +265,20 @@ struct PreloadStoreTests {
         #expect(s.loaded.isEmpty, "unreachable: loaded again only by the next snapshot")
         _ = h
     }
+
+    /// A preload holds its conversation once it has read its state; while its machine can't be reached the pane
+    /// draws what it holds (`AppModel.drawsChat`).
+    @Test func aPreloadHoldsItsConversationOnceItReadItsState() {
+        let pre = PreloadFake("d")
+        pre.head = nil
+        let s = store { _ in pre }
+        #expect(!s.holds(machineId: "m", conversationId: "d"), "no preload")
+        s.apply(plan: [d], visibleLoaded: true)
+        #expect(!s.holds(machineId: "m", conversationId: "d"), "open, nothing read")
+        pre.head = ConversationHeaderValue(conversationId: "d", agentKind: "claude", generation: "g1", revision: "1")
+        #expect(s.holds(machineId: "m", conversationId: "d"))
+        #expect(!s.holds(machineId: "m", conversationId: "f"))
+    }
 }
 
 @Suite("Preload hand-over") @MainActor
@@ -453,6 +467,42 @@ struct PreloadWindowTests {
         m.chats.setMode(.chat, machineId: "m1", paneId: "p1")
         await settle { opened["conv-1"] != nil }
         #expect(opened["conv-1"] != nil && m.preloads.feeds["m1/conv-1"] != nil, "its chat again")
+        _ = s
+    }
+
+    /// While no hub reaches the machine a preload that holds its conversation stays open and its pane draws it
+    /// (03.03 §8 "Unreachable"); the pane opened then is drawn at once from it, before its own watch read anything.
+    @Test func aPreloadThatHoldsItsConversationStaysWhileItsMachineIsUnreachable() async {
+        let (c, m) = await model()
+        var opened: [String: PreloadFake] = [:]
+        m.preloads.open = { t in let x = PreloadFake(t.conversationId); opened[t.conversationId] = x; return x }
+        m.planPreloads()
+        let shown = PreloadFake("conv-3")
+        c.conversation = shown
+        let s = m.chatSession("m1", "p3")
+        shown.emit(.snapshot)
+        await settle { opened["conv-1"] != nil }
+        let pre = opened["conv-1"]!
+        pre.head?.title = "preloaded"
+        pre.emit(.snapshot)
+        #expect(m.paneMode("m1", "p1") == .chat)
+        c.machineList = [MachineInfo(id: "m1", label: "mac", reachable: false)]
+        c.send(.machines)
+        await settle { m.connection.machine("m1")?.reachable == false }
+        m.planPreloads()
+        await turns()
+        #expect(!pre.closed, "kept: it holds the conversation")
+        #expect(m.preloads.holds(machineId: "m1", conversationId: "conv-1"))
+        #expect(m.drawsChat("m1", "p1") && !m.chatUnreachable("m1", "p1"), "its pane draws what the preload holds")
+        #expect(!m.drawsChat("m1", "p2") && m.chatUnreachable("m1", "p2"), "nothing read of conv-2: the pane says the machine can't be reached")
+        let ordinary = PreloadFake("conv-1-watch", title: "watched")
+        ordinary.head = nil
+        c.conversation = ordinary
+        m.window.selectTab("t1", in: "w1")
+        let opening = m.chatSession("m1", "p1")
+        #expect(opening?.holdsConversation == true, "held before its first refresh")
+        #expect(opening?.header?.title == "preloaded")
+        #expect(m.drawsChat("m1", "p1"))
         _ = s
     }
 }

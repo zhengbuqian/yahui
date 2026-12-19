@@ -2893,7 +2893,8 @@ mod tests {
             | U::SessionMoved
             | U::SessionUnclear
             | U::SessionUnverified
-            | U::NothingHeld => r.word(),
+            | U::NothingHeld
+            | U::Unreachable => r.word(),
         };
         let unavailable: Vec<String> = [
             U::ViewOnly,
@@ -2920,6 +2921,7 @@ mod tests {
             U::SessionUnclear,
             U::SessionUnverified,
             U::NothingHeld,
+            U::Unreachable,
         ]
         .into_iter()
         .map(all)

@@ -46,6 +46,7 @@
     "session_moved",
     "session_unclear",
     "session_unverified",
-    "nothing_held"
+    "nothing_held",
+    "unreachable"
   ]
 }

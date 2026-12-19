@@ -308,6 +308,11 @@ public enum PreloadPolicy {
         }
     }
 
+    /// Whether a preload holds the conversation's state (read while its machine was reachable).
+    public func holds(machineId: String, conversationId: String) -> Bool {
+        feeds[PreloadTarget.key(machineId, conversationId)]?.handle.header() != nil
+    }
+
     /// The pane showing `key` is opened: its preload (if any) leaves the store,
     /// and the returned handle draws the preloaded state until `ordinary` has
     /// its snapshot, then closes the preload.
@@ -514,7 +519,11 @@ extension AppModel {
                                       hovered: hovered, recent: recentPreloadTargets(),
                                       watched: watched, ended: preloads.ended)
         let loaded = PreloadPolicy.visibleLoaded(visible: visible, loaded: preloads.loaded, closed: closed)
-        preloads.apply(plan: plan, keep: tab, visibleLoaded: loaded)
+        // A preload that holds its conversation stays open while no hub reaches its machine: its pane draws what it
+        // holds (`drawsChat`, every action off) until the machine is back (03.03 §8 "Unreachable").
+        let away = connection.machines.filter { !$0.reachable }.map { $0.id + "/" }
+        let held = preloads.feeds.keys.filter { k in away.contains { k.hasPrefix($0) } && preloads.feeds[k]?.handle.header() != nil }
+        preloads.apply(plan: plan, keep: tab.union(held), visibleLoaded: loaded)
     }
 
     /// The conversation a pane's chat shows, while its machine is reachable; nil otherwise.
