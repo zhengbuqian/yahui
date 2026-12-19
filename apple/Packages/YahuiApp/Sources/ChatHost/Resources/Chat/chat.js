@@ -2826,7 +2826,7 @@
     document.body.appendChild(el);
     el.style.left = Math.max(4, Math.min(b.left, innerWidth - el.offsetWidth - 4)) + 'px';
     el.style.top = Math.max(4, above - el.offsetHeight) + 'px';
-    Object.assign(linkMenu, { el, a: null, owner, pinned: !!pinned });
+    Object.assign(linkMenu, { el, a: null, token: null, owner, pinned: !!pinned });
     owner.setAttribute('aria-expanded', 'true');
     el.addEventListener('pointerover', () => clearTimeout(linkMenu.timer));
     el.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') closeLinksSoon(); });
@@ -3561,7 +3561,7 @@
     const b = btn.getBoundingClientRect();
     el.style.left = Math.max(4, Math.min(b.left, innerWidth - el.offsetWidth - 4)) + 'px';
     el.style.top = Math.max(4, b.top - el.offsetHeight - 6) + 'px';
-    linkMenu.el = el; linkMenu.a = null;
+    linkMenu.el = el; linkMenu.a = null; linkMenu.token = null;
     el.addEventListener('click', e => { const r = e.target.closest('[data-src]'); if (!r) return; e.stopPropagation(); closeLinkMenu(); post({ type: 'attachPick', source: r.dataset.src }); });
   }
   // Files dragged onto the pane: the composer lights up; a drop attaches them. On touch the whole
@@ -3816,7 +3816,7 @@
       document.body.appendChild(el);
       el.style.left = Math.max(4, Math.min(ev.clientX, innerWidth - el.offsetWidth - 4)) + 'px';
       el.style.top = Math.max(4, Math.min(ev.clientY, innerHeight - el.offsetHeight - 4)) + 'px';
-      linkMenu.el = el; linkMenu.a = null;
+      linkMenu.el = el; linkMenu.a = null; linkMenu.token = null;
       el.addEventListener('click', e => { const r = e.target.closest('[data-ia]'); if (!r) return; e.stopPropagation(); closeLinkMenu(); imageAction(r.dataset.ia); });
     });
   }
@@ -4322,7 +4322,8 @@
   // The links chip's popover is this menu too (`owner`: the chip; `pinned`, `timer`: openLinksPop).
   const linkMenu = { el: null, a: null, token: null, owner: null, pinned: false, timer: 0 };
   let linkMenuSeq = 0;
-  /** The host's answer to `linkMenu`: more items for the menu still open for that link. */
+  /** The host's answer to `linkMenu`: more items for the menu still open for that link. A token belongs to one
+   *  opening of one menu: closing clears it, and a menu that does not ask the host has none. */
   function linkMenuAdd(m) {
     if (!linkMenu.el || !m || m.token !== linkMenu.token) return;
     const LABEL = { changes: 'Show Changes', forwardCopy: 'Copy Forwarded Address', forwardStop: 'Stop Forwarding' };
@@ -4340,7 +4341,7 @@
     // The keyboard in the links popover goes back to its chip.
     const back = linkMenu.owner && linkMenu.el.contains(document.activeElement) ? linkMenu.owner : null;
     if (linkMenu.owner) linkMenu.owner.setAttribute('aria-expanded', 'false');
-    linkMenu.el.remove(); linkMenu.el = null; linkMenu.a = null; linkMenu.owner = null; linkMenu.pinned = false;
+    linkMenu.el.remove(); linkMenu.el = null; linkMenu.a = null; linkMenu.token = null; linkMenu.owner = null; linkMenu.pinned = false;
     if (back && back.isConnected) back.focus({ preventScroll: true });
     return true;
   }
@@ -4561,7 +4562,7 @@
     const w = el.offsetWidth, h = el.offsetHeight;
     el.style.left = Math.max(4, Math.min(ev.clientX, innerWidth - w - 4)) + 'px';
     el.style.top = Math.max(4, Math.min(ev.clientY, innerHeight - h - 4)) + 'px';
-    linkMenu.el = el; linkMenu.a = a;
+    linkMenu.el = el; linkMenu.a = a; linkMenu.token = null;
     if (local && meta.fileViewer) {
       const t = localTarget(a);
       linkMenu.token = 'lm' + (++linkMenuSeq);
