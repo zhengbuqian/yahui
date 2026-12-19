@@ -550,8 +550,8 @@ private enum CapsuleDrive: Equatable {
 }
 
 /// Touch: the tab row as wide as the capsule's inside, cut there (it scrolls under the capsule's
-/// ends), its width told to `room`; an edge with tabs past it fades them out (`fade`, from the scroll
-/// offset: a mask, the capsule being glass). The Mac: as it was.
+/// ends), its width told to `room`; touches reach its tabs only there; an edge with tabs past it
+/// fades them out (`fade`, from the scroll offset: a mask, the capsule being glass). The Mac: as it was.
 private struct TouchStrip: ViewModifier {
     let on: Bool
     let fade: (leading: CGFloat, trailing: CGFloat)
@@ -563,6 +563,9 @@ private struct TouchStrip: ViewModifier {
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room($0) }
                 .clipShape(SidesCut())
+                // The cut and the scroll offset move only what is drawn: without this, a tab scrolled past an
+                // end still took the touches there, meant for the buttons beside the capsule.
+                .contentShape(Rectangle())
                 .mask {
                     HStack(spacing: 0) {
                         LinearGradient(colors: [.black.opacity(1 - fade.leading), .black], startPoint: .leading, endPoint: .trailing)
