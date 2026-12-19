@@ -1062,6 +1062,7 @@ public enum L10n {
         "settings.optionAsMetaHelp": "Option+key reaches the terminal program as Alt/Meta (⌥/ sends Esc /). Off: Option types the keyboard's alternate characters.",
         "settings.ghosttyConfig": "Ghostty config",
         "settings.ghosttyConfigApply": "Apply",
+        "settings.ghosttyConfigUnavailable": "Could not read effective config",
         "settings.ghosttyConfigNotApplied": "Not applied",
         "settings.ghosttyConfigNoEffect": "no effect in a Yahui pane",
         "settings.ghosttyConfigSetByYahui": "set by Yahui",

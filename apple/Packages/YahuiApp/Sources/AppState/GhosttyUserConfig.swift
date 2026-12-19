@@ -86,6 +86,44 @@ public enum GhosttyUserConfig {
         entries(text).filter { skip($0) == nil }.map(\.text)
     }
 
+    /// Palette entries are independently editable; other repeatable settings
+    /// (e.g. keybind and font-family) are replaced together in their original order.
+    static func editKey(_ entry: Entry) -> String {
+        if entry.key == "palette", let index = entry.value?.split(separator: "=", maxSplits: 1).first {
+            return "palette:\(index.trimmingCharacters(in: spaces))"
+        }
+        return entry.key
+    }
+
+    static func groups(_ text: String) -> [String: [Entry]] {
+        Dictionary(grouping: entries(text), by: editKey)
+    }
+
+    static func changedKeys(from before: String, to after: String) -> Set<String> {
+        let old = groups(before), new = groups(after)
+        return Set(old.keys).union(new.keys).filter { key in
+            old[key]?.map(\.value) != new[key]?.map(\.value)
+        }
+    }
+
+    /// Apply only explicitly edited settings to another configuration. This
+    /// keeps inherited theme colours and unrelated existing overrides intact.
+    static func replacing(_ keys: Set<String>, in text: String, with replacement: String) -> String {
+        let removed = Set(entries(text).filter { keys.contains(editKey($0)) }.map(\.line))
+        var result = lines(text).enumerated().filter { !removed.contains($0.offset + 1) }.map(\.element)
+        while result.last == "" { result.removeLast() }
+        result += entries(replacement).filter { keys.contains(editKey($0)) }.map(\.text)
+        return result.joined(separator: "\n")
+    }
+
+    /// Keep unrelated edits in an open text box when its GUI controls or
+    /// theme change. The most recent GUI change wins on an overlapping key.
+    public static func updatingDraft(_ draft: String, from before: String, to after: String) -> String {
+        let edits = changedKeys(from: before, to: draft)
+        let updated = changedKeys(from: before, to: after)
+        return replacing(edits.subtracting(updated), in: after, with: draft)
+    }
+
     /// The text with every skipped entry blanked: the same line numbers, for
     /// Ghostty's own check of the rest.
     public static func checkedText(_ text: String) -> String {
