@@ -158,8 +158,8 @@ test('the page: the strip follows the task to its end; rows open the sub-agent\'
       assert.match(await page.textContent('#child .hd'), /Finished/);
       // Live: the child's items arrive in patches; the panel draws them, read-only.
       const child = n => ({id: 'c' + n, kind: 'assistant_message', phase: 'commentary', turn_id: 'C1', position: String(n * 256), revision: '1', blocks: [{type: 'text', body: {text: 'Step ' + n}}]});
-      await page.evaluate(x => yahuiChat.child.apply({header: {turns: [{id: 'C1', position: '0', revision: '1', state: 'running'}], info: {}, live: null, capabilities: {}, has_more: false}, upserts: x.map(i => JSON.stringify(i))}), [child(1), child(2)]);
-      await page.evaluate(x => yahuiChat.child.apply({upserts: [JSON.stringify(x)]}), child(3));
+      await page.evaluate(x => yahuiChat.child.apply({header: {turns: [{id: 'C1', position: '0', revision: '1', state: 'running'}], info: {}, live: null, capabilities: {}, has_more: false}, upserts: x.map(i => JSON.stringify(i))}, 1), [child(1), child(2)]);
+      await page.evaluate(x => yahuiChat.child.apply({upserts: [JSON.stringify(x)]}, 1), child(3));
       const body = await page.textContent('#child .bd');
       assert.match(body, /Step 1[\s\S]*Step 3/);
       assert.match(await page.textContent('#child .hd'), /Read-only/);
@@ -318,14 +318,14 @@ test('a sub-agent with nothing recorded: Working… while it runs, then that not
       assert.match(await page.textContent('#child .bd'), /Loading…/);
       assert.ok(await page.isVisible('#child .sa-loading .yx-spin'), 'a spinner and skeleton while it loads');
       // Failed before anything came: in words, with Try Again (which asks again and loads again).
-      await page.evaluate(() => yahuiChat.child.failed('runtime_offline'));
+      await page.evaluate(() => yahuiChat.child.failed('runtime_offline', 1));
       await frame();
       assert.match(await page.textContent('#child .bd'), /Couldn't load this sub-agent/);
       await page.click('#child [data-act="retry-child"]');
       await frame();
       assert.equal((await page.evaluate(() => window.__posts)).filter(m => m.type === 'openChild').length, 2, 'Try Again watches again');
       assert.match(await page.textContent('#child .bd'), /Loading…/);
-      await page.evaluate(() => yahuiChat.child.apply({header: {turns: [], info: {}, live: null, capabilities: {}, has_more: false}, upserts: []}));
+      await page.evaluate(() => yahuiChat.child.apply({header: {turns: [], info: {}, live: null, capabilities: {}, has_more: false}, upserts: []}, 2));
       await frame();
       assert.match(await page.textContent('#child .bd'), /Working…/);
       assert.doesNotMatch(await page.textContent('#child .bd'), /Loading…|Couldn't load/);

@@ -353,7 +353,7 @@ for (const engine of ['chromium', 'webkit']) {
       await t.frame();
       const c = agy();
       c.live = null;
-      await t.page.evaluate(c => yahuiChat.child.apply({header: {turns: c.turns, info: {}, live: null, capabilities: {}, has_more: false}, upserts: c.items.map(i => JSON.stringify(i))}), c);
+      await t.page.evaluate(c => yahuiChat.child.apply({header: {turns: c.turns, info: {}, live: null, capabilities: {}, has_more: false}, upserts: c.items.map(i => JSON.stringify(i))}, 1), c);
       await t.frame();
       assert.equal(await t.page.locator('#child .wk.live .wk-live .wk-r.run').count(), 1);
       assert.equal((await t.page.textContent('#child .wk.live > .wk-h')).trim(), 'Worked · 2 tools · 1 running');

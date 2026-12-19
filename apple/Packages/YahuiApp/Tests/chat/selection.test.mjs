@@ -59,7 +59,7 @@ async function openPanel(page) {
   await page.click('.sa-open');
   const child = {id: 'cm', kind: 'assistant_message', phase: 'answer', turn_id: 'C1', position: '256', revision: '1', blocks: text(long + '\n\n' + long)};
   await page.evaluate(x => yahuiChat.child.apply({header: {turns: [{id: 'C1', position: '0', revision: '1', state: 'ended', outcome: 'completed'}], info: {}, live: null, capabilities: {}, has_more: false},
-    upserts: [JSON.stringify(x)]}), child);
+    upserts: [JSON.stringify(x)]}, 1), child);
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 

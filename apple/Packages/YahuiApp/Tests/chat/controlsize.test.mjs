@@ -175,7 +175,7 @@ for (const engine of ['chromium', 'webkit']) {
             await t.frame();
             await t.page.click('#dock-activity .sarow[data-act="open-child"]');
             await t.page.evaluate(() => yahuiChat.child.apply({header: {turns: [{id: 'C1', position: '0', revision: '1', state: 'running'}], info: {}, live: null, capabilities: {}, has_more: false},
-              upserts: [JSON.stringify({id: 'm1', kind: 'assistant_message', phase: 'commentary', turn_id: 'C1', position: '256', revision: '1', blocks: [{type: 'text', body: {text: 'Step one'}}]})]}));
+              upserts: [JSON.stringify({id: 'm1', kind: 'assistant_message', phase: 'commentary', turn_id: 'C1', position: '256', revision: '1', blocks: [{type: 'text', body: {text: 'Step one'}}]})]}, 1));
             await check('the sub-agent panel', 14);
             assert.equal(await t.page.locator('#child .sa-panel .hd .x').count(), 1, 'its ✕ drawn');
           }

@@ -206,12 +206,12 @@ for (const engine of ['chromium', 'webkit']) {
       await t.frame();
       const step = n => ({id: 'c' + n, kind: 'assistant_message', phase: 'commentary', turn_id: 'C1', position: String(n * 256), revision: '1', blocks: [{type: 'text', body: {text: 'Step ' + n}}]});
       await t.page.evaluate(x => yahuiChat.child.apply({header: {turns: [{id: 'C1', position: '0', revision: '1', state: 'running'}], info: {}, live: null, capabilities: {}, has_more: false},
-        upserts: [JSON.stringify(x)]}), step(1));
+        upserts: [JSON.stringify(x)]}, 1), step(1));
       await t.frame();
       const sel = '#child .sa-state .yx-spin';
       assert.equal(await t.page.locator(sel).count(), 1, 'the running sub-agent\'s ring on the panel\'s head');
       // A step more changes nothing on the head: its ring stays. The sub-agent's state in other words: drawn anew.
-      await keepsTurning(t, sel, () => t.page.evaluate(x => yahuiChat.child.apply({upserts: [JSON.stringify(x)]}), step(2)), 'a step more', false);
+      await keepsTurning(t, sel, () => t.page.evaluate(x => yahuiChat.child.apply({upserts: [JSON.stringify(x)]}, 1), step(2)), 'a step more', false);
       assert.match(await t.page.textContent('#child .bd'), /Step 1[\s\S]*Step 2/);
       await keepsTurning(t, sel, () => t.page.evaluate(l => yahuiChat.apply({header: {live: l}}), idle([task('s1', 'inventory', {kind: 'subagent', child_conversation: 'child-1', state: 'waiting'})])), 'waiting for you');
       assert.match(await t.page.textContent('#child .sa-state'), /Waiting for you/);

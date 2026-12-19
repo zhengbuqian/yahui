@@ -307,9 +307,9 @@ for (const engine of ['chromium', 'webkit']) {
       assert.deepEqual(t.posted.filter(m => m.type === 'openChild').map(m => m.conversationId), ['child-1']);
       const child = conversation();
       await t.page.evaluate(c => yahuiChat.child.apply({header: {turns: c.turns, info: c.info, live: null, capabilities: {}, has_more: false},
-        upserts: c.items.map(i => JSON.stringify(i))}), child);
+        upserts: c.items.map(i => JSON.stringify(i))}, 1), child);
       await t.frame();
-      const pushChild = items => t.page.evaluate(items => yahuiChat.child.apply({upserts: items.map(i => JSON.stringify(i))}), items);
+      const pushChild = items => t.page.evaluate(items => yahuiChat.child.apply({upserts: items.map(i => JSON.stringify(i))}, 1), items);
       assert.deepEqual(await card(t, '#child'), {head: 'Edited 3 files +5 −1', button: 'button', expanded: 'false', files: [], wait: [], diffRows: 0},
         'the sub-agent turn\'s counts, openable');
       assert.deepEqual(loads(t), [], 'nothing read before it opens');

@@ -18,6 +18,10 @@
  *     before it jumps there; nothing is answered
  *   position {position: {following: true} | {following: false, anchor: {key, off}}}  → reset({position}) for the same conversation;
  *     a bare reset({}) after it (the record's first read) keeps that position until items use it
+ *   The sub-agent panel: openChild {conversationId, open}  `open` numbers this opening (Open, Try Again); the host gives
+ *     it back with every push for it: child.apply(p, open), child.failed(reason, open), child.reset(open) (the record
+ *     read anew; the next apply holds all of it). A push of another opening changes nothing. The panel's reads carry
+ *     `child: true` (readContent, loadItems) and are read from the sub-agent's conversation.
  *   dismissTasks {ids}  → meta.dismissedTasks for the conversation (finished tasks' ids; a dismissed goal's `goal:…` key)
  *   yahuiChat.contentSize(req, {width, height})  an image read by `readContent` (an `att:` file) whose first chunk
  *     states its size (`files.read` `width` / `height`) and whose read goes on: before `content(req, …)`, at most once
@@ -317,18 +321,19 @@
     return st;
   }
   /** `cap`: an image of unknown size (a Markdown image's file) is not kept above it (the host
-   *  stops reading there and answers `tooLarge`); the viewer asks again without it. */
-  function requestContent(ref, key, tier, cap) {
+   *  stops reading there and answers `tooLarge`); the viewer asks again without it. `fromChild`: a row of the
+   *  sub-agent panel, read from the sub-agent's conversation (`child: true`). */
+  function requestContent(ref, key, tier, cap, fromChild) {
     const k = ckey(ref);
     if (renderingKey) { if (!contentRows.has(k)) contentRows.set(k, new Set()); contentRows.get(k).add(renderingKey); }
     if (contents.has(k) || seeded(k)) return;
-    const st = { loading: true, size: ref.size, mime: ref.mime || null, cap: cap || null };
+    const st = { loading: true, size: ref.size, mime: ref.mime || null, cap: cap || null, child: !!fromChild };
     contents.set(k, st);
     const ask = (part, offset, max) => {
       const req = 'c' + (++reqSeq);
       pending.set(req, { k, part });
       // An image's type as its block says (the host labels the data URL by it, else by the bytes).
-      post(Object.assign({ type: 'readContent', req, id: ref.id, version: ref.version, size: ref.size, offset, max, as: tier === 'image' ? 'dataurl' : 'text' }, cap ? { cap } : {}, tier === 'image' && ref.mime ? { mime: ref.mime } : {}));
+      post(Object.assign({ type: 'readContent', req, id: ref.id, version: ref.version, size: ref.size, offset, max, as: tier === 'image' ? 'dataurl' : 'text' }, cap ? { cap } : {}, tier === 'image' && ref.mime ? { mime: ref.mime } : {}, fromChild ? { child: true } : {}));
     };
     if (tier === 'viewer') { st.parts = 2; ask('head', 0, 32768); ask('tail', Math.max(0, ref.size - 32768), 32768); }
     else { st.parts = 1; ask('whole', 0, ref.size); }
@@ -370,7 +375,7 @@
     const req = 'c' + (++reqSeq);
     st.loading = true; st.parts = 1;
     pending.set(req, { k: ckey(ref), part: 'whole' });
-    post({ type: 'readContent', req, id: ref.id, version: ref.version, size: ref.size, offset: 0, max: ref.size, as: 'dataurl', ...(ref.mime ? { mime: ref.mime } : {}) });
+    post({ type: 'readContent', req, id: ref.id, version: ref.version, size: ref.size, offset: 0, max: ref.size, as: 'dataurl', ...(ref.mime ? { mime: ref.mime } : {}), ...(st.child ? { child: true } : {}) });
   }
   function retryContent(target) {
     for (const [k, st] of contents) if (st.error) { contents.delete(k); }
@@ -4945,7 +4950,7 @@
       }
       case 'open-child': openChild(target, el.dataset.title); break;
       case 'close-child': closeChild(); break;
-      case 'retry-child': if (child.open) { child.error = null; child.loaded = false; child.store = new Store(); renderChild(); post({ type: 'openChild', conversationId: child.id }); } break;
+      case 'retry-child': if (child.open) watchChild(); break;
       case 'strip': dockOpen.card = dockOpen.card === target ? null : target; schedule(true); break;
       case 'check': post({ type: 'check', commandId: target }); break;
       // Let go here: drawn nowhere again (the composer's own send: its text is the user's again, not sent).
@@ -5076,7 +5081,8 @@
   // ----------------------------------------------------------------
   // A subagent's conversation: a read-only panel from the right (Subagents).
 
-  const child = { open: false, store: new Store(), title: '', loads: new WorkLoads(true), noticeKeys: new Map() };
+  // `opening`: the number of the panel's current watch (Open, Try Again); the host gives it back with every push.
+  const child = { open: false, store: new Store(), title: '', loads: new WorkLoads(true), noticeKeys: new Map(), opening: 0, buildingTimer: null };
   // Touch: a sub-agent opens in the app's native sheet, not in the page;
   // the page says which, with its task's state, and keeps that state current while it is shown.
   let sheetChild = null;
@@ -5095,10 +5101,20 @@
       post({ type: 'openChild', conversationId: id, title: title || 'Subagent', sheet: true, state: sheetChild.state });
       return;
     }
-    child.open = true; child.store = new Store(); child.loads = new WorkLoads(true); child.noticeKeys = new Map(); child.title = title || 'Subagent'; child.id = id; child.loaded = false; child.error = null;
-    renderChild();
-    post({ type: 'openChild', conversationId: id });
+    child.open = true; child.title = title || 'Subagent'; child.id = id;
+    watchChild();
   }
+  /** A new watch of the panel's conversation (Open, Try Again) under a number of its own: a push for an earlier
+   *  one changes nothing, and what an earlier one left (its record, its wait for a record being read) goes. */
+  function watchChild() {
+    child.opening++;
+    clearTimeout(child.buildingTimer); child.buildingTimer = null;
+    child.store = new Store(); child.loads = new WorkLoads(true); child.noticeKeys = new Map(); child.loaded = false; child.error = null;
+    renderChild();
+    post({ type: 'openChild', conversationId: child.id, open: child.opening });
+  }
+  /** The panel's rows read their bodies from the sub-agent's conversation. */
+  const childRequest = (ref, key, tier, cap) => requestContent(ref, key, tier, cap, true);
   // Loading (shown after 200 ms, so a quick load does not flash), "Working… nothing recorded yet"
   // (loaded, empty: R.subagentEmpty) and failed (with Try Again) are three different states.
   function childLoading() {
@@ -5112,6 +5128,7 @@
   function closeChild() {
     if (!child.open) return;
     child.open = false;
+    clearTimeout(child.buildingTimer); child.buildingTimer = null;
     $('#child').hidden = true; $('#child').innerHTML = ''; child.html = null;
     layoutChildBeside();
     post({ type: 'closeChild' });
@@ -5154,7 +5171,7 @@
     child.rows = out.rows;
     askWork(child.loads, out.rows);
     readAhead(child.loads, out.rows);
-    const ctx = ctxFor(child.store, { canOpenTerminal: false, loads: child.loads });
+    const ctx = ctxFor(child.store, { canOpenTerminal: false, loads: child.loads, request: childRequest });
     const rows = out.rows.filter(r => r.type !== 'top' && r.type !== 'empty').map(r => `<div class="row${r.dim ? ' dimc' : ''}" data-key="${R.esc(r.key)}">${R.renderRow(r, ctx)}</div>`).join('');
     // The sub-agent's state as the parent knows it (its task).
     const task = (((store.header.live || {}).tasks) || []).find(t => t.child_conversation === child.id) || null;
@@ -5722,8 +5739,11 @@
       renderComposer();
       pump();
     },
+    // Every push names the panel's watch it is for (`open`, sent with `openChild`): one for another watch, an
+    // earlier opening or a closed panel's, changes nothing.
     child: {
-      apply(p) {
+      apply(p, open) {
+        if (!child.open || open !== child.opening) return;
         if (typeof p === 'string') p = JSON.parse(p);
         child.store.apply(p, child.loads);
         if (p.header && !child.loaded && (child.store.items.length || child.store.header.index_state !== 'building')) { child.loaded = true; child.error = null; }
@@ -5731,7 +5751,13 @@
         renderChild();
       },
       /** The sub-agent's watch could not start or ended before anything came. */
-      failed(reason) { if (!child.open || child.loaded) return; child.error = reasonText(reason, reason) || 'The connection to the machine ended'; renderChild(); },
+      failed(reason, open) { if (!child.open || open !== child.opening || child.loaded) return; child.error = reasonText(reason, reason) || 'The connection to the machine ended'; renderChild(); },
+      /** The sub-agent's record was read anew (its generation changed): the next push holds all of it, so none of
+       *  the earlier one's items stay. Drawn with that push. */
+      reset(open) {
+        if (!child.open || open !== child.opening) return;
+        child.store = new Store(); child.loads = new WorkLoads(true); child.noticeKeys = new Map();
+      },
       close: closeChild,
     },
     // For the checks: state as numbers and keys, never content.

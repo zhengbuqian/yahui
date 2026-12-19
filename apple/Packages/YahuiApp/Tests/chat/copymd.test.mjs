@@ -380,7 +380,7 @@ for (const engine of ['chromium', 'webkit']) {
       await t.page.click('.sa-open');
       const child = {id: 'cm', kind: 'assistant_message', phase: 'answer', turn_id: 'C1', position: '256', revision: '1', blocks: text('Child **found** it.\n\n- one\n- two')};
       await t.page.evaluate(x => yahuiChat.child.apply({header: {turns: [{id: 'C1', position: '0', revision: '1', state: 'ended', outcome: 'completed'}], info: {}, live: null, capabilities: {}, has_more: false},
-        upserts: [JSON.stringify(x)]}), child);
+        upserts: [JSON.stringify(x)]}, 1), child);
       await t.frame();
       await selectText(t.page, '#child .sa-rows', 'found', 2, '#child .sa-rows', 'two', 2);
       assert.equal(await md(t.page), '**und** it.\n\n- one\n- tw');

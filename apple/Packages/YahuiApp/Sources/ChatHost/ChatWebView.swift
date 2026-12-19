@@ -446,7 +446,8 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
                 self?.call("yahuiChat.itemsResult(\(Self.jsonAny(out)))")
             }
         case "readContent":
-            guard let s = (m["child"] as? Bool == true ? child : session) ?? session,
+            // A row of the sub-agent panel (`child`) reads from the sub-agent's conversation, never the pane's.
+            guard let s = m["child"] as? Bool == true ? child : session,
                   let req = m["req"] as? String, let id = m["id"] as? String, let version = m["version"] as? String else { return }
             let size = (m["size"] as? NSNumber)?.uint64Value ?? 0
             let offset = (m["offset"] as? NSNumber)?.uint64Value ?? 0
@@ -457,7 +458,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
                 // A user message's attachment image: read through the controlled read (files.read, link
                 // scope of this conversation, the block's own path; never any other path or URL).
                 // `cap`: a Markdown image's thumbnail (size unknown) is not read past it.
-                readAttachmentImage(req: req, path: String(id.dropFirst(4)), mime: mime, cap: (m["cap"] as? NSNumber)?.intValue)
+                readAttachmentImage(req: req, path: String(id.dropFirst(4)), mime: mime, cap: (m["cap"] as? NSNumber)?.intValue, in: s)
                 return
             }
             Task { @MainActor [weak self] in
@@ -720,24 +721,22 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
         case "childState":
             if let conv = m["conversationId"] as? String { SubagentSheets.shared.setState(conv, m["state"] as? String) }
         case "openChild":
-            guard let conv = m["conversationId"] as? String, let model, let client = model.client else { return }
+            // `open`: the page's number for this opening of the panel, given back with every push for it.
+            guard let conv = m["conversationId"] as? String, let open = (m["open"] as? NSNumber)?.intValue,
+                  let model, let client = model.client else { return }
             // On screen with this pane before its watch opens (the order of watches after a reconnect).
             model.showSubagent(conv, machineId: machineId, paneId: paneId)
             let h: any ConversationHandle
             do { h = try client.watchConversation(machineId: machineId, conversationId: conv) } catch {
                 model.showSubagent(nil, machineId: machineId, paneId: paneId)
-                call("yahuiChat.child.failed(\(Self.js("\(error)")))")
+                if let js = Self.childCall(.closed("\(error)"), open: open) { call(js) }
                 return
             }
             child?.close()
             let c = ChatSession(machineId: machineId, conversationId: conv, handle: h)
             c.sink = { [weak self] p in
-                guard let self else { return }
-                if case let .apply(header, upserts, removed) = p {
-                    self.call("yahuiChat.child.apply({\"header\":\(header),\"upserts\":[\(upserts.joined(separator: ","))],\"removed\":\(Self.json(removed))})")
-                } else if case let .closed(reason) = p {
-                    self.call("yahuiChat.child.failed(\(Self.js(reason)))")
-                }
+                guard let self, let js = Self.childCall(p, open: open) else { return }
+                self.call(js)
             }
             child = c
         case "closeChild":
@@ -791,6 +790,18 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     /// Closes the page's popups (a chip's menu, the `/` menu): a click landed
     /// elsewhere in the app (`ChatPopupDismissal`).
     func dismissPopups() { call("yahuiChat.dismissPopups()") }
+
+    /// What a push of the sub-agent panel's session calls on the page, for the page's opening `open` (the page drops a
+    /// push of another opening). A reset (the record read anew) goes too, so none of the earlier record's items stay.
+    static func childCall(_ p: ChatPush, open: Int) -> String? {
+        switch p {
+        case .reset: return "yahuiChat.child.reset(\(open))"
+        case let .apply(header, upserts, removed):
+            return "yahuiChat.child.apply({\"header\":\(header),\"upserts\":[\(upserts.joined(separator: ","))],\"removed\":\(json(removed))}, \(open))"
+        case let .closed(reason): return "yahuiChat.child.failed(\(js(reason)), \(open))"
+        case .loading, .outbox, .composer: return nil
+        }
+    }
 
     // MARK: - JSON
 

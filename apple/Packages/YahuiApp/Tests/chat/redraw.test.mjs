@@ -125,11 +125,11 @@ for (const engine of ['chromium', 'webkit']) {
       const msg = (id, n, s) => ({id, kind: 'assistant_message', phase: 'answer', final: true, turn_id: 'C' + n, position: String(n * 256), revision: '1',
         created_at: '2026-01-01T10:00:00Z', blocks: text(s)});
       await t.page.evaluate(([c, x]) => yahuiChat.child.apply({header: {turns: [c], info: {}, live: null, capabilities: {}, has_more: false},
-        upserts: [JSON.stringify(x)]}), [turn('C1', 1), msg('cm', 1, LONG + '\n\n' + LONG)]);
+        upserts: [JSON.stringify(x)]}, 1), [turn('C1', 1), msg('cm', 1, LONG + '\n\n' + LONG)]);
       await t.frame();
       const want = await select(t.page, '#child .sa-rows p', 5, '#child .sa-rows p', 60);
       assert.equal(want.length, 55);
-      await t.page.evaluate(([c, x]) => yahuiChat.child.apply({header: {turns: c}, upserts: [JSON.stringify(x)]}), [[turn('C1', 1), turn('C2', 2)], msg('cm2', 2, 'A later message.')]);
+      await t.page.evaluate(([c, x]) => yahuiChat.child.apply({header: {turns: c}, upserts: [JSON.stringify(x)]}, 1), [[turn('C1', 1), turn('C2', 2)], msg('cm2', 2, 'A later message.')]);
       await t.frame();
       assert.match(await t.page.textContent('#child .sa-rows'), /A later message\./);
       assert.deepEqual(await selection(t.page), {text: want, start: 5, end: 60, connected: true}, 'the selection as it was');
