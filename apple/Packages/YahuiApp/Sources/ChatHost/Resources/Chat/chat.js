@@ -1316,8 +1316,9 @@
   // Unblock was pressed here while sending was off for `outcome_unknown`: that reason is this page's own
   // until the capabilities no longer give it (its entry may leave first), so no hint says it meanwhile.
   let unblocked = false;
-  // The last command let go here by an Unblock (its entry's, a held message's, or the line's for another
-  // device's send): while `gate_command` still names it, the gate is this page's doing, not another's.
+  // The last command of this page's own that is over here while the capabilities may still name it: one let go by
+  // an Unblock (its entry's, a held message's, or the line's for another device's send), or an answer whose result
+  // came (onAnswer). While `gate_command` still names it, the gate is this page's doing, not another's.
   let gateLetGo = null;
   // Sends drawn in the transcript: the last recorded position when each was first drawn (its record
   // comes after it); those drawn last frame; a delivered one that just left the outbox, kept until its
@@ -1379,6 +1380,12 @@
   const answerLabels = new Map();
   let answerTimer = null;
   function onAnswer(ev) {
+    const was = answerState.inflight;
+    // This page's answer ended (delivered, or refused after admission): the source releases the write gate it held
+    // with its result, and the capabilities that stop naming it come in a later update (they travel apart, either
+    // first). Until then the gate is this page's doing, as for a command it let go (gateLetGo).
+    if (ev.type === 'result' && was && ev.commandId && (!was.commandId || was.commandId === ev.commandId)
+      && (!ev.requestId || ev.requestId === was.requestId) && (ev.receipt === 'delivered' || ev.receipt === 'refused')) gateLetGo = ev.commandId;
     answerState = Q.reduce(answerState, Object.assign({ now: Date.now() }, ev));
     if (ev.type !== 'live') answerState = Q.reduce(answerState, { type: 'live', requests: liveRequests(), now: Date.now() });
     // The dock is drawn again only where what it draws changed (renderDock): a refresh that repeats the same
@@ -2607,17 +2614,22 @@
     return typeof g === 'string' && g ? g : null;
   }
   /** The gate's command is this page's: its own send (also before its id is known), an entry of its outbox, a held
-   *  message's, or the one it just let go. */
+   *  message's, its answer on its way (its card's pending line says it; also before its id is known), or the one
+   *  it just let go or whose answer just ended (gateLetGo). */
   function ownGate(g) {
+    const f = answerOnItsWay();
     return (!!own && (!own.id || own.id === g)) || gateLetGo === g || outbox.some(o => cid(o) === g)
-      || heldMsgs.some(h => h.commandId === g || (h.state === 'sending' && !h.commandId));
+      || heldMsgs.some(h => h.commandId === g || (h.state === 'sending' && !h.commandId))
+      || (!!f && (!f.commandId || f.commandId === g));
   }
+  /** This page's answer to a request, sent and not delivered yet (requests.js `reduce`), or null. */
+  function answerOnItsWay() { const f = answerState.inflight; return f && !f.delivered ? f : null; }
   /** The hint drawn as a line above the box (the tray's, the native box's): not a dialog's, which the
    *  placeholder and the card say. */
   function hintLine(h) { return h && h.reason !== 'request_pending' ? h : null; }
   /** A write of this page's own to the terminal on its way or with its result unknown (or just unblocked). */
   function ownWrite() {
-    return !!own || unblocked || heldMsgs.some(h => h.state === 'sending' || h.state === 'unknown')
+    return !!own || unblocked || !!answerOnItsWay() || heldMsgs.some(h => h.state === 'sending' || h.state === 'unknown')
       || outbox.some(o => !o.unconfirmed && (o.receipt === 'pending' || (o.receipt === 'unknown' && !o.resolved)));
   }
   /** The message box's placeholder; `keys`: with the key into the card (a box in the page). */
@@ -5392,8 +5404,10 @@
         onAnswer({ type: 'live', requests: (p.header.live && p.header.live.requests) || [] });
         const asked = askingTools();
         if (asked !== askedBefore) for (const r of list.rows) if (r.items && r.items.some(x => askedBefore.includes(x.id) || asked.includes(x.id))) list.invalidate(r.key);
-        // A request gone (answered anywhere): its choices and typed text go with it.
-        for (const m of [picks, ptexts, qpicks]) for (const k of [...m.keys()]) if (!((p.header.live && p.header.live.requests) || []).some(x => x.id === k)) m.delete(k);
+        // A request gone (answered anywhere): its choices and typed text go with it; kept while this page's answer
+        // to it is on its way (the request may be read again before the answer's result).
+        const sending = answerOnItsWay();
+        for (const m of [picks, ptexts, qpicks]) for (const k of [...m.keys()]) if (!(sending && sending.requestId === k) && !((p.header.live && p.header.live.requests) || []).some(x => x.id === k)) m.delete(k);
       }
       schedule(true);
       if (p.header && ('live' in p.header || 'capabilities' in p.header || 'info' in p.header)) renderComposer();

@@ -5,7 +5,8 @@
  * with the projection. The card is drawn from the request the source gives
  * (`live.requests[]`: its options in its order, nothing added) and from the
  * one thing this page owns, its own answer while it is in flight. When the
- * request leaves the live state, wherever it was answered, its card goes.
+ * request leaves the live state, wherever it was answered, its card goes;
+ * this page's answer stays in flight until its result says it is delivered.
  *
  * Tested with node: Tests/chat/requests.test.mjs.
  */
@@ -138,6 +139,18 @@
     return { ok: false, why: `${agent || 'This agent'} can't be answered from Yahui · answer in the terminal`, terminal: true };
   }
 
+  /** This page's answer `f` to request `r` (`inflight`), still on its way, holds the terminal's write gate:
+   *  `request.answer` unavailable for `input_busy` while the gate's command (`gate_command`) is that answer's,
+   *  its id not known here yet, or not named. The card says the answer's pending line, not that reason
+   *  (03.03 §7.3). Another request's card says the reason. */
+  function ownGate(r, caps, f) {
+    if (!f || f.requestId !== r.id || f.delivered || r.unavailable) return false;
+    const c = caps || {};
+    if ((c.unavailable || {})['request.answer'] !== 'input_busy') return false;
+    const g = c.gate_command;
+    return !g || !f.commandId || f.commandId === g;
+  }
+
   /** Typed text in a line of words (a pending line): its first line. */
   const firstLine = s => s.trim().split(/\r?\n/)[0];
   /** Typed text in words on the pending line: its first line, or "your answer" where it may be secret. */
@@ -197,10 +210,11 @@
    * and answers nothing.
    */
   function card(r, env) {
-    const a = answerability(r, env);
     const st = env.answer || {};
-    const now = env.now || 0;
     const mine = st.inflight && st.inflight.requestId === r.id ? st.inflight : null;
+    // Waiting on this page's own answer: its pending line says why, not the gate's reason.
+    const a = ownGate(r, env.capabilities, mine) ? { ok: false, why: 'Answering…', terminal: false } : answerability(r, env);
+    const now = env.now || 0;
     const held = !!(st.holdUntil && now < st.holdUntil && st.heldFrom !== r.id);
     const confirmLate = mine && mine.delivered && now - mine.deliveredAt >= CONFIRM_WAIT;
     const busy = !!mine && !confirmLate;
@@ -301,7 +315,10 @@
       }
       case 'live': {
         const now = ids(ev.requests);
-        if (s.inflight && !now.has(s.inflight.requestId)) s.inflight = null; // answered (anywhere): the card goes
+        // Answered (anywhere): the card goes. An answer not delivered yet stays on its way until its result,
+        // also while its request is away: the source's read after the keys takes the request away while the
+        // answer still holds the write gate, and a request that leaves can come back with the same id.
+        if (s.inflight && s.inflight.delivered && !now.has(s.inflight.requestId)) s.inflight = null;
         if (s.note) {
           if (s.note.reason === 'request_changed') {
             // The words go with the request that replaced the one answered, and leave with it.

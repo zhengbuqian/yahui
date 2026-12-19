@@ -117,7 +117,7 @@
 //! start, every [`probe::PROBE_EVERY`], and right after a launch found no
 //! such command.
 
-use super::screen::{not_sent, Answering, Quiet, CONFIRM_WAIT, READ_TIMEOUT};
+use super::screen::{not_sent, Answering, CONFIRM_WAIT, READ_TIMEOUT};
 use super::*;
 use crate::launch::adapter::{self, After, Def, LaunchScreen, Shell};
 use crate::launch::probe;
@@ -271,10 +271,6 @@ impl Answering for Launching<'_> {
 
     fn request_id(&self, d: &scr::Dialog) -> RequestId {
         track::ask_id(self.launch.as_str(), d)
-    }
-
-    fn quiet<'s>(&self, _: &'s AgentService) -> Option<Quiet<'s>> {
-        None
     }
 }
 

@@ -281,6 +281,34 @@ test('an answer in flight disables the card until the request leaves; then the c
   assert.ok(!s.note);
 });
 
+test("this page's answer holding the gate: the pending line, not input_busy, until its result", () => {
+  const busy = gate => ({capabilities: Object.assign({available: [], unavailable: {'request.answer': 'input_busy'}}, gate ? {gate_command: gate} : {})});
+  let s = Q.reduce({}, {type: 'send', requestId: 'rq_shell', optionId: 'o1', label: 'Yes', now: 0});
+  for (const g of [null, 'c1']) {
+    const c = Q.card(shell, env(Object.assign({answer: s, now: 10}, busy(g))));
+    assert.deepEqual([c.status.text, c.busy, c.terminal, c.options.every(o => o.disabled)], ['Answering · Yes…', true, false, true]);
+  }
+  // The request away before the result: still on its way, its pending line when it is read again.
+  s = Q.reduce(s, {type: 'live', requests: [], now: 20});
+  assert.equal(s.inflight.requestId, 'rq_shell');
+  let c = Q.card(shell, env(Object.assign({answer: s, now: 25}, busy('c1'))));
+  assert.deepEqual([c.status.text, c.why, c.terminal], ['Answering · Yes…', 'Answering…', false]);
+  // Another request is not the one answered: the gate's reason.
+  const other = Object.assign({}, shell, {id: 'rq_other'});
+  c = Q.card(other, env(Object.assign({answer: s, now: 30}, busy('c1'))));
+  assert.deepEqual([c.status, c.why, c.terminal], [null, 'Sending the previous message…', true]);
+  // Its command known: another command's gate is another write, said as the reason on its own card too.
+  s = Q.reduce(s, {type: 'result', requestId: 'rq_shell', commandId: 'c1', receipt: 'pending', now: 40});
+  c = Q.card(shell, env(Object.assign({answer: s, now: 50}, busy('c2'))));
+  assert.deepEqual([c.status.text, c.why, c.terminal], ['Answering · Yes…', 'Sending the previous message…', true]);
+  // Delivered, the request gone: it ends; the other card says the gate's reason while the gate is held.
+  s = Q.reduce(s, {type: 'result', commandId: 'c1', receipt: 'delivered', now: 60});
+  s = Q.reduce(s, {type: 'live', requests: [other], now: 70});
+  assert.equal(s.inflight, null);
+  c = Q.card(other, env(Object.assign({answer: s, now: 80}, busy('c1'))));
+  assert.deepEqual([c.status, c.why], [null, 'Sending the previous message…']);
+});
+
 test('a refusal is shown in words on the card; request_changed holds the new request for settle-linger', () => {
   let s = Q.reduce({}, {type: 'send', requestId: 'rq_shell', optionId: 'o1', label: 'Yes', now: 0});
   s = Q.reduce(s, {type: 'result', requestId: 'rq_shell', receipt: 'refused', reason: 'option_gone', now: 50});

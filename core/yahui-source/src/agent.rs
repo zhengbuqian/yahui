@@ -564,19 +564,18 @@ struct Inner {
     /// The last screen read of each terminal (by native terminal id), for
     /// the settings an agent shows in its status line.
     shown: HashMap<String, Arc<yahui_agents::screen::Screen>>,
-    /// Terminals whose screen Yahui is changing with keys, where no read is
-    /// recorded until it is done (the last read is recorded then):
-    /// `agent.edit_queued` taking messages back (the box holds the
-    /// taken-back text only until the take-back empties it; it is no draft
-    /// of the user's, the composer must not turn off for it), and an answer
-    /// walking a paged dialog's questions (each page would otherwise show
-    /// as another request for a moment).
-    quiet: std::collections::HashSet<TerminalId>,
     /// Yahui's own write of a message into each terminal, from its first
     /// write (`deliver_prompt`) to the read after the prompt (`after_typed`,
     /// or a bounded time after the gate's release): a read that overlaps
     /// one sees Yahui's text in the box, which is no draft of the user's
-    /// ([`AgentService::observe`]).
+    /// ([`AgentService::observe`]). With it, Yahui's own keys that change
+    /// the screen ([`screen::Quiet`]), where no read that overlaps them is
+    /// recorded and the read after them is: an answer (its dialog opened,
+    /// moved or half answered would show as another request for a moment),
+    /// `agent.edit_queued` taking messages back (the box holds the
+    /// taken-back text only until the take-back empties it; it is no draft
+    /// of the user's), a picker walked for a setting, a session check's
+    /// panel.
     writes: HashMap<TerminalId, OwnWrite>,
     next_probe: usize,
     /// The round-robin position among terminals the backend names no
@@ -821,7 +820,6 @@ impl AgentService {
                 gates: HashMap::new(),
                 screens: HashMap::new(),
                 shown: HashMap::new(),
-                quiet: Default::default(),
                 writes: HashMap::new(),
                 next_probe: 0,
                 next_unnamed: 0,
@@ -1728,6 +1726,10 @@ impl AgentService {
         let queued = dialog.is_some_and(|d| d.opens_with.is_some());
         // Herdr reports Codex `blocked` while its queued question shows.
         let status = t.status.as_ref().map(|s| input_status(s, queued));
+        // The `blocked` the backend reported before Yahui's own answer made
+        // its dialog go is that dialog's, while it stands and the reads show
+        // the input box: no prompt the agent waits at.
+        let answered = obs.is_some_and(|o| o.answered_under(t.status.as_ref()));
         use yahui_agents::screen::InputBox;
         let block = match screen {
             _ if signed_out => Some(UnavailableReason::SignedOut),
@@ -1736,7 +1738,7 @@ impl AgentService {
             Some(ScreenState::Menu { .. }) => Some(UnavailableReason::MenuOpen),
             Some(ScreenState::Input { input: InputBox::Draft }) => Some(UnavailableReason::DraftPresent),
             Some(ScreenState::NoSession { .. }) => Some(UnavailableReason::SessionUnclear),
-            _ if status == Some("blocked") => Some(UnavailableReason::AtTerminalPrompt),
+            _ if status == Some("blocked") && !answered => Some(UnavailableReason::AtTerminalPrompt),
             _ => None,
         };
         match block {
@@ -2087,7 +2089,10 @@ impl AgentService {
                 .as_ref()
                 .and_then(|t| inner.bindings.get(t))
                 .is_some_and(|b| b.token.is_some() && b.conversation.as_ref() == Some(id) && b.moved.is_none());
-            let waits = state.as_deref() == Some("blocked") && rt.as_ref().is_some_and(|rt| rt.live);
+            // Not the `blocked` of a dialog Yahui's own answer made go
+            // (`ScreenObs::answered`).
+            let answered = obs.as_ref().is_some_and(|o| o.answered_under(terminal.as_ref().and_then(|t| t.status.as_ref())));
+            let waits = state.as_deref() == Some("blocked") && !answered && rt.as_ref().is_some_and(|rt| rt.live);
             let unread = obs.as_ref().is_some_and(|o| (o.status == state || o.status.is_none()) && screen::no_known_dialog(&o.state));
             // Answered by a row's number where the agent's pickers take one
             // and the screen read shows the question's options as numbered
@@ -3973,7 +3978,7 @@ mod prompt_capability_tests {
             capabilities: vec![AGENT_INPUT_CAPABILITY.into()],
             reverse: Default::default(),
         };
-        let obs = ScreenObs { state: screen, status: Some(state.into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: None };
+        let obs = ScreenObs { state: screen, status: Some(state.into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: None, answered: None };
         let caps = AgentService::capabilities_of(&c, Some(&terminal(state, reason)), Some(&rt), None, Some(&obs), None, false, false, None);
         match caps.unavailable.get(PROMPT_SUBMIT) {
             Some(r) => Err(*r),
@@ -4049,7 +4054,7 @@ mod prompt_capability_tests {
             signed_out: false,
         };
         let rt = RuntimeView { runtime_id: "rt-1".into(), session: "main".into(), epoch: "e1".into(), live: true, capabilities: vec![AGENT_INPUT_CAPABILITY.into()], reverse: Default::default() };
-        let obs = ScreenObs { state: claude_screen("❯\u{a0}"), status: Some("unknown".into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: None };
+        let obs = ScreenObs { state: claude_screen("❯\u{a0}"), status: Some("unknown".into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: None, answered: None };
         let caps = AgentService::capabilities_of(&c, Some(&terminal("unknown", None)), Some(&rt), None, Some(&obs), None, false, false, None);
         assert_eq!(caps.unavailable.get(AGENT_INTERRUPT), Some(&UnavailableReason::StatusUnknown));
     }
@@ -6605,6 +6610,151 @@ mod delivery_tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// While the source presses an answer's keys, the screen shows the
+    /// question opened, the selection moved, the dialog gone; its own reads
+    /// and the background reads see that, and none of them is recorded.
+    /// Every live state from the answer's start to its result carries only
+    /// the request answered, until the read made once the answer has ended
+    /// shows the dialog gone: the request leaves then and does not come
+    /// back. Codex's queued question (hand-written screens: collapsed above
+    /// the input box, opened by ⇧←) answered with an option: the key that
+    /// opens it, the arrow, Enter. Before: the opened question was published
+    /// as another request while the keys went.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answers_own_keys_publish_no_other_request() {
+        let r = rig_for("codex", "blocked", true).await;
+        let ts = "2026-01-01T00:00:00Z";
+        let sid = "0199a0a0-0000-7000-8000-000000000009";
+        let rec = |t: &str, p: Value| json!({"timestamp": ts, "type": t, "payload": p}).to_string();
+        let lines = [
+            rec("session_meta", json!({"id": sid, "source": "cli", "cwd": "/w", "cli_version": "0.172.0", "originator": "codex_cli_rs", "timestamp": ts})),
+            rec("event_msg", json!({"type": "task_started", "turn_id": "t1"})),
+            rec("event_msg", json!({"type": "item_completed", "turn_id": "t1", "item": {"type": "UserMessage", "id": "u1", "content": [{"type": "text", "text": "ask me"}]}})),
+            rec("response_item", json!({"type": "function_call", "name": "request_user_input_async", "arguments": "{\"questions\":[{\"title\":\"Which color?\",\"options\":[\"Red\",\"Green\"]}]}", "call_id": "call_9"})),
+            rec("response_item", json!({"type": "function_call_output", "call_id": "call_9", "output": "{\"accepted\":true}"})),
+        ];
+        let path = r._dir.path().join(format!("rollout-2026-01-01T00-00-00-{sid}.jsonl"));
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        r.svc.inner.lock().unwrap().convs.get_mut(&ConversationId::from("c_1")).unwrap().path = Some(path);
+        let foot = "\n  GPT-6-Luna low · ~/w\n  ← for agents · ? for shortcuts\n";
+        let idle = format!("› Ask Codex to do anything\n{foot}");
+        let collapsed = format!("• Working (12s • esc to interrupt)\n\n• Queued follow-up inputs\n  ? 1 question\n    ⇧← to answer\n\n\n{idle}");
+        let opened = "• Working (13s • esc to interrupt)\n\n• Queued follow-up inputs\n\n\n  Which color?\n\n  › 1. Red\n    2. Green\n    3. Other\n\n  enter submit   ⌃] skip   ⇧→ main prompt";
+        r.set_screen(json!({"text": collapsed, "after": idle, "on_key": {"key": "shift+left", "text": opened}}));
+        let (_w, _q) = r.watch().await;
+        Rig::screen_rpc(r.svc.clone(), r.id.clone()).await;
+        let (live, _) = r.poll();
+        let [req] = live.requests.as_slice() else { panic!("one request: {live:?}") };
+        assert_eq!((req.unavailable, req.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>()), (None, vec!["Red", "Green", "Other"]), "{req:?}");
+
+        let (svc, adm) = (r.svc.clone(), r.answering(req.id.clone(), "o2"));
+        let answer = tokio::spawn(async move { svc.answer(&adm).await });
+        let mut seen: Vec<Vec<RequestId>> = Vec::new();
+        while !answer.is_finished() {
+            r.svc.screen_tick().await;
+            seen.push(r.poll().0.requests.iter().map(|q| q.id.clone()).collect());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let out = answer.await.unwrap().unwrap();
+        assert_eq!((out.outcome, out.confirmed), (AnswerOutcome::Sent, Some(true)));
+        assert_eq!(r.pressed(), ["shift+left", "down", "enter"]);
+        let left = seen.iter().position(|ids| ids.is_empty()).unwrap_or(seen.len());
+        assert!(left > 0 && seen[..left].iter().all(|ids| *ids == [req.id.clone()]) && seen[left..].iter().all(|ids| ids.is_empty()), "{seen:?}");
+        assert!(r.poll().0.requests.is_empty());
+    }
+
+    /// A read that overlaps an answer is not recorded even when it is
+    /// recorded after the answer has ended: one begun before the answer
+    /// (it shows the dialog) and one begun while its keys go (the selection
+    /// moved) would publish the request answered again for a moment. The
+    /// first read recorded is the one made once the answer has ended.
+    /// Before: both were recorded.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_that_overlaps_an_answer_is_not_recorded_after_it() {
+        let r = codex_waits_in(&hooks::prompt(0)).await;
+        let request = r.shown_request().await;
+        let recorded = |r: &Rig| r.svc.inner.lock().unwrap().screens.get(&r.id).and_then(|o| o.request.clone()).map(|(id, _)| id);
+        assert_eq!(recorded(&r), Some(request.clone()));
+        let adm = r.answering(request.clone(), "o2");
+        let read = || r.svc.read_screen(&adm.terminal, &adm.session, &adm.native, adm.reader.unwrap());
+        let before = read().await.unwrap();
+        r.fb.control("fake.hold", &json!({"kind": "agent.input"})).unwrap().unwrap();
+        let (svc, answering) = (r.svc.clone(), r.answering(request.clone(), "o2"));
+        let answer = tokio::spawn(async move { svc.answer(&answering).await });
+        r.typed_count(1).await;
+        let during = read().await.unwrap();
+        r.fb.control("fake.release", &json!({})).unwrap().unwrap();
+        assert_eq!(answer.await.unwrap().map(|a| a.confirmed).map_err(|e| reason(&e)), Ok(Some(true)));
+        assert_eq!(r.pressed(), ["down", "enter"]);
+        assert_eq!(recorded(&r), None, "the read after the answer: the dialog went");
+        for (what, (state, begun)) in [("begun before the answer", before), ("begun while its keys went", during)] {
+            r.svc.observe(&r.id, Some(&adm.token), state, begun, None, 0);
+            assert_eq!(recorded(&r), None, "{what}");
+        }
+    }
+
+    /// The backend reports the answered dialog's `blocked` for a moment
+    /// after Yahui's own answer made the dialog go (the read after its keys
+    /// shows the input box). That report is the dialog's, not a prompt the
+    /// agent waits at: from the gate's release until the backend reports
+    /// again, background reads included, Send is on and the record's open
+    /// question call is no request. Any report after it counts, `blocked`
+    /// again too: then `at_terminal_prompt` and the record's question.
+    /// Codex's hook prompt answered by the arrow and Enter (hand-written
+    /// screens and record). Before: `at_terminal_prompt` and the record's
+    /// question from the gate's release on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_answered_dialogs_blocked_is_no_prompt_until_the_backend_reports_again() {
+        let r = codex_waits_in(&hooks::prompt(0)).await;
+        let ts = "2026-01-01T00:00:00Z";
+        let sid = "0199a0a0-0000-7000-8000-00000000000a";
+        let rec = |t: &str, p: Value| json!({"timestamp": ts, "type": t, "payload": p}).to_string();
+        let ask = json!({"questions": [{"id": "color", "question": "Which color?", "options": [{"label": "Red"}, {"label": "Green"}]}]});
+        let lines = [
+            rec("session_meta", json!({"id": sid, "source": "cli", "cwd": "/w", "cli_version": "0.177.0", "originator": "codex_cli_rs", "timestamp": ts})),
+            rec("event_msg", json!({"type": "task_started", "turn_id": "t1"})),
+            rec("event_msg", json!({"type": "item_completed", "turn_id": "t1", "item": {"type": "UserMessage", "id": "u1", "content": [{"type": "text", "text": "ask me"}]}})),
+            rec("response_item", json!({"type": "function_call", "name": "request_user_input", "arguments": ask.to_string(), "call_id": "call_10"})),
+        ];
+        let path = r._dir.path().join(format!("rollout-2026-01-01T00-00-00-{sid}.jsonl"));
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        r.svc.inner.lock().unwrap().convs.get_mut(&ConversationId::from("c_1")).unwrap().path = Some(path);
+        let idle = "› Ask Codex to do anything\n\n  GPT-6-Luna low · ~/w\n  ← for agents · ? for shortcuts\n";
+        r.set_screen(json!({"after": idle}));
+        let (_w, _q) = r.watch().await;
+        let request = r.shown_request().await;
+        let (live, caps) = r.poll();
+        assert_eq!(live.requests.iter().map(|q| q.id.clone()).collect::<Vec<_>>(), [request.clone()]);
+        assert_eq!(caps.unavailable.get(PROMPT_SUBMIT), Some(&UnavailableReason::RequestPending));
+
+        // Admitted (the gate taken), answered, the gate released as the
+        // dispatch releases it with the command's result.
+        let cmd = r.gate("cmd-ans");
+        let out = r.answer_with(request.clone(), "o2").await.unwrap();
+        assert_eq!((out.outcome, out.confirmed), (AnswerOutcome::Sent, Some(true)));
+        assert_eq!(r.pressed(), ["down", "enter"]);
+        r.svc.finish(&r.id, &cmd, Delivered::Settled);
+        let published = |r: &Rig| {
+            let (live, caps) = r.poll();
+            (live.requests.iter().map(|q| q.id.clone()).collect::<Vec<_>>(), caps.unavailable.get(PROMPT_SUBMIT).copied(), caps.allows(PROMPT_SUBMIT))
+        };
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            r.svc.screen_tick().await;
+            seen.push(published(&r));
+        }
+        assert!(seen.iter().all(|s| *s == (vec![], None, true)), "{seen:?}");
+
+        // The backend reports again, `blocked` (a new report): a prompt the
+        // agent waits at, and the record's open call is its question.
+        r.fb.control("fake.set_terminal", &json!({"session": "main", "terminal_id": "term-1", "status": "blocked"})).unwrap().unwrap();
+        r.engine.reread("main").await;
+        r.svc.screen_tick().await;
+        let (ids, why, on) = published(&r);
+        assert_eq!((ids.len(), why, on), (1, Some(UnavailableReason::AtTerminalPrompt), false), "{ids:?}");
+        assert_ne!(ids[0], request, "the record's question, not the dialog answered");
     }
 }
 

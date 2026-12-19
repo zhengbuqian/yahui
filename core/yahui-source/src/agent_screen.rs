@@ -70,13 +70,25 @@ const TAKE_BACK_READS: usize = 10;
 const CLEAR_ROUNDS: usize = 12;
 
 /// Where a terminal stands with Yahui's own writes into it: how many
-/// times one began or ended, and whether one is under way. Taken when a
-/// screen read begins; the read overlapped a write when one was under way
-/// then, or the mark changed before the read was recorded.
+/// times one began or ended, and whether one is under way; the same for
+/// its own keys that change the screen ([`Quiet`]). Taken when a screen
+/// read begins; the read overlapped a write (or those keys) when one was
+/// under way then, or the mark changed before the read was recorded.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct WriteMark {
     pub epoch: u64,
     pub writing: bool,
+    pub keys_epoch: u64,
+    pub keys: bool,
+}
+
+impl WriteMark {
+    /// Whether a read begun at this mark and recorded at `now` overlapped
+    /// Yahui's own keys ([`Quiet`]): they go on now, or began or ended
+    /// since it began.
+    fn overlaps_keys(&self, now: &WriteMark) -> bool {
+        now.keys || self.keys_epoch != now.keys_epoch
+    }
 }
 
 /// How long Yahui's write stays under way after its gate is released when
@@ -88,18 +100,22 @@ pub(super) const OWN_WRITE_TAIL: Duration = Duration::from_secs(5);
 /// Yahui's own writes into a terminal: from `deliver_prompt`'s first
 /// write, past the gate's release, until the read after the prompt (or
 /// [`OWN_WRITE_TAIL`] after the release): until the agent has redrawn its
-/// emptied box, what a read sees there can still be the message.
+/// emptied box, what a read sees there can still be the message. With it,
+/// Yahui's own keys that change the screen ([`Quiet`]).
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct OwnWrite {
     epoch: u64,
     writing: bool,
     /// Set when the gate is released: the write ends by then at the latest.
     until: Option<Instant>,
+    /// How many times Yahui's own keys began or ended, and how many go now.
+    keys_epoch: u64,
+    keys: u32,
 }
 
 impl OwnWrite {
     fn mark(&self) -> WriteMark {
-        WriteMark { epoch: self.epoch, writing: self.writing && self.until.is_none_or(|u| Instant::now() < u) }
+        WriteMark { epoch: self.epoch, writing: self.writing && self.until.is_none_or(|u| Instant::now() < u), keys_epoch: self.keys_epoch, keys: self.keys > 0 }
     }
 
     /// The gate is released: the write ends at the read after the prompt,
@@ -140,6 +156,21 @@ pub(super) struct ScreenObs {
     pub follow_ups: u8,
     /// The request this dialog is (id), and when it was first seen.
     pub request: Option<(RequestId, String)>,
+    /// The backend's status report (the terminal's whole published status)
+    /// as Yahui's own answer ended, when the read after its keys showed the
+    /// input box: the dialog the backend reported went by that answer.
+    /// Kept by the reads after it while the backend reports nothing new
+    /// and they show the input box ([`AgentService::observe`]).
+    pub answered: Option<TerminalStatus>,
+}
+
+impl ScreenObs {
+    /// Whether the terminal's status `now` is still the report under which
+    /// Yahui's own answer made its dialog go ([`ScreenObs::answered`]): a
+    /// `blocked` in it is that dialog's, not a prompt the agent waits at.
+    pub(super) fn answered_under(&self, now: Option<&TerminalStatus>) -> bool {
+        self.answered.is_some() && self.answered.as_ref() == now
+    }
 }
 
 /// The id of the request a dialog is: the same while the same dialog is
@@ -704,20 +735,27 @@ pub(super) fn due(obs: Option<&ScreenObs>, status: Option<&str>, record_rev: u64
     o.record_rev != record_rev && status != Some("working") && age >= DIALOG_EVERY
 }
 
-/// Marks a terminal quiet until dropped: [`AgentService::observe`] records
-/// no read of it (Yahui is changing its screen with keys).
+/// Marks a terminal quiet until dropped: Yahui is changing its screen with
+/// keys, and [`AgentService::observe`] records no read that overlaps them
+/// (made meanwhile, or begun before and recorded after: [`WriteMark`]).
 pub(super) struct Quiet<'a>(&'a AgentService, TerminalId);
 
 impl<'a> Quiet<'a> {
     pub(super) fn mark(svc: &'a AgentService, t: &TerminalId) -> Self {
-        svc.inner.lock().unwrap().quiet.insert(t.clone());
+        let mut inner = svc.inner.lock().unwrap();
+        let w = inner.writes.entry(t.clone()).or_default();
+        w.keys_epoch += 1;
+        w.keys += 1;
         Quiet(svc, t.clone())
     }
 }
 
 impl Drop for Quiet<'_> {
     fn drop(&mut self) {
-        self.0.inner.lock().unwrap().quiet.remove(&self.1);
+        let mut inner = self.0.inner.lock().unwrap();
+        let w = inner.writes.entry(self.1.clone()).or_default();
+        w.keys_epoch += 1;
+        w.keys = w.keys.saturating_sub(1);
     }
 }
 
@@ -826,20 +864,35 @@ impl AgentService {
 
     /// Records what a read showed (for live state and capabilities).
     /// `begun`: the terminal's [`WriteMark`] when the read began. A read
+    /// that overlapped Yahui's own keys ([`Quiet`]) is not recorded; one
     /// that overlapped Yahui's own write (one under way when it began, or
     /// begun or ended before it is recorded here) records no draft
     /// ([`without_own_text`]); the caller still acts on what it saw.
     pub(super) fn observe(&self, t: &TerminalId, token: Option<&BindingToken>, state: ScreenState, begun: WriteMark, status: Option<String>, record_rev: u64) {
+        self.observe_answered(t, token, state, begun, status, record_rev, None);
+    }
+
+    /// [`Self::observe`]; `answered`: the backend's status report as
+    /// Yahui's own answer ended, for the read after its keys
+    /// ([`ScreenObs::answered`]). The report stands, on this read and the
+    /// ones after it, while the terminal's status is still that report and
+    /// the read shows the input box; any other report the backend makes
+    /// after it ends it, `blocked` again included.
+    #[allow(clippy::too_many_arguments)]
+    fn observe_answered(&self, t: &TerminalId, token: Option<&BindingToken>, state: ScreenState, begun: WriteMark, status: Option<String>, record_rev: u64, answered: Option<TerminalStatus>) {
+        // The terminal's status now (read before the service lock: the
+        // engine calls the decorator under its own lock).
+        let reported = self.engine.terminal(t.as_str()).and_then(|t| t.status);
         // The terminal's agent process is a client of a connected server:
         // the server follows a switch a picker makes, and every keyed send
         // corrects one it does not (03.03 §2.1).
         let link = self.inner.lock().unwrap().links.get(t).and_then(|(_, l, _)| l.clone()).filter(|l| l.client);
         let served = link.is_some_and(|l| self.attach.with_facts(&l.home, |_| ()).is_some());
         let mut inner = self.inner.lock().unwrap();
-        if inner.quiet.contains(t) {
+        let now = inner.writes.get(t).map(OwnWrite::mark).unwrap_or_default();
+        if begun.overlaps_keys(&now) {
             return;
         }
-        let now = inner.writes.get(t).map(OwnWrite::mark).unwrap_or_default();
         let own = begun.writing || begun != now;
         let state = if own { without_own_text(state) } else { state };
         // A session check stands while the reads come without a gap; a menu
@@ -878,7 +931,10 @@ impl AgentService {
         if prev.as_ref().map(|p| p.state.word()) != Some(state.word()) {
             debug!(terminal = %t, screen = state.word(), "agent screen");
         }
-        inner.screens.insert(t.clone(), ScreenObs { state, status, at: Instant::now(), record_rev, follow_ups, request });
+        let answered = answered
+            .or_else(|| prev.as_ref().and_then(|p| p.answered.clone()))
+            .filter(|a| reported.as_ref() == Some(a) && matches!(state, ScreenState::Input { .. }));
+        inner.screens.insert(t.clone(), ScreenObs { state, status, at: Instant::now(), record_rev, follow_ups, request, answered });
     }
 
     /// Background reads (see the module docs for when).
@@ -936,11 +992,14 @@ impl AgentService {
         for d in due_list {
             let this = self.clone();
             set.spawn(async move {
+                // A read that fails counts from when it began, as one that
+                // succeeds does.
+                let begun = this.write_mark(&d.t);
                 match this.read_screen(&d.t, &d.session, &d.native, d.reader).await {
                     Ok((state, begun)) => this.observe(&d.t, d.token.as_ref(), state, begun, d.status, d.rev),
                     Err(e) => {
                         debug!(terminal = %d.t, error = %e, "screen read failed");
-                        this.observe(&d.t, d.token.as_ref(), ScreenState::Unknown { why: "read_failed" }, this.write_mark(&d.t), d.status, d.rev);
+                        this.observe(&d.t, d.token.as_ref(), ScreenState::Unknown { why: "read_failed" }, begun, d.status, d.rev);
                     }
                 }
             });
@@ -1200,8 +1259,43 @@ impl AgentService {
     /// message has left the queue, then the clear keys, a round at a time,
     /// until the box is empty. The result lists what left the queue, in the
     /// agent's order (agy gives back every held message). After the key an
-    /// error is `outcome_unknown` (the box may hold the texts).
+    /// error is `outcome_unknown` (the box may hold the texts). No read
+    /// records the box while it holds the taken-back text (the composer
+    /// stays on: [`Self::own_keys`]).
     pub async fn take_back(&self, adm: &Admitted) -> Result<EditQueuedResult, ApiError> {
+        self.own_keys(adm, self.take_back_keys(adm), |_| false).await
+    }
+
+    /// Yahui's own keys into a session's terminal under its write gate (an
+    /// answer, a take-back): no screen read of the terminal is recorded
+    /// while they go ([`Quiet`]: neither one made meanwhile nor one begun
+    /// before and recorded after), so what they show for a moment (a
+    /// dialog opened, moved or half answered, the taken-back text in the
+    /// box) is never published; their own reads still check each step.
+    /// Once they have ended, whatever the outcome, one read is made and
+    /// recorded, the first, still under the gate: a dialog that went is
+    /// gone from the live state before the gate opens, one that stayed is
+    /// published again. `answered`: the keys answered a dialog (an
+    /// answer's keys were pressed); then the backend's status as they end
+    /// is that dialog's report, and while it stands and the reads show
+    /// the input box, its `blocked` is no prompt the agent waits at
+    /// ([`ScreenObs::answered`]): the backend may report the dialog gone
+    /// only a moment after the read that shows it gone.
+    async fn own_keys<T>(&self, adm: &Admitted, keys: impl std::future::Future<Output = T>, answered: impl FnOnce(&T) -> bool) -> T {
+        let quiet = Quiet::mark(self, &adm.terminal);
+        let out = keys.await;
+        let reported = if answered(&out) { self.engine.terminal(adm.terminal.as_str()).and_then(|t| t.status) } else { None };
+        drop(quiet);
+        if let Some(reader) = adm.reader {
+            if let Ok((state, begun)) = self.read_screen(&adm.terminal, &adm.session, &adm.native, reader).await {
+                self.observe_answered(&adm.terminal, Some(&adm.token), state, begun, None, 0, reported);
+            }
+        }
+        out
+    }
+
+    /// The take-back's keys and reads ([`Self::take_back`]).
+    async fn take_back_keys(&self, adm: &Admitted) -> Result<EditQueuedResult, ApiError> {
         let want = adm.edit.as_deref().expect("a take-back");
         let reader = adm.reader.expect("admitted with a screen reader");
         let queue = adm.def.queue.expect("admitted with a queue reader");
@@ -1212,9 +1306,6 @@ impl AgentService {
         };
         let before: Vec<String> = held(self).into_iter().filter(|q| q.delivery == Delivery::Queued).map(|q| q.text).collect();
         let AgentInput::Key { key } = adm.input.clone() else { unreachable!("a take-back is a key") };
-        // No read records the box while it holds the taken-back text (the
-        // composer stays on); the last read is recorded when it is over.
-        let marked = Quiet::mark(self, &adm.terminal);
         self.key(adm, key).await?;
         let unknown = |m: &str| api(ApiErrorCode::OutcomeUnknown, m.to_owned(), Retry::Never);
         // The box fills and the message leaves the queue.
@@ -1238,13 +1329,9 @@ impl AgentService {
                 self.key(adm, k).await.map_err(|e| unknown(&e.message))?;
             }
             tokio::time::sleep(KEY_SETTLE).await;
-            let (state, begun) = self.read_screen(&adm.terminal, &adm.session, &adm.native, reader).await.map_err(|e| unknown(&e.message))?;
+            let (state, _) = self.read_screen(&adm.terminal, &adm.session, &adm.native, reader).await.map_err(|e| unknown(&e.message))?;
             match state {
-                ScreenState::Input { input: InputBox::Empty } => {
-                    drop(marked);
-                    self.observe(&adm.terminal, Some(&adm.token), state, begun, None, 0);
-                    return Ok(EditQueuedResult { taken });
-                }
+                ScreenState::Input { input: InputBox::Empty } => return Ok(EditQueuedResult { taken }),
                 ScreenState::Input { .. } => {}
                 _ => return Err(unknown("the agent's input box is not shown any more; the taken-back text may still be in it")),
             }
@@ -1425,17 +1512,23 @@ impl AgentService {
     /// Enter (forms: choose, then Submit) and the dialog waited to go; a
     /// selection by the arrows alone; a key; a scroll. An error before the
     /// confirming key means nothing was answered; a lost confirming key is
-    /// `outcome_unknown`.
+    /// `outcome_unknown`. No read of the terminal is recorded from the
+    /// first read to the end, whatever its keys show meanwhile; the read
+    /// after it is ([`Self::own_keys`]).
     pub async fn answer(&self, adm: &Admitted) -> Result<AnswerResult, ApiError> {
+        self.own_keys(adm, self.answer_keys(adm), |r| matches!(r, Ok(a) if a.outcome == AnswerOutcome::Sent)).await
+    }
+
+    /// The answer's reads and keys ([`Self::answer`]).
+    async fn answer_keys(&self, adm: &Admitted) -> Result<AnswerResult, ApiError> {
         let ans = adm.answer.as_ref().expect("an answer");
         let reader = adm.reader.expect("admitted with a screen reader");
         let token = adm.token.clone();
         let t = Bound(adm);
-        let (state, begun) = self
+        let (state, _) = self
             .read_screen(&adm.terminal, &adm.session, &adm.native, reader)
             .await
             .map_err(|_| not_sent(NotSentReason::DialogUnreadable, None, "the terminal's screen could not be read"))?;
-        self.observe(&adm.terminal, Some(&token), state.clone(), begun, None, 0);
         // The question only the record shows, answered by a row's number.
         if let Some(req) = self.numbered_question(adm, &state).filter(|r| r.id == ans.request_id) {
             return self.answer_by_number(adm, req).await;
@@ -1483,10 +1576,9 @@ impl AgentService {
             let mut opened = None;
             for _ in 0..6 {
                 tokio::time::sleep(KEY_SETTLE).await;
-                let Ok((s, begun)) = self.read_screen(&adm.terminal, &adm.session, &adm.native, reader).await else {
+                let Ok((s, _)) = self.read_screen(&adm.terminal, &adm.session, &adm.native, reader).await else {
                     continue;
                 };
-                self.observe(&adm.terminal, Some(&token), s.clone(), begun, None, 0);
                 if let ScreenState::Dialog { dialog } = s {
                     if dialog.opens_with.is_none() {
                         opened = Some(dialog);
@@ -1567,11 +1659,10 @@ impl AgentService {
         // matched.
         tokio::time::sleep(KEY_SETTLE).await;
         let reader = adm.reader.expect("admitted with a screen reader");
-        let (state, begun) = self
+        let (state, _) = self
             .read_screen(&adm.terminal, &adm.session, &adm.native, reader)
             .await
             .map_err(|_| not_sent(NotSentReason::DialogUnreadable, None, "the screen could not be read before the key; nothing was pressed"))?;
-        self.observe(&adm.terminal, Some(&adm.token), state.clone(), begun, None, 0);
         match self.numbered_question(adm, &state) {
             Some(now) if now.id == req.id && now.unavailable.is_none() => {}
             Some(now) if now.id == req.id => return Err(not_sent(NotSentReason::SelectionNotConfirmed, None, "the numbered rows changed before the key; nothing was pressed")),
@@ -1673,15 +1764,11 @@ impl AgentService {
     /// a read right before it shows what the walk sent on). A lost key or
     /// paste before it is the walk's `stalled` reason (nothing sent);
     /// anything the walk does not expect presses nothing more
-    /// (`answer_in_terminal`: the dialog may hold choices, never sent). In
-    /// a session no read is
-    /// recorded until the walk is over (each page would show as another
-    /// request); the last read is recorded then.
+    /// (`answer_in_terminal`: the dialog may hold choices, never sent).
     async fn answer_walk(&self, t: &impl Answering, mut walk: Box<dyn scr::Walk>, d: Dialog) -> Result<AnswerResult, ApiError> {
-        let quiet = t.quiet(self);
         let mut state = ScreenState::Dialog { dialog: d };
         let mut moved = Instant::now();
-        let out = loop {
+        loop {
             match walk.next(&state) {
                 scr::Move::Keys(keys) => {
                     debug!(terminal = %t.terminal(), keys = ?keys, "answer walk: keys");
@@ -1725,12 +1812,7 @@ impl AgentService {
             if let Ok(s) = t.read(self).await {
                 state = s;
             }
-        };
-        if let Some(q) = quiet {
-            drop(q);
-            let _ = t.read(self).await;
         }
-        out
     }
 
     /// Presses `key`, which answers dialog `d` (as the last read showed
@@ -1786,13 +1868,11 @@ pub(super) trait Answering: Sync {
     /// Types one input into the terminal.
     fn input(&self, svc: &AgentService, input: AgentInput) -> impl std::future::Future<Output = Result<(), ApiError>> + Send;
     /// One read of the screen as the answer's reader reads it (a
-    /// session's read is recorded, unless quiet).
+    /// session's read is recorded, unless it overlaps Yahui's own keys:
+    /// an answer's never is, [`AgentService::answer`]).
     fn read(&self, svc: &AgentService) -> impl std::future::Future<Output = Result<ScreenState, ApiError>> + Send;
     /// The id of the request dialog `d` is.
     fn request_id(&self, d: &Dialog) -> RequestId;
-    /// Keeps a session's reads from being recorded while a walk runs
-    /// ([`Quiet`]); `None` where reads are not recorded.
-    fn quiet<'s>(&self, svc: &'s AgentService) -> Option<Quiet<'s>>;
 }
 
 /// A session's request answered (`request.answer`, admitted): keys into
@@ -1819,10 +1899,6 @@ impl Answering for Bound<'_> {
     fn request_id(&self, d: &Dialog) -> RequestId {
         request_id(self.0.token.as_str(), d)
     }
-
-    fn quiet<'s>(&self, svc: &'s AgentService) -> Option<Quiet<'s>> {
-        Some(Quiet::mark(svc, &self.0.terminal))
-    }
 }
 
 #[cfg(test)]
@@ -1830,7 +1906,7 @@ mod tests {
     use super::*;
 
     fn obs(state: ScreenState, status: &str, ago: Duration) -> ScreenObs {
-        ScreenObs { state, status: Some(status.into()), at: Instant::now() - ago, record_rev: 1, follow_ups: 0, request: None }
+        ScreenObs { state, status: Some(status.into()), at: Instant::now() - ago, record_rev: 1, follow_ups: 0, request: None, answered: None }
     }
     const DRAFT: ScreenState = ScreenState::Input { input: InputBox::Draft };
     const EMPTY: ScreenState = ScreenState::Input { input: InputBox::Empty };
@@ -2741,7 +2817,7 @@ mod tests {
         scr::ask::check(&mut d, Some(early.projection()));
         assert_eq!(d.answer_in_terminal, Some("question_not_in_record"));
         let first = request_id(token.as_str(), &d);
-        let mut o = ScreenObs { state: ScreenState::Dialog { dialog: d }, status: Some("blocked".into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: Some((first.clone(), "then".into())) };
+        let mut o = ScreenObs { state: ScreenState::Dialog { dialog: d }, status: Some("blocked".into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: Some((first.clone(), "then".into())), answered: None };
         recheck(&mut o.state, Some(f.projection()));
         renew_request(&mut o, Some(&token));
         let d = o.state.dialog().unwrap();
