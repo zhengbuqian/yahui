@@ -10,8 +10,8 @@ public struct HomeRow: Equatable, Sendable, Identifiable {
         /// Opens a list of workspaces (a project, or a workspace with linked worktrees or unplaced
         /// terminals); a machine's or a workspace's Unplaced group (`SidebarItem.unplacedId`).
         case group
-        /// A terminal shown in no pane (herdr-core, `TerminalInfo.unplaced`), in an Unplaced group: a live one
-        /// opens in the peek.
+        /// A live terminal shown in no pane (herdr-core, `TerminalInfo.unplaced`), in an Unplaced group: it opens
+        /// in the peek.
         case terminal(machineId: String, terminalId: String)
     }
 
@@ -33,8 +33,6 @@ public struct HomeRow: Equatable, Sendable, Identifiable {
     public var remoteURL: String? = nil
     /// An agent row's agent (`icon` "agent": its own mark).
     public var agentKind: String? = nil
-    /// A terminal that has finished (it can only be removed): drawn greyed.
-    public var ended = false
 
     /// The row opens in place, its rows indented under it (a project, a
     /// machine under a project, a repository with its worktrees): the only
@@ -217,7 +215,7 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
     }
 
     /// An Unplaced group (`parentId`: the section's or the workspace's row) of `terminals` in the catalog's order
-    /// (`CatalogStore`: live first, then finished, each by name), a sub-agent right after the terminal that
+    /// (`CatalogStore`: live ones only, each by name), a sub-agent right after the terminal that
     /// started it, as the Mac sidebar lists them; nil without any.
     static func unplacedGroup(_ parentId: String, machineId: String, _ terminals: [TerminalInfo], disabled: Bool,
                               model: AppModel) -> HomeRow? {
@@ -232,13 +230,13 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
                        icon: "unplaced", attention: rows.contains(where: \.attention), disabled: disabled, children: rows)
     }
 
-    /// An unplaced terminal's row: its agent's mark, its label, its agent's state while it runs; a finished one greyed.
+    /// An unplaced terminal's row: its agent's mark, its label, its agent's state.
     static func terminal(_ t: TerminalInfo, machineId: String, model: AppModel) -> HomeRow {
         HomeRow(id: "terminal:\(machineId):\(t.id)", kind: .terminal(machineId: machineId, terminalId: t.id),
                 title: t.label.isEmpty ? L10n.t("common.untitled") : t.label,
-                subtitle: t.live ? agentLine([t], model: model, machineId: machineId) : nil, icon: "agent",
-                attention: t.live && model.withRequests(t, machineId: machineId).needsAttention, disabled: false, children: [],
-                agentKind: t.agentKind, ended: !t.live)
+                subtitle: agentLine([t], model: model, machineId: machineId), icon: "agent",
+                attention: model.withRequests(t, machineId: machineId).needsAttention, disabled: false, children: [],
+                agentKind: t.agentKind)
     }
 
     /// A project on several machines: project → machine → its workspaces

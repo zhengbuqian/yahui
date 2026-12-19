@@ -6,7 +6,7 @@ import DesignSystem
 import PaneLayout
 import SwiftUI
 
-/// A live unplaced terminal's row: a click shows the peek; on the Mac a press that moves
+/// An unplaced terminal's row: a click shows the peek; on the Mac a press that moves
 /// `SidebarRowPress.slop` is the row's drag instead (`UnplacedRowDrag`).
 struct UnplacedRowPress: ViewModifier {
     let model: AppModel
@@ -16,21 +16,17 @@ struct UnplacedRowPress: ViewModifier {
 
     func body(content: Content) -> some View {
         #if os(macOS)
-        if terminal.live {
-            let (d, model, t, m, rowDrag) = (UnplacedRowDrag.shared, model, terminal, machineId, rowDrag)
-            content
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { d.frame(t.id, $0) }
-                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                    .onChanged { v in
-                        d.changed(t, machineId: m, at: v.location, from: v.startLocation, model: model, rowDrag: rowDrag) {
-                            AnyView(Text(t.label.isEmpty ? L10n.t("common.untitled") : t.label).font(.yahui(.macBody)).lineLimit(1)
-                                .padding(.horizontal, 10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
-                        }
+        let (d, model, t, m, rowDrag) = (UnplacedRowDrag.shared, model, terminal, machineId, rowDrag)
+        content
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { d.frame(t.id, $0) }
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { v in
+                    d.changed(t, machineId: m, at: v.location, from: v.startLocation, model: model, rowDrag: rowDrag) {
+                        AnyView(Text(t.label.isEmpty ? L10n.t("common.untitled") : t.label).font(.yahui(.macBody)).lineLimit(1)
+                            .padding(.horizontal, 10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
                     }
-                    .onEnded { v in if d.ended(at: v.location, from: v.startLocation) { model.showPeek(terminalId: t.id, machineId: m) } })
-        } else {
-            content
-        }
+                }
+                .onEnded { v in if d.ended(at: v.location, from: v.startLocation) { model.showPeek(terminalId: t.id, machineId: m) } })
         #else
         content.onTapGesture { model.showPeek(terminalId: terminal.id, machineId: machineId) }
         #endif

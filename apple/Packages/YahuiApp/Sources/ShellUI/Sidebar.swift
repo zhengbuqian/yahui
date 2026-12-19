@@ -335,9 +335,9 @@ enum SidebarPick {
         return items.first { row($0)?.id == selectedRowId }?.id
     }
 
-    /// The keyboard's place an arrow key gives the line: a live unplaced terminal's (nil: the line selects a row).
+    /// The keyboard's place an arrow key gives the line: an unplaced terminal's (nil: the line selects a row).
     static func cursor(_ item: SidebarItem) -> SidebarTerminalCursor? {
-        guard item.kind == .terminal, let t = item.terminal, t.live, let m = item.machineId else { return nil }
+        guard item.kind == .terminal, let t = item.terminal, let m = item.machineId else { return nil }
         return SidebarTerminalCursor(line: item.id, terminal: TerminalPeek(machineId: m, terminalId: t.id))
     }
 
@@ -576,14 +576,6 @@ private struct SidebarLine: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
         .accessibilityAddTraits(.isButton)
-        .contextMenu {
-            if let m = item.machineId {
-                let terminals = item.terminals
-                ActionItem(L10n.t("menu.removeFinishedTerminals"), model.canRemoveFinishedTerminals(terminals, machineId: m), role: .destructive) {
-                    Task { await model.removeFinishedTerminals(terminals, machineId: m) }
-                }
-            }
-        }
         .debugFrame("unplaced-group:\(item.id)")
     }
 
@@ -595,7 +587,7 @@ private struct SidebarLine: View {
                 AgentMark(kind: t.agentKind, size: 14)
                 Text(t.label.isEmpty ? L10n.t("common.untitled") : t.label).font(.yahui(.macBody)).lineLimit(1)
                     .truncationMode(t.labelCut == .middle ? .middle : .tail)
-                    .foregroundStyle(theme.color(t.live ? .nativeText : .nativeTertiary))
+                    .foregroundStyle(theme.color(.nativeText))
                 Spacer(minLength: 0)
                 // A muted terminal: the muted glyph.
                 StatusMarkView(StatusMark.pane(t))
@@ -607,10 +599,10 @@ private struct SidebarLine: View {
             selected ? SidebarSelectionAnchor(rowId: item.id, bounds: $0) : nil
         }
         .contentShape(Rectangle())
-        // A live terminal's click (and its default action) shows it live over the pane area; on the Mac
-        // its press that moves is its drag (a workspace row, a plate's side, a tab).
+        // A click (and the default action) shows the terminal live over the pane area; on the Mac a
+        // press that moves is the row's drag (a workspace row, a plate's side, a tab).
         .modifier(UnplacedRowPress(model: model, terminal: t, machineId: machineId, rowDrag: rowDrag))
-        .accessibilityAddTraits(t.live ? .isButton : [])
+        .accessibilityAddTraits(.isButton)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction { model.showPeek(terminalId: t.id, machineId: machineId) }
         .contextMenu {
@@ -626,9 +618,6 @@ private struct SidebarLine: View {
             Divider()
             ActionItem(L10n.t("menu.endTerminal"), model.canEndTerminal(machineId, t.id), role: .destructive) {
                 Task { await model.requestEndTerminal(machineId, t.id) }
-            }
-            ActionItem(L10n.t("menu.removeTerminal"), model.canRemoveTerminal(machineId, t.id), role: .destructive) {
-                Task { await model.removeTerminal(machineId, t.id) }
             }
         }
         .modifier(SidebarRowHover(lineId: item.id, selected: selected))

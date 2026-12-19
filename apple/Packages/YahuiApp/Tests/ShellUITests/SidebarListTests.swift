@@ -345,9 +345,9 @@ struct SidebarListTests {
         #expect(SidebarPick.line(items, selectedRowId: model.window.selectedRowId) == line.id)
     }
 
-    /// An arrow key onto a live unplaced terminal's line gives the keyboard's place, not a selection;
-    /// a finished terminal's line and a tree row give none.
-    @Test func aLiveTerminalsLineIsTheKeyboardsPlaceOnly() {
+    /// An arrow key onto an unplaced terminal's line gives the keyboard's place, not a selection; a tree
+    /// row gives none.
+    @Test func aTerminalsLineIsTheKeyboardsPlaceOnly() {
         func line(_ id: String, live: Bool) -> SidebarItem {
             SidebarItem(id: "terminal:m1:\(id)", kind: .terminal, section: .machines, depth: 1, machineId: "m1",
                         terminal: TerminalInfo(id: id, runtimeId: "r1", label: id, live: live))
@@ -355,7 +355,6 @@ struct SidebarListTests {
         let live = line("x7", live: true)
         #expect(SidebarPick.cursor(live) == SidebarTerminalCursor(line: live.id, terminal: TerminalPeek(machineId: "m1", terminalId: "x7")))
         #expect(SidebarPick.row(live) == nil, "it selects no row")
-        #expect(SidebarPick.cursor(line("x9", live: false)) == nil)
         #expect(SidebarPick.cursorLine([live], cursor: SidebarPick.cursor(live)) == live.id)
         #expect(SidebarPick.cursorLine([], cursor: SidebarPick.cursor(live)) == nil, "a line the list no longer shows")
     }

@@ -58,8 +58,6 @@ public struct SidebarItem: Identifiable, Equatable, Sendable {
     public var runtimeId: String?
     /// `.terminal`.
     public var terminal: TerminalInfo?
-    /// `.unplaced`: the group's terminals (also while it is closed: Remove Finished Terminals).
-    public var terminals: [TerminalInfo] = []
     /// `.needsYou`.
     public var needs: NeedsYouEntry?
     /// `.groupUnavailable`: how many members.
@@ -203,9 +201,7 @@ public enum SidebarItems {
             guard !terminals.isEmpty else { return }
             let gid = SidebarItem.unplacedId(parentId)
             let open = isUnplacedOpen(gid)
-            var group = SidebarItem(id: gid, kind: .unplaced, section: section, depth: depth, expanded: open, machineId: machineId)
-            group.terminals = terminals
-            add(group)
+            add(SidebarItem(id: gid, kind: .unplaced, section: section, depth: depth, expanded: open, machineId: machineId))
             guard open else { return }
             let ids = Set(terminals.map(\.id))
             for t in terminals where t.parentTerminalId.map({ !ids.contains($0) }) ?? true {
@@ -351,11 +347,11 @@ public enum SidebarItems {
         return items.indices.filter(keep.contains).map { items[$0] }
     }
 
-    /// The lines a keyboard move steps through: tree rows, Needs You's agents and live unplaced
-    /// terminals (headers, empty lines and ended terminals select nothing). A terminal's line is the
-    /// keyboard's place only (`SidebarStore.terminalCursor`), never the selection.
+    /// The lines a keyboard move steps through: tree rows, Needs You's agents and unplaced terminals
+    /// (headers and empty lines select nothing). A terminal's line is the keyboard's place only
+    /// (`SidebarStore.terminalCursor`), never the selection.
     public static func selectable(_ items: [SidebarItem]) -> [SidebarItem] {
-        items.filter { $0.kind == .row || $0.kind == .needsYou || ($0.kind == .terminal && $0.terminal?.live == true) }
+        items.filter { $0.kind == .row || $0.kind == .needsYou || $0.kind == .terminal }
     }
 
     /// The row `offset` lines from `current` among the selectable ones (the first or last when nothing is selected).

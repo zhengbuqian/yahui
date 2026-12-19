@@ -5,17 +5,18 @@ import Testing
 
 /// Unplaced terminals on Home (iPhone, and Home in the iPad's sidebar): the Mac sidebar's grouping and order, from
 /// the same derived list (`CatalogStore`): a machine's own in each runtime's Unplaced group at the end of its
-/// section, a workspace's under it; live first, then finished (greyed), a sub-agent right after the terminal that
-/// started it. A row's menu offers what its runtime and state allow.
+/// section, a workspace's under it; live ones only, a sub-agent right after the terminal that started it. A row's
+/// menu offers what its runtime allows.
 @MainActor @Suite struct UnplacedTests {
-    static let caps = ["terminal.unplace", "tab.create:existing", "pane.split:existing", "terminal.end", "terminal.remove"]
+    static let caps = ["terminal.unplace", "tab.create:existing", "pane.split:existing", "terminal.end"]
 
     func model(capabilities: [String] = caps) -> AppModel {
         let c = CatalogSnapshot(
             machineId: "m1", runtimes: [RuntimeInfo(id: "r1", backend: "herdr-core", sessionName: "main", capabilities: capabilities)],
             workspaces: [WorkspaceInfo(id: "w1", runtimeId: "r1", label: "meadow"), WorkspaceInfo(id: "w2", runtimeId: "r1", label: "carousel")],
             terminals: [TerminalInfo(id: "t1", runtimeId: "r1", label: "alpha"),
-                        TerminalInfo(id: "t2", runtimeId: "r1", label: "gamma", live: false),
+                        TerminalInfo(id: "t2", runtimeId: "r1", label: "gamma"),
+                        TerminalInfo(id: "t5", runtimeId: "r1", label: "delta", live: false),
                         TerminalInfo(id: "t3", runtimeId: "r1", label: "beta", workspaceId: "w1"),
                         // Sorts before its parent by name; listed right after it.
                         TerminalInfo(id: "t4", runtimeId: "r1", label: "aaa-sub", parentTerminalId: "t1")])
@@ -29,14 +30,13 @@ import Testing
         return m
     }
 
-    @Test func theMachinesOwnAreItsSectionsLastGroupLiveFirst() throws {
+    @Test func theMachinesOwnAreItsSectionsLastGroupLiveOnly() throws {
         let m = model()
         let s = try #require(HomeModel.sections(.machines, model: m).first)
         let group = try #require(s.rows.last)
         #expect(group.id == SidebarItem.unplacedId(s.id))
         #expect(group.title == L10n.t("sidebar.unplaced") && group.expandsInPlace)
-        #expect(group.children.map(\.id) == ["terminal:m1:t1", "terminal:m1:t4", "terminal:m1:t2"])
-        #expect(group.children.map(\.ended) == [false, false, true], "the finished one greyed, last")
+        #expect(group.children.map(\.id) == ["terminal:m1:t1", "terminal:m1:t4", "terminal:m1:t2"], "t5 has finished: not listed")
         #expect(group.children[0].kind == .terminal(machineId: "m1", terminalId: "t1"))
         #expect(!group.children[0].expandsInPlace)
     }
@@ -64,40 +64,36 @@ import Testing
     @Test func theMenus() throws {
         let m = model()
         let group = try #require(HomeModel.sections(.machines, model: m).first?.rows.last)
-        #expect(HomeActions.menu(for: group, sidebar: nil, agentPane: nil) == .unplaced(machineId: "m1", terminalIds: ["t1", "t4", "t2"]))
+        #expect(HomeActions.menu(for: group, sidebar: nil, agentPane: nil) == .empty)
         #expect(HomeActions.menu(for: group.children[0], sidebar: nil, agentPane: nil) == .terminal(machineId: "m1", terminalId: "t1"))
-        #expect(HomeActions.terminalItems(live: true) == [.openInNewTab, .openBeside, .openBelow, .end])
-        #expect(HomeActions.terminalItems(live: false) == [.remove])
+        #expect(HomeActions.terminalItems == [.openInNewTab, .openBeside, .openBelow, .end])
         // What each item says now: a live one of a workspace goes into a new tab there; the others are offered (enabled
         // or greyed by what the window shows).
         #expect(m.canOpenInNewTab(terminalId: "t3", machineId: "m1") == .enabled)
         #expect(!m.canOpenInNewTab(terminalId: "t1", machineId: "m1").isHidden)
         #expect(!m.canPlace(terminalId: "t1", machineId: "m1").isHidden)
         #expect(m.canEndTerminal("m1", "t1") == .enabled)
-        #expect(m.canRemoveTerminal("m1", "t1") == .hidden)
-        #expect(m.canRemoveTerminal("m1", "t2") == .enabled)
-        #expect(m.canOpenInNewTab(terminalId: "t2", machineId: "m1") == .hidden, "a finished one: Remove alone")
-        let ts = ["t1", "t4", "t2"].compactMap { m.catalog.catalog("m1")?.terminal($0) }
-        #expect(m.canRemoveFinishedTerminals(ts, machineId: "m1") == .enabled)
-        #expect(m.canRemoveFinishedTerminals(Array(ts.prefix(2)), machineId: "m1") == .hidden, "none finished")
+        #expect(m.canOpenInNewTab(terminalId: "t5", machineId: "m1") == .hidden, "a finished one is not placed")
+        #expect(m.canEndTerminal("m1", "t5") == .hidden)
     }
 
     /// A live row's tap peeks it; a finished one has nothing to peek.
     @Test func aLiveRowPeeks() {
         let m = model()
         #expect(m.canPeek(terminalId: "t1", machineId: "m1"))
-        #expect(!m.canPeek(terminalId: "t2", machineId: "m1"))
+        #expect(!m.canPeek(terminalId: "t5", machineId: "m1"))
         m.showPeek(terminalId: "t1", machineId: "m1")
         #expect(m.peekedTerminal?.id == "t1")
         m.closePeek()
         #expect(m.peek == nil)
     }
 
-    /// The search field finds a terminal by its name, with the group that leads to it.
+    /// The search field finds a terminal by its name, with the group that leads to it; a finished one is not found.
     @Test func searchFindsATerminal() throws {
         let m = model()
         let s = HomeModel.sections(.machines, model: m, search: "gamma")
         #expect(s.flatMap(\.rows).map(\.id) == [SidebarItem.unplacedId(try #require(s.first).id)])
         #expect(s.first?.rows.first?.children.map(\.id) == ["terminal:m1:t2"])
+        #expect(HomeModel.sections(.machines, model: m, search: "delta").flatMap(\.rows).isEmpty)
     }
 }

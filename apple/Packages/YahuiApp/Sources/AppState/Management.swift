@@ -1117,11 +1117,6 @@ extension AppModel {
         return availability("terminal.end", machineId: machineId, runtimeId: t.runtimeId, target: target(.terminal, terminalId, machineId))
     }
 
-    public func canRemoveTerminal(_ machineId: String, _ terminalId: String) -> Availability {
-        guard let t = catalog.catalog(machineId)?.terminal(terminalId), !t.live else { return .hidden }
-        return availability("terminal.remove", machineId: machineId, runtimeId: t.runtimeId, target: target(.terminal, terminalId, machineId))
-    }
-
     /// The terminal while it is live and in no pane (nil: gone, placed or finished).
     func unplacedLive(_ machineId: String, _ terminalId: String) -> TerminalInfo? {
         guard let t = catalog.catalog(machineId)?.terminal(terminalId), t.live, t.unplaced else { return nil }
@@ -1256,23 +1251,6 @@ extension AppModel {
         }
     }
 
-    // MARK: Remove Finished Terminals
-
-    /// The Unplaced group's Remove Finished Terminals (`terminals`: the group's): offered while one of
-    /// them is finished and its runtime removes terminals (`terminal.remove`).
-    public func canRemoveFinishedTerminals(_ terminals: [TerminalInfo], machineId: String) -> Availability {
-        let each = terminals.filter { !$0.live }.map { canRemoveTerminal(machineId, $0.id) }.filter { !$0.isHidden }
-        guard let first = each.first else { return .hidden }
-        return each.contains(.enabled) ? .enabled : first
-    }
-
-    /// `terminal.remove` for each finished terminal of the group that can be removed now, at once.
-    public func removeFinishedTerminals(_ terminals: [TerminalInfo], machineId: String) async {
-        let ids = terminals.filter { !$0.live && canRemoveTerminal(machineId, $0.id).isEnabled }.map(\.id)
-        let removals = ids.map { id in Task { await removeTerminal(machineId, id) } }
-        for r in removals { await r.value }
-    }
-
     /// End Terminal: an alert only when an agent works in it.
     public func requestEndTerminal(_ machineId: String, _ terminalId: String) async {
         guard canEndTerminal(machineId, terminalId).isEnabled, let t = catalog.catalog(machineId)?.terminal(terminalId) else { return }
@@ -1288,16 +1266,6 @@ extension AppModel {
         await commands.perform(CommandIntent(machineId: machineId, runtimeId: t.runtimeId, kind: "terminal.end",
                                              input: ["terminal_id": .string(terminalId)], target: target(.terminal, terminalId, machineId),
                                              verb: .end, name: t.label, machineLabel: machineName(machineId)))
-    }
-
-    /// Remove (ended terminals only; no confirmation).
-    public func removeTerminal(_ machineId: String, _ terminalId: String) async {
-        guard canRemoveTerminal(machineId, terminalId).isEnabled, let t = catalog.catalog(machineId)?.terminal(terminalId) else { return }
-        if sidebar.terminalCursor?.terminal == TerminalPeek(machineId: machineId, terminalId: terminalId) { sidebar.terminalCursor = nil }
-        await commands.perform(CommandIntent(machineId: machineId, runtimeId: t.runtimeId, kind: "terminal.remove",
-                                             input: ["terminal_id": .string(terminalId)], target: target(.terminal, terminalId, machineId),
-                                             effect: .gone(.terminal, terminalId), verb: .remove, name: t.label,
-                                             machineLabel: machineName(machineId)))
     }
 }
 

@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import AppState
 
-/// Unplaced terminals: the peek, Open in New Tab, Open Beside / Open Below, their drops and Remove
-/// Finished Terminals, decided by the runtime's capabilities and the catalog's fields.
+/// Unplaced terminals: the list, the peek, Open in New Tab, Open Beside / Open Below and their drops,
+/// decided by the runtime's capabilities and the catalog's fields.
 @Suite("Unplaced terminals") @MainActor
 struct UnplacedTerminalTests {
     /// x7: live, labelled with w2; x8: live, no workspace; x9: finished, labelled with w2.
@@ -15,16 +15,14 @@ struct UnplacedTerminalTests {
         }
     }
 
-    @Test func theArrowKeysStepOntoLiveTerminalsOnly() {
+    @Test func theArrowKeysStepOntoTerminalLines() {
         let row = SidebarItem(id: "n-w1", kind: .row, section: .machines, depth: 0)
-        let live = SidebarItem(id: "terminal:m1:x7", kind: .terminal, section: .machines, depth: 1, machineId: "m1",
-                               terminal: TerminalInfo(id: "x7", runtimeId: "r1", label: "build", live: true))
-        let ended = SidebarItem(id: "terminal:m1:x9", kind: .terminal, section: .machines, depth: 1, machineId: "m1",
-                                terminal: TerminalInfo(id: "x9", runtimeId: "r1", label: "done", live: false))
-        let items = [row, live, ended]
+        let group = SidebarItem(id: "n-w1#unplaced", kind: .unplaced, section: .machines, depth: 1, expanded: true, machineId: "m1")
+        let line = SidebarItem(id: "terminal:m1:x7", kind: .terminal, section: .machines, depth: 2, machineId: "m1",
+                               terminal: TerminalInfo(id: "x7", runtimeId: "r1", label: "build"))
+        let items = [row, group, line]
         #expect(SidebarItems.selectable(items).map(\.id) == ["n-w1", "terminal:m1:x7"])
-        #expect(SidebarItems.step(items, from: "n-w1", by: 1)?.id == "terminal:m1:x7")
-        #expect(SidebarItems.step(items, from: "terminal:m1:x7", by: 1)?.id == "terminal:m1:x7", "the finished one is passed over")
+        #expect(SidebarItems.step(items, from: "n-w1", by: 1)?.id == "terminal:m1:x7", "the group's line is passed over")
     }
 
     @Test func returnOnALiveTerminalsLineShowsItAndKeepsTheSelection() async {
@@ -66,21 +64,20 @@ struct UnplacedTerminalTests {
         #expect(!m.showPeekAtCursor(), "Return goes to the selected row")
     }
 
-    /// The cursor's terminal ended (or was placed elsewhere): Return is not swallowed, the line is left.
+    /// The cursor's terminal ended (or was placed elsewhere): its line goes, Return is not swallowed.
     @Test func aCursorOnATerminalNoLongerUnplacedTakesNoReturn() async {
         let c = Self.client()
         let m = await startedModel(c)
         m.select(rowId: "n-w1")
         m.sidebar.terminalCursor = Self.cursor("x8")
+        #expect(m.unplacedTerminals(machineId: "m1")[String?.none]?.map(\.id) == ["x8"])
         await change(c, m) { cat in
             if let i = cat.terminals.firstIndex(where: { $0.id == "x8" }) { cat.terminals[i].live = false }
         }
+        #expect(m.unplacedTerminals(machineId: "m1")[String?.none] == nil, "ended: its line goes")
+        #expect(m.unplacedTerminals(machineId: "m1")["w2"]?.map(\.id) == ["x7"], "x9 has finished: not listed")
         #expect(!m.showPeekAtCursor())
         #expect(m.sidebar.terminalCursor == nil && m.peek == nil)
-        // Removing the terminal the keyboard is on leaves its line too.
-        m.sidebar.terminalCursor = Self.cursor("x9")
-        await m.removeTerminal("m1", "x9")
-        #expect(m.sidebar.terminalCursor == nil)
     }
 
     /// Arrowed onto x7, then a click on x8's line: the keyboard's place is x8's line.
@@ -122,7 +119,7 @@ struct UnplacedTerminalTests {
         full.select(rowId: "n-w1")
         #expect(full.canOpenInNewTab(terminalId: "x7", machineId: "m1") == .enabled)
         #expect(full.canPlace(terminalId: "x7", machineId: "m1") == .enabled)
-        #expect(full.canOpenInNewTab(terminalId: "x9", machineId: "m1") == .hidden, "a finished terminal is only removed")
+        #expect(full.canOpenInNewTab(terminalId: "x9", machineId: "m1") == .hidden, "a finished terminal is not placed")
         #expect(full.canPlace(terminalId: "x9", machineId: "m1") == .hidden)
         #expect(full.canOpenInNewTab(terminalId: "x1", machineId: "m1") == .hidden, "a placed terminal")
     }
@@ -294,24 +291,6 @@ struct UnplacedTerminalTests {
         drag.cancel()
         for _ in 0..<10 { await Task.yield() }
         #expect(c.submits.count == 3 && drag.preview == nil)
-    }
-
-    @Test func removeFinishedTerminalsRemovesOnlyTheFinishedOnes() async {
-        let c = Self.client()
-        let m = await startedModel(c)
-        let group = m.unplacedTerminals(machineId: "m1")["w2"] ?? []
-        #expect(group.map(\.id) == ["x7", "x9"])
-        #expect(m.canRemoveFinishedTerminals(group.filter(\.live), machineId: "m1") == .hidden, "none finished")
-        #expect(m.canRemoveFinishedTerminals(group, machineId: "m1") == .enabled)
-        await m.removeFinishedTerminals(group, machineId: "m1")
-        #expect(c.submits.map(\.kind) == ["terminal.remove"])
-        #expect(c.submits.first?.input == #"{"terminal_id":"x9"}"#)
-        let none = await startedModel(managedClient(extra: ["terminal.unplace"]) { cat in
-            cat.runtimes[0].capabilities.removeAll { $0 == "terminal.remove" }
-            cat.terminals.append(TerminalInfo(id: "x9", runtimeId: "r1", label: "old", live: false, workspaceId: "w2"))
-        })
-        #expect(none.canRemoveFinishedTerminals(none.unplacedTerminals(machineId: "m1")["w2"] ?? [], machineId: "m1") == .hidden,
-                "no terminal.remove")
     }
 
     @Test func thePeekFollowsTheTerminal() async {

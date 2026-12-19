@@ -98,9 +98,8 @@ struct InvalidationTests {
         #expect(m.unplacedTerminals(machineId: "m1")["w1"]?.map(\.id) == ["x4", "x5", "x0", "x3", "x1"])
     }
 
-    /// Live unplaced terminals come before finished ones (which stay listed: Remove Terminal is there), each part
-    /// in label order.
-    @Test func finishedUnplacedTerminalsComeAfterLiveOnes() async {
+    /// A finished terminal in no pane is in no list: only the live ones are listed, in label order.
+    @Test func finishedTerminalsAreNotListedAsUnplaced() async {
         let (c, m) = await twoMachines()
         var cat = c.catalogs["m1"]!
         cat.runtimes[0].capabilities.append("terminal.unplace")
@@ -111,7 +110,7 @@ struct InvalidationTests {
         cat.revision = "2"
         c.catalogs["m1"] = cat
         m.catalog.refresh(["m1"], from: c)
-        #expect(m.unplacedTerminals(machineId: "m1")["w1"]?.map(\.id) == ["x4", "x2", "x1", "x5", "x3"])
+        #expect(m.unplacedTerminals(machineId: "m1")["w1"]?.map(\.id) == ["x4", "x2"])
     }
 
     /// An agent's status change reaches its row's status only: the sidebar's shape (its list)

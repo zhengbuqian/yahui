@@ -329,12 +329,11 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
 
         func derive() {
             let c = value
-            // Live terminals first, then finished ones (they can only be removed); each by label as Finder
-            // compares names, then by id.
+            // Live terminals only: a terminal that has finished is listed nowhere, as a pane whose terminal
+            // exits is closed. Each by label as Finder compares names, then by id.
             let list = (c.map { c in
-                c.terminals.filter { $0.unplaced && (c.runtime($0.runtimeId)?.supports("terminal.unplace") ?? false) }
+                c.terminals.filter { $0.live && $0.unplaced && (c.runtime($0.runtimeId)?.supports("terminal.unplace") ?? false) }
             } ?? []).sorted { a, b in
-                if a.live != b.live { return a.live }
                 let order = a.label.localizedStandardCompare(b.label)
                 return order == .orderedSame ? a.id < b.id : order == .orderedAscending
             }
@@ -416,7 +415,7 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
 
     public func catalog(_ machineId: String) -> CatalogSnapshot? { entry(machineId).value }
 
-    /// A machine's unplaced terminals whose runtime can unplace, by workspace (nil: none).
+    /// A machine's live unplaced terminals whose runtime can unplace, by workspace (nil: none).
     /// Worked out once per catalog, not once per sidebar row, and observed apart from the
     /// catalog: a status change elsewhere on the machine does not invalidate its readers.
     public func unplacedTerminals(_ machineId: String) -> [String?: [TerminalInfo]] { entry(machineId).unplaced }
