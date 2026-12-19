@@ -63,6 +63,9 @@ fn head_sig(checkout: &Path) -> Option<HeadSig> {
 
 /// Runs `git symbolic-ref --quiet --short HEAD` in `checkout`.
 async fn read_branch(checkout: &Path) -> Option<String> {
+    if !yahui_source::real_git::present() {
+        return None;
+    }
     let mut cmd = tokio::process::Command::new("git");
     cmd.arg("-C")
         .arg(checkout)
@@ -207,6 +210,21 @@ mod tests {
         git(&wt, &["checkout", "-q", "feat"]);
         let b = cache.branches(&keys).await;
         assert_eq!(b[&keys[1]].as_deref(), Some("feat"));
+    }
+
+    /// Without a real git no branch is read: unknown, as with git missing.
+    #[tokio::test]
+    async fn no_branch_is_read_without_a_real_git() {
+        let d = tempfile::tempdir().unwrap();
+        git(d.path(), &["init", "-q"]);
+        git(d.path(), &["commit", "-q", "--allow-empty", "-m", "c"]);
+        yahui_source::real_git::assume_on_this_thread(Some(false));
+        let without = read_branch(d.path()).await;
+        yahui_source::real_git::assume_on_this_thread(Some(true));
+        let with = read_branch(d.path()).await;
+        yahui_source::real_git::assume_on_this_thread(None);
+        assert_eq!(without, None);
+        assert_eq!(with.as_deref(), Some("main"));
     }
 
     /// A checkout whose `.git` read does not return (macOS holds `open` in a

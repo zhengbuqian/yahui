@@ -104,6 +104,11 @@ fn run_git(
     keep: usize,
     count_max: usize,
 ) -> Result<GitOut, ApiError> {
+    // Only `git` looked up on `PATH` can be the macOS stub; a program set
+    // for tests is always run.
+    if program == Path::new("git") && !crate::real_git::present() {
+        return Err(git_missing(program));
+    }
     let mut cmd = Command::new(program);
     cmd.current_dir(cwd)
         .args([

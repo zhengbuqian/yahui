@@ -10,6 +10,8 @@ description = "The herdr-core backend of a Yahui source: layout document, labels
 hc-client = { path = "../hc-client" }
 herdr-app-doc = { path = "../herdr-app-doc" }
 yahui-protocol = { path = "../yahui-protocol" }
+# `real_git`: whether `git` may be run (shared with the other backends).
+yahui-source = { path = "../yahui-source" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "sync", "rt", "macros", "net", "process", "time"] }

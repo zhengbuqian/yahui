@@ -32,6 +32,9 @@ pub struct GitOut {
 }
 
 pub async fn git(cwd: &Path, args: &[&str], timeout: Duration) -> std::io::Result<GitOut> {
+    if !yahui_source::real_git::present() {
+        return Err(yahui_source::real_git::missing());
+    }
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(cwd).args(args).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").kill_on_drop(true);
     cmd.stdin(std::process::Stdio::null());
@@ -278,6 +281,16 @@ mod tests {
         assert_eq!(name_conflict("fatal: 'feat' is already used by worktree at '/w/y'"), Some("branch"));
         assert_eq!(name_conflict("fatal: a branch named 'feat' already exists"), Some("branch"));
         assert_eq!(name_conflict("fatal: invalid reference: nope"), None);
+    }
+
+    /// Without a real git nothing runs: the answer is the one a missing git
+    /// gives.
+    #[tokio::test]
+    async fn no_git_runs_without_a_real_git() {
+        yahui_source::real_git::assume_on_this_thread(Some(false));
+        let r = git(Path::new("/"), &["--version"], QUICK).await;
+        yahui_source::real_git::assume_on_this_thread(None);
+        assert_eq!(r.err().map(|e| e.kind()), Some(std::io::ErrorKind::NotFound));
     }
 
     #[test]

@@ -671,6 +671,7 @@ dependencies = [
  "tracing",
  "vt100",
  "yahui-protocol",
+ "yahui-source",
 ]
 
 [[package]]

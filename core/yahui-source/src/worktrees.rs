@@ -91,6 +91,9 @@ pub struct CheckoutStatus {
 }
 
 async fn git(dir: &Path, args: &[&str], limit: Duration) -> Option<String> {
+    if !crate::real_git::present() {
+        return None;
+    }
     let mut cmd = tokio::process::Command::new("git");
     cmd.arg("-C")
         .arg(dir)
@@ -242,6 +245,16 @@ mod tests {
         v.push(ws("main2", Some(("r", false))));
         annotate_groups(&mut v, false);
         assert!(v.iter().all(|w| w.worktree_group.is_none()));
+    }
+
+    /// Without a real git nothing runs: the facts are unknown, as with git
+    /// missing.
+    #[tokio::test]
+    async fn no_git_runs_without_a_real_git() {
+        crate::real_git::assume_on_this_thread(Some(false));
+        let out = git(Path::new("/"), &["--version"], PER_CHECKOUT).await;
+        crate::real_git::assume_on_this_thread(None);
+        assert_eq!(out, None);
     }
 
     #[test]

@@ -46,6 +46,25 @@ u UU N... 100644 100644 100644 100644 aa bb cc con\0? un tracked\0";
     assert!(valid_rev("origin/main"));
 }
 
+/// Without a real git, `git` is not run: the answer is the one a missing
+/// git gives.
+#[test]
+fn no_git_runs_without_a_real_git() {
+    crate::real_git::assume_on_this_thread(Some(false));
+    let r = run_git(
+        Path::new("git"),
+        Path::new("/"),
+        &args(["--version"]),
+        QUERY_TIMEOUT,
+        4096,
+        4096,
+    );
+    crate::real_git::assume_on_this_thread(None);
+    let e = r.err().expect("git ran without a real git");
+    assert_eq!(e.code, ApiErrorCode::GitUnavailable);
+    assert_eq!(e.details.unwrap()["reason"], "missing");
+}
+
 fn have_git() -> bool {
     let ok = Command::new("git")
         .arg("--version")

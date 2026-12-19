@@ -17,6 +17,8 @@
 //! - [`attachment`]: the machine's attachment store (`attachment.*`).
 //! - [`files`]: read-only file browsing of workspace roots and message links.
 //! - [`git`]: read-only Git changes of workspace roots (status, patches, versions).
+//! - [`real_git`]: whether `git` is a real git, not the macOS stub that
+//!   asks to install the developer tools; shared by every caller of `git`.
 //! - [`forward`]: TCP connections to this machine's loopback ports (`forward.*`).
 //! - [`groups`]: the machine's Workspace Groups store (`groups.*`).
 //! - [`mutes`]: the machine's tab and terminal mutes (`tab.mute`,
@@ -63,6 +65,7 @@ pub mod launch;
 pub mod metered;
 pub mod mutes;
 pub mod proxy;
+pub mod real_git;
 pub mod records;
 pub mod remotes;
 pub mod seen;
