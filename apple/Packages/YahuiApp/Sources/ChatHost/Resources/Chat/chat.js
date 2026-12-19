@@ -3463,9 +3463,10 @@
     if (composer.mode !== 'send' || !(composer.canSend || force) || own || (!draft.trim() && !atts.chips.length) || dialogOpen()) return;
     if (atts.chips.some(x => x.state === 'failed')) { announce('Remove or retry the attachment that failed'); return; }
     // Uploads still running: the send waits for them (Esc cancels it); sent anyway, once they finished.
+    // It waits for these chips (their ids) in this conversation only (setAttachments, reset).
     if (attsUploading()) {
       if (force) { announce('Wait for the upload to finish'); return; }
-      atts.queued = true; renderAtts(); renderSend(); announce('Sends when the upload finishes'); return;
+      atts.queued = atts.chips.map(x => x.id); renderAtts(); renderSend(); announce('Sends when the upload finishes'); return;
     }
     atts.queued = false;
     // Until it is delivered or refused the text stays here, read-only.
@@ -3524,6 +3525,9 @@
   function setAttachments(o) {
     atts.chips = (o && o.chips) || [];
     atts.policy = (o && o.policy) || null;
+    // A waiting send goes only once the chips it waited for are ready: a list without one of them
+    // (removed, or the chips of another conversation) ends the wait instead.
+    if (atts.queued && !atts.queued.every(id => atts.chips.some(x => x.id === id))) atts.queued = false;
     if (atts.queued && !attsUploading()) { atts.queued = false; if (!atts.chips.some(x => x.state === 'failed')) { renderAtts(); send(); } }
     renderAtts(); renderSend();
     const ta = $('#composer-input'); if (ta) autosize(ta);
@@ -5302,7 +5306,7 @@
     },
     /** {chips: [{id, name, size, sent, state, error?, mime?, thumb?, retry?, local?}], policy?: {maxBytes, maxCount}} */
     setAttachments(o) { if (typeof o === 'string') o = JSON.parse(o); setAttachments(o); },
-    attachments() { return JSON.stringify({ chips: atts.chips.map(x => ({ id: x.id, state: x.state, name: x.name })), policy: atts.policy, queued: atts.queued, add: !!($('#composer-add') && !$('#composer-add').hidden) }); },
+    attachments() { return JSON.stringify({ chips: atts.chips.map(x => ({ id: x.id, state: x.state, name: x.name })), policy: atts.policy, queued: !!atts.queued, add: !!($('#composer-add') && !$('#composer-add').hidden) }); },
     imageViewer() { return JSON.stringify({ open: iv.open, i: iv.i, n: iv.list.length, scale: iv.scale, fit: iv.fit, natural: iv.natural }); },
     linkMenuAdd(m) { if (typeof m === 'string') m = JSON.parse(m); linkMenuAdd(m); },
     reset(o) {
@@ -5314,8 +5318,10 @@
         // Another conversation: the draft and the held messages stay with the one they were typed for
         // (a save still waiting goes now, under its key); the composer takes the new one's saved draft.
         if (draftTimer != null) keepDraftNow();
-        // Its sends stay with it too: a receipt that comes after the switch changes nothing here.
+        // Its sends stay with it too: a receipt that comes after the switch changes nothing here, and a send
+        // waiting for its uploads ends (a draft carried over waits for a press in the new conversation).
         own = null; receipt = null; outbox = []; letGo.clear(); takingBack.clear(); unblocked = false; gateLetGo = null; anyway = null; anywayEntry = null;
+        atts.queued = false; renderAtts(); renderSend();
         const old = draftKey;
         draftKey = key;
         // A launch's hand-over is the same conversation going on: its card stays.
