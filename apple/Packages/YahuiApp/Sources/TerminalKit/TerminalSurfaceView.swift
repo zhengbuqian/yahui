@@ -305,10 +305,11 @@ public final class TerminalSurfaceView: NSView, NSTextInputClient, TerminalSurfa
         // Command shortcuts: Ghostty's own bindings (copy, paste, select all);
         // everything else belongs to the app's menus.
         if event.modifierFlags.contains(.command) {
-            // Rendered views: a paste is a semantic event (Ghostty's own write would be dropped).
-            if inputRoute == .semantic, event.charactersIgnoringModifiers == "v",
+            // Explicit paste reads the host clipboard. Ghostty's clipboard
+            // read callback is unavailable to programs in either input mode.
+            if event.charactersIgnoringModifiers?.lowercased() == "v",
                event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command {
-                if let text = NSPasteboard.yahui.string(forType: .string), !text.isEmpty { onSemanticKey?(.paste(text)) }
+                paste(nil)
                 return true
             }
             // A chord one of the app's own menu items carries (⌘T, ⌘N, ⌘W, …) goes to
@@ -340,6 +341,15 @@ public final class TerminalSurfaceView: NSView, NSTextInputClient, TerminalSurfa
         guard let s = surface else { return }
         let action = "copy_to_clipboard"
         _ = ghostty_surface_binding_action(s, action, UInt(action.utf8.count))
+    }
+
+    /// Edit › Paste and ⌘V use the same route as the iOS terminal.
+    @objc public func paste(_ sender: Any?) {
+        guard let text = NSPasteboard.yahui.string(forType: .string), !text.isEmpty else { return }
+        switch inputRoute {
+        case .encode: core.paste(text)
+        case .semantic: onSemanticKey?(.paste(text))
+        }
     }
 
     /// Standard editing actions: their menu items stay Ghostty's (copy, paste, select all).
