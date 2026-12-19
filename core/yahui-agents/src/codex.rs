@@ -341,6 +341,12 @@ fn account_key(user: Option<&str>, account: Option<&str>) -> Option<String> {
     Some(h.finalize()[..16].iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The mode a `collaboration_mode` names: `{mode, settings}`, else `kind`,
+/// else the mode alone.
+fn collaboration_mode(v: &Value) -> Option<&str> {
+    v.get("mode").and_then(Value::as_str).or_else(|| v.get("kind").and_then(Value::as_str)).or_else(|| v.as_str())
+}
+
 fn usage_of(v: &Value) -> Usage {
     let g = |k: &str| v.get(k).and_then(Value::as_u64);
     Usage {
@@ -1849,9 +1855,14 @@ impl Codex {
                 let model = s.get("model").and_then(Value::as_str).map(str::to_owned);
                 let effort = s.get("reasoning_effort").or_else(|| s.get("effort")).and_then(Value::as_str).map(str::to_owned);
                 let approval = s.get("approval_policy").and_then(Value::as_str).map(str::to_owned);
+                // The mode too: a thread still in the default mode writes no mode in its
+                // `turn_context`, so this record is the first, and at `/plan` the only, one
+                // that names it (observed 0.177.3).
+                let mode = s.get("collaboration_mode").and_then(collaboration_mode).map(str::to_owned);
                 self.setting(p, rec, SettingCategory::Model, model.as_deref());
                 self.setting(p, rec, SettingCategory::Effort, effort.as_deref());
                 self.setting(p, rec, SettingCategory::ApprovalPolicy, approval.as_deref());
+                self.setting(p, rec, SettingCategory::Mode, mode.as_deref());
                 Outcome::Mapped
             }
             "context_compacted" => self.compaction(p, rec, None),
@@ -2559,11 +2570,7 @@ impl Codex {
                     .or_else(|| rec.str("/payload/sandbox_policy/mode"))
                     .or_else(|| rec.str("/payload/sandbox_policy"))
                     .map(str::to_owned);
-                let mode = rec
-                    .str("/payload/collaboration_mode/mode")
-                    .or_else(|| rec.str("/payload/collaboration_mode/kind"))
-                    .or_else(|| rec.str("/payload/collaboration_mode"))
-                    .map(str::to_owned);
+                let mode = collaboration_mode(rec.get("/payload/collaboration_mode")).map(str::to_owned);
                 self.setting(p, rec, SettingCategory::Model, model.as_deref());
                 self.setting(p, rec, SettingCategory::Effort, effort.as_deref());
                 self.setting(p, rec, SettingCategory::ApprovalPolicy, approval.as_deref());
