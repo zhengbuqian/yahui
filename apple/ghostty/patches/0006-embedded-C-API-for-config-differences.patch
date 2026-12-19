@@ -1,0 +1,157 @@
+From: Yahui contributors <development@example.com>
+Subject: [PATCH] embedded: format configuration differences from defaults
+
+diff --git a/include/ghostty.h b/include/ghostty.h
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -1207,6 +1207,8 @@
+ GHOSTTY_API void ghostty_config_load_default_files(ghostty_config_t);
+ GHOSTTY_API void ghostty_config_load_recursive_files(ghostty_config_t);
+ GHOSTTY_API void ghostty_config_finalize(ghostty_config_t);
++// Returns the differences from finalized defaults. Free with ghostty_string_free.
++GHOSTTY_API ghostty_string_s ghostty_config_format_changes(ghostty_config_t);
+ GHOSTTY_API bool ghostty_config_get(ghostty_config_t, void*, const char*, uintptr_t);
+ GHOSTTY_API ghostty_input_trigger_s ghostty_config_trigger(ghostty_config_t,
+                                                               const char*,
+diff --git a/src/config/CApi.zig b/src/config/CApi.zig
+--- a/src/config/CApi.zig
++++ b/src/config/CApi.zig
+@@ -5,6 +5,7 @@
+ const String = @import("../main_c.zig").String;
+ 
+ const Config = @import("Config.zig");
++const FileFormatter = @import("formatter_file.zig").FileFormatter;
+ const c_get = @import("c_get.zig");
+ const edit = @import("edit.zig");
+ const Key = @import("key.zig").Key;
+@@ -88,6 +89,23 @@
+     self.finalize() catch |err| {
+         log.err("error finalizing config err={}", .{err});
+     };
++}
++
++export fn ghostty_config_format_changes(self: *const Config) String {
++    const alloc = global.alloc();
++    var defaults = Config.default(alloc) catch return .empty;
++    defer defaults.deinit();
++    defaults.finalize() catch return .empty;
++
++    var output: std.Io.Writer.Allocating = .init(alloc);
++    defer output.deinit();
++    const formatter: FileFormatter = .{
++        .alloc = alloc,
++        .config = self,
++        .baseline = &defaults,
++    };
++    formatter.format(&output.writer) catch return .empty;
++    return String.fromSlice(output.toOwnedSlice() catch return .empty);
+ }
+ 
+ export fn ghostty_config_get(
+diff --git a/src/config/formatter_file.zig b/src/config/formatter_file.zig
+--- a/src/config/formatter_file.zig
++++ b/src/config/formatter_file.zig
+@@ -22,6 +22,9 @@
+     /// Only include changed values from the default.
+     changed: bool = false,
+ 
++    /// An explicit baseline for the differences.
++    baseline: ?*const Config = null,
++
+     /// Implements std.fmt so it can be used directly with std.fmt.
+     pub fn format(
+         self: FileFormatter,
+@@ -31,22 +34,30 @@
+ 
+         // If we're change-tracking then we need the default config to
+         // compare against.
+-        var default: ?Config = if (self.changed)
++        var default: ?Config = if (self.changed and self.baseline == null)
+             Config.default(self.alloc) catch return error.WriteFailed
+         else
+             null;
+         defer if (default) |*v| v.deinit();
+ 
++        const baseline: ?*const Config = self.baseline orelse if (default) |*d| d else null;
++
+         inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |field, field_type| {
+             if (field[0] == '_') continue;
+ 
+             const value = @field(self.config, field);
+-            const do_format = if (default) |*d| format: {
++            const do_format = if (baseline) |d| format: {
+                 const key = @field(Key, field);
+                 break :format d.changed(self.config, key);
+             } else true;
+ 
+             if (do_format) {
++                if (comptime std.mem.eql(u8, field, "keybind")) {
++                    if (self.baseline != null) {
++                        // A replacement set must clear the default shortcuts first.
++                        try writer.writeAll("keybind = clear\n");
++                    }
++                }
+                 const do_docs = self.docs and @hasDecl(help_strings.Config, field);
+                 if (do_docs) {
+                     const help = @field(help_strings.Config, field);
+@@ -56,7 +67,21 @@
+                     }
+                 }
+ 
+-                formatter.formatEntry(
++                const empty_keybinds = if (comptime std.mem.eql(u8, field, "keybind"))
++                    self.baseline != null and value.set.bindings.count() == 0 and value.tables.count() == 0
++                else
++                    false;
++                if (comptime std.mem.eql(u8, field, "palette")) {
++                    if (self.baseline) |d| {
++                        var buf: [128]u8 = undefined;
++                        for (value.value, d.palette.value, 0..) |color, original, index| {
++                            if (std.meta.eql(color, original)) continue;
++                            const entry = std.mem.print(&buf, "{d}=#{x:0>2}{x:0>2}{x:0>2}",
++                                .{ index, color.r, color.g, color.b }) catch return error.WriteFailed;
++                            try formatter.formatEntry([]const u8, "palette", entry, writer);
++                        }
++                    } else formatter.formatEntry(field_type, field, value, writer) catch return error.WriteFailed;
++                } else if (!empty_keybinds) formatter.formatEntry(
+                     field_type,
+                     field,
+                     value,
+@@ -108,3 +133,37 @@
+ 
+     //std.log.warn("{s}", .{buf.written()});
+ }
++
++test "format effective config changes from finalized defaults" {
++    const alloc = std.testing.allocator;
++    var defaults = try Config.default(alloc);
++    defer defaults.deinit();
++    try defaults.finalize();
++    var cfg = try Config.default(alloc);
++    defer cfg.deinit();
++    try cfg.finalize();
++
++    var output: std.Io.Writer.Allocating = .init(alloc);
++    defer output.deinit();
++    const fmt: FileFormatter = .{
++        .alloc = alloc,
++        .config = &cfg,
++        .baseline = &defaults,
++    };
++    try fmt.format(&output.writer);
++    try std.testing.expectEqualStrings("", output.written());
++
++    cfg.@"font-size" = 19;
++    cfg.@"background-opacity" = 0;
++    cfg.keybind = .{};
++    try cfg.palette.parseCLI("1=#123456");
++    try fmt.format(&output.writer);
++    const text = output.written();
++    try std.testing.expect(std.mem.indexOf(u8, text, "font-size = 19") != null);
++    try std.testing.expect(std.mem.indexOf(u8, text, "background-opacity = 0") != null);
++    try std.testing.expect(std.mem.indexOf(u8, text, "keybind = clear\n") != null);
++    try std.testing.expect(std.mem.indexOf(u8, text, "keybind = \n") == null);
++    try std.testing.expect(std.mem.indexOf(u8, text, "link-url") == null);
++    try std.testing.expect(std.mem.indexOf(u8, text, "palette = 1=#123456") != null);
++    try std.testing.expect(std.mem.indexOf(u8, text, "palette = 2=") == null);
++}

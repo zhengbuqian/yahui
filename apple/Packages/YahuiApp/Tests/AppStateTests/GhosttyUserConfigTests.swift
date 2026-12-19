@@ -118,6 +118,35 @@ import Testing
         #expect(p.reconciled(with: old).ghosttyConfig == old.ghosttyConfig, "a control without entries leaves the text")
     }
 
+    @Test func effectiveEditorOnlySavesEditedSettingsAndKeepsControlsInSync() {
+        var old = TerminalPreferences()
+        old.fontSize = 15
+        old.ghosttyConfig = "cursor-style = bar\n# keep this"
+        let before = "font-size = 15\nforeground = #123456\npalette = 1=#111111\npalette = 2=#222222\ncursor-style = bar\nclipboard-read = deny"
+        let after = before.replacingOccurrences(of: "font-size = 15", with: "font-size = 18")
+            .replacingOccurrences(of: "palette = 1=#111111", with: "palette = 1=#333333")
+        let updated = old.applyingConfigEdit(from: before, to: after, defaultFontSize: 13)
+        #expect(updated.fontSize == 18)
+        #expect(updated.foreground == nil)
+        #expect(updated.ghosttyConfig == "cursor-style = bar\n# keep this\nfont-size = 18\npalette = 1=#333333")
+        var gui = updated
+        gui.fontSize = 20
+        #expect(gui.reconciled(with: updated).ghosttyConfig.contains("font-size = 20"))
+        let removed = updated.applyingConfigEdit(from: after, to: after.replacingOccurrences(of: "font-size = 18\n", with: ""), defaultFontSize: 13)
+        #expect(removed.fontSize == 13)
+        #expect(!removed.ghosttyConfig.contains("font-size"))
+    }
+
+    @Test func guiUpdatesDoNotDiscardUnrelatedTextEdits() {
+        let before = "font-size = 15\nbackground-opacity = 0\nforeground = #111111"
+        let draft = "font-size = 19\nbackground-opacity = 0.5\nforeground = #111111"
+        let updated = "font-size = 16\nbackground-opacity = 0\nforeground = #222222"
+        let merged = GhosttyUserConfig.updatingDraft(draft, from: before, to: updated)
+        #expect(GhosttyUserConfig.groups(merged)["font-size"]?.first?.value == "16")
+        #expect(GhosttyUserConfig.groups(merged)["background-opacity"]?.first?.value == "0.5")
+        #expect(GhosttyUserConfig.groups(merged)["foreground"]?.first?.value == "#222222")
+    }
+
     @Test func theStoreReconcilesAndSaves() throws {
         let storage = MemoryStorage()
         let s = TerminalSettings(storage: storage)

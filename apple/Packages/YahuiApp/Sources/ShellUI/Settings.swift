@@ -639,7 +639,9 @@ private struct TerminalPage: View {
                 }
                 .debugFrame("settings-clipboard-write")
             }
-            GhosttyConfigSection(settings: settings, check: GhosttyRuntime.rejectedLines(in:))
+            GhosttyConfigSection(settings: settings,
+                                 configText: { TerminalTheme.configText(for: theme, prefs: $0) },
+                                 changes: GhosttyRuntime.configChanges(in:), check: GhosttyRuntime.rejectedLines(in:))
         }
         .formStyle(.grouped)
         .debugFrame("settings-terminal")

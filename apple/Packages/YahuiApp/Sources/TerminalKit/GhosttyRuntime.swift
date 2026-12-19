@@ -166,6 +166,16 @@ public final class GhosttyRuntime {
         return (cfg, path)
     }
 
+    /// The settings Ghostty loaded that differ from this platform's defaults.
+    public static func configChanges(in text: String) -> String? {
+        guard (try? initializeOnce()) != nil, let (cfg, _) = try? load(text) else { return nil }
+        defer { ghostty_config_free(cfg) }
+        let changes = ghostty_config_format_changes(cfg)
+        defer { ghostty_string_free(changes) }
+        guard let bytes = changes.ptr else { return nil }
+        return String(decoding: UnsafeRawBufferPointer(start: bytes, count: Int(changes.len)), as: UTF8.self)
+    }
+
     /// Ghostty's own check of a config text (Settings › Terminal › Ghostty
     /// config): its message for each line it rejects (an unknown key, a
     /// value it cannot read), by line number. Ghostty writes a file's
