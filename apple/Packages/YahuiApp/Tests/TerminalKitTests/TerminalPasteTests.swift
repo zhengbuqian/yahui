@@ -22,7 +22,7 @@ struct TerminalPasteTests {
         board.setString("paste probe", forType: .string)
 
         let writes = Mutex(Data())
-        s.view.onWrite = { source, data in
+        s.view.onWrite = { @Sendable source, data in
             if case .input = source { writes.withLock { $0.append(data) } }
         }
         await s.feed("\u{1b}[?2004h")

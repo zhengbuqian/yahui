@@ -89,7 +89,7 @@ enum WorkspaceDrop {
     @ObservationIgnored var list: CGRect = .null
     /// The press under way.
     @ObservationIgnored private var press: SidebarRowPress?
-    /// The workspace rows' frames, in the window's space, and those not on screen now.
+    /// The workspace rows' frames relative to the list, and those not on screen now.
     @ObservationIgnored private var frames: [WorkspaceRef: CGRect] = [:]
     @ObservationIgnored private var hidden: Set<WorkspaceRef> = []
     /// The row the drag is over.
@@ -99,7 +99,7 @@ enum WorkspaceDrop {
     /// The drop line at the row of `ref`: above it (true), below it (false), none (nil).
     func line(at ref: WorkspaceRef) -> Bool? { line?.target == ref ? line?.before : nil }
 
-    /// The row of `ref` is laid out at `rect` (the window's space).
+    /// The row of `ref` is laid out at `rect` in the list. Sliding the column moves only `list`.
     func frame(_ ref: WorkspaceRef, _ rect: CGRect) { frames[ref] = rect }
 
     /// The row of `ref` came on screen, or left it (then it takes no drop). Its frame is kept: shown again
@@ -109,7 +109,13 @@ enum WorkspaceDrop {
     }
 
     /// The rows a drop can land on, with their frames.
-    var targets: [WorkspaceRef: CGRect] { frames.filter { !hidden.contains($0.key) } }
+    var targets: [WorkspaceRef: CGRect] {
+        frames.filter { !hidden.contains($0.key) }.mapValues(windowRect)
+    }
+
+    private func windowRect(_ rect: CGRect) -> CGRect {
+        rect.offsetBy(dx: list.minX, dy: list.minY)
+    }
 
     /// The press on the row of `ref` is at `point`; it went down at `start` (the window's space). The move that
     /// reaches `SidebarRowPress.slop` begins the row's drag; `ghost` draws the row that follows the pointer.
@@ -148,7 +154,7 @@ enum WorkspaceDrop {
         over = nil
         #if os(macOS)
         if let w = track(), let row = frames[ref] {
-            self.ghost = SidebarRowGhost(ghost(), row: row, start: start, window: w)
+            self.ghost = SidebarRowGhost(ghost(), row: windowRect(row), start: start, window: w)
         }
         #endif
         moved(to: point)

@@ -357,13 +357,17 @@ import Observation
         connection.refresh(from: client)
         followLinks()
         machineStore?.hubListChanged(connection.hubLinks)
-        catalog.setDisplayed(Set(connection.machines.map(\.id)))
-        if d.all || d.connection {
+        let watchesChanged = catalog.setDisplayed(Set(connection.machines.map(\.id)))
+        if watchesChanged || d.all || d.connection {
             catalog.refresh(catalog.watched, from: client)
         } else {
             catalog.refresh(d.machines, from: client)
         }
-        sidebar.refresh(from: client)
+        // Command outcomes alone do not change the projection. Machine,
+        // route, catalog and group events may all affect its contents.
+        if d.all || d.connection || !d.machines.isEmpty || d.groups {
+            sidebar.refresh(from: client)
+        }
         pendingPanes.catalogChanged(catalog.catalogs)
         attachSelectedRow()
         pruneWindow()
@@ -374,7 +378,6 @@ import Observation
         commands.catalogChanged(catalogs)
         launches.catalogChanged(catalogs)
         usage.choose(catalogs: catalogs)
-        pruneChats()
         pruneChats()
         reconcileDialogs(before: before)
         scheduleHistoryRecord()

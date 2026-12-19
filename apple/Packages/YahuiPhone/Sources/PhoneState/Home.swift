@@ -136,7 +136,7 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
             // A machine with more than one runtime (Herdr and herdr-core may both
             // have `tb-alpha`): one section per runtime, as the Mac's subheaders. The machine's own unplaced
             // terminals (in no workspace) are each runtime's Unplaced group, last in its section.
-            let runtimes = m.machineId.flatMap { model.catalog.catalog($0)?.runtimes } ?? []
+            let runtimes = m.machineId.flatMap { model.catalog.runtimes($0) } ?? []
             let loose = m.machineId.map { model.catalog.unplacedTerminals($0)[String?.none] ?? [] } ?? []
             let groups = SidebarGrouping.groups(of: m, runtimes: runtimes, unplaced: loose)
             let parts: [(id: String, header: String?, runtimeId: String?, rows: [SidebarRow], unplaced: [TerminalInfo])] =
@@ -184,7 +184,7 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
                                                                model.catalog.unplacedTerminals($0.machineId)[$0.workspaceId] ?? [],
                                                                disabled: r.disabled, model: model) } : nil
             // A group opens a list, so its row stands for everything in it (collapsed).
-            let attention = Self.attention(r, expanded: false, model: model) || loose?.attention == true
+            let attention = Self.attention(r, expanded: false, model: model, placed: terminals) || loose?.attention == true
             if kids.isEmpty, loose == nil, let ref {
                 return HomeRow(id: r.id, kind: .workspace(ref), title: r.title, subtitle: subtitle(r, workspace: ref, model: model),
                                icon: r.linkedWorktree ? "branch" : "folder", attention: attention, disabled: r.disabled, children: [],
@@ -249,7 +249,7 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
             let terminals = terminals(of: c, model: model)
             var parts = [L10n.count("workspaces", c.flattened.filter { $0.kind == .workspace }.count)]
             if let s = agentLine(terminals.map(\.1), model: model, machineId: c.machineId) { parts.append(s) }
-            let attention = Self.attention(c, expanded: false, model: model) || kids.contains(where: \.attention)
+            let attention = Self.attention(c, expanded: false, model: model, placed: terminals) || kids.contains(where: \.attention)
             return HomeRow(id: c.id, kind: .group, title: c.title, subtitle: parts.joined(separator: " · "), icon: "machine",
                            attention: attention, disabled: c.disabled, children: kids)
         }
@@ -275,18 +275,17 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
 
     /// Whether a row asks for the user (`SidebarRow.shown`): collapsed, anything below and
     /// including it; expanded (its children on their own lines), its own agents only.
-    static func attention(_ r: SidebarRow, expanded: Bool, model: AppModel) -> Bool {
-        let terminals = terminals(of: r, model: model, own: expanded)
+    static func attention(_ r: SidebarRow, expanded: Bool, model: AppModel, placed: [(String, TerminalInfo)]? = nil) -> Bool {
+        let terminals = placed ?? terminals(of: r, model: model, own: expanded)
         return r.shown(expanded: expanded).attentionCount > 0
             || terminals.contains { model.withRequests($0.1, machineId: $0.0).needsAttention }
     }
 
     /// The terminals of a row's workspaces (and its children's, unless `own`).
     static func terminals(of r: SidebarRow, model: AppModel, own: Bool = false) -> [(String, TerminalInfo)] {
-        guard let m = r.machineId, let c = model.catalog.catalog(m) else { return [] }
+        guard let m = r.machineId else { return [] }
         let ws = Set((own ? [r] : r.flattened).compactMap(\.workspaceId))
-        let panes = c.panes.filter { ws.contains($0.workspaceId) }
-        return panes.compactMap(\.terminalId).compactMap { c.terminal($0) }.map { (m, $0) }
+        return model.catalog.placedTerminals(m, workspaces: ws).map { (m, $0) }
     }
 
     /// "Claude working", "Codex idle", "Pi needs approval", "Shell"; nil when nothing runs. The lead is an
@@ -320,14 +319,13 @@ public struct HomeSection: Equatable, Sendable, Identifiable {
 
     /// A workspace's agents' state (`agentLine`: led by one not muted), else its tab count.
     static func state(workspace ref: WorkspaceRef, model: AppModel) -> String? {
-        guard let c = model.catalog.catalog(ref.machineId) else { return nil }
-        let tabs = c.tabs(of: ref.workspaceId)
-        let ts = c.panes.filter { $0.workspaceId == ref.workspaceId }.compactMap(\.terminalId).compactMap { c.terminal($0) }
+        let count = model.catalog.tabCount(ref)
+        let ts = model.catalog.placedTerminals(ref.machineId, workspaces: [ref.workspaceId])
         let agents = ts.filter { $0.agentKind != nil }
         if !agents.isEmpty, let s = agentLine(agents, model: model, machineId: ref.machineId) {
-            return tabs.count > 1 ? "\(L10n.count("tabs", tabs.count)) · \(s)" : s
+            return count > 1 ? "\(L10n.count("tabs", count)) · \(s)" : s
         }
-        if tabs.count > 1 { return L10n.count("tabs", tabs.count) }
+        if count > 1 { return L10n.count("tabs", count) }
         return ts.isEmpty ? nil : PL10n.t("home.shell")
     }
 

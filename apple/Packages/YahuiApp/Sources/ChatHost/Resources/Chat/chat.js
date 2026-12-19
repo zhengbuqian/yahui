@@ -2434,7 +2434,7 @@
       ta.value = draft;
       ta.addEventListener('compositionstart', () => { promptHistoryComposing = true; });
       ta.addEventListener('compositionend', () => { promptHistoryComposing = false; });
-      ta.addEventListener('input', () => { promptHistory = null; draft = ta.value; autosize(ta); saveDraft(); cmd.sel = 0; cmd.chipMenu = null; renderMenu(); renderSend(); });
+      ta.addEventListener('input', () => { promptHistory = null; draft = ta.value; sizeAfterInput(ta); saveDraft(); cmd.sel = 0; cmd.chipMenu = null; renderMenu(); renderSend(); });
       ta.addEventListener('keydown', ev => {
         if (menuKey(ev)) return;
         if (ev.key === 'Escape' && atts.queued) { ev.preventDefault(); atts.queued = false; renderAtts(); renderSend(); announce('Send cancelled'); return; }
@@ -3296,7 +3296,18 @@
     return [ta.value, box.className.split(' ').filter(c => !SIZED.includes(c)).join(' '), ta.placeholder, ta.disabled, ctl.innerHTML,
       att ? att.hidden + (att.dataset.html || '') : '', document.documentElement.style.zoom].join('\u0001');
   }
+  // Keep typing, commands and draft handoff synchronous. Several input events
+  // before the next paint need just the layout of the final text.
+  let pendingSize = null;
+  function sizeAfterInput(ta) {
+    if (pendingSize) return;
+    pendingSize = requestAnimationFrame(() => {
+      pendingSize = null;
+      if (ta.isConnected) autosize(ta);
+    });
+  }
   function autosize(ta, reuse) {
+    if (pendingSize != null) { cancelAnimationFrame(pendingSize); pendingSize = null; }
     const box = ta.closest('#composer'), ctl = box && box.querySelector('.mc-ctl');
     const key = sizedKey(ta, box, ctl);
     if (reuse && key != null && sized && sized.key === key && !composerStale) {
@@ -3324,9 +3335,9 @@
     // still one line high narrows the text and wraps it differently (more lines, another last line).
     ta.style.overflowY = 'hidden';
     ta.style.height = 'auto';
-    const max = parseFloat(getComputedStyle(ta).maxHeight) || 200;   // 200px, 30vh narrow on touch
-    // Empty: one line whatever the placeholder (a long or squeezed placeholder wraps; it never grows the box).
     const csh = getComputedStyle(ta);
+    const max = parseFloat(csh.maxHeight) || 200;   // 200px, 30vh narrow on touch
+    // Empty: one line whatever the placeholder (a long or squeezed placeholder wraps; it never grows the box).
     const one = Math.ceil(lineHeightOf(csh) + parseFloat(csh.paddingTop) + parseFloat(csh.paddingBottom));
     const sh = ta.value === '' && one > 0 ? one : ta.scrollHeight;
     const scrolls = sh > max + 1;
@@ -4187,8 +4198,7 @@
     return delta < 0 ? el.scrollLeft > 0.5 : el.scrollLeft + el.clientWidth < el.scrollWidth - 0.5;
   }
   let wheelGesture = null;
-  document.addEventListener('wheel', ev => {
-    if (!meta.keepInnerScroll) { wheelGesture = null; return; }
+  function keepWheelInside(ev) {
     const vertical = Math.abs(ev.deltaY) >= Math.abs(ev.deltaX);
     const delta = vertical ? ev.deltaY : ev.deltaX;
     if (!delta) return;
@@ -4199,7 +4209,14 @@
     }
     wheelGesture.at = now;
     if (wheelGesture.el && !canMove(wheelGesture.el, vertical, delta)) ev.preventDefault();
-  }, { passive: false, capture: true });
+  }
+  // A non-passive wheel listener makes the entire document a blocking
+  // event region in WebKit. Leave scrolling to the engine while disabled.
+  function setInnerScroll(enabled) {
+    wheelGesture = null;
+    if (enabled) document.addEventListener('wheel', keepWheelInside, { passive: false, capture: true });
+    else document.removeEventListener('wheel', keepWheelInside, { capture: true });
+  }
   // Touch: which way the finger goes is not known when it comes down, and once a touch scrolls iOS
   // cannot stop it passing on, so the area's overscroll behaviour is set then: kept in (contain),
   // unless the area is at an end and the previous touch on it also ended there (the user reached
@@ -5456,7 +5473,9 @@
       // events): the same rows drawn again, the reading position kept, nothing counted as new.
       const show = !!m.showUnrenderable, hooks = !!m.showHooks;
       const toggled = show !== !!meta.showUnrenderable || hooks !== !!meta.showHooks;
+      const kept = !!meta.keepInnerScroll;
       Object.assign(meta, m, { showUnrenderable: show, showHooks: hooks });
+      if (kept !== !!meta.keepInnerScroll) setInnerScroll(!!meta.keepInnerScroll);
       if (toggled) quietRows = true;
       // The panel and the rows (below) are drawn again whatever changed: each only where a setting shows in it.
       if (child.open) renderChild();

@@ -429,14 +429,15 @@ public final class KeychainVault: InviteVault {
         let catalogs = model.catalog.catalogs
         let current = model.connection.discoverySettled && !catalogs.isEmpty
             && model.catalog.watched.allSatisfy { catalogs[$0].map { !$0.stale } ?? false }
+        nav.followGroups(model.sidebar.groupIDs, current: current)
+        guard current else { return }
         let open = nav.paths.values.flatMap { $0.compactMap { r -> WorkspaceRef? in if case .workspace(let w) = r { return w }; return nil } }
         let known = HomeModel.knownWorkspaces(model: model, open: open)
-        nav.prune(knownWorkspaces: known, knownRows: Set(model.sidebar.tree.allRows.map(\.id)), current: current)
-        nav.followGroups(tabGroups.map(\.id), current: current)
+        nav.prune(knownWorkspaces: known, knownRows: model.sidebar.navigationRows, current: current)
     }
 
     /// The groups of the Groups tab (Home on iPhone, and in the iPad's sidebar).
-    var tabGroups: [SidebarGroupRow] { model.sidebar.tree.groups }
+    var tabGroups: [SidebarGroupRow] { model.sidebar.shape.groups }
 
     /// The list the iPad's sidebar shows.
     var sidebarTab: HomeTab { nav.sidebarTab(grouped: model.preferences.groupProjects, groups: tabGroups.map(\.id)) }

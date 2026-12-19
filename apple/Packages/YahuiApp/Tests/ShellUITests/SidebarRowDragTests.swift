@@ -89,9 +89,9 @@ struct SidebarRowDragTests {
         // No window: the press drives the drag (no tracking, no row drawn over the window).
         drag.window = { nil }
         drag.list = CGRect(x: 0, y: 100, width: 280, height: 600)
-        drag.frame(Self.h1, CGRect(x: 8, y: 140, width: 260, height: 28))
-        drag.frame(Self.support, CGRect(x: 8, y: 300, width: 260, height: 28))
-        drag.frame(Self.docs, CGRect(x: 8, y: 328, width: 260, height: 28))
+        drag.frame(Self.h1, CGRect(x: 8, y: 40, width: 260, height: 28))
+        drag.frame(Self.support, CGRect(x: 8, y: 200, width: 260, height: 28))
+        drag.frame(Self.docs, CGRect(x: 8, y: 228, width: 260, height: 28))
         return (drag, model)
     }
 
@@ -100,6 +100,12 @@ struct SidebarRowDragTests {
     }
 
     private let none: @MainActor () -> AnyView = { AnyView(EmptyView()) }
+
+    @Test func slidingListMovesTargetsWithoutRemeasuringRows() async throws {
+        let (drag, _) = try await setUp()
+        drag.list.origin.x -= 150
+        #expect(drag.targets[Self.support] == CGRect(x: -142, y: 300, width: 260, height: 28))
+    }
 
     @Test func aPressThatMovesThreePointsIsAClickAndDragsNothing() async throws {
         let (drag, model) = try await setUp()

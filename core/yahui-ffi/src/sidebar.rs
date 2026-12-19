@@ -295,6 +295,81 @@ pub struct SidebarUpdate {
     pub changes: SidebarChanges,
 }
 
+/// One display-only update. Positions distinguish the same workspace in
+/// the tree and in several groups (whose members have no children).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SidebarMark {
+    pub index: u64,
+    pub status: Option<SidebarStatus>,
+    pub own_status: Option<SidebarStatus>,
+    pub attention: u32,
+    pub own_attention: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum SidebarRefresh {
+    Snapshot { tree: Sidebar },
+    Marks { rows: Vec<SidebarMark> },
+}
+
+/// Advance the cached projection in place. After copying the four mark
+/// fields, full equality checks *all* structural fields, including future
+/// ones. A different shape always replaces the entire baseline.
+fn refresh(last: &mut sb::Sidebar, now: sb::Sidebar, force: bool) -> SidebarRefresh {
+    let mut rows = Vec::new();
+    if !force {
+        if *last == now {
+            return SidebarRefresh::Marks { rows };
+        }
+        fn visit(
+            old: &mut [sb::SidebarNode],
+            new: &[sb::SidebarNode],
+            index: &mut u64,
+            rows: &mut Vec<SidebarMark>,
+        ) {
+            for (a, b) in old.iter_mut().zip(new) {
+                if a.status != b.status
+                    || a.own_status != b.own_status
+                    || a.counts.attention != b.counts.attention
+                    || a.own_attention != b.own_attention
+                {
+                    a.status.clone_from(&b.status);
+                    a.own_status.clone_from(&b.own_status);
+                    a.counts.attention = b.counts.attention;
+                    a.own_attention = b.own_attention;
+                    rows.push(SidebarMark {
+                        index: *index,
+                        status: b.status.clone().map(Into::into),
+                        own_status: b.own_status.clone().map(Into::into),
+                        attention: b.counts.attention,
+                        own_attention: b.own_attention,
+                    });
+                }
+                *index += 1;
+                visit(&mut a.runtimes, &b.runtimes, index, rows);
+                visit(&mut a.children, &b.children, index, rows);
+            }
+        }
+        let mut index = 0;
+        visit(
+            &mut last.shared_projects,
+            &now.shared_projects,
+            &mut index,
+            &mut rows,
+        );
+        visit(&mut last.machines, &now.machines, &mut index, &mut rows);
+        visit(&mut last.agents, &now.agents, &mut index, &mut rows);
+        for (a, b) in last.groups.iter_mut().zip(&now.groups) {
+            visit(&mut a.members, &b.members, &mut index, &mut rows);
+        }
+        if *last == now {
+            return SidebarRefresh::Marks { rows };
+        }
+    }
+    *last = now.clone();
+    SidebarRefresh::Snapshot { tree: now.into() }
+}
+
 /// Keeps the last projection so that each update also says what changed.
 /// Call `update` after client or catalog events (it is cheap: a pure
 /// function of the kept catalogs). It watches the catalog of every machine
@@ -312,6 +387,25 @@ impl SidebarModel {
     /// The projection now under `prefs`, and what changed since the
     /// previous call (everything is `added` the first time).
     pub fn update(&self, prefs: SidebarPrefs) -> SidebarUpdate {
+        let now = self.projection(prefs);
+        let mut last = self.last.lock().unwrap();
+        let changes = sb::changes(&last, &now);
+        *last = now.clone();
+        SidebarUpdate {
+            sidebar: now.into(),
+            changes: changes.into(),
+        }
+    }
+
+    /// One model per reader. Ask for a snapshot on first use and on reset.
+    pub fn refresh(&self, prefs: SidebarPrefs, force: bool) -> SidebarRefresh {
+        let now = self.projection(prefs);
+        refresh(&mut self.last.lock().unwrap(), now, force)
+    }
+}
+
+impl SidebarModel {
+    fn projection(&self, prefs: SidebarPrefs) -> sb::Sidebar {
         {
             let _g = self.rt.handle().enter();
             self.client.watch_groups();
@@ -321,14 +415,7 @@ impl SidebarModel {
                 }
             }
         }
-        let now = self.client.sidebar(&prefs.into());
-        let mut last = self.last.lock().unwrap();
-        let changes = sb::changes(&last, &now);
-        *last = now.clone();
-        SidebarUpdate {
-            sidebar: now.into(),
-            changes: changes.into(),
-        }
+        self.client.sidebar(&prefs.into())
     }
 }
 
@@ -363,6 +450,45 @@ mod tests {
             children: Vec::new(),
             runtimes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn sidebar_refresh_skips_equal_trees_and_only_sends_changed_marks() {
+        let mut machine = ws("machine", "machine");
+        machine.runtimes.push(ws("runtime", "runtime"));
+        machine.children.push(ws("child", "child"));
+        let mut last = sb::Sidebar {
+            machines: vec![machine],
+            ..Default::default()
+        };
+        let mut now = last.clone();
+        assert_eq!(
+            refresh(&mut last, now.clone(), false),
+            SidebarRefresh::Marks { rows: vec![] }
+        );
+        now.machines[0].runtimes[0].own_attention = 1;
+        now.machines[0].children[0].counts.attention = 2;
+        let SidebarRefresh::Marks { rows } = refresh(&mut last, now.clone(), false) else {
+            panic!()
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].index, rows[0].own_attention), (1, 1));
+        assert_eq!((rows[1].index, rows[1].attention), (2, 2));
+        assert_eq!(last, now);
+        now.machines[0].children[0].title.push('!');
+        assert!(matches!(
+            refresh(&mut last, now.clone(), false),
+            SidebarRefresh::Snapshot { .. }
+        ));
+        assert_eq!(last, now);
+        assert!(matches!(
+            refresh(&mut last, now, true),
+            SidebarRefresh::Snapshot { .. }
+        ));
+        assert!(matches!(
+            refresh(&mut last, sb::Sidebar::default(), false),
+            SidebarRefresh::Snapshot { .. }
+        ));
     }
 
     /// An Agents row's mute crosses the boundary (the row's muted glyph).
