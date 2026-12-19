@@ -8,9 +8,13 @@
 //! [`AgentWatchEvent::Resync`]. Nothing is replayed or guessed in between.
 //! While no hub reaches the machine the watch keeps what it has, held as
 //! unreachable ([`ConversationState::hold_unreachable`]: every intent off,
-//! the live state stale) until the next snapshot replaces it.
-//! Except: a watch the source ended to make room (`watch.closed` reason
-//! `evicted`), and a preload watch the source refused, end for good
+//! the live state stale) until the next snapshot replaces it; it asks again
+//! until it has that snapshot, also while a source that has just started
+//! answers `index_not_ready`.
+//! Except: a watch the source refused because the conversation is gone
+//! (`target_stale`) or not allowed, a watch the source ended to make room
+//! (`watch.closed` reason `evicted`), and a preload watch the source refused
+//! `resource_limit`, end for good
 //! ([`AgentWatchEvent::Closed`]); the caller decides whether to watch again
 //! (03.03 §8.2).
 //!
@@ -927,7 +931,10 @@ async fn follow(sh: &Arc<Shared>, conn: &Arc<Connection>, mut rx: mpsc::Unbounde
 /// After `agent.watch` was refused with `code`: the conversation is gone or
 /// not allowed (for good), or a preload found no reader free
 /// (`resource_limit`: for good, the source never releases a reader for a
-/// preload, 03.03 §8.2); anything else is watched again.
+/// preload, 03.03 §8.2); anything else is watched again, with the growing
+/// pause. `index_not_ready` needs no arm: a source that has just started
+/// answers it for a conversation it has not found yet, and the watch asks
+/// again like after any other refusal (03.03 §8 "Unreachable").
 fn after_refusal(code: Option<&str>, preload: bool, message: String) -> Outcome {
     match code {
         Some("target_stale") | Some("forbidden") | Some("protocol_unavailable") => Outcome::Stop(message),
@@ -1597,6 +1604,7 @@ mod view_tests {
         assert_eq!(after_refusal(Some("resource_limit"), true, "full".into()), Outcome::Stop("resource_limit".into()));
         assert_eq!(after_refusal(Some("resource_limit"), false, "full".into()), Outcome::Again("full".into()));
         assert_eq!(after_refusal(Some("target_stale"), false, "gone".into()), Outcome::Stop("gone".into()));
+        assert_eq!(after_refusal(Some("index_not_ready"), false, "not yet".into()), Outcome::Again("not yet".into()));
         assert_eq!(after_refusal(None, true, "lost".into()), Outcome::Again("lost".into()));
     }
 
@@ -1859,6 +1867,28 @@ mod order_tests {
             let _ = self.out.send(json!({"jsonrpc": "2.0", "id": id, "error": e}));
         }
 
+        /// Refuses request `id` as a source that knows the conversation is
+        /// gone (`target_stale`).
+        fn not_known(&self, id: &Value) {
+            let e = yahui_protocol::jsonrpc::RpcError::from(ApiError::new(
+                ApiErrorCode::TargetStale,
+                "the conversation is not known on this machine",
+                Retry::AfterResync,
+            ));
+            let _ = self.out.send(json!({"jsonrpc": "2.0", "id": id, "error": e}));
+        }
+
+        /// Refuses request `id` as a source that has just started and has
+        /// not found the conversation yet (`index_not_ready`).
+        fn not_ready(&self, id: &Value) {
+            let e = yahui_protocol::jsonrpc::RpcError::from(ApiError::new(
+                ApiErrorCode::IndexNotReady,
+                "the conversation is not known on this machine yet",
+                Retry::Safe,
+            ));
+            let _ = self.out.send(json!({"jsonrpc": "2.0", "id": id, "error": e}));
+        }
+
         /// Answers request `id` with the conversation's snapshot, then sends
         /// the watch an event of another cache epoch: following breaks at
         /// once.
@@ -2039,6 +2069,89 @@ mod order_tests {
         hub.list(false);
         told_no_route(&mut ev).await;
         assert_eq!(w[0].with_state(|s| s.held_unreachable()), Some(true));
+        c.shutdown();
+    }
+
+    /// Waits for the watch's next snapshot.
+    async fn next_snapshot(ev: &mut broadcast::Receiver<AgentWatchEvent>) {
+        tokio::time::timeout(WAIT, async {
+            while !matches!(ev.recv().await.unwrap(), AgentWatchEvent::Snapshot { .. }) {}
+        })
+        .await
+        .expect("a snapshot");
+    }
+
+    /// The machine is back with a source that has just started and has not
+    /// found the conversation yet (`index_not_ready`): the watch keeps it
+    /// held as unreachable and asks again until a snapshot replaces it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_held_conversation_the_source_has_not_found_yet_is_asked_for_again_until_its_snapshot() {
+        let (c, hub, w) = watching(&["conv-1"]).await;
+        let w = &w[0];
+        let mut ev = w.subscribe();
+        drop_link(&c, hub).await;
+        told_no_route(&mut ev).await;
+        let mut hub = PlayedHub::connect(&c, false).await;
+        for _ in 0..3 {
+            let (_, id) = hub.next_conversation().await;
+            hub.not_ready(&id);
+        }
+        let (_, id) = hub.next_conversation().await;
+        assert_eq!(w.with_state(|s| s.held_unreachable()), Some(true));
+        hub.answer(&id, "conv-1");
+        next_snapshot(&mut ev).await;
+        w.with_state(|s| {
+            assert!(!s.held_unreachable());
+            assert!(s.capabilities().allows("prompt.submit"));
+        })
+        .unwrap();
+        c.shutdown();
+    }
+
+    /// The source was restarted while the link stayed up, so the watch holds
+    /// nothing as unreachable: its following breaks, and it asks again after
+    /// each `index_not_ready` until a snapshot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_watch_not_held_the_source_has_not_found_yet_is_asked_for_again_until_its_snapshot() {
+        let (c, mut hub) = routed(false).await;
+        let w = c.watch_agent(&machine(), &ConversationId::from("conv-1"), None);
+        let (_, id) = hub.next_conversation().await;
+        hub.answer(&id, "conv-1");
+        loaded(&w).await;
+        let mut ev = w.subscribe();
+        hub.break_watch(&id);
+        for _ in 0..3 {
+            let (_, id) = hub.next_conversation().await;
+            hub.not_ready(&id);
+        }
+        let (_, id) = hub.next_conversation().await;
+        assert_eq!(w.with_state(|s| s.held_unreachable()), Some(false));
+        hub.answer(&id, "conv-1");
+        next_snapshot(&mut ev).await;
+        assert!(w.with_state(|s| s.capabilities().allows("prompt.submit")).unwrap());
+        c.shutdown();
+    }
+
+    /// A conversation the source says is gone (`target_stale`) ends the
+    /// watch, also while the watch holds it as unreachable: nothing asks
+    /// for it again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_held_conversation_the_source_says_is_gone_ends_the_watch() {
+        let (c, hub, w) = watching(&["conv-1"]).await;
+        let w = &w[0];
+        let mut ev = w.subscribe();
+        drop_link(&c, hub).await;
+        told_no_route(&mut ev).await;
+        let mut hub = PlayedHub::connect(&c, false).await;
+        let (_, id) = hub.next_conversation().await;
+        assert_eq!(w.with_state(|s| s.held_unreachable()), Some(true));
+        hub.not_known(&id);
+        tokio::time::timeout(WAIT, async {
+            while !matches!(ev.recv().await.unwrap(), AgentWatchEvent::Closed { .. }) {}
+        })
+        .await
+        .expect("the watch ends");
+        assert_eq!(hub.next(HELD).await.map(|r| r.0), None, "not asked for again");
         c.shutdown();
     }
 

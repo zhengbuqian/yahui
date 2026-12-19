@@ -37,6 +37,11 @@
 //!   terminal with a launch that is not final (at most one per terminal,
 //!   until bound): one probe at a time, every `bind_interval` and at once
 //!   when its screen shows the agent (`agent_launch.rs`).
+//! - Finding the machine's conversations: a source that has just started
+//!   knows none of them until the binder has probed every live terminal
+//!   once (or [`INDEX_DEADLINE`] has passed); until then a request naming a
+//!   conversation it does not know is refused `index_not_ready` (ask again
+//!   later), after that `target_stale` (gone; [`AgentService::not_known`]).
 //! - Each watch has the engine's bounded event queue; an overflow closes the
 //!   watch with `resync_required` (the client watches again).
 
@@ -611,7 +616,16 @@ struct Inner {
     /// The last event of each home's server connection the binder looked
     /// at for switches (connection, sequence number; `agent_server_bind.rs`).
     server_seen: HashMap<PathBuf, (u64, u64)>,
+    /// The binder has found this machine's conversations: once the catalog
+    /// was read, every live terminal was probed at least once since the
+    /// source started (`bind_tick`). Never false again.
+    indexed: bool,
 }
+
+/// How long after the source started a conversation it does not know is at
+/// most refused as not found yet (`index_not_ready`), whether or not the
+/// binder's first pass has ended ([`AgentService::not_known`]).
+const INDEX_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How often a process that is no client of its home's server is looked
 /// at again (a server started since).
@@ -719,6 +733,8 @@ pub struct AgentService {
     launch_probe: Notify,
     /// The agents' background servers, one connection per home in use.
     attach: Arc<attach::Attach>,
+    /// When the service started ([`INDEX_DEADLINE`]).
+    started: Instant,
 }
 
 /// The attachments of one delivered prompt.
@@ -834,12 +850,14 @@ impl AgentService {
                 links: HashMap::new(),
                 titles: HashMap::new(),
                 server_seen: HashMap::new(),
+                indexed: false,
             }),
             choices: Mutex::new(HashMap::new()),
             catalogs: Mutex::new(HashMap::new()),
             catalog_query: tokio::sync::Mutex::new(()),
             launch_probe: Notify::new(),
             attach,
+            started: Instant::now(),
         });
         engine.set_decorator(Arc::new(Decorator(Arc::downgrade(&svc))));
         svc
@@ -907,6 +925,8 @@ impl AgentService {
     /// terminals with a launch that is not final: the launch watcher
     /// probes those on its own schedule (`agent_launch.rs`).
     pub async fn bind_tick(self: &Arc<Self>) {
+        // Read before the terminals: a catalog read since does not count.
+        let read = self.engine.read_once();
         let all = self.engine.live_terminals();
         let live: std::collections::BTreeSet<TerminalId> = all.iter().map(|t| t.id.clone()).collect();
         let mut changed = false;
@@ -951,8 +971,27 @@ impl AgentService {
         changed |= self.refresh_self_status(self.cfg.env.clone()).await;
         changed |= self.link_servers().await;
         changed |= self.server_tick().await;
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if !inner.indexed && read && all.iter().all(|t| inner.probed.contains_key(&t.id)) {
+                inner.indexed = true;
+                info!(terminals = all.len(), "every live terminal was probed: this machine's conversations are found");
+            }
+        }
         if changed {
             self.engine.republish();
+        }
+    }
+
+    /// The refusal of a request naming conversation `id`, which this source
+    /// does not know: `index_not_ready` (ask again later) until it has found
+    /// this machine's conversations ([`Inner::indexed`], at most
+    /// [`INDEX_DEADLINE`] after it started), `target_stale` (gone) after.
+    fn not_known(&self, inner: &Inner, id: &ConversationId) -> ApiError {
+        if inner.indexed || self.started.elapsed() >= INDEX_DEADLINE {
+            api(ApiErrorCode::TargetStale, format!("conversation {id} is not known on this machine"), Retry::AfterResync)
+        } else {
+            api(ApiErrorCode::IndexNotReady, format!("conversation {id} is not known on this machine yet: its conversations are still being found"), Retry::Safe)
         }
     }
 
@@ -1802,11 +1841,7 @@ impl AgentService {
         let (terminal, reader) = {
             let inner = self.inner.lock().unwrap();
             let Some(c) = inner.convs.get(id) else {
-                return Err(api(
-                    ApiErrorCode::TargetStale,
-                    format!("conversation {id} is not known on this machine"),
-                    Retry::AfterResync,
-                ));
+                return Err(self.not_known(&inner, id));
             };
             (c.terminal.clone(), c.reader.clone())
         };
@@ -1834,7 +1869,7 @@ impl AgentService {
     fn reader_for_watch(&self, id: &ConversationId, preload: bool) -> Result<Arc<Mutex<Reader>>, ApiError> {
         let mut inner = self.inner.lock().unwrap();
         if !inner.convs.contains_key(id) {
-            return Err(api(ApiErrorCode::TargetStale, format!("conversation {id} is not known on this machine"), Retry::AfterResync));
+            return Err(self.not_known(&inner, id));
         }
         if let Some(r) = inner.convs.get(id).and_then(|c| c.reader.clone()) {
             return Ok(r);
@@ -4149,6 +4184,58 @@ mod settled_tests {
         agent.wait().unwrap();
         assert_eq!(ticks(1).await, 1);
         assert_eq!(binding(&svc, &engine).map(|b| b.0), Some(None), "unbound after its process ended");
+    }
+
+    /// A source that has just started does not say a conversation is gone
+    /// before it can know: until the binder has probed every live terminal
+    /// once, a watch of a conversation it does not know is refused
+    /// `index_not_ready`, the agent's own included. After that pass a
+    /// conversation that does not exist is `target_stale`, and the agent's
+    /// is served.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unknown_conversation_is_not_ready_until_every_terminal_was_probed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let fb = Arc::new(FakeBackend::open(None).unwrap());
+        let backend: Arc<dyn Backend> = fb.clone();
+        let engine = Engine::new(
+            Arc::new(IdDeriver::new(&[3; 32], MachineId::from("m_t"))),
+            backend,
+            "c_test".into(),
+            EngineConfig { min_refresh_interval: Duration::ZERO, watch_queue_bytes: 1 << 20, home: Some(dir.path().to_string_lossy().into_owned()) },
+        );
+        let mut agent = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let session = "11111111-2222-3333-4444-555555555555";
+        set(&fb, json!({"agent": "claude", "status": "idle", "pid": agent.id(), "reported": {"agent": "claude", "kind": "id", "value": session}}));
+        engine.refresh_all().await;
+        let cfg = AgentConfig { env: Some(Env::from_home(dir.path())), probes_per_tick: 64, ..AgentConfig::default() };
+        let svc = AgentService::new(engine.clone(), cfg);
+        let theirs = svc.conversation_id(agents::find("claude").unwrap(), session, None);
+        let watch = |conversation: ConversationId| {
+            let svc = svc.clone();
+            async move {
+                let p: AgentWatchParams = serde_json::from_value(json!({"machine_id": "m_t", "conversation_id": conversation})).unwrap();
+                svc.watch(p, Arc::new(tokio::sync::Notify::new()), false).await.map(|_| ())
+            }
+        };
+
+        for c in [ConversationId::from("c_nobody"), theirs.clone()] {
+            let e = watch(c).await.unwrap_err();
+            assert_eq!((&e.code, &e.retry), (&ApiErrorCode::IndexNotReady, &Retry::Safe), "{e}");
+        }
+        assert_eq!(
+            svc.conversation_cwd(&ConversationId::from("c_nobody")).unwrap_err().code,
+            ApiErrorCode::IndexNotReady
+        );
+
+        svc.bind_tick().await;
+        let e = watch(ConversationId::from("c_nobody")).await.unwrap_err();
+        assert_eq!((&e.code, &e.retry), (&ApiErrorCode::TargetStale, &Retry::AfterResync), "{e}");
+        assert_eq!(svc.conv_place(&ConversationId::from("c_nobody")).err().map(|e| e.code), Some(ApiErrorCode::TargetStale));
+        if let Err(e) = watch(theirs).await {
+            panic!("the agent's conversation is served: {e}");
+        }
+        agent.kill().unwrap();
+        agent.wait().unwrap();
     }
 }
 

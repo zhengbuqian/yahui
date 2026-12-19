@@ -223,10 +223,7 @@ impl AgentService {
     pub(super) fn conv_place(&self, id: &ConversationId) -> Result<(&'static AgentDef, Option<PathBuf>, Option<String>, bool), ApiError> {
         let (agent, terminal, reader, child) = {
             let inner = self.inner.lock().unwrap();
-            let c = inner
-                .convs
-                .get(id)
-                .ok_or_else(|| api(ApiErrorCode::TargetStale, format!("conversation {id} is not known on this machine"), Retry::AfterResync))?;
+            let c = inner.convs.get(id).ok_or_else(|| self.not_known(&inner, id))?;
             (c.agent, c.terminal.clone(), c.reader.clone(), c.parent.is_some())
         };
         let (mut cwd, version) = match reader {

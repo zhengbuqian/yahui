@@ -388,6 +388,17 @@ impl Engine {
             .collect()
     }
 
+    /// Whether the catalog holds what the backend has: it listed its
+    /// runtimes, and each online one was read at least once.
+    pub fn read_once(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.listed
+            && inner
+                .slots
+                .values()
+                .all(|s| s.info.liveness != Liveness::Online || s.mapped.is_some())
+    }
+
     pub fn agent_terminals(&self) -> Vec<Terminal> {
         let inner = self.inner.lock().unwrap();
         inner

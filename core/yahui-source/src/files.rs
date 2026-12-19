@@ -1888,7 +1888,7 @@ mod service_tests {
         _dir: tempfile::TempDir,
         root: PathBuf,
         outside: PathBuf,
-        _agent: Arc<AgentService>,
+        agent: Arc<AgentService>,
         files: Arc<FileService>,
         ws: yahui_protocol::WorkspaceId,
         term: yahui_protocol::TerminalId,
@@ -1961,7 +1961,7 @@ mod service_tests {
             _dir: dir,
             root,
             outside,
-            _agent: agent,
+            agent,
             files,
             ws,
             term,
@@ -2534,6 +2534,13 @@ mod service_tests {
             terminal_id: None,
             conversation_id: Some("c_nope".into()),
         };
+        // Not found yet before the binder's first pass, gone after it.
+        let e = t
+            .read(conv.clone(), secret.to_str().unwrap(), 0, 100, None, false)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ApiErrorCode::IndexNotReady);
+        t.agent.bind_tick().await;
         let e = t
             .read(conv, secret.to_str().unwrap(), 0, 100, None, false)
             .await
