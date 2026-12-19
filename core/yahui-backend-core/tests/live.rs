@@ -11,7 +11,7 @@ mod common;
 
 use common::*;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use yahui_protocol::catalog::{CatalogState, Freshness, Lifecycle, PaneContent, PaneLayout};
 
 fn live(st: &CatalogState) -> bool {
@@ -32,11 +32,13 @@ fn full_capabilities() -> Vec<String> {
 }
 
 /// The core address of a public terminal ID.
+#[track_caller]
 fn addr(core: &Core, gw: &Gateway, m: &Mirror, public: &str) -> String {
-    core.terminals()
-        .into_keys()
-        .find(|a| m.term_id(gw, a) == public)
-        .unwrap_or_else(|| panic!("no core terminal behind {public}"))
+    let found = core.terminals().into_keys().find(|a| m.term_id(gw, a) == public);
+    match found {
+        Some(a) => a,
+        None => panic!("no core terminal behind {public}"),
+    }
 }
 
 fn term_of(st: &CatalogState, pane: &str) -> String {
@@ -292,7 +294,7 @@ fn every_command_through_yahui() {
     assert_eq!(panes_showing(&m.state, &tu), 0, "unplaced");
     assert_eq!(label(&core, &au, "herdr.space"), None);
     assert_eq!(core.terminal(&au)["keep"], false);
-    assert_eq!(m.state.terminal(&tu).unwrap().extra["name"], "loose");
+    assert_eq!(m.state.terminal(&tu).unwrap().name.as_deref(), Some("loose"));
     let r = cmd!(
         "pane.split",
         json!({"pane_id": p3, "direction": "right", "terminal": {"terminal_id": tu}})
@@ -438,17 +440,14 @@ fn every_command_through_yahui() {
     assert_eq!(m.state.terminal(&tu).unwrap().lifecycle, Lifecycle::Live);
     assert_eq!(panes_showing(&m.state, &tu), 0);
     assert_eq!(label(&core, &au, "herdr.space"), None, "parked");
+    // A close with end ends the terminal and removes its record: it is
+    // neither left finished nor listed as unplaced.
     let t2 = term_of(&m.state, &p2);
+    let a2 = addr(&core, &gw, &m, &t2);
     cmd!("pane.close", json!({"pane_id": p2, "terminal": "end"}));
     assert!(m.state.pane(&p2).is_none());
-    assert_eq!(
-        core.terminal(&addr(&core, &gw, &m, &t2))["reason"],
-        "killed"
-    );
-    assert_eq!(
-        m.state.terminal(&t2).unwrap().lifecycle,
-        Lifecycle::Finished
-    );
+    assert!(!core.terminals().contains_key(&a2), "removed from the core");
+    assert!(m.state.terminal(&t2).is_none(), "removed from the catalog");
 
     // tab.close with end; workspace.close with keep and with end.
     let tab2_terms: Vec<String> = m
@@ -459,7 +458,7 @@ fn every_command_through_yahui() {
     cmd!("tab.close", json!({"tab_id": tab2, "terminals": "end"}));
     assert!(m.state.tab(&tab2).is_none());
     for t in &tab2_terms {
-        assert_eq!(m.state.terminal(t).unwrap().lifecycle, Lifecycle::Finished);
+        assert!(m.state.terminal(t).is_none(), "ended by the close: removed");
     }
     let beta_terms: Vec<String> = m
         .state
@@ -497,7 +496,7 @@ fn every_command_through_yahui() {
     );
     assert!(m.state.workspace(&alpha).is_none());
     for t in &alpha_terms {
-        assert_eq!(m.state.terminal(t).unwrap().lifecycle, Lifecycle::Finished);
+        assert!(m.state.terminal(t).is_none(), "ended by the close: removed");
     }
     assert_eq!(m.workspaces(), [gamma]);
     // Unknown targets.
@@ -822,9 +821,13 @@ fn a_core_restart_keeps_ids_and_changes_the_epoch() {
     let old = m.runtime();
     let old_pid = core.pid();
 
+    // A stopped core's runtime stays listed, stale, for a moment, and goes
+    // away if the core is not back by then: each wait asks for a listed
+    // runtime, so a delisting in between is never taken for the state waited
+    // for.
     core.stop();
     m.until(&mut c, "a stale runtime", |st| {
-        st.runtimes().all(|r| r.freshness == Freshness::Stale)
+        st.runtimes().any(|r| r.freshness == Freshness::Stale)
     });
     assert_eq!(m.ids(), ids, "entities are kept while stale");
     fails(
@@ -838,7 +841,7 @@ fn a_core_restart_keeps_ids_and_changes_the_epoch() {
     assert_ne!(core.pid(), old_pid);
     m.until(&mut c, "a live runtime with a new epoch", |st| {
         st.runtimes()
-            .all(|r| r.freshness == Freshness::Live && r.epoch != old.epoch)
+            .any(|r| r.freshness == Freshness::Live && r.epoch != old.epoch)
     });
     m.converge(&mut c, &core, &gw);
     m.assert_matches_get(&mut c);
@@ -887,19 +890,19 @@ fn fails_with_epoch(c: &mut Client, m: &Mirror, epoch: &str, kind: &str, input: 
 fn a_core_down_at_start_is_picked_up_when_it_starts() {
     let core = Core::new();
     let gw = Gateway::new(&core);
-    let (mut c, mut m) = connect(&gw);
-    let rt = m.runtime();
-    assert_eq!(
-        (rt.freshness.as_str(), rt.epoch.as_str()),
-        ("stale", "none")
-    );
-    fails(
-        &mut c,
-        &m,
-        "workspace.create",
-        json!({"folder": core.work()}),
-        "runtime_offline",
-    );
+    let mut c = gw.bridge();
+    let machine = c.hello();
+    let mut m = Mirror::watch(&mut c, &machine);
+    // A core that does not run is not listed, also after the source has
+    // looked for its socket file a few times.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        assert_eq!(m.state.runtimes().count(), 0, "a core that does not run is not listed");
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || m.try_next_patch(&mut c, left).is_none() {
+            break;
+        }
+    }
     core.start();
     m.until(&mut c, "live runtime", live);
     assert_ne!(m.runtime().epoch, "none");
