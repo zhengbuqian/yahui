@@ -22,6 +22,13 @@ use yahui_protocol::frame::{read_message, write_message};
 
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How long a move nothing in the catalog shows (no agent or status change)
+/// takes to reach the capabilities at most: the source probes a settled
+/// binding again only once its last probe is the recheck interval (30 s)
+/// old, at the next bind tick (2 s). A send is refused at once all the same:
+/// its admission proves the binding afresh.
+pub const SETTLED_RECHECK: Duration = Duration::from_secs(45);
+
 pub fn bin(name: &str) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     // The binary sits in target/<profile>/, some levels above the test

@@ -62,8 +62,12 @@ fn user(uuid: &str, text: &str) -> Value {
 }
 
 async fn until(w: &AgentWatch, what: &str, f: impl Fn(&ConversationState) -> bool) -> ConversationState {
+    until_within(w, what, TIMEOUT, f).await
+}
+
+async fn until_within(w: &AgentWatch, what: &str, within: Duration, f: impl Fn(&ConversationState) -> bool) -> ConversationState {
     let mut ev = w.subscribe();
-    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let deadline = tokio::time::Instant::now() + within;
     loop {
         if let Some(s) = w.state() {
             if f(&s) {
@@ -344,11 +348,16 @@ async fn opencode_reported_session_two_esc_stop_and_home_refusal() {
     assert_eq!(input_log(&a).len(), n);
 
     // Another session picked in the terminal: Herdr reports it, the chat
-    // stays on the first one and sending is off.
+    // stays on the first one: a send is refused at once with nothing typed,
+    // and sending is off once the settled binding is probed again.
     db.execute_batch("INSERT INTO session_v2 (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES ('ses_two', 'p', 's', '/w', 'Two', '2.4.2', 5, 5);").unwrap();
     a.call("fake.set_screen", json!({"session": "main", "terminal_id": "term-1", "text": opencode_screen("idle-empty")}));
     a.call("fake.set_terminal", json!({"session": "main", "terminal_id": "term-1", "reported": {"agent": "opencode", "kind": "id", "value": "ses_two"}}));
-    until(&cw, "moved", |s| s.capabilities().reason(PROMPT_SUBMIT) == Some(UnavailableReason::SessionMoved)).await;
+    let n = input_log(&a).len();
+    let r = cw.send_prompt("to the first one", TIMEOUT).await.unwrap();
+    assert_eq!(reason(&r.receipt), "session_moved");
+    assert_eq!(input_log(&a).len(), n);
+    until_within(&cw, "moved", SETTLED_RECHECK, |s| s.capabilities().reason(PROMPT_SUBMIT) == Some(UnavailableReason::SessionMoved)).await;
 
     agent.kill().unwrap();
     let _ = agent.wait();
@@ -438,13 +447,20 @@ async fn agy_presence_lock_binds_sends_and_follows_moves() {
     cw.dismiss(&stop.command_id);
 
     // `/new` in the terminal: the lock names another conversation; the
-    // chat stays on the first one and nothing is typed.
+    // chat stays on the first one: a send is refused at once with nothing
+    // typed, and sending is off once the settled binding is probed again.
     nix_kill(agent.id(), "USR1");
-    until(&cw, "moved", |s| s.capabilities().reason(PROMPT_SUBMIT) == Some(UnavailableReason::SessionMoved)).await;
+    let fd7 = format!("/proc/{}/fd/7", agent.id());
+    let lock_by = tokio::time::Instant::now() + TIMEOUT;
+    while !std::fs::read_link(&fd7).is_ok_and(|p| p.ends_with(format!("presence/{two}.lock"))) {
+        assert!(tokio::time::Instant::now() < lock_by, "the fake agent did not take the second lock");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let n = input_log(&a).len();
     let r = cw.send_prompt("to the other one", TIMEOUT).await.unwrap();
     assert_eq!(reason(&r.receipt), "session_moved");
     assert_eq!(input_log(&a).len(), n);
+    until_within(&cw, "moved", SETTLED_RECHECK, |s| s.capabilities().reason(PROMPT_SUBMIT) == Some(UnavailableReason::SessionMoved)).await;
 
     agent.kill().unwrap();
     let _ = agent.wait();

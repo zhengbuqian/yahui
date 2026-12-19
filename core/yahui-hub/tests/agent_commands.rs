@@ -3,8 +3,8 @@
 //! skill files, the model / effort choices), a slash command typed as
 //! written, an exit command refused, `setting.set` typed as the agent's
 //! session-scoped command and confirmed on the screen, the status line in
-//! the live state, and a session switch inside the TUI turning sending off
-//! at once (`session_moved`).
+//! the live state, and a session switch inside the TUI refusing a send at
+//! once (`session_unclear`, `session_moved`) and turning sending off.
 //!
 //! Real: source (binding, the Codex reader, the screen reader and status
 //! line, capabilities, the journal), hub, client library. Simulated: the
@@ -32,8 +32,12 @@ fn screen_with(effort: &str) -> String {
 }
 
 async fn until(w: &AgentWatch, what: &str, f: impl Fn(&ConversationState) -> bool) -> ConversationState {
+    until_within(w, what, TIMEOUT, f).await
+}
+
+async fn until_within(w: &AgentWatch, what: &str, within: Duration, f: impl Fn(&ConversationState) -> bool) -> ConversationState {
     let mut ev = w.subscribe();
-    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let deadline = tokio::time::Instant::now() + within;
     loop {
         if let Some(s) = w.state() {
             if f(&s) {
@@ -204,7 +208,10 @@ async fn commands_settings_and_a_session_switch() {
     let (rcpt, _) = settle(&cw, cw.set_setting(SettingCategory::Effort, "ultra", TIMEOUT).await.unwrap()).await;
     assert!(matches!(&rcpt, Receipt::Refused { reason, .. } if reason == "setting_value_unknown"), "{rcpt:?}");
     assert_eq!(typed(&a).len(), n);
-    assert!(until(&cw, "outbox", |_| true).await.capabilities().allows(SETTING_SET));
+    // Setting stays possible. The state may still be one from before the
+    // "medium" command released the terminal's gate (its record settles
+    // just before), so this waits for the next.
+    until(&cw, "setting possible", |s| s.capabilities().allows(SETTING_SET)).await;
 
     // A sub-agent starts: its rollout is held too; sending stays on.
     std::fs::write(sig("subagent"), "").unwrap();
@@ -213,12 +220,20 @@ async fn commands_settings_and_a_session_switch() {
     assert!(s.capabilities().allows(PROMPT_SUBMIT), "a sub-agent never moves the binding: {:?}", s.capabilities());
 
     // `/new` in the TUI: a writer lock for a thread with no record yet.
-    // Yahui cannot place it: sending is off at once, use the terminal.
+    // Yahui cannot place it: a send is refused at once with nothing typed,
+    // and sending is off once the settled binding is probed again; use the
+    // terminal.
     std::fs::write(sig("new"), "").unwrap();
-    let s = until(&cw, "unclear", |s| s.capabilities().reason(PROMPT_SUBMIT) == Some(UnavailableReason::SessionUnclear)).await;
-    assert_eq!(s.capabilities().reason(SETTING_SET), Some(UnavailableReason::SessionUnclear));
+    let fd6 = format!("/proc/{}/fd/6", agent.id());
+    let lock_by = tokio::time::Instant::now() + TIMEOUT;
+    while !std::fs::read_link(&fd6).is_ok_and(|p| p.ends_with(format!("thread-writer-locks/{sid2}.lock"))) {
+        assert!(tokio::time::Instant::now() < lock_by, "the fake agent did not take the writer lock");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let (rcpt, _) = settle(&cw, cw.send_prompt("to which session?", TIMEOUT).await.unwrap()).await;
     assert!(matches!(&rcpt, Receipt::Refused { reason, .. } if reason == "session_unclear"), "{rcpt:?}");
+    let s = until_within(&cw, "unclear", SETTLED_RECHECK, |s| s.capabilities().reason(PROMPT_SUBMIT) == Some(UnavailableReason::SessionUnclear)).await;
+    assert_eq!(s.capabilities().reason(SETTING_SET), Some(UnavailableReason::SessionUnclear));
 
     // The new thread's first prompt (typed in the terminal) writes its
     // rollout: a top-level thread newer than the launch one. The chat stays

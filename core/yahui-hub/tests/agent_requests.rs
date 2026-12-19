@@ -354,8 +354,12 @@ async fn a_collapsed_codex_question_read_as_text_is_answered() {
     assert_eq!(req.blocking, Some(false));
     let s = until(&cw, "prompt allowed", |s| s.capabilities().allows(PROMPT_SUBMIT)).await;
     assert!(s.capabilities().allows(AGENT_INTERRUPT), "{:?}", s.capabilities());
-    // "Other" takes typed text: refused before any key.
+    // "Other" takes a typed answer of one line: without text (no choice
+    // made), or with a line break, it is refused before any key.
+    assert_eq!(req.types_text, Some(true));
     let (r, _) = settle(&cw, cw.answer(req.id.as_str(), "o3", None, Vec::new(), TIMEOUT).await.unwrap()).await;
+    assert_eq!(reason(&r), "option_gone");
+    let (r, _) = settle(&cw, cw.answer(req.id.as_str(), "o3", Some("blue\nsky".into()), Vec::new(), TIMEOUT).await.unwrap()).await;
     assert_eq!(reason(&r), "text_unsupported");
     assert!(keys(&a).is_empty(), "{:?}", keys(&a));
     let sent = cw.answer(req.id.as_str(), "o2", None, Vec::new(), TIMEOUT).await.unwrap();
