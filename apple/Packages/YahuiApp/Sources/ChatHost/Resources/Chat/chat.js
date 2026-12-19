@@ -16,7 +16,8 @@
  *   herdrAddress {address}  a Herdr address in a user's or an agent's message clicked, as written (`machine-a:w1:t2:p3`,
  *     `w1:t2:p3`, `t2:p3`): the host finds the one pane it names (what it leaves out is the page's pane's) and asks
  *     before it jumps there; nothing is answered
- *   position {position: {following: true} | {following: false, anchor: {key, off}}}  → reset({position}) for the same conversation
+ *   position {position: {following: true} | {following: false, anchor: {key, off}}}  → reset({position}) for the same conversation;
+ *     a bare reset({}) after it (the record's first read) keeps that position until items use it
  *   dismissTasks {ids}  → meta.dismissedTasks for the conversation (finished tasks' ids; a dismissed goal's `goal:…` key)
  *   yahuiChat.contentSize(req, {width, height})  an image read by `readContent` (an `att:` file) whose first chunk
  *     states its size (`files.read` `width` / `height`) and whose read goes on: before `content(req, …)`, at most once
@@ -5377,7 +5378,9 @@
       list.following = true; list.newCount = 0; loadingEarlier = false; lastDock = null;
       list.pendingAnchor = null; list.lastAnchor = null; list.acted = null; hiddenPos = null; posSent = null; clearTimeout(posTimer);
       list.lead = 0; list.snap = true; list.stopMotion(); list.shown = new Map();
-      restorePos = o && o.position && typeof o.position === 'object' ? o.position : null;
+      // The host's opening of a conversation (it carries the key) gives its reading position, or none. A bare reset
+      // (the record read anew, as on the opening's first read) keeps a position no items have used yet.
+      if (o && (typeof o.draftKey === 'string' || o.position)) restorePos = o.position && typeof o.position === 'object' ? o.position : null;
       loaded = false; loadError = null; clearTimeout(buildingTimer); buildingTimer = null;
       stats.t0 = performance.now() - ((o && o.sinceMs) || 0); stats.firstContentMs = null;
       // A new load: its first frame showing it is watched for; what was watched in the one before goes with it.

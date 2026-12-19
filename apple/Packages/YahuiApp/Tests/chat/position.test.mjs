@@ -114,4 +114,54 @@ for (const engine of ['chromium', 'webkit']) {
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });
+
+  // The host opens a conversation with its reset (key, draft, position); the session's first read of the record
+  // then resets the page bare (`reset({})`, a record not seen before) and sends the items. The position the
+  // first reset gave is used by the first items, so the bare reset before them keeps it.
+  test(`${engine}: the host's opening (a reset with the position, a bare reset, then the items) opens at the position`, {skip: engine === 'webkit' ? skipWebKit : skip}, async () => {
+    const t = await openPage({engine});
+    try {
+      const c = longConversation(30);
+      await load(t.page, c);
+      await t.frame();
+      await t.page.evaluate(() => yahuiChat.reveal('p12'));
+      for (let i = 0; i < 3; i++) await t.frame();
+      await t.page.waitForTimeout(400);
+      const before = await reading(t.page);
+      const reported = posted(t).at(-1);
+      assert.equal(reported.following, false);
+      // Another conversation in the pane, then this one again.
+      await t.page.evaluate(() => yahuiChat.reset({draftKey: 'm/other', draft: ''}));
+      await t.frame();
+      await t.page.evaluate(([c, position]) => {
+        yahuiChat.reset({draftKey: 'm/this', draft: '', position});
+        yahuiChat.reset({});
+        yahuiChat.apply({header: {turns: c.turns, info: {}, live: null, capabilities: {}, has_more: false}, upserts: c.items.map(i => JSON.stringify(i))});
+      }, [c, reported]);
+      for (let i = 0; i < 4; i++) await t.frame();
+      const after = await reading(t.page);
+      assert.equal(after.key, before.key, 'the same row at the top');
+      assert.ok(Math.abs(after.y - before.y) <= 2, `moved ${after.y - before.y}px`);
+      assert.equal((await t.dbg()).following, false);
+      // A bare reset after the position was used: the record replaced, the page starts again at the bottom.
+      await t.page.evaluate(c => {
+        yahuiChat.reset({});
+        yahuiChat.apply({header: {turns: c.turns, info: {}, live: null, capabilities: {}, has_more: false}, upserts: c.items.map(i => JSON.stringify(i))});
+      }, c);
+      for (let i = 0; i < 4; i++) await t.frame();
+      const d = await t.dbg();
+      assert.ok(d.following && atBottom(d), 'no old position comes back');
+      // Another conversation without a position: at its bottom, even when a bare reset follows.
+      await t.page.evaluate(([c, position]) => {
+        yahuiChat.reset({draftKey: 'm/third', draft: '', position});
+        yahuiChat.reset({draftKey: 'm/fourth', draft: ''});
+        yahuiChat.reset({});
+        yahuiChat.apply({header: {turns: c.turns, info: {}, live: null, capabilities: {}, has_more: false}, upserts: c.items.map(i => JSON.stringify(i))});
+      }, [c, reported]);
+      for (let i = 0; i < 4; i++) await t.frame();
+      const e = await t.dbg();
+      assert.ok(e.following && atBottom(e), 'the position of the conversation shown before is not used');
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
 }
