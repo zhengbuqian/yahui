@@ -1,0 +1,3 @@
+# Upstream ZeroKit (MIT) that apple/zerokit/patches/ apply to.
+ZEROKIT_URL=https://github.com/OskarGroth/ZeroKit.git
+ZEROKIT_COMMIT=dc5446fc95ea1c8de8dcd179cc326c0140da89c8

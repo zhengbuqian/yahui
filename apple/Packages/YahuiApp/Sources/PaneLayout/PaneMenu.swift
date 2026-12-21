@@ -74,6 +74,24 @@ public struct PaneMenu: View {
         PaneMenuEntries(sections: model.paneMenu(machineId, tab: tab, paneId: paneId, maximized: maximized), shortcuts: model.shortcuts) {
             model.run($0, machineId: machineId, tab: tab, paneId: paneId)
         }
+        if model.paneMode(machineId, paneId) == .chat {
+            Divider()
+            let cur = model.chatRenderer(machineId, paneId)
+            Button {
+                model.toggleChatRenderer(machineId, paneId)
+            } label: {
+                Label(cur == .zerokit ? "Switch to Web Chat" : "Switch to ZeroKit Metal Chat",
+                      systemImage: cur == .zerokit ? "globe" : "bolt.fill")
+            }
+            #if os(macOS)
+            Button {
+                model.toggleChatSplitRenderer(machineId, paneId)
+            } label: {
+                Label(cur == .split ? "Exit Side-by-Side Compare" : "Compare Web & ZeroKit Side by Side",
+                      systemImage: cur == .split ? "square.split.2x1.fill" : "square.split.2x1")
+            }
+            #endif
+        }
     }
 }
 

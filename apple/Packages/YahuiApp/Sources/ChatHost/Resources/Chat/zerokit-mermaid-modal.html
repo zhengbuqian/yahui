@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en" style="background:transparent">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self'">
+<title>ZeroKit Mermaid Modal</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  #viewport {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  #viewport.panning {
+    cursor: grabbing;
+  }
+  #canvas {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform-origin: 0 0;
+    will-change: transform;
+  }
+  #canvas svg {
+    display: block;
+    background: transparent !important;
+  }
+  #canvas svg text,
+  #canvas svg tspan,
+  #canvas svg foreignObject,
+  #canvas svg foreignObject *,
+  #canvas .nodeLabel,
+  #canvas .edgeLabel,
+  #canvas .label {
+    user-select: text !important;
+    -webkit-user-select: text !important;
+    cursor: text !important;
+    pointer-events: auto !important;
+  }
+</style>
+</head>
+<body>
+<div id="viewport"><div id="canvas"></div></div>
+<script src="vendor/mermaid.min.js"></script>
+<script src="zerokit-mermaid-modal.js"></script>
+</body>
+</html>
