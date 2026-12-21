@@ -143,6 +143,50 @@ struct ZeroKitTouchScrollerTests {
         #expect(slow.rest == 1000 && fast.rest == 1000)
     }
 
+    /// `scroll(to:)` moves the content by itself: at once at full speed toward the target, slowing to a stop on it
+    /// within the duration, the same position at the same time whatever the frame rate. A finger coming down stops it
+    /// where it is (not a tap), and it stays there.
+    @Test func anAnimatedScrollReachesItsTargetAndATouchStopsIt() {
+        var s = ZeroKitTouchScroller(position: 3000, maxOffset: 5000, viewportLength: 800)
+        s.scroll(to: 0, from: 3000, now: 1)
+        #expect(s.phase == .animating)
+        #expect(s.isMoving)
+        #expect(s.velocity(at: 1) < -10_000, "full speed at once: \(s.velocity(at: 1))")
+        var b = s
+        let at60 = run(&s, from: 1, to: 1.2, hz: 60)
+        let at120 = run(&b, from: 1, to: 1.2, hz: 120)
+        #expect(abs(at60 - at120) < 0.01)
+        #expect(at60 > 0 && at60 < 1000, "most of the way after 0.2 s: \(at60)")
+        #expect(abs(s.velocity(at: 1.2)) < abs(s.velocity(at: 1)), "slowing")
+        let end = run(&s, from: 1.2, to: 1 + ZeroKitTouchScroller.scrollDuration + 0.01, hz: 120)
+        #expect(end == 0)
+        #expect(s.phase == .idle)
+
+        // Caught on the way: held where it was, on the pixel grid, and it does not move on after the lift.
+        var c = ZeroKitTouchScroller(position: 3000, maxOffset: 5000, viewportLength: 800)
+        c.scroll(to: 0, from: 3000, now: 1)
+        var free = c
+        free.advance(to: 1.1)
+        let stopped = c.touchDown(now: 1.1, offset: 0, scale: 3)
+        #expect(stopped)
+        #expect(c.phase == .held)
+        #expect(abs(c.position - free.position) <= 1.0 / 6 + 0.0001)
+        let held = c.position
+        c.advance(to: 1.6)
+        c.liftWithoutTracking(now: 1.7)
+        c.advance(to: 2)
+        #expect(c.phase == .idle)
+        #expect(c.position == held)
+
+        // Already there: nothing moves. Past the end: to the end.
+        var d = ZeroKitTouchScroller(position: 0, maxOffset: 5000, viewportLength: 800)
+        d.scroll(to: 0, from: 0, now: 1)
+        #expect(d.phase == .idle && d.position == 0)
+        d.scroll(to: 9000, from: 0, now: 1)
+        _ = run(&d, from: 1, to: 2, hz: 120)
+        #expect(d.position == 5000)
+    }
+
     @Test func contentMovingUnderADecelerationKeepsItsVelocity() {
         var a = ZeroKitTouchScroller(position: 500, maxOffset: 100_000, viewportLength: 800)
         a.beginTracking(fingerY: 0, now: 0, offset: 500)

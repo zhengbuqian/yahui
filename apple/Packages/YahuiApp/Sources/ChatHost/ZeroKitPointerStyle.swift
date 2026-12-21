@@ -77,6 +77,13 @@ extension RenderContext {
     func registerButton(_ hit: HitRegion, radiusPt: Float, ink: SIMD4<Float>, opacity: Float = 1,
                         continuous: Bool = false, layer: RenderLayer = .cards) {
         registerHit(hit)
+        drawPressedLook(hit, radiusPt: radiusPt, ink: ink, opacity: opacity, continuous: continuous, layer: layer)
+    }
+
+    /// `registerButton`'s pressed look alone, over `hit`'s rect as drawn (for a page that registers the region
+    /// itself).
+    func drawPressedLook(_ hit: HitRegion, radiusPt: Float, ink: SIMD4<Float>, opacity: Float = 1,
+                         continuous: Bool = false, layer: RenderLayer = .cards) {
         guard pressedElementID == hit.id else { return }
         addRect(hit.rectPt, radiusPt: radiusPt, fill: SIMD4<Float>(ink.x, ink.y, ink.z, pressedVeilAlpha),
                 opacity: opacity, continuous: continuous, clipPt: hit.clipRectPt, layer: layer)

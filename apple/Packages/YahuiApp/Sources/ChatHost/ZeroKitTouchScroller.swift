@@ -11,6 +11,10 @@ import Foundation
 ///   there springs back, and a fling that reaches an end overshoots in proportion to its speed and springs back.
 /// - `shift(by:)` moves the content under a running motion (rows measured or loaded above the reading position)
 ///   without changing its velocity.
+/// - `scroll(to:now:)` moves the content to an offset in `scrollDuration`, fast at first and slowing to a stop there
+///   (the status bar's scroll to the top); a finger coming down stops it as it stops a fling.
+///
+/// The positions are along one axis: the finger's y for a vertical scroller, its x for a sideways one.
 public struct ZeroKitTouchScroller: Sendable {
     public enum Phase: Equatable, Sendable {
         /// At rest within the ends.
@@ -22,6 +26,8 @@ public struct ZeroKitTouchScroller: Sendable {
         case decelerating
         /// Returning to an end.
         case springing
+        /// Moving to an offset by itself (`scroll(to:now:)`).
+        case animating
     }
 
     /// The fraction of its velocity a released motion keeps per millisecond.
@@ -32,6 +38,8 @@ public struct ZeroKitTouchScroller: Sendable {
     public static let springOmega: Double = 11
     /// A motion that would still travel less than this (pt) ends where it is.
     public static let restDistance: Double = 0.25
+    /// How long `scroll(to:now:)` takes.
+    public static let scrollDuration: Double = 0.45
     /// The decay constant of the deceleration (1/s): v(t) = v0·e^(−decay·t).
     public static var decay: Double { -log(decelerationRatePerMs) * 1000 }
 
@@ -51,6 +59,8 @@ public struct ZeroKitTouchScroller: Sendable {
     private var s0: Double = 0
     /// The spring returns to the end (`maxOffset`) when true, else to the start (0).
     private var springToEnd = false
+    /// Where `scroll(to:now:)` goes.
+    private var target: Double = 0
 
     public init(position: Float = 0, maxOffset: Float = 0, viewportLength: Float = 1) {
         self.position = position
@@ -60,7 +70,7 @@ public struct ZeroKitTouchScroller: Sendable {
 
     /// The scroller owns the position (a finger is down or a motion runs).
     public var isActive: Bool { phase != .idle }
-    public var isMoving: Bool { phase == .decelerating || phase == .springing }
+    public var isMoving: Bool { phase == .decelerating || phase == .springing || phase == .animating }
 
     /// The content's velocity at `now` (pt/s, positive toward the end).
     public func velocity(at now: Double) -> Float {
@@ -70,6 +80,10 @@ public struct ZeroKitTouchScroller: Sendable {
         case .springing:
             let tau = max(0, now - t0), w = Self.springOmega, b = v0 + w * s0
             return Float((b - w * (s0 + b * tau)) * exp(-w * tau))
+        case .animating:
+            let u = max(0, now - t0) / Self.scrollDuration
+            guard u < 1 else { return 0 }
+            return Float((target - x0) * 3 * (1 - u) * (1 - u) / Self.scrollDuration)
         default:
             return 0
         }
@@ -91,7 +105,7 @@ public struct ZeroKitTouchScroller: Sendable {
         case .idle:
             position = offset
             return false
-        case .decelerating, .springing:
+        case .decelerating, .springing, .animating:
             advance(to: now)
             phase = .held
             if scale > 0, position >= 0, position <= maxOffset {
@@ -159,7 +173,27 @@ public struct ZeroKitTouchScroller: Sendable {
             position += delta
         case .springing:
             break
+        case .animating:
+            x0 += d
+            target += d
+            position += delta
         }
+    }
+
+    /// Moves the content from `offset` to `to` (within the ends) by itself, starting at `now`: at once at full speed,
+    /// slowing to a stop there (an ease-out over `scrollDuration`). Nothing happens when it is there already.
+    public mutating func scroll(to destination: Float, from offset: Float, now: Double) {
+        let goal = Double(min(max(destination, 0), maxOffset))
+        if phase == .idle || phase == .held { position = offset } else if isMoving { advance(to: now) }
+        guard abs(Double(position) - goal) >= Self.restDistance else {
+            position = Float(goal)
+            phase = .idle
+            return
+        }
+        phase = .animating
+        t0 = now
+        x0 = Double(position)
+        target = goal
     }
 
     /// Ends whatever runs, within the ends.
@@ -208,6 +242,16 @@ public struct ZeroKitTouchScroller: Sendable {
                 return false
             }
             position = Float(edge + s)
+            return true
+        case .animating:
+            let u = max(0, now - t0) / Self.scrollDuration
+            if u >= 1 {
+                position = Float(target)
+                phase = .idle
+                return false
+            }
+            let e = 1 - (1 - u) * (1 - u) * (1 - u)
+            position = Float(x0 + (target - x0) * e)
             return true
         case .idle, .held, .tracking:
             return false

@@ -810,15 +810,10 @@ struct PaneBody: View {
                 // model (`ZeroKitChatController.composer`) and hands it every action.
                 let zk = ZeroKitChatRegistry.shared.controller(machineId: machineId, paneId: paneId, model: model)
                 VStack(spacing: 0) {
-                    // Drawn under the status bar and the glass top bar; the content starts below both, where the
-                    // pane's safe area starts (the canvas's own safe area leaves out the top bar, a SwiftUI inset).
-                    GeometryReader { g in
-                        ZeroKitTouchChatView(controller: zk, session: model.chatSession(machineId, paneId),
-                                             launchJSON: model.paneLaunch(machineId, paneId)?.json, theme: theme,
-                                             showFrameRate: model.preferences.showFrameRate,
-                                             contentTop: g.frame(in: .global).minY, interactive: active)
-                            .ignoresSafeArea(.container, edges: .top)
-                    }
+                    // Below the top bar, as the chat page is: nothing of it is drawn under the status bar or the bar.
+                    ZeroKitTouchChatView(controller: zk, session: model.chatSession(machineId, paneId),
+                                         launchJSON: model.paneLaunch(machineId, paneId)?.json, theme: theme,
+                                         showFrameRate: model.preferences.showFrameRate, interactive: active)
                     ComposerBoxView(app: model, link: zk.composerLink, interactive: active)
                 }
             } else if model.paneMode(machineId, paneId) == .chat {

@@ -54,24 +54,21 @@ public struct ZeroKitTouchChatView: UIViewRepresentable {
     let launchJSON: String?
     let theme: Theme
     let showFrameRate: Bool
-    /// Where the content starts, in the window (SwiftUI's global space): the bottom of the bars drawn over the
-    /// view's top, the status bar's included. The view's own top safe area when that is lower; nil: only that.
-    let contentTop: CGFloat?
     /// False for a pane drawn beside the shown one (the iPhone's tab pager): drawn, not touchable.
     let interactive: Bool
 
     public init(controller: ZeroKitChatController, session: ChatSession?, launchJSON: String?, theme: Theme,
-                showFrameRate: Bool, contentTop: CGFloat? = nil, interactive: Bool = true) {
+                showFrameRate: Bool, interactive: Bool = true) {
         self.controller = controller; self.session = session; self.launchJSON = launchJSON
-        self.theme = theme; self.showFrameRate = showFrameRate; self.contentTop = contentTop; self.interactive = interactive
+        self.theme = theme; self.showFrameRate = showFrameRate; self.interactive = interactive
     }
 
     public func makeUIView(context: Context) -> ZeroKitTouchChatHostView { ZeroKitTouchChatHostView() }
 
     public func updateUIView(_ view: ZeroKitTouchChatHostView, context: Context) {
         view.isUserInteractionEnabled = interactive
+        view.scrollsToTop = interactive
         view.setIdentifier(interactive ? "pane.chat.zerokit" : "pane.chat.zerokit.neighbour")
-        view.contentTop = contentTop
         let changed = controller.theme.id != theme.id || controller.showFrameRate != showFrameRate
         controller.theme = theme
         controller.showFrameRate = showFrameRate
@@ -84,28 +81,21 @@ public struct ZeroKitTouchChatView: UIViewRepresentable {
     public static func dismantleUIView(_ view: ZeroKitTouchChatHostView, coordinator: ()) { view.host(nil, isLight: false) }
 }
 
-/// Holds the library's canvas (it fills this view, safe areas included: the content draws under the glass top bar
-/// and starts below it, `contentTop`) and the pan that scrolls the chat. The canvas is suspended while the app is in
+/// Holds the library's canvas (it fills this view; its safe areas are the content's insets) and the pan that scrolls
+/// the chat. The canvas is suspended while the app is in
 /// the background, where no GPU work is allowed: from did-enter-background to will-enter-foreground. While the app is
 /// only inactive (Control Centre, a banner, the app switcher opening) it keeps drawing, so the last frame shown, which
 /// the system's snapshot takes, is current. A tap on the chat puts the keyboard away (`ZeroKitTouchKeyboardRule`).
+/// A tap on the status bar scrolls the chat to its start: UIKit offers it to the one scroll view on screen that
+/// scrolls to the top, here an empty one under the canvas whose delegate takes it (`scrollsToTop`).
 public final class ZeroKitTouchChatHostView: UIView {
     private let canvas: ZeroKitIOSCanvasView?
     private let adapter = ZeroKitTouchChatAdapter()
+    private let topTap = UIScrollView()
     private var observers: [NSObjectProtocol] = []
     #if DEBUG
     private let probe = ZeroKitTouchStateProbe()
     #endif
-
-    /// Where the content starts in the window (`ZeroKitTouchChatView.contentTop`).
-    var contentTop: CGFloat? {
-        get { adapter.contentTop }
-        set {
-            guard adapter.contentTop != newValue else { return }
-            adapter.contentTop = newValue
-            canvas?.requestRender(immediateWake: true)
-        }
-    }
 
     init() {
         canvas = try? ZeroKitIOSCanvasView(frame: .zero)
@@ -116,12 +106,19 @@ public final class ZeroKitTouchChatHostView: UIView {
         probe.adapter = adapter
         addSubview(probe)
         #endif
+        // Under the canvas (it takes no touch), one point high, able to scroll so UIKit asks it.
+        topTap.scrollsToTop = true
+        topTap.delegate = adapter
+        topTap.showsVerticalScrollIndicator = false
+        topTap.showsHorizontalScrollIndicator = false
+        topTap.isAccessibilityElement = false
         guard let canvas else { return }
         adapter.view = canvas
         canvas.followSystemAppearance = false
         canvas.controller = adapter
         makeTransparent(canvas)
         insertSubview(canvas, at: 0)
+        insertSubview(topTap, at: 0)
         let pan = UIPanGestureRecognizer(target: adapter, action: #selector(ZeroKitTouchChatAdapter.onPan(_:)))
         pan.delegate = adapter
         pan.maximumNumberOfTouches = 1
@@ -143,6 +140,13 @@ public final class ZeroKitTouchChatHostView: UIView {
         for o in observers { NotificationCenter.default.removeObserver(o) }
     }
 
+    /// Whether a status bar tap scrolls this chat: only the shown pane's (a neighbour in the tab pager does not), so
+    /// one scroll view on screen does.
+    var scrollsToTop: Bool {
+        get { topTap.scrollsToTop }
+        set { if topTap.scrollsToTop != newValue { topTap.scrollsToTop = newValue } }
+    }
+
     func setIdentifier(_ id: String) {
         accessibilityIdentifier = id
         #if DEBUG
@@ -157,6 +161,7 @@ public final class ZeroKitTouchChatHostView: UIView {
             adapter.chat = controller
         }
         if let controller, controller.canvasHost !== canvas { controller.canvasHost = canvas }
+        if let controller, controller.inputIdiom != .touch { controller.inputIdiom = .touch }
         if canvas.isLightMode != isLight { canvas.isLightMode = isLight }
     }
 
@@ -173,6 +178,12 @@ public final class ZeroKitTouchChatHostView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
+        let strip = CGRect(x: 0, y: 0, width: bounds.width, height: 1)
+        if topTap.frame != strip {
+            topTap.frame = strip
+            topTap.contentSize = CGSize(width: bounds.width, height: 3)
+            topTap.contentOffset = CGPoint(x: 0, y: 1)
+        }
         guard let canvas else { return }
         if canvas.frame != bounds { canvas.frame = bounds }
         makeTransparent(canvas)
@@ -186,23 +197,29 @@ public final class ZeroKitTouchChatHostView: UIView {
     }
 }
 
-/// The library's touch page controller over the chat controller: steps and draws it with the safe area (at the top,
-/// down to `contentTop` at least) as content insets, and gives it taps, touches and the pan; a tap on nothing that
+/// The library's touch page controller over the chat controller: steps and draws it with the safe area as content
+/// insets, and gives it taps, touches and the pan; a tap on nothing that
 /// acts on it puts the keyboard away (`ZeroKitTouchKeyboardRule`). The canvas calls none of it while suspended.
-@MainActor final class ZeroKitTouchChatAdapter: NSObject, ZeroKitIOSPageController, UIGestureRecognizerDelegate {
+@MainActor final class ZeroKitTouchChatAdapter: NSObject, ZeroKitIOSPageController, UIGestureRecognizerDelegate, UIScrollViewDelegate {
     weak var chat: ZeroKitChatController?
     /// The canvas, for its place in the window and its last scene (what a touch comes down on).
     weak var view: UIView?
     private var keyboard = ZeroKitTouchKeyboardRule()
-    /// Where the content starts in the window: below the bars over the canvas's top, which its own safe area
-    /// leaves out (they are SwiftUI's).
-    var contentTop: CGFloat?
+    /// The pressed look of the control under the first finger (`ZeroKitTouchPress`), that finger, and where it came
+    /// down; the control its lift tapped, for the canvas's tap that follows.
+    private var press = ZeroKitTouchPress()
+    private var pressTouch: ObjectIdentifier?
+    private var pressDown: CGPoint = .zero
+    private var liftTapped: String?
     #if DEBUG
     /// The last touch as the UI tests read it (`ZeroKitTouchStateProbe`).
     var lastDown = ""
     var lastUp = ""
     var taps = 0
     var droppedTaps = 0
+    /// The region the last tap acted on, and how many status bar taps scrolled the chat.
+    var lastTap = ""
+    var topTaps = 0
     var lastSafeTop: CGFloat = 0
     /// Frames built (`buildScene`), how often the canvas was suspended, and the frame count and scroll position when
     /// it last was suspended and resumed.
@@ -223,24 +240,20 @@ public final class ZeroKitTouchChatHostView: UIView {
     }
     #endif
 
-    /// `contentTop` from the canvas's top (its place in the window now: the pager and a popup move it).
-    var barsInset: CGFloat {
-        guard let contentTop, let view, view.window != nil else { return 0 }
-        return max(0, contentTop - view.convert(CGPoint.zero, to: nil).y)
-    }
-
     private func setInsets(_ chat: ZeroKitChatController, _ safeArea: UIEdgeInsets) {
         #if DEBUG
         lastSafeTop = safeArea.top
         #endif
-        chat.contentInsetTop = Float(max(safeArea.top, barsInset))
+        chat.contentInsetTop = Float(safeArea.top)
         chat.contentInsetBottom = Float(safeArea.bottom)
     }
 
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
         guard let chat else { return false }
         setInsets(chat, safeArea)
-        return chat.step(dt: dt, viewportPt: viewportPt, now: now)
+        let moving = chat.step(dt: dt, viewportPt: viewportPt, now: now)
+        // The pressed look appearing or a tap's flash ending need frames of their own.
+        return moving || press.changes(after: now)
     }
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool,
@@ -250,15 +263,19 @@ public final class ZeroKitTouchChatHostView: UIView {
         frames += 1
         #endif
         setInsets(chat, safeArea)
-        // A finger that stopped a moving scroll presses nothing.
-        ctx.pressedElementID = chat.swallowsTouchTap ? nil : pressedID
+        // The pressed look by its clock (`ZeroKitTouchPress`), not the canvas's at touch-down; a finger that stopped
+        // a moving scroll presses nothing.
+        ctx.pressedElementID = chat.swallowsTouchTap ? nil : press.pressed(at: CACurrentMediaTime())
         chat.buildScene(ctx: ctx, viewportPt: viewportPt, scale: scale, isLightMode: isLightMode,
                         hoveredID: nil, focusedID: nil, pointerPt: nil)
     }
 
     func handleTap(id: String, pointPt: CGPoint) {
         guard let chat else { return }
-        guard chat.takeTouchTap() else {
+        // Only a lift still over the control it came down on taps it.
+        let lifted = liftTapped
+        liftTapped = nil
+        guard chat.takeTouchTap(), lifted == id else {
             #if DEBUG
             droppedTaps += 1
             #endif
@@ -266,8 +283,14 @@ public final class ZeroKitTouchChatHostView: UIView {
         }
         #if DEBUG
         taps += 1
+        lastTap = id
         #endif
         chat.handleAction(id: id, pointPt: pointPt, modifiers: [], clickCount: 1)
+    }
+
+    /// The region under `pointPt` in the scene drawn.
+    private func hit(at pointPt: CGPoint) -> HitRegion? {
+        (view as? ZeroKitIOSCanvasView)?.lastScene?.hitTest(pointPt: pointPt)
     }
 
     /// Every finger coming down (before any recogniser has decided): a moving scroll stops here.
@@ -276,20 +299,46 @@ public final class ZeroKitTouchChatHostView: UIView {
         #if DEBUG
         let before = Self.describe(chat)
         #endif
-        chat.touchBegan(now: CACurrentMediaTime())
+        let now = CACurrentMediaTime()
+        chat.touchBegan(now: now, at: pointPt)
         #if DEBUG
         lastDown = "\(before)>\(Self.describe(chat))"
         #endif
         // What the canvas takes the tap for: the region under the finger in the scene drawn.
-        let hit = (view as? ZeroKitIOSCanvasView)?.lastScene?.hitTest(pointPt: pointPt)
+        let hit = hit(at: pointPt)
         keyboard.began(id, at: pointPt, caught: chat.swallowsTouchTap, hit: hit?.role)
-        // Claimed, so the lift is reported too.
+        if pressTouch == nil {
+            pressTouch = id
+            pressDown = pointPt
+            liftTapped = nil
+            press.down(chat.swallowsTouchTap ? nil : hit?.id, at: now)
+        }
+        // Claimed, so the moves and the lift are reported too.
         return true
+    }
+
+    /// The pressing finger moved: past the tap slop, or off its control, the press ends.
+    func handleTouchMoved(id: ObjectIdentifier, pointPt: CGPoint, time: CFTimeInterval) {
+        guard id == pressTouch, press.held != nil else { return }
+        if hypot(pointPt.x - pressDown.x, pointPt.y - pressDown.y) > ZeroKitTouchKeyboardRule.slop {
+            press.cancel()
+        } else {
+            press.over(hit(at: pointPt)?.id)
+        }
     }
 
     func handleTouchEnded(id: ObjectIdentifier, pointPt: CGPoint, time: CFTimeInterval, cancelled: Bool) {
         guard let chat else { return }
-        chat.touchEnded(now: CACurrentMediaTime())
+        let now = CACurrentMediaTime()
+        if id == pressTouch {
+            pressTouch = nil
+            if cancelled {
+                press.cancel()
+            } else {
+                liftTapped = press.lift(over: hit(at: pointPt)?.id, at: now)
+            }
+        }
+        chat.touchEnded(now: now)
         #if DEBUG
         lastUp = Self.describe(chat)
         #endif
@@ -310,13 +359,31 @@ public final class ZeroKitTouchChatHostView: UIView {
         guard let chat else { return "none" }
         return "now=\(Self.describe(chat)) max=\(String(format: "%.1f", chat.scroll.maxOffset)) down=\(lastDown) up=\(lastUp) "
             + "taps=\(taps) dropped=\(droppedTaps) insetTop=\(String(format: "%.1f", chat.contentInsetTop)) "
-            + "safeTop=\(String(format: "%.1f", lastSafeTop)) contentTop=\(contentTop.map { String(format: "%.1f", $0) } ?? "nil") "
+            + "safeTop=\(String(format: "%.1f", lastSafeTop)) "
             + "viewTop=\(String(format: "%.1f", view?.convert(CGPoint.zero, to: nil).y ?? -1)) follow=\(chat.isAutoFollow ? 1 : 0) "
             + "suspended=\((view as? ZeroKitIOSCanvasView)?.isSuspended == true ? 1 : 0) frames=\(frames) "
             + "suspends=\(suspends) framesAtSuspend=\(framesAtSuspend) framesAtResume=\(framesAtResume) "
             + "offsetAtSuspend=\(String(format: "%.1f", offsetAtSuspend)) "
             + "viewHeight=\(String(format: "%.1f", view?.bounds.height ?? -1)) items=\(chat.timeline.orderedEntries.count) "
+            + "lastTap=\(lastTap.isEmpty ? "none" : lastTap) topTaps=\(topTaps) stt=\(scrollsToTopViews) "
+            + "hx=\(chat.horizontalZoneRects.keys.sorted().map { "\($0)@\(String(format: "%.1f", chat.horizontalScrollOffset(for: $0)))" }.joined(separator: ",")) "
             + "lastItem=\(Self.oneWord(chat.timeline.orderedEntries.last?.rawMarkdown ?? ""))"
+    }
+
+    /// The scroll views in the window a status bar tap may scroll (`scrollsToTop`, shown): type, top and height.
+    var scrollsToTopViews: String {
+        guard let window = view?.window else { return "none" }
+        var found: [String] = []
+        func walk(_ v: UIView) {
+            if let s = v as? UIScrollView, s.scrollsToTop, !s.isHidden, s.alpha > 0 {
+                let f = s.convert(s.bounds, to: nil)
+                let name = String(describing: type(of: s)).filter { !" ,<>".contains($0) }.prefix(32)
+                found.append("\(name)@\(Int(f.minY))+\(Int(f.height))")
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(window)
+        return found.isEmpty ? "none" : found.joined(separator: ",")
     }
 
     /// `s` as one word of the reading: whitespace as `_`.
@@ -331,24 +398,37 @@ public final class ZeroKitTouchChatHostView: UIView {
         switch pan.state {
         case .began:
             keyboard.dragBegan()
-            chat.touchPanBegan(fingerY: pan.translation(in: view).y, now: now)
+            press.cancel()
+            chat.touchPanBegan(finger: pan.translation(in: view), now: now)
         case .changed:
-            chat.touchPanChanged(fingerY: pan.translation(in: view).y)
+            chat.touchPanChanged(finger: pan.translation(in: view))
         case .ended:
-            chat.touchPanEnded(fingerVelocityY: pan.velocity(in: view).y, now: now)
+            chat.touchPanEnded(fingerVelocity: pan.velocity(in: view), now: now)
         case .cancelled, .failed:
-            chat.touchPanEnded(fingerVelocityY: 0, now: now)
+            chat.touchPanEnded(fingerVelocity: .zero, now: now)
         default:
             break
         }
     }
 
-    /// Vertical drags scroll the chat; sideways ones are left to what is around it (the tab pager). A touch at the
-    /// screen's left edge waits for the back swipe (its delegate requires that of every other gesture there).
+    /// Up and down the chat (or a box in it) scrolls; sideways only a wide block begun on, the rest left to what is
+    /// around the chat (`ZeroKitChatController.touchPanShouldBegin`), decided by the finger's first travel. A touch at
+    /// the screen's left edge waits for the back swipe (its delegate requires that of every other gesture there).
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
-        let v = pan.velocity(in: view)
-        return abs(v.y) >= abs(v.x)
+        guard let chat, let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
+        let travel = pan.translation(in: view), at = pan.location(in: view)
+        let way = travel == .zero ? pan.velocity(in: view) : travel
+        return chat.touchPanShouldBegin(translation: CGSize(width: way.x, height: way.y),
+                                        from: CGPoint(x: at.x - travel.x, y: at.y - travel.y))
+    }
+
+    /// The status bar was tapped: the chat scrolls to its start by itself; the empty scroll view stays.
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        #if DEBUG
+        topTaps += 1
+        #endif
+        chat?.touchScrollToTop(now: CACurrentMediaTime())
+        return false
     }
 }
 

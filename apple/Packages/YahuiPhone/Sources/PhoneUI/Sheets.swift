@@ -483,7 +483,7 @@ struct AppearanceView: View {
             .pickerStyle(.inline)
             if UIDevice.current.userInterfaceIdiom == .phone {
                 // What draws the chat pane; Show frame rate only while ZeroKit draws it. The iPad's plates keep the web page.
-                Section {
+                Section(L10n.t("settings.renderer")) {
                     Picker(L10n.t("settings.renderer"), selection: Binding(get: { preferences.renderingEngine },
                                                                            set: { preferences.renderingEngine = $0 })) {
                         ForEach(RenderingEngine.allCases) { Text($0.name).tag($0) }

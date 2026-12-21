@@ -221,6 +221,11 @@ import simd
     /// the last ends above the bottom one; rows scroll under both.
     public var contentInsetTop: Float = 0
     public var contentInsetBottom: Float = 0
+    /// Pointer or touch, set by the host. On touch the regions that act on a tap take taps over at least 44×44 pt
+    /// (`ZeroKitTouchTargets`).
+    public var inputIdiom: ZeroKitInputIdiom = .pointer
+    /// On touch, the frame's hit regions until all are known (sized together at the end of `buildScene`).
+    private var heldHitRegions: [HitRegion] = []
 
     public var isScrollingInMotion: Bool {
         touchScroller.isActive || isDirectTouchGestureActive || isMomentumScrollActive || momentum.isPending || isDraggingScrollbar
@@ -236,6 +241,8 @@ import simd
 
     private var horizontalOffsets: [String: Float] = [:]
     private var horizontalMaxOffsets: [String: Float] = [:]
+    /// The sideways zones drawn in the last frame, where they are.
+    private(set) var horizontalZoneRects: [String: CGRect] = [:]
     public internal(set) var nestedVerticalOffsets: [String: Float] = [:]
     public private(set) var nestedVerticalZones: [NestedScrollZone] = []
     var activeNestedScrollZoneID: String?
@@ -519,6 +526,7 @@ import simd
             invalidateMeasureCaches()
             horizontalOffsets.removeAll()
             horizontalMaxOffsets.removeAll()
+            touchZones.removeAll()
             textSelection.clear()
             anchoredRowID = nil
             anchoredRowScreenY = 0
@@ -568,6 +576,7 @@ import simd
             animatingRowIds.removeAll()
             invalidateMeasureCaches()
             horizontalOffsets.removeAll()
+            touchZones.removeAll()
             textSelection.clear()
             isAutoFollow = true
             taskDoneSeen.removeAll()
@@ -885,6 +894,9 @@ import simd
             active = true
         }
 #endif
+        if !touchZones.isEmpty && stepTouchZones(now: now) {
+            active = true
+        }
         if touchScroller.isActive {
             touchScroller.setExtents(maxOffset: scroll.maxOffset, viewportLength: lastViewportH)
             let wasMoving = touchScroller.isMoving
@@ -1071,6 +1083,7 @@ import simd
         turnChangeOpenActions.removeAll(keepingCapacity: true)
         interactiveHitIds.removeAll(keepingCapacity: true)
         horizontalMaxOffsets.removeAll(keepingCapacity: true)
+        horizontalZoneRects.removeAll(keepingCapacity: true)
         nestedVerticalZones.removeAll(keepingCapacity: true)
         if let pointerPt { lastPointerPt = pointerPt }
 
@@ -1112,9 +1125,29 @@ import simd
             drawLatestPillIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette, hoveredID: hoveredID)
             drawScrollbarIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette)
         }
+        if !heldHitRegions.isEmpty {
+            for region in ZeroKitTouchTargets.sized(heldHitRegions) { ctx.registerHit(region) }
+            heldHitRegions.removeAll(keepingCapacity: true)
+        }
         // Content that moved under a resting pointer changes what is under it.
         updatePointer(at: lastPointerPt, hoveredID: lastPointerPt.flatMap { ctx.currentHitID(at: $0) })
         lastSceneBuildMs = (CACurrentMediaTime() - buildStart) * 1000.0
+    }
+
+    /// Registers `hit` with its drawn rect: at once with a pointer; on touch at the end of the frame, sized for a finger.
+    func registerHit(_ ctx: RenderContext, _ hit: HitRegion) {
+        if inputIdiom == .touch {
+            heldHitRegions.append(hit)
+        } else {
+            ctx.registerHit(hit)
+        }
+    }
+
+    /// `registerHit` for a control drawn as a shape, with its pressed look (`RenderContext.registerButton`).
+    func registerButton(_ ctx: RenderContext, _ hit: HitRegion, radiusPt: Float, ink: SIMD4<Float>, opacity: Float = 1,
+                        continuous: Bool = false, layer: RenderLayer = .cards) {
+        registerHit(ctx, hit)
+        ctx.drawPressedLook(hit, radiusPt: radiusPt, ink: ink, opacity: opacity, continuous: continuous, layer: layer)
     }
 
     func updatePointer(at pointPt: CGPoint?, hoveredID: String?) {
@@ -1418,24 +1451,57 @@ import simd
 
     // MARK: - Touch
 
-    /// A finger came down: a fling, bounce or scroll animation stops at once, and that touch does not tap.
-    public func touchBegan(now: CFTimeInterval) {
+    /// What a touch drag moves (`touchPanShouldBegin`): the conversation, a sideways zone (a wide code block, table
+    /// or formula), or a box inside the conversation that scrolls on its own (tool output, code, reasoning).
+    public enum TouchPanTarget: Equatable, Sendable {
+        case page
+        case sideways(String)
+        case box(String)
+    }
+
+    /// A sideways zone or a box moved by touch: its own scroller while a finger is on it or its motion runs.
+    struct TouchZone {
+        var horizontal: Bool
+        var scroller: ZeroKitTouchScroller
+    }
+
+    /// Keep scrolling inside output and code (Settings › Chat); the test's value when set.
+    var keepInnerScrollForTesting: Bool?
+    var keepsInnerScroll: Bool { keepInnerScrollForTesting ?? model?.preferences.keepInnerScroll ?? false }
+
+    /// A finger came down at `point` (nil: not known): a fling, bounce or scroll animation of the conversation stops
+    /// at once, and so does one of a zone or box under the finger; that touch does not tap.
+    public func touchBegan(now: CFTimeInterval, at point: CGPoint? = nil) {
         swallowsTouchTap = touchScroller.touchDown(now: now, offset: scroll.offset, scale: lastRenderScale)
         if !swallowsTouchTap && !touchScroller.isActive && scroll.isInMotion {
             scroll.snapTo(scroll.offset)
             swallowsTouchTap = true
         }
         scroll.offset = touchScroller.isActive ? touchScroller.position : scroll.offset
+        if let point {
+            for (id, var zone) in touchZones where zone.scroller.isMoving && touchZoneRect(id)?.contains(point) == true {
+                if zone.scroller.touchDown(now: now, offset: zone.scroller.position, scale: lastRenderScale) { swallowsTouchTap = true }
+                settleTouchZone(id, zone)
+            }
+        }
         if swallowsTouchTap { requestRender(immediateWake: true) }
     }
 
     /// The finger lifted without dragging (or a gesture took it): a stopped motion past an end springs back.
     public func touchEnded(now: CFTimeInterval) {
-        guard touchScroller.phase == .held else { return }
-        touchScroller.liftWithoutTracking(now: now)
-        scroll.offset = touchScroller.position
-        if !touchScroller.isActive { scheduleSaveReadingPosition() }
-        requestRender(immediateWake: true)
+        var changed = false
+        for (id, var zone) in touchZones where zone.scroller.phase == .held {
+            zone.scroller.liftWithoutTracking(now: now)
+            settleTouchZone(id, zone)
+            changed = true
+        }
+        if touchScroller.phase == .held {
+            touchScroller.liftWithoutTracking(now: now)
+            scroll.offset = touchScroller.position
+            if !touchScroller.isActive { scheduleSaveReadingPosition() }
+            changed = true
+        }
+        if changed { requestRender(immediateWake: true) }
     }
 
     /// A tap lifted: false when its touch stopped a moving scroll (the tap is dropped). Each lift asks once.
@@ -1444,7 +1510,116 @@ import simd
         return !swallowsTouchTap
     }
 
-    /// The drag began with the finger at `fingerY` (its travel since touch-down, past the recogniser's slop).
+    /// What the drag about to begin moves, from the finger's first travel `translation` (past the recogniser's slop)
+    /// and where it came down, `start`; false: nothing here takes it (a sideways drag outside a sideways zone is left
+    /// to what is around the chat). Mostly sideways and begun in a sideways zone that can move: that zone. Otherwise
+    /// up or down: a box under `start` that can move that way (as the Mac's wheel chooses it), else the conversation.
+    public func touchPanShouldBegin(translation: CGSize, from start: CGPoint) -> Bool {
+        touchPanTarget = .page
+        boxDrag = nil
+        if abs(translation.width) > abs(translation.height) {
+            guard let id = horizontalZoneRects.first(where: { $0.value.contains(start) && (horizontalMaxOffsets[$0.key] ?? 0) > 1 })?.key
+            else { return false }
+            touchPanTarget = .sideways(id)
+            return true
+        }
+        if let zone = nestedVerticalZones.last(where: { $0.rectPt.contains(start) && $0.maxOffsetY > 0.5 }) {
+            let cur = touchZones[zone.id]?.scroller.position ?? nestedVerticalOffsets[zone.id] ?? 0
+            // The finger going up shows what is further down in the box.
+            let canMove = translation.height < 0 ? cur < zone.maxOffsetY - 0.5 : cur > 0.5
+            if canMove { touchPanTarget = .box(zone.id) }
+        }
+        return true
+    }
+
+    /// What the drag under way moves.
+    public private(set) var touchPanTarget: TouchPanTarget = .page
+    /// A drag in a box: where the finger and the box began, and what the box could not take (handed to the
+    /// conversation while the keep-inside setting is off).
+    private var boxDrag: (finger: Float, box: Float, handed: Float)?
+    /// The sideways zones and boxes moved by touch.
+    private(set) var touchZones: [String: TouchZone] = [:]
+
+    /// The drag began with the finger at `finger` (its travel since touch-down, past the recogniser's slop), moving
+    /// what `touchPanShouldBegin` chose.
+    public func touchPanBegan(finger: CGPoint, now: CFTimeInterval) {
+        switch touchPanTarget {
+        case .page:
+            touchPanBegan(fingerY: finger.y, now: now)
+        case .sideways(let id), .box(let id):
+            let horizontal = touchPanTarget == .sideways(id)
+            let offset = (horizontal ? horizontalOffsets[id] : nestedVerticalOffsets[id]) ?? 0
+            let length = Float(horizontal ? touchZoneRect(id)?.width ?? 1 : touchZoneRect(id)?.height ?? 1)
+            var zone = touchZones[id] ?? TouchZone(horizontal: horizontal, scroller: ZeroKitTouchScroller(position: offset))
+            zone.scroller.setExtents(maxOffset: touchZoneMaxOffset(id) ?? zone.scroller.maxOffset, viewportLength: length)
+            let f = Float(horizontal ? finger.x : finger.y)
+            zone.scroller.beginTracking(fingerY: f, now: now, offset: offset)
+            if !horizontal { boxDrag = (f, zone.scroller.position, 0) }
+            settleTouchZone(id, zone)
+            requestRender(immediateWake: true)
+        }
+    }
+
+    /// The finger moved to `finger`: what the drag moves follows it. In a box with the keep-inside setting off, what
+    /// the box cannot take past its end moves the conversation.
+    public func touchPanChanged(finger: CGPoint) {
+        switch touchPanTarget {
+        case .page:
+            touchPanChanged(fingerY: finger.y)
+        case .sideways(let id):
+            guard var zone = touchZones[id], zone.scroller.phase == .tracking else { return }
+            zone.scroller.track(fingerY: Float(finger.x))
+            settleTouchZone(id, zone)
+            requestRender(immediateWake: true)
+        case .box(let id):
+            guard var zone = touchZones[id], zone.scroller.phase == .tracking, var drag = boxDrag else { return }
+            let f = Float(finger.y)
+            if keepsInnerScroll {
+                zone.scroller.track(fingerY: f)
+            } else {
+                let wanted = drag.box - (f - drag.finger)
+                let taken = min(max(wanted, 0), zone.scroller.maxOffset)
+                zone.scroller.track(fingerY: drag.finger + drag.box - taken)
+                let rest = wanted - taken
+                if rest != 0 || touchScroller.phase == .tracking {
+                    if touchScroller.phase != .tracking { touchPanBegan(fingerY: 0, now: lastStepNow) }
+                    touchPanChanged(fingerY: CGFloat(-rest))
+                }
+                drag.handed = rest
+                boxDrag = drag
+            }
+            settleTouchZone(id, zone)
+            requestRender(immediateWake: true)
+        }
+    }
+
+    /// The finger lifted moving at `fingerVelocity` (pt/s): what the drag moved decelerates the other way, or springs
+    /// back from past an end. A box whose drag the conversation took over at the end hands it the velocity.
+    public func touchPanEnded(fingerVelocity: CGPoint, now: CFTimeInterval) {
+        defer {
+            touchPanTarget = .page
+            boxDrag = nil
+        }
+        switch touchPanTarget {
+        case .page:
+            touchPanEnded(fingerVelocityY: fingerVelocity.y, now: now)
+        case .sideways(let id), .box(let id):
+            let horizontal = touchPanTarget == .sideways(id)
+            guard var zone = touchZones[id], zone.scroller.phase == .tracking else { return }
+            let v = Float(horizontal ? fingerVelocity.x : fingerVelocity.y)
+            if let drag = boxDrag, drag.handed != 0 {
+                zone.scroller.stop()
+                touchPanEnded(fingerVelocityY: CGFloat(v), now: now)
+            } else {
+                zone.scroller.release(velocity: -v, now: now)
+                if touchScroller.phase == .tracking { touchPanEnded(fingerVelocityY: 0, now: now) }
+            }
+            settleTouchZone(id, zone)
+            requestRender(immediateWake: true)
+        }
+    }
+
+    /// The conversation's drag began with the finger at `fingerY` (its travel since touch-down).
     public func touchPanBegan(fingerY: CGFloat, now: CFTimeInterval) {
         if !touchScroller.isActive && scroll.isInMotion { scroll.snapTo(scroll.offset) }
         touchScroller.setExtents(maxOffset: scroll.maxOffset, viewportLength: lastViewportH)
@@ -1481,13 +1656,87 @@ import simd
         requestRender(immediateWake: true)
     }
 
-    /// Ends a touch motion where it is, within the ends (the app left the foreground).
+    /// The status bar was tapped: the conversation goes to its start by itself (`ZeroKitTouchScroller.scroll(to:)`),
+    /// and a finger coming down stops it there. Nothing while a finger holds the conversation.
+    public func touchScrollToTop(now: CFTimeInterval) {
+        guard touchScroller.phase != .tracking, touchScroller.phase != .held, scroll.maxOffset > 0 else { return }
+        if !touchScroller.isActive && scroll.isInMotion { scroll.snapTo(scroll.offset) }
+        touchScroller.setExtents(maxOffset: scroll.maxOffset, viewportLength: lastViewportH)
+        touchScroller.scroll(to: 0, from: scroll.offset, now: now)
+        scroll.offset = touchScroller.position
+        if touchScroller.isActive {
+            isAutoFollow = false
+            flashScrollbar()
+        }
+        requestRender(immediateWake: true)
+    }
+
+    /// Ends a touch motion where it is, within the ends (the app left the foreground): the conversation's, and
+    /// every zone's and box's.
     public func stopTouchMotion() {
         swallowsTouchTap = false
+        for (id, var zone) in touchZones {
+            zone.scroller.stop()
+            settleTouchZone(id, zone)
+        }
         guard touchScroller.isActive else { return }
         touchScroller.stop()
         scroll.offset = touchScroller.position
         scheduleSaveReadingPosition()
+    }
+
+    /// Moves every zone's and box's running motion to `now`. True while one still moves.
+    private func stepTouchZones(now: CFTimeInterval) -> Bool {
+        var moving = false
+        for (id, var zone) in touchZones {
+            if let m = touchZoneMaxOffset(id) {
+                zone.scroller.setExtents(maxOffset: m, viewportLength: zone.scroller.viewportLength)
+            }
+            if zone.scroller.isMoving {
+                moving = true
+                zone.scroller.advance(to: now)
+            }
+            settleTouchZone(id, zone)
+        }
+        return moving
+    }
+
+    /// Puts `zone`'s position where its content is drawn from; a zone at rest is dropped (its offset within the ends).
+    private func settleTouchZone(_ id: String, _ zone: TouchZone) {
+        let p = zone.scroller.position
+        if zone.horizontal { horizontalOffsets[id] = p } else { nestedVerticalOffsets[id] = p }
+        touchZones[id] = zone.scroller.isActive ? zone : nil
+    }
+
+    /// Where a sideways zone or a box was drawn in the last frame.
+    private func touchZoneRect(_ id: String) -> CGRect? {
+        horizontalZoneRects[id] ?? nestedVerticalZones.first { $0.id == id }?.rectPt
+    }
+
+    private func touchZoneMaxOffset(_ id: String) -> Float? {
+        horizontalMaxOffsets[id] ?? nestedVerticalZones.first { $0.id == id }?.maxOffsetY
+    }
+
+    /// A sideways zone of `maxOffset` drawn at `rect`.
+    func registerHorizontalZone(_ ctx: RenderContext, _ id: String, rect: CGRect, maxOffset: Float) {
+        horizontalMaxOffsets[id] = maxOffset
+        horizontalZoneRects[id] = rect
+        ctx.registerScrollZone(id: id, rectPt: rect, isHorizontal: true)
+    }
+
+    /// A sideways zone's offset to draw: within the ends, but where a touch moves it (past an end while it is
+    /// resisted or springs back).
+    func horizontalDrawOffset(_ id: String, maxOffset: Float) -> Float {
+        let stored = horizontalOffsets[id] ?? 0
+        return touchZones[id] != nil ? stored : min(maxOffset, stored)
+    }
+
+    /// A box's offset to draw, kept within its ends, but where a touch moves it.
+    func nestedDrawOffset(_ id: String, maxOffset: Float) -> Float {
+        if touchZones[id] != nil { return nestedVerticalOffsets[id] ?? 0 }
+        let cur = max(0, min(maxOffset, nestedVerticalOffsets[id] ?? 0))
+        nestedVerticalOffsets[id] = cur
+        return cur
     }
 
     public func setPointerLocationForTesting(_ pt: CGPoint?) {
@@ -2991,7 +3240,7 @@ import simd
                 ctx.drawText(label, xPt: Float(pill.minX) + 10, yPt: Float(pill.minY) + 4, role: .medium, sizePt: 11.5,
                              color: palette.textSecondary, clipPt: vpRect, layer: .cards)
                 if !timeline.isLoadingEarlier {
-                    ctx.registerButton(HitRegion(id: "load-earlier", rectPt: pill, clipRectPt: vpRect, zOrder: 15, role: .button, label: label),
+                    registerButton(ctx, HitRegion(id: "load-earlier", rectPt: pill, clipRectPt: vpRect, zOrder: 15, role: .button, label: label),
                                        radiusPt: 11, ink: palette.textPrimary)
                     interactiveHitIds.insert("load-earlier")
                 }
@@ -3123,7 +3372,7 @@ import simd
                         border: palette.line, borderWidthPt: 0.75, opacity: alpha, continuous: true, clipPt: clip, layer: .cards)
             let msgHitId = "msg:\(entry.id)"
             messageCopyBodies[msgHitId] = (plain, markdown, timeLabel)
-            ctx.registerHit(HitRegion(id: msgHitId, rectPt: bubbleRect, clipRectPt: clip, zOrder: 1, role: .group, label: "User message"))
+            registerHit(ctx, HitRegion(id: msgHitId, rectPt: bubbleRect, clipRectPt: clip, zOrder: 1, role: .group, label: "User message"))
             addTextBlockZone(bubbleRect.intersection(clip))
 
             var y = Float(bubbleRect.minY) + 10
@@ -3171,7 +3420,7 @@ import simd
                 let tw = ctx.drawText(toggleLabel, xPt: textX, yPt: y + 2, role: .medium, sizePt: tSize,
                                       color: palette.link, opacity: alpha, clipPt: bubbleClip, layer: .cards)
                 let moreRect = CGRect(x: CGFloat(textX - 2), y: CGFloat(y), width: CGFloat(tw + 6), height: CGFloat(18 * zoom))
-                ctx.registerHit(HitRegion(id: moreId, rectPt: moreRect, clipRectPt: bubbleClip, zOrder: 8, role: .button, label: toggleLabel))
+                registerHit(ctx, HitRegion(id: moreId, rectPt: moreRect, clipRectPt: bubbleClip, zOrder: 8, role: .button, label: toggleLabel))
                 interactiveHitIds.insert(moreId)
                 if hoveredID == moreId {
                     ctx.addRect(CGRect(x: CGFloat(textX), y: CGFloat(y + 16 * zoom), width: CGFloat(tw), height: 1),
@@ -3193,7 +3442,7 @@ import simd
                                  opacity: alpha, maxWidthPt: chipRect.width - 12, clipPt: bubbleClip, layer: .cards)
                     if isClickable, let path = att.path {
                         userAttachmentPaths[attId] = path
-                        ctx.registerButton(HitRegion(id: attId, rectPt: chipRect, clipRectPt: bubbleClip, zOrder: 8, role: .button, label: att.name),
+                        registerButton(ctx, HitRegion(id: attId, rectPt: chipRect, clipRectPt: bubbleClip, zOrder: 8, role: .button, label: att.name),
                                            radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
                         interactiveHitIds.insert(attId)
                     }
@@ -3210,7 +3459,7 @@ import simd
         case .assistantMessage(let blocks, _, let streaming, let authorName):
             let msgHitId = "msg:\(entry.id)"
             messageCopyBodies[msgHitId] = (plain, markdown, timeLabel)
-            ctx.registerHit(HitRegion(id: msgHitId, rectPt: rect, clipRectPt: clip, zOrder: 1, role: .group, label: "Assistant message"))
+            registerHit(ctx, HitRegion(id: msgHitId, rectPt: rect, clipRectPt: clip, zOrder: 1, role: .group, label: "Assistant message"))
 
             var y = Float(rect.minY) + 6
             let textX = Float(rect.minX)
@@ -3266,7 +3515,7 @@ import simd
                         _ = ctx.drawSymbol(sym, centerXPt: Float(copyRect.midX), centerYPt: Float(copyRect.midY),
                                            pointSize: 11, role: .medium, color: col, opacity: alpha, clipPt: clip, layer: .cards)
                         copyCodeBodies[copyId] = markdown
-                        ctx.registerButton(HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy as Markdown"),
+                        registerButton(ctx, HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy as Markdown"),
                                            radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
                         interactiveHitIds.insert(copyId)
                     }
@@ -3345,7 +3594,7 @@ import simd
                          sizePt: CGFloat(12.5 * zoom), color: palette.textSecondary, opacity: alpha,
                          maxWidthPt: max(80, CGFloat(rightX) - headerRect.minX - 26), clipPt: clip, layer: .cards)
 
-            ctx.registerButton(HitRegion(id: hitId, rectPt: headerRect, clipRectPt: clip, zOrder: 5, role: .toggle,
+            registerButton(ctx, HitRegion(id: hitId, rectPt: headerRect, clipRectPt: clip, zOrder: 5, role: .toggle,
                                          label: summary, isSelected: row.isExpanded),
                                radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(hitId)
@@ -3476,7 +3725,7 @@ import simd
                 ctx.drawText(pillLabel, xPt: Float(pillRect.minX) + 6, yPt: Float(pillRect.minY) + 3,
                              role: .medium, sizePt: 11, color: palette.link, opacity: alpha, clipPt: rowClip, layer: .cards)
                 subagentActions[subHitId] = sub
-                ctx.registerButton(HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: rowClip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
+                registerButton(ctx, HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: rowClip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
                                    radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
                 interactiveHitIds.insert(subHitId)
                 rightEdge -= 8
@@ -3524,7 +3773,7 @@ import simd
                              maxWidthPt: availSum, clipPt: rowClip, layer: .cards)
             }
 
-            ctx.registerButton(HitRegion(id: hitId, rectPt: headerRect, clipRectPt: rowClip, zOrder: 5, role: .toggle,
+            registerButton(ctx, HitRegion(id: hitId, rectPt: headerRect, clipRectPt: rowClip, zOrder: 5, role: .toggle,
                                          label: "\(tc.name) \(sumText)", isSelected: row.isExpanded),
                                radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(hitId)
@@ -3575,7 +3824,7 @@ import simd
             ctx.drawText(fullLabel, xPt: Float(headerRect.minX) + 22, yPt: Float(headerRect.midY) - 7,
                          role: .regular, sizePt: CGFloat(12 * zoom), color: palette.textSecondary, opacity: alpha,
                          maxWidthPt: max(80, headerRect.width - 32), clipPt: rowClip, layer: .cards)
-            ctx.registerButton(HitRegion(id: hitId, rectPt: headerRect, clipRectPt: rowClip, zOrder: 5, role: .toggle,
+            registerButton(ctx, HitRegion(id: hitId, rectPt: headerRect, clipRectPt: rowClip, zOrder: 5, role: .toggle,
                                          label: fullLabel, isSelected: row.isExpanded),
                                radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(hitId)
@@ -3600,8 +3849,7 @@ import simd
                 let maxOff = max(0, contentH - visibleH)
                 let scrollY: Float
                 if maxOff > 0.5 {
-                    let cur = max(0, min(maxOff, nestedVerticalOffsets[scrollId] ?? 0))
-                    nestedVerticalOffsets[scrollId] = cur
+                    let cur = nestedDrawOffset(scrollId, maxOffset: maxOff)
                     nestedVerticalZones.append(NestedScrollZone(id: scrollId, rectPt: bodyRect, maxOffsetY: maxOff))
                     scrollY = cur
                 } else {
@@ -3651,7 +3899,7 @@ import simd
                     ctx.drawText(pillLabel, xPt: Float(pillRect.minX) + 7, yPt: Float(pillRect.minY) + 3.5,
                                  role: .medium, sizePt: 11, color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
                     subagentActions[subHitId] = sub
-                    ctx.registerButton(HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
+                    registerButton(ctx, HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
                                        radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
                     interactiveHitIds.insert(subHitId)
                     trailingReserve += CGFloat(pw) + 12
@@ -3684,7 +3932,7 @@ import simd
                     ctx.drawText(pillLabel, xPt: Float(pillRect.minX) + 6, yPt: Float(pillRect.minY) + 3,
                                  role: .medium, sizePt: 11, color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
                     subagentActions[subHitId] = sub
-                    ctx.registerButton(HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
+                    registerButton(ctx, HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
                                        radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
                     interactiveHitIds.insert(subHitId)
                     trailingReserve += CGFloat(pw) + 10
@@ -3772,7 +4020,7 @@ import simd
                                    pointSize: 11, role: .medium, color: isCopied ? palette.success : palette.textSecondary,
                                    opacity: alpha, clipPt: clip, layer: .cards)
                 copyCodeBodies[cmdCopyId] = copyCmd
-                ctx.registerButton(HitRegion(id: cmdCopyId, rectPt: btnRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy command"),
+                registerButton(ctx, HitRegion(id: cmdCopyId, rectPt: btnRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy command"),
                                    radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
                 interactiveHitIds.insert(cmdCopyId)
                 rightX -= 28
@@ -3802,8 +4050,7 @@ import simd
                 let maxOff = max(0, contentH - bodyH)
                 let scrollY: Float
                 if maxOff > 0.5 {
-                    let cur = max(0, min(maxOff, nestedVerticalOffsets[scrollId] ?? 0))
-                    nestedVerticalOffsets[scrollId] = cur
+                    let cur = nestedDrawOffset(scrollId, maxOffset: maxOff)
                     nestedVerticalZones.append(NestedScrollZone(id: scrollId, rectPt: bodyRect, maxOffsetY: maxOff))
                     scrollY = cur
                 } else {
@@ -3839,7 +4086,7 @@ import simd
                                        pointSize: 10.5, role: .medium, color: isCopied ? palette.success : palette.textSecondary,
                                        opacity: alpha * (isHover || isCopied ? 1.0 : 0.72), clipPt: clip, layer: .cards)
                     copyCodeBodies[outCopyId] = outCopy
-                    ctx.registerButton(HitRegion(id: outCopyId, rectPt: outBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy output"),
+                    registerButton(ctx, HitRegion(id: outCopyId, rectPt: outBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy output"),
                                        radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
                     interactiveHitIds.insert(outCopyId)
                 }
@@ -3894,7 +4141,7 @@ import simd
                                        pointSize: 10.5, role: .medium, color: isCopied ? palette.success : palette.textSecondary,
                                        opacity: alpha, clipPt: clip, layer: .cards)
                     copyCodeBodies[copyId] = copyVal
-                    ctx.registerButton(HitRegion(id: copyId, rectPt: copyBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy \(sec.title.lowercased())"),
+                    registerButton(ctx, HitRegion(id: copyId, rectPt: copyBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy \(sec.title.lowercased())"),
                                        radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
                     interactiveHitIds.insert(copyId)
                 }
@@ -3904,8 +4151,7 @@ import simd
                 let maxOff = max(0, item.contentH - item.bodyH)
                 let scrollY: Float
                 if maxOff > 0.5 {
-                    let cur = max(0, min(maxOff, nestedVerticalOffsets[scrollId] ?? 0))
-                    nestedVerticalOffsets[scrollId] = cur
+                    let cur = nestedDrawOffset(scrollId, maxOffset: maxOff)
                     nestedVerticalZones.append(NestedScrollZone(id: scrollId, rectPt: bodyRect, maxOffsetY: maxOff))
                     scrollY = cur
                 } else {
@@ -3989,7 +4235,7 @@ import simd
                                    pointSize: 10.5, role: .medium, color: pCopied ? palette.success : palette.textSecondary,
                                    opacity: alpha, clipPt: clip, layer: .cards)
                 copyCodeBodies[pathCopyId] = df.path
-                ctx.registerButton(HitRegion(id: pathCopyId, rectPt: pBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy path"),
+                registerButton(ctx, HitRegion(id: pathCopyId, rectPt: pBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy path"),
                                    radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
                 interactiveHitIds.insert(pathCopyId)
                 rx -= 28
@@ -4026,8 +4272,7 @@ import simd
                     let maxOff = max(0, contentH - bodyH)
                     let scrollY: Float
                     if maxOff > 0.5 {
-                        let cur = max(0, min(maxOff, nestedVerticalOffsets[scrollId] ?? 0))
-                        nestedVerticalOffsets[scrollId] = cur
+                        let cur = nestedDrawOffset(scrollId, maxOffset: maxOff)
                         nestedVerticalZones.append(NestedScrollZone(id: scrollId, rectPt: bodyRect, maxOffsetY: maxOff))
                         scrollY = cur
                     } else {
@@ -4340,7 +4585,7 @@ import simd
             _ = ctx.drawSymbol(isOpen ? "chevron.down" : "chevron.right",
                                centerXPt: Float(headRect.maxX) - 14, centerYPt: Float(headRect.midY),
                                pointSize: 10, role: .semibold, color: palette.textSecondary, opacity: alpha, clipPt: rowClip, layer: .cards)
-            ctx.registerButton(HitRegion(id: headId, rectPt: headRect, clipRectPt: rowClip, zOrder: 6, role: .toggle,
+            registerButton(ctx, HitRegion(id: headId, rectPt: headRect, clipRectPt: rowClip, zOrder: 6, role: .toggle,
                                          label: label, isSelected: isOpen),
                                radiusPt: Float(DesignTokens.Radius.tool), ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(headId)
@@ -4399,7 +4644,7 @@ import simd
                          opacity: alpha, maxWidthPt: max(40, CGFloat(rx) - badgeRect.maxX - 10),
                          clipPt: rowClip, layer: .cards)
 
-            ctx.registerButton(HitRegion(id: fileHitId, rectPt: fileRect, clipRectPt: rowClip, zOrder: 7, role: .toggle,
+            registerButton(ctx, HitRegion(id: fileHitId, rectPt: fileRect, clipRectPt: rowClip, zOrder: 7, role: .toggle,
                                          label: name, isSelected: fileOpen),
                                radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(fileHitId)
@@ -4417,8 +4662,7 @@ import simd
                     let maxOff = max(0, contentH - bodyH)
                     let scrollY: Float
                     if maxOff > 0.5 {
-                        let cur = max(0, min(maxOff, nestedVerticalOffsets[scrollId] ?? 0))
-                        nestedVerticalOffsets[scrollId] = cur
+                        let cur = nestedDrawOffset(scrollId, maxOffset: maxOff)
                         nestedVerticalZones.append(NestedScrollZone(id: scrollId, rectPt: bodyRect, maxOffsetY: maxOff))
                         scrollY = cur
                     } else {
@@ -4472,7 +4716,7 @@ import simd
                                     fill: palette.link, opacity: alpha, clipPt: rowClip, layer: .cards)
                     }
                     turnChangeOpenActions[openId] = file.path
-                    ctx.registerHit(HitRegion(id: openId, rectPt: openRect, clipRectPt: rowClip, zOrder: 8, role: .link, label: openLabel))
+                    registerHit(ctx, HitRegion(id: openId, rectPt: openRect, clipRectPt: rowClip, zOrder: 8, role: .link, label: openLabel))
                     interactiveHitIds.insert(openId)
                     curY += 24
                 }
@@ -4511,7 +4755,7 @@ import simd
                 ctx.addRect(CGRect(x: CGFloat(xPt + pw), y: CGFloat(yPt + 18), width: CGFloat(rw), height: 1),
                             fill: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
             }
-            ctx.registerHit(HitRegion(id: retryId, rectPt: retryRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Retry"))
+            registerHit(ctx, HitRegion(id: retryId, rectPt: retryRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Retry"))
             interactiveHitIds.insert(retryId)
         } else {
             ctx.drawText("Loading…", xPt: xPt, yPt: yPt + 4, role: .regular, sizePt: 11.5,
@@ -4771,7 +5015,7 @@ import simd
         ctx.drawText(copyLabel, xPt: Float(copyRect.minX) + 8, yPt: Float(copyRect.minY) + 2.5,
                      role: .medium, sizePt: 11, color: copied ? palette.success : palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
         copyCodeBodies[copyId] = lines.joined(separator: "\n")
-        ctx.registerButton(HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy code"),
+        registerButton(ctx, HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy code"),
                            radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
         interactiveHitIds.insert(copyId)
 
@@ -4801,10 +5045,9 @@ import simd
         let availW = max(60, widthPt - 24)
         let maxScrollX = max(0, cachedCode.maxLineW - availW)
         if maxScrollX > 2 {
-            horizontalMaxOffsets[zoneId] = maxScrollX
-            ctx.registerScrollZone(id: zoneId, rectPt: boxRect, isHorizontal: true)
+            registerHorizontalZone(ctx, zoneId, rect: boxRect, maxOffset: maxScrollX)
         }
-        let scrollX = min(maxScrollX, horizontalOffsets[zoneId] ?? 0)
+        let scrollX = horizontalDrawOffset(zoneId, maxOffset: maxScrollX)
 
         var cy = Float(boxRect.minY) + 26
         let codeClip = CGRect(
@@ -4851,7 +5094,7 @@ import simd
             ctx.drawText(toggleLabel, xPt: Float(barRect.midX) - tw * 0.5, yPt: Float(barRect.minY) + 5,
                          role: .medium, sizePt: 11.5, color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
             codeCollapseToggleKeys[toggleId] = zoneId
-            ctx.registerButton(HitRegion(id: toggleId, rectPt: barRect, clipRectPt: clip, zOrder: 8, role: .button, label: toggleLabel),
+            registerButton(ctx, HitRegion(id: toggleId, rectPt: barRect, clipRectPt: clip, zOrder: 8, role: .button, label: toggleLabel),
                                radiusPt: 0, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(toggleId)
         }
@@ -4920,7 +5163,7 @@ import simd
         ctx.drawText(copyLabel, xPt: Float(copyRect.minX) + 7, yPt: Float(copyRect.minY) + 2.5,
                      role: .medium, sizePt: 11, color: copied ? palette.success : palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
         copyCodeBodies[copyId] = source
-        ctx.registerButton(HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy Mermaid source"),
+        registerButton(ctx, HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy Mermaid source"),
                            radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
         interactiveHitIds.insert(copyId)
 
@@ -4934,7 +5177,7 @@ import simd
             ctx.drawText(tLabel, xPt: Float(toggleRect.minX) + 7, yPt: Float(toggleRect.minY) + 2.5,
                          role: .medium, sizePt: 11, color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
             mermaidToggleKeys[toggleId] = blockKey
-            ctx.registerButton(HitRegion(id: toggleId, rectPt: toggleRect, clipRectPt: clip, zOrder: 8, role: .button, label: tLabel),
+            registerButton(ctx, HitRegion(id: toggleId, rectPt: toggleRect, clipRectPt: clip, zOrder: 8, role: .button, label: tLabel),
                                radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(toggleId)
         }
@@ -4949,7 +5192,7 @@ import simd
                 let zoomId = "mmd-zoom:\(blockKey)"
                 mediaAssetsByHitId[zoomId] = asset
                 mediaHitIds.insert(zoomId)
-                ctx.registerHit(HitRegion(id: zoomId, rectPt: dest, clipRectPt: clip, zOrder: 6, role: .image, label: "Open diagram viewer"))
+                registerHit(ctx, HitRegion(id: zoomId, rectPt: dest, clipRectPt: clip, zOrder: 6, role: .image, label: "Open diagram viewer"))
                 interactiveHitIds.insert(zoomId)
             }
             if showSource {
@@ -5032,10 +5275,9 @@ import simd
             let availW = max(80, widthPt - 20)
             let maxScrollX = max(0, contentW - availW)
             if maxScrollX > 2 {
-                horizontalMaxOffsets[zoneId] = maxScrollX
-                ctx.registerScrollZone(id: zoneId, rectPt: boxRect, isHorizontal: true)
+                registerHorizontalZone(ctx, zoneId, rect: boxRect, maxOffset: maxScrollX)
             }
-            let scrollX = min(maxScrollX, horizontalOffsets[zoneId] ?? 0)
+            let scrollX = horizontalDrawOffset(zoneId, maxOffset: maxScrollX)
             let drawX = maxScrollX > 2 ? CGFloat(xPt + 10 - scrollX) : (boxRect.midX - asset.pointSize.width * 0.5)
             let dest = CGRect(x: drawX, y: boxRect.minY + 8, width: asset.pointSize.width, height: asset.pointSize.height)
             let mathClip = boxRect.insetBy(dx: 6, dy: 2).intersection(clip)
@@ -5056,7 +5298,7 @@ import simd
 
         let hitId = "latex:\(blockKey)"
         latexCopyBodies[hitId] = "$$\n\(tex)\n$$"
-        ctx.registerHit(HitRegion(id: hitId, rectPt: boxRect, clipRectPt: clip, zOrder: 4, role: .group, label: "Math formula"))
+        registerHit(ctx, HitRegion(id: hitId, rectPt: boxRect, clipRectPt: clip, zOrder: 4, role: .group, label: "Math formula"))
         registerSelectableLine(SelectableLine(blockID: blockID, blockIndex: blockIndex, lineOrdinal: lineOrd,
                                               text: "$$\(tex)$$", rectPt: boxRect, role: .mono, sizePt: 12))
         lineOrd += 1
@@ -5086,7 +5328,7 @@ import simd
             ctx.drawText(label, xPt: Float(pill.minX) + 24, yPt: Float(pill.midY) - 7, role: .medium, sizePt: 12,
                          color: palette.link, opacity: alpha, maxWidthPt: max(40, pill.width - 30), clipPt: clip, layer: .cards)
             actionLinks[hitId] = url
-            ctx.registerButton(HitRegion(id: hitId, rectPt: pill, clipRectPt: clip, zOrder: 6, role: .link, label: label),
+            registerButton(ctx, HitRegion(id: hitId, rectPt: pill, clipRectPt: clip, zOrder: 6, role: .link, label: label),
                                radiusPt: 7, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(hitId)
             return 30
@@ -5133,7 +5375,7 @@ import simd
             }
             mediaAssetsByHitId[hitId] = asset
             mediaHitIds.insert(hitId)
-            ctx.registerHit(HitRegion(id: hitId, rectPt: rect, clipRectPt: clip, zOrder: 6, role: .image, label: alt.isEmpty ? "Image" : alt))
+            registerHit(ctx, HitRegion(id: hitId, rectPt: rect, clipRectPt: clip, zOrder: 6, role: .image, label: alt.isEmpty ? "Image" : alt))
             interactiveHitIds.insert(hitId)
             return Float(fit.height)
         }
@@ -5286,10 +5528,9 @@ import simd
 
         let maxScrollX = max(0, layout.totalWidth - widthPt)
         if maxScrollX > 2 {
-            horizontalMaxOffsets[zoneId] = maxScrollX
-            ctx.registerScrollZone(id: zoneId, rectPt: tableRect, isHorizontal: true)
+            registerHorizontalZone(ctx, zoneId, rect: tableRect, maxOffset: maxScrollX)
         }
-        let scrollX = min(maxScrollX, horizontalOffsets[zoneId] ?? 0)
+        let scrollX = horizontalDrawOffset(zoneId, maxOffset: maxScrollX)
         let tableClip = tableRect.insetBy(dx: 1, dy: 1).intersection(clip)
         let sz = CGFloat(12.5 * zoom)
 
@@ -5758,7 +5999,7 @@ import simd
                         hitId = "herdr:\(blockID):\(lineOrd):\(idx)"
                         actionHerdr[hitId] = addr
                     }
-                    ctx.registerHit(HitRegion(id: hitId, rectPt: linkRect, clipRectPt: clip, zOrder: 6, role: .link, label: str))
+                    registerHit(ctx, HitRegion(id: hitId, rectPt: linkRect, clipRectPt: clip, zOrder: 6, role: .link, label: str))
                     interactiveHitIds.insert(hitId)
                     let isHov = hoveredID == hitId
                     ctx.addRect(CGRect(x: CGFloat(cx), y: CGFloat(yPt + line.heightPt - 2), width: CGFloat(totalW), height: isHov ? 1.15 : 0.8),
@@ -5805,7 +6046,7 @@ import simd
                     }
                     let hitId = "latex:\(blockID):\(lineOrd):\(idx)"
                     latexCopyBodies[hitId] = raw
-                    ctx.registerHit(HitRegion(id: hitId, rectPt: dest, clipRectPt: clip, zOrder: 5, role: .group, label: raw))
+                    registerHit(ctx, HitRegion(id: hitId, rectPt: dest, clipRectPt: clip, zOrder: 5, role: .group, label: raw))
                 } else {
                     let fallback = ZeroKitRichBlockRasterizer.prettifyTeXFallback(tex)
                     let chipRect = CGRect(x: CGFloat(cx), y: CGFloat(yPt + 1), width: CGFloat(w), height: CGFloat(h))
@@ -5938,7 +6179,7 @@ import simd
             ctx.drawText(btn.label, xPt: btnX + 8, yPt: btnY + 4, role: .medium, sizePt: 11.5,
                          color: btn.primary ? palette.link : palette.textPrimary, clipPt: clip, layer: .cards)
             outboxActions[hitId] = (btn.action, entry)
-            ctx.registerButton(HitRegion(id: hitId, rectPt: pill, clipRectPt: clip, zOrder: 10, role: .button, label: btn.label),
+            registerButton(ctx, HitRegion(id: hitId, rectPt: pill, clipRectPt: clip, zOrder: 10, role: .button, label: btn.label),
                                radiusPt: 6, ink: palette.textPrimary)
             interactiveHitIds.insert(hitId)
             btnX -= 6
@@ -5980,7 +6221,7 @@ import simd
             ctx.drawText(opt.label, xPt: ox + 10, yPt: oy + 5, role: .medium, sizePt: 12,
                          color: isAllow ? palette.link : palette.textPrimary, clipPt: clip, layer: .cards)
             pendingRequestActions[optId] = (req.id, opt.id)
-            ctx.registerButton(HitRegion(id: optId, rectPt: pill, clipRectPt: clip, zOrder: 9, role: .button, label: opt.label),
+            registerButton(ctx, HitRegion(id: optId, rectPt: pill, clipRectPt: clip, zOrder: 9, role: .button, label: opt.label),
                                radiusPt: 7, ink: palette.textPrimary)
             interactiveHitIds.insert(optId)
             ox += ow + 8
@@ -6006,7 +6247,10 @@ import simd
         guard !isAutoFollow && (scroll.maxOffset - scroll.offset) > 24 else { return }
         let label = "↓ Latest"
         let w = Float(ctx.atlas.measureWidth(text: label, role: .semibold, sizePt: 12)) + 24
-        let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: vpRect.maxY - CGFloat(contentInsetBottom) - 38, width: CGFloat(w), height: 28)
+        // On touch centred where the chat page in the same pane centres its own button: 49 pt above the bottom.
+        let gapBelow: CGFloat = inputIdiom == .touch ? 35 : 10
+        let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: vpRect.maxY - CGFloat(contentInsetBottom) - 28 - gapBelow,
+                          width: CGFloat(w), height: 28)
         let isHover = hoveredID == "latest-pill"
         ctx.addSoftShadow(pill, radiusPt: 14, sigmaPt: 6, offsetYPt: 2,
                           color: SIMD4<Float>(0, 0, 0, palette.isLight ? 0.12 : 0.30),
@@ -6015,7 +6259,7 @@ import simd
                     border: palette.line, borderWidthPt: 0.75, continuous: true, clipPt: vpRect, layer: .overlay)
         ctx.drawText(label, xPt: Float(pill.minX) + 12, yPt: Float(pill.minY) + 6.5, role: .semibold, sizePt: 12,
                      color: palette.textPrimary, clipPt: vpRect, layer: .overlay)
-        ctx.registerButton(HitRegion(id: "latest-pill", rectPt: pill, clipRectPt: vpRect, zOrder: 20, role: .button, label: "Jump to latest"),
+        registerButton(ctx, HitRegion(id: "latest-pill", rectPt: pill, clipRectPt: vpRect, zOrder: 20, role: .button, label: "Jump to latest"),
                            radiusPt: 14, ink: palette.textPrimary, continuous: true, layer: .overlay)
         interactiveHitIds.insert("latest-pill")
     }
