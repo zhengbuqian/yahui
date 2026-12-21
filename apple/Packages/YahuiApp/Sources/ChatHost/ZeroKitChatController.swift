@@ -1991,27 +1991,6 @@ extension ZeroKitCanvasView {
         }
     }
 
-    private func approximateCenterRowIndex(in rows: [ZeroKitChatTimeline.DisplayRow], anchorID: String?) -> Int {
-        guard !rows.isEmpty else { return 0 }
-        if isAutoFollow { return rows.count - 1 }
-        if let anchorID, let idx = rows.firstIndex(where: { $0.id == anchorID }) {
-            return idx
-        }
-        guard !rowTopY.isEmpty else { return rows.count - 1 }
-        let targetY = scroll.offset + lastViewportH * 0.5
-        var lo = 0
-        var hi = min(rowTopY.count, rows.count) - 1
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if rowTopY[mid] < targetY {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
-        return max(0, min(rows.count - 1, lo))
-    }
-
     private func shiftScrollPreservingMomentum(to desired: Float) {
         scroll.shiftPreservingMotion(to: desired)
     }
@@ -2065,12 +2044,10 @@ extension ZeroKitCanvasView {
             let isDark = !palette.isLight
             let snapExistingHeights = widthChanged || styleChanged
 
-            // During active resize/zoom/theme change or bulk history load (e.g. loadEarlier) on large timelines,
-            // measure the viewport priority window + O(1) collapsed rows immediately, and defer offscreen work.
-            let centerIdx = approximateCenterRowIndex(in: nextRows, anchorID: oldAnchorID)
+            // During resize/zoom/theme change or a bulk history load (e.g. loadEarlier) on large timelines, rows start
+            // with an estimated height; `layoutMeasuringDrawnRows` then measures every estimated row the frame draws,
+            // and the rest are measured later off screen.
             let deferOffscreen = (snapExistingHeights || isBulkBatch) && nextRows.count > 22
-            let priorityLo = deferOffscreen ? max(0, centerIdx - 9) : 0
-            let priorityHi = deferOffscreen ? min(max(0, nextRows.count - 1), centerIdx + 9) : max(0, nextRows.count - 1)
 
             cachedRows = nextRows
             cachedHasLiveStreamingRow = nextRows.contains { row in
@@ -2112,12 +2089,12 @@ extension ZeroKitCanvasView {
             var nextPendingIds: Set<String> = []
             var nextAnimatingIds: Set<String> = []
 
-            for (i, row) in nextRows.enumerated() {
+            for row in nextRows {
                 let key = rowCacheKey(for: row, widthInt: widthInt, isDark: isDark)
                 let measured: Float
                 if let cachedH = rowHeightCache[key] {
                     measured = cachedH
-                } else if !deferOffscreen || (i >= priorityLo && i <= priorityHi) || isCheapFixedHeightRow(row) {
+                } else if !deferOffscreen || isCheapFixedHeightRow(row) {
                     let h = measureRowHeight(row, widthPt: quantizedW, zoom: zoom, palette: palette, atlas: atlas)
                     rowHeightCache[key] = h
                     measured = h
@@ -2149,33 +2126,29 @@ extension ZeroKitCanvasView {
             rowAnimById = nextAnims
             animatingRowIds = nextAnimatingIds
             pendingDeferredRowIds = nextPendingIds
-            if !nextPendingIds.isEmpty {
-                scheduleDeferredReflow()
-            } else {
-                deferredReflowWorkItem?.cancel()
-                deferredReflowWorkItem = nil
-            }
-            layoutRowOffsets(viewportPt: viewportPt)
 
+            var hold = LayoutHold.none
             if let restore = pendingRestorePosition, !cachedRows.isEmpty {
                 pendingRestorePosition = nil
                 if !restore.following, let key = restore.anchorKey,
-                   let idx = cachedRows.firstIndex(where: { $0.id == key }), idx < rowTopY.count {
+                   let idx = cachedRows.firstIndex(where: { $0.id == key }) {
                     isAutoFollow = false
                     anchoredRowID = key
                     anchoredRowScreenY = -restore.anchorOff
-                    scroll.snapTo(max(0, min(scroll.maxOffset, rowTopY[idx] + restore.anchorOff)))
+                    hold = .row(index: idx, screenY: -restore.anchorOff, keepsMotion: false)
                 } else {
                     isAutoFollow = true
-                    scroll.snapTo(scroll.maxOffset)
+                    hold = .bottom
                 }
             } else if isAutoFollow {
-                scroll.snapTo(scroll.maxOffset)
+                hold = .bottom
             } else if let aid = oldAnchorID, let prevY = oldScreenY,
                       let newIdx = cachedRows.firstIndex(where: { $0.id == aid }) {
-                let desired = max(0, min(scroll.maxOffset, rowTopY[newIdx] - prevY))
-                shiftScrollPreservingMomentum(to: desired)
-                anchoredRowScreenY = rowTopY[newIdx] - scroll.offset
+                hold = .row(index: newIdx, screenY: prevY, keepsMotion: true)
+            }
+            layoutMeasuringDrawnRows(viewportPt: viewportPt, palette: palette, atlas: atlas, hold: hold)
+
+            if case .row(let newIdx, let prevY, true) = hold {
                 if collapseMayRestoreAutoFollow && scroll.maxOffset > 0 && scroll.offset >= scroll.maxOffset - 1.0 && animatingRowIds.isEmpty {
                     collapseMayRestoreAutoFollow = false
                     isAutoFollow = true
@@ -2183,9 +2156,98 @@ extension ZeroKitCanvasView {
                 let drift = abs((rowTopY[newIdx] - scroll.offset) - prevY)
                 maxAnchorDriftPt = max(maxAnchorDriftPt, drift)
             }
+            if !pendingDeferredRowIds.isEmpty {
+                scheduleDeferredReflow()
+            } else {
+                deferredReflowWorkItem?.cancel()
+                deferredReflowWorkItem = nil
+            }
         } else {
             layoutRowOffsets(viewportPt: viewportPt)
+            if !pendingDeferredRowIds.isEmpty, !cachedRows.isEmpty {
+                // Rows still estimated after a width change may scroll into view before the deferred pass reaches
+                // them: measure them now, holding the bottom when following, else the top row on screen.
+                let hold: LayoutHold
+                if isAutoFollow && scroll.offset >= scroll.maxOffset - 0.5 {
+                    hold = .bottom
+                } else {
+                    let top = firstRowIndexIntersecting(docY: scroll.offset)
+                    hold = .row(index: top, screenY: rowTopY[top] - scroll.offset, keepsMotion: true)
+                }
+                if measureEstimatedDrawnRows(viewportPt: viewportPt, palette: palette, atlas: atlas) {
+                    layoutMeasuringDrawnRows(viewportPt: viewportPt, palette: palette, atlas: atlas, hold: hold)
+                }
+            }
         }
+    }
+
+    /// What stays fixed on screen while row heights change: nothing, the bottom of the content, or one row at a
+    /// screen y (`keepsMotion` shifts a running scroll animation along with it instead of stopping it).
+    private enum LayoutHold {
+        case none
+        case bottom
+        case row(index: Int, screenY: Float, keepsMotion: Bool)
+    }
+
+    /// Rows that start or end within this distance of the viewport are drawn (`drawTimeline` culls the rest).
+    private static let drawCullMarginPt: Float = 80
+
+    /// Lays the rows out and places the scroll position per `hold`, measures every row the frame will draw that still
+    /// has an estimated height, and repeats until none is left, so rows on screen are never placed with an estimate.
+    /// Each repeat measures at least one row, so the loop ends.
+    private func layoutMeasuringDrawnRows(viewportPt: CGSize, palette: ResolvedColors, atlas: GlyphAtlas?, hold: LayoutHold) {
+        repeat {
+            layoutRowOffsets(viewportPt: viewportPt)
+            switch hold {
+            case .none:
+                break
+            case .bottom:
+                scroll.snapTo(scroll.maxOffset)
+            case .row(let idx, let screenY, let keepsMotion):
+                guard idx < rowTopY.count else { break }
+                let desired = max(0, min(scroll.maxOffset, rowTopY[idx] - screenY))
+                if keepsMotion {
+                    shiftScrollPreservingMomentum(to: desired)
+                } else {
+                    scroll.snapTo(desired)
+                }
+                if cachedRows[idx].id == anchoredRowID && keepsMotion {
+                    anchoredRowScreenY = rowTopY[idx] - scroll.offset
+                }
+            }
+        } while measureEstimatedDrawnRows(viewportPt: viewportPt, palette: palette, atlas: atlas)
+    }
+
+    /// Measures at the layout width every row in the current layout's draw range whose height is still an estimate.
+    /// Returns whether any row was measured (the layout is then stale).
+    private func measureEstimatedDrawnRows(viewportPt: CGSize, palette: ResolvedColors, atlas: GlyphAtlas?) -> Bool {
+        guard !pendingDeferredRowIds.isEmpty, !cachedRows.isEmpty, rowTopY.count == cachedRows.count else { return false }
+        let widthInt = max(180, Int(lastLayoutWidth.rounded()))
+        let layoutW = Float(widthInt)
+        let zoom = Float(max(70, min(200, zoomPercent))) / 100.0
+        let isDark = !palette.isLight
+        let drawTop = scroll.offset - Self.drawCullMarginPt
+        let drawBottom = scroll.offset + Float(viewportPt.height) + Self.drawCullMarginPt
+        var measuredAny = false
+        var i = firstRowIndexIntersecting(docY: drawTop)
+        while i < cachedRows.count && rowTopY[i] <= drawBottom {
+            let row = cachedRows[i]
+            if rowTopY[i] + rowHeights[i] >= drawTop && pendingDeferredRowIds.contains(row.id) {
+                let key = rowCacheKey(for: row, widthInt: widthInt, isDark: isDark)
+                let exactH: Float
+                if let cachedH = rowHeightCache[key] {
+                    exactH = cachedH
+                } else {
+                    exactH = measureRowHeight(row, widthPt: layoutW, zoom: zoom, palette: palette, atlas: atlas)
+                    rowHeightCache[key] = exactH
+                }
+                rowAnimById[row.id] = RowAnim(measuredHeight: exactH, animatedHeight: exactH, alpha: rowAnimById[row.id]?.alpha ?? 1.0)
+                pendingDeferredRowIds.remove(row.id)
+                measuredAny = true
+            }
+            i += 1
+        }
+        return measuredAny
     }
 
     private func scheduleDeferredReflow(delay: TimeInterval = 0.12) {
@@ -2256,6 +2318,47 @@ extension ZeroKitCanvasView {
             }
             requestRender()
         }
+    }
+
+    struct RowPlacementProbe {
+        let id: String
+        let screenTop: Float
+        let height: Float
+        /// The row measured from scratch (no layout cache) at the width the column is drawn at.
+        let freshHeight: Float
+    }
+
+    /// The rows intersecting the viewport as the last layout placed them.
+    func rowsOnScreenForTesting() -> [RowPlacementProbe] {
+        guard let palette = lastPaletteSnapshot, rowTopY.count == cachedRows.count, rowHeights.count == cachedRows.count else { return [] }
+        let saved = (textBlockWrapCache, userBubbleCache, tableLayoutCache, codeBlockCache, toolLinesWrapCache)
+        textBlockWrapCache = [:]
+        userBubbleCache = [:]
+        tableLayoutCache = [:]
+        codeBlockCache = [:]
+        toolLinesWrapCache = [:]
+        defer { (textBlockWrapCache, userBubbleCache, tableLayoutCache, codeBlockCache, toolLinesWrapCache) = saved }
+        let drawnWidth = Float(columnRect(in: CGRect(origin: .zero, size: lastViewportPt)).width)
+        let zoom = Float(max(70, min(200, zoomPercent))) / 100.0
+        let top = scroll.offset
+        let bottom = scroll.offset + Float(lastViewportPt.height)
+        var probes: [RowPlacementProbe] = []
+        for (i, row) in cachedRows.enumerated() where rowTopY[i] < bottom && rowTopY[i] + rowHeights[i] > top {
+            let fresh = measureRowHeight(row, widthPt: drawnWidth, zoom: zoom, palette: palette, atlas: lastAtlas)
+            probes.append(RowPlacementProbe(id: row.id, screenTop: rowTopY[i] - top, height: rowHeights[i], freshHeight: fresh))
+        }
+        return probes
+    }
+
+    /// Runs the deferred measurement passes that follow a width change to the end, as the idle main queue would.
+    func finishDeferredMeasurementForTesting() {
+        var passes = 0
+        while !pendingDeferredRowIds.isEmpty && passes < 10_000 {
+            completeDeferredReflow()
+            passes += 1
+        }
+        deferredReflowWorkItem?.cancel()
+        deferredReflowWorkItem = nil
     }
 
     private func updateAnimatedLayout(viewportPt: CGSize) {
@@ -2991,8 +3094,8 @@ extension ZeroKitCanvasView {
         hoveredID: String?
     ) {
         let curScroll = scroll.offset
-        let topCull = Float(vpRect.minY) - 80
-        let botCull = Float(vpRect.maxY) + 80
+        let topCull = Float(vpRect.minY) - Self.drawCullMarginPt
+        let botCull = Float(vpRect.maxY) + Self.drawCullMarginPt
 
         if timeline.header.hasMore {
             let loadY = Float(vpRect.minY) + 8 - curScroll

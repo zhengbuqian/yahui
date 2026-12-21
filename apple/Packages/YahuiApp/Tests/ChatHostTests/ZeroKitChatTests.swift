@@ -548,6 +548,128 @@ struct ZeroKitChatTests {
         #expect(controller.maxAnchorDriftPt < 0.5)
     }
 
+    /// A long conversation of mixed rows: multi-line paragraphs, lists with inline code, collapsed work folds and many
+    /// short messages, so a tall viewport shows more rows than a fixed window around one row would cover.
+    private static func widthDragFixture() -> [String] {
+        let longParagraph = "第一段说明：这里描述了配置加载的顺序，包括默认值、环境变量和命令行参数的覆盖关系。The loader reads `config/defaults.toml` first, then applies overrides in order, and reports every key it could not parse."
+        let secondParagraph = "第二段补充：如果某个键在两处同时出现，以后读到的为准。This keeps the behaviour predictable when several sources disagree, and the log names the source that won."
+        let listBody = "Changes in this step:\n\n- Moved the retry loop into `RetryPolicy.run(_:)` so every caller shares one backoff.\n- 删除了重复的超时处理，统一由调用方传入 `deadline`。\n- Added a test for the empty input case.\n\nNothing else changed."
+        let numbered = "Plan:\n\n1. Read the current state from `state.json`.\n2. 比较新旧两份数据，只写回有变化的字段。\n3. Report the number of fields written.\n\nThe second step is the slow one on large files."
+        var upserts: [String] = []
+        var pos = 1_000
+        for turn in 0..<36 {
+            let userText: String
+            switch turn % 4 {
+            case 0: userText = "请看一下这个模块的启动流程，为什么第一次打开会慢？Please also check whether the cache directory is created twice."
+            case 1: userText = "Continue."
+            case 2: userText = "好的，继续。"
+            default: userText = "Looks good."
+            }
+            upserts.append(#"{"id":"u\#(turn)","position":"\#(pos)","revision":"1","kind":"user_message","blocks":[{"type":"text","body":{"text":\#(Self.jsonStringLiteral(userText))}}]}"#)
+            pos += 10
+            if turn % 2 == 0 {
+                upserts.append(#"{"id":"w\#(turn)","position":"\#(pos)","revision":"1","kind":"work","last_position":"\#(pos + 20)","tool_calls":2,"reasoning":1,"files_changed":1,"added_lines":4,"removed_lines":2}"#)
+                upserts.append(#"{"id":"t\#(turn)","position":"\#(pos + 10)","revision":"1","kind":"tool_call","call_id":"c\#(turn)","name":"Read","tool_kind":"read","state":"succeeded","summary":"src/module_\#(turn).swift"}"#)
+                upserts.append(#"{"id":"r\#(turn)","position":"\#(pos + 20)","revision":"1","kind":"reasoning","body":{"text":"Checking the order of calls."}}"#)
+                pos += 30
+            }
+            let answer: String
+            switch turn % 5 {
+            case 0: answer = longParagraph + "\n\n" + secondParagraph
+            case 1: answer = listBody
+            case 2: answer = "Done."
+            case 3: answer = numbered
+            default: answer = "Updated `Sources/Loader.swift`; 测试已通过。"
+            }
+            upserts.append(#"{"id":"a\#(turn)","position":"\#(pos)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":\#(Self.jsonStringLiteral(answer))}}]}"#)
+            pos += 10
+            if turn % 3 == 1 {
+                upserts.append(#"{"id":"s\#(turn)","position":"\#(pos)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"OK."}}]}"#)
+                pos += 10
+            }
+        }
+        return upserts
+    }
+
+    /// Problems with the rows on screen: a row placed at a height other than the one it measures at the drawn width,
+    /// or a drawn line of a row outside the row's placed rectangle.
+    @MainActor
+    private static func rowsOnScreenProblems(_ controller: ZeroKitChatController, label: String) -> [String] {
+        let probes = controller.rowsOnScreenForTesting()
+        if probes.isEmpty { return ["\(label): no rows on screen"] }
+        var problems: [String] = []
+        for p in probes {
+            if abs(p.height - p.freshHeight) > 0.5 {
+                problems.append("\(label): \(p.id) placed at \(p.height) pt, measures \(p.freshHeight) pt")
+            }
+            for r in controller.selectableLineRectsByBlockID[p.id] ?? [] {
+                if Float(r.minY) < p.screenTop - 0.5 || Float(r.maxY) > p.screenTop + p.height + 0.5 {
+                    problems.append("\(label): \(p.id) draws a line at y \(r.minY)...\(r.maxY) outside its row \(p.screenTop)...\(p.screenTop + p.height)")
+                    break
+                }
+            }
+        }
+        return problems
+    }
+
+    @MainActor
+    @Test func widthDragPlacesEveryRowOnScreenAtItsMeasuredHeightAndSettlesWithoutMoving() throws {
+        let upserts = Self.widthDragFixture()
+        let viewportH: CGFloat = 900
+        // Narrowing in 30 pt steps, then widening in 27.5 pt steps (half points included), like a divider drag.
+        let widths: [CGFloat] = Array(stride(from: CGFloat(730), through: 520, by: -30)) + Array(stride(from: CGFloat(547.5), through: 760, by: 27.5))
+
+        for position in ["top", "middle", "bottom"] {
+            let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+            controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Drag"}}"#, upserts: upserts, removed: []))
+            let canvas = try ZeroKitCanvasView(frame: NSRect(x: 0, y: 0, width: 760, height: viewportH))
+            canvas.controller = controller
+            controller.canvasView = canvas
+            canvas.layoutSubtreeIfNeeded()
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            controller.finishDeferredMeasurementForTesting()
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            #expect(controller.scroll.maxOffset > Float(viewportH) * 4)
+
+            switch position {
+            case "top":
+                controller.isAutoFollow = false
+                controller.scroll.snapTo(0)
+            case "middle":
+                controller.isAutoFollow = false
+                controller.scroll.snapTo((controller.scroll.maxOffset * 0.5).rounded())
+            default:
+                controller.snapToLatest()
+            }
+            controller.captureScrollAnchor()
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            var problems = Self.rowsOnScreenProblems(controller, label: "\(position) at rest")
+
+            for (frame, w) in widths.enumerated() {
+                canvas.frame = NSRect(x: 0, y: 0, width: w, height: viewportH)
+                canvas.layoutSubtreeIfNeeded()
+                _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+                problems += Self.rowsOnScreenProblems(controller, label: "\(position) frame \(frame) width \(w)")
+            }
+
+            // The drag ends: the rows off screen get measured; nothing on screen may move.
+            let beforeEnd = Dictionary(uniqueKeysWithValues: controller.rowsOnScreenForTesting().map { ($0.id, $0.screenTop) })
+            controller.finishDeferredMeasurementForTesting()
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            problems += Self.rowsOnScreenProblems(controller, label: "\(position) after the drag")
+            let afterEnd = Dictionary(uniqueKeysWithValues: controller.rowsOnScreenForTesting().map { ($0.id, $0.screenTop) })
+            for (id, y) in beforeEnd.sorted(by: { $0.value < $1.value }) {
+                if let y2 = afterEnd[id] {
+                    if abs(y2 - y) > 0.5 { problems.append("\(position) after the drag: \(id) moved from y \(y) to \(y2)") }
+                } else {
+                    problems.append("\(position) after the drag: \(id) left the screen")
+                }
+            }
+
+            #expect(problems.isEmpty, "\(problems.count) problems, first ones:\n\(problems.prefix(12).joined(separator: "\n"))")
+        }
+    }
+
     @MainActor
     @Test func loadEarlierAndLiveStreamingPreserveMomentumAndScaleLinearlyOnLongTimeline() throws {
         let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
