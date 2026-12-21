@@ -100,6 +100,13 @@ import ZeroKitMac
 
 extension ZeroKitChatController: ZeroKitPageController {}
 
+/// The timestamp of the scroll event being handled: seconds since startup, the clock the display link's frame times are
+/// on. Nil when no scroll event is being handled.
+@MainActor func currentScrollEventTimestamp() -> CFTimeInterval? {
+    guard let event = NSApp?.currentEvent, event.type == .scrollWheel else { return nil }
+    return event.timestamp
+}
+
 // The Mac's pointer, trackpad and wheel, keyboard, context menu and window focus.
 extension ZeroKitChatController {
     /// The Mac canvas this controller draws in.
@@ -272,12 +279,21 @@ extension ZeroKitChatController {
     ) {
         lastScrollWasPrecise = isPrecise
         collapseMayRestoreAutoFollow = false
+        let eventTime = scrollEventTimeForTesting ?? currentScrollEventTimestamp() ?? lastStepNow
 
         if began {
             activeNestedScrollZoneID = nil
             isDirectTouchGestureActive = isPrecise && !isMomentum && !isStatelessPrecise
             isMomentumScrollActive = false
             suppressOutwardMomentum = false
+            if !isMomentum {
+                // A new touch stops a glide at once: the momentum travel still on its way is dropped.
+                momentum.clear()
+                momentumEndPending = false
+            }
+        }
+        if isPrecise && !isMomentum && !isStatelessPrecise {
+            momentum.mark(at: eventTime)
         }
         if isPrecise && isMomentum {
             isMomentumScrollActive = !ended
@@ -315,6 +331,10 @@ extension ZeroKitChatController {
                     }
                     let keepInside = model?.preferences.keepInnerScroll ?? false
                     if keepInside || abs(rest) <= 0.0005 {
+                        if isPrecise && isMomentum {
+                            // Taken by the box as it arrived: the next momentum interval for the conversation starts here.
+                            momentum.mark(at: eventTime)
+                        }
                         if ended {
                             activeNestedScrollZoneID = nil
                             if isPrecise {
@@ -332,10 +352,48 @@ extension ZeroKitChatController {
             activeNestedScrollZoneID = nil
         }
 
+        if isPrecise && isMomentum {
+            // Momentum reaches the conversation by time: each frame takes its share (`stepMomentum`) and moves it under
+            // the rules below, as an event would.
+            momentum.add(deltaY, at: eventTime)
+            if ended {
+                isDirectTouchGestureActive = false
+                isMomentumScrollActive = false
+                momentumEndPending = true
+                if !momentum.isPending {
+                    momentumEndPending = false
+                    applyVerticalTravel(0, isPrecise: true, began: false, ended: true, isMomentum: true, isStatelessPrecise: false)
+                }
+            }
+            requestRender()
+            return
+        }
+        applyVerticalTravel(deltaY, isPrecise: isPrecise, began: began, ended: ended, isMomentum: isMomentum,
+                            isStatelessPrecise: isStatelessPrecise)
+    }
+
+    /// The share of the momentum travel that falls in the frame shown at `now`, moved under the same rules as an event.
+    /// True while momentum travel is on its way (frames are still needed).
+    func stepMomentum(dt: Float, now: CFTimeInterval) -> Bool {
+        guard momentum.isPending else { return false }
+        let travel = momentum.take(frameTime: now, frameInterval: Double(dt))
+        let ends = momentumEndPending && !momentum.isPending
+        if ends {
+            momentumEndPending = false
+        }
+        if travel != 0 || ends {
+            applyVerticalTravel(travel, isPrecise: true, began: false, ended: ends, isMomentum: true, isStatelessPrecise: false)
+        }
+        return true
+    }
+
+    /// Moves the conversation by `deltaY`, an event's travel or a frame's share of momentum, under the rules at its ends.
+    private func applyVerticalTravel(_ deltaY: Float, isPrecise: Bool, began: Bool, ended: Bool, isMomentum: Bool,
+                                     isStatelessPrecise: Bool) {
         // Suppress post-release macOS trackpad momentum when hitting/already at top (0) or bottom (maxOffset)
         // so the elastic spring settles smoothly once instead of re-bouncing against the momentum tail.
         if isPrecise {
-            let curEvent = NSApp.currentEvent
+            let curEvent = NSApp?.currentEvent
             let isAppKitMomentum = (curEvent?.type == .scrollWheel) && (curEvent?.momentumPhase != [])
             let isMomentumSample = isMomentum || isAppKitMomentum || (!began && !isDirectTouchGestureActive && !isStatelessPrecise)
             if !isMomentum && ended && abs(deltaY) < 0.05 {

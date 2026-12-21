@@ -198,6 +198,14 @@ import simd
     var isDirectTouchGestureActive: Bool = false
     var isMomentumScrollActive: Bool = false
     var lastMomentumEventTime: CFTimeInterval = 0
+    /// Trackpad momentum on its way to the frames: each frame takes its share by time (`stepMomentum`).
+    var momentum = ZeroKitMomentumResampler()
+    /// The momentum's end arrived while its travel was still on its way: the frame that takes the last of it ends it.
+    var momentumEndPending = false
+    /// The frame time the last `step` was for.
+    var lastStepNow: CFTimeInterval = 0
+    /// The time of the scroll event being handled, in place of the event's own timestamp (tests).
+    var scrollEventTimeForTesting: CFTimeInterval?
     private var wasScrollingInMotion: Bool = false
     private var lastRenderScale: Float = 2.0
     var suppressOutwardMomentum: Bool = false
@@ -215,7 +223,8 @@ import simd
     public var contentInsetBottom: Float = 0
 
     public var isScrollingInMotion: Bool {
-        touchScroller.isActive || isDirectTouchGestureActive || isMomentumScrollActive || isDraggingScrollbar || scroll.isInMotion || !animatingRowIds.isEmpty
+        touchScroller.isActive || isDirectTouchGestureActive || isMomentumScrollActive || momentum.isPending || isDraggingScrollbar
+            || scroll.isInMotion || !animatingRowIds.isEmpty
     }
 
     // Horizontal & nested vertical scroll zones (tables, code blocks, display math, long tool bodies)
@@ -816,9 +825,15 @@ import simd
 
     public func step(dt: Float, viewportPt: CGSize, now: CFTimeInterval) -> Bool {
         var active = false
+        lastStepNow = now
         if isMomentumScrollActive && (now - lastMomentumEventTime) > 0.10 {
             isMomentumScrollActive = false
         }
+#if os(macOS)
+        if stepMomentum(dt: dt, now: now) {
+            active = true
+        }
+#endif
         if touchScroller.isActive {
             touchScroller.setExtents(maxOffset: scroll.maxOffset, viewportLength: lastViewportH)
             let wasMoving = touchScroller.isMoving
@@ -2058,7 +2073,7 @@ import simd
               let palette = lastPaletteSnapshot,
               lastLayoutWidth > 60 else { return }
 
-        if isScrollingInMotion && (isDirectTouchGestureActive || isMomentumScrollActive || abs(scroll.velocity) > 80) {
+        if isScrollingInMotion && (isDirectTouchGestureActive || isMomentumScrollActive || momentum.isPending || abs(scroll.velocity) > 80) {
             scheduleDeferredReflow(delay: 0.08)
             return
         }
