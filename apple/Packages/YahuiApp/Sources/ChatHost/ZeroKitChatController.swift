@@ -199,6 +199,8 @@ extension ZeroKitCanvasView {
     public var zoomPercent: Int = 100
     public var showMessageTimes: Bool = false
     public var showCopyFinal: Bool = false
+    /// Settings › Appearance › Show frame rate: the "ZeroKit Metal · N Hz" badge at the top right. Off: not drawn.
+    public var showFrameRate: Bool = false
     public var paneMenu: (@MainActor () -> [NSMenuItem])?
     public var onComposerEvent: ((ZeroKitChatTimeline.HeaderState, [OutboxEntryValue], ComposerState) -> Void)?
     public var onPresentMediaModal: (([ZeroKitMediaModalItem], Int) -> Void)?
@@ -996,7 +998,7 @@ extension ZeroKitCanvasView {
                 )
             }
 
-            drawTopStatusBadge(ctx: ctx, vpRect: vpRect, palette: palette)
+            if showFrameRate { drawTopStatusBadge(ctx: ctx, vpRect: vpRect, palette: palette) }
             drawLatestPillIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette, hoveredID: hoveredID)
             drawScrollbarIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette)
         }

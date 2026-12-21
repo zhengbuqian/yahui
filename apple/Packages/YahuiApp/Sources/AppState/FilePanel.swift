@@ -152,22 +152,10 @@ public struct FileViewerSnapshot: Codable, Equatable, Sendable {
     public var collapsedSections: Set<String> { didSet { if collapsedSections != oldValue { save() } } }
     /// The diff tabs' layout the user chose (`unified`, `split`).
     public var diffLayout: String { didSet { if diffLayout != oldValue { save() } } }
-    /// Which GUI renderer draws the File/Diff viewer (`zerokit` in preview builds, `web` by default otherwise).
-    public var viewerRenderer: ViewerRenderer = FilePanelStore.defaultViewerRenderer
-
-    private static var defaultViewerRenderer: ViewerRenderer {
-        if let raw = ProcessInfo.processInfo.environment["YAHUI_VIEWER_RENDERER"]?.lowercased() {
-            switch raw {
-            case "zerokit": return .zerokit
-            case "web": return .web
-            default: break
-            }
-        }
-        if Bundle.main.bundleIdentifier == "local.yahui.mac" {
-            return .zerokit
-        }
-        return .web
-    }
+    /// Which GUI renderer draws the File/Diff viewer: Settings › Appearance › Renderer (AppModel sets it
+    /// at launch and at each change of the setting); the viewer's own switch changes it for the running
+    /// session, never saved.
+    public var viewerRenderer: ViewerRenderer = .web
 
     public func toggleViewerRenderer() {
         viewerRenderer = (viewerRenderer == .zerokit) ? .web : .zerokit

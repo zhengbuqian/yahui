@@ -124,6 +124,13 @@ extension AppModel {
         chats.toggleSplitRenderer(machineId: machineId, paneId: paneId)
     }
 
+    /// Settings › Appearance › Renderer: every chat pane and the file viewer take `engine`, the
+    /// panes' and the viewer's own choices for this session dropped.
+    func useRenderingEngine(_ engine: RenderingEngine) {
+        chats.useRenderer(engine.chatRenderer)
+        filePanel.viewerRenderer = engine.viewerRenderer
+    }
+
     /// User-initiated identification; no agent-specific UI branch or automatic typing.
     func identifyChatSession(_ machineId: String, _ paneId: String) async {
         let key = machineId + ":" + paneId

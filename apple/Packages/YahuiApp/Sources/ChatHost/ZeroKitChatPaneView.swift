@@ -16,6 +16,7 @@ public struct ZeroKitChatCanvasRepresentable: NSViewRepresentable {
     let zoomPercent: Int
     let showMessageTimes: Bool
     let showCopyFinal: Bool
+    let showFrameRate: Bool
     let contextMenu: (@MainActor () -> [NSMenuItem])?
 
     public func makeNSView(context: Context) -> ZeroKitChatContainerView {
@@ -34,11 +35,13 @@ public struct ZeroKitChatCanvasRepresentable: NSViewRepresentable {
             || controller.zoomPercent != zoomPercent
             || controller.showMessageTimes != showMessageTimes
             || controller.showCopyFinal != showCopyFinal
+            || controller.showFrameRate != showFrameRate
         controller.theme = theme
         controller.messageWidth = messageWidth
         controller.zoomPercent = zoomPercent
         controller.showMessageTimes = showMessageTimes
         controller.showCopyFinal = showCopyFinal
+        controller.showFrameRate = showFrameRate
         controller.paneMenu = contextMenu
         container.canvasView.isLightMode = (theme.appearance == .light)
         controller.attach(session: session, launchJSON: launchJSON)
@@ -190,6 +193,7 @@ public struct ZeroKitChatPaneContent: View {
                     zoomPercent: model.preferences.chatZoomPercent,
                     showMessageTimes: model.preferences.showMessageTimes,
                     showCopyFinal: model.preferences.showCopyFinal,
+                    showFrameRate: model.preferences.showFrameRate,
                     contextMenu: contextMenu
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -579,6 +583,7 @@ public struct ZeroKitChatPaneContent: View {
                     zoomPercent: model.preferences.chatZoomPercent,
                     showMessageTimes: model.preferences.showMessageTimes,
                     showCopyFinal: model.preferences.showCopyFinal,
+                    showFrameRate: model.preferences.showFrameRate,
                     contextMenu: nil
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

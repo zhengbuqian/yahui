@@ -1257,6 +1257,33 @@ struct ZeroKitChatTests {
         #expect((NSPasteboard.yahui.string(forType: .string) ?? "").contains("Message 0"))
     }
 
+    /// Settings › Appearance › Show frame rate: off by default, and off draws no badge (none of its
+    /// glyphs, its plate or its shadow); on draws "ZeroKit Metal · N Hz" on the next frame.
+    @MainActor
+    @Test func frameRateBadgeIsDrawnOnlyWhileShown() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Rate"}}"#, upserts: [
+            #"{"id":"a1","position":"100","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"A short answer."}}]}"#
+        ], removed: []))
+        let canvas = try ZeroKitCanvasView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        #expect(!controller.showFrameRate, "off by default")
+
+        let off = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        controller.showFrameRate = true
+        let on = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        controller.showFrameRate = false
+        let offAgain = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+
+        // "ZeroKitMetal·Hz" and at least one digit.
+        #expect(on.scene.totalGlyphQuads - off.scene.totalGlyphQuads >= 16)
+        #expect(on.scene.totalUIInstances > off.scene.totalUIInstances)
+        #expect(offAgain.scene.totalGlyphQuads == off.scene.totalGlyphQuads)
+        #expect(offAgain.scene.totalUIInstances == off.scene.totalUIInstances)
+    }
+
     @MainActor
     @Test func headToWholeUpgradeUpdatesExpandedHeightAndExpandStaysPinnedUnderCursorAtBottom() throws {
         let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)

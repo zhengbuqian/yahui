@@ -185,6 +185,9 @@ import Observation
         // "Group matching projects across machines" shapes it too.
         sidebar.setGroupProjects(preferences.groupProjects)
         preferences.onGroupProjects = { [weak self] in self?.sidebar.setGroupProjects($0) }
+        // "Renderer": what draws the chat panes and the file viewer.
+        useRenderingEngine(preferences.renderingEngine)
+        preferences.onRenderingEngine = { [weak self] in self?.useRenderingEngine($0) }
         sidebar.toasts = commands.toasts
         commands.catalogOf = { [weak self] m in self?.catalog.catalog(m) }
         commands.isShown = { [weak self] m, k, id in self?.isShown(m, k, id) ?? false }

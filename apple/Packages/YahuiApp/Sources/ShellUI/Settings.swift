@@ -136,7 +136,8 @@ public struct SettingsView: View {
 /// Settings › Appearance (settings-appearance): Theme as three preview
 /// tiles, then Pane background with, directly under it, the selected
 /// option's control (Glass appearance with Liquid Glass, Opacity with
-/// Translucent; the iPad: Glass appearance alone); Sidebar: Show agent
+/// Translucent; the iPad: Glass appearance alone); the Mac: Renderer (Web,
+/// ZeroKit) with Show frame rate under it while ZeroKit is chosen, then App Icon; Sidebar: Show agent
 /// status, Show right sidebar on launch; Dragging Panes: the three composed
 /// drops (off by default); Chat: Show items Yahui can't display (off by
 /// default; the chat pages follow at once). Every window follows at once.
@@ -182,6 +183,20 @@ private struct AppearancePage: View {
                 }
             }
             #if os(macOS)
+            // What draws the chat panes and the file viewer; Show frame rate only while ZeroKit draws them.
+            Section {
+                Picker(L10n.t("settings.renderer"), selection: Binding(get: { preferences.renderingEngine },
+                                                                       set: { preferences.renderingEngine = $0 })) {
+                    ForEach(RenderingEngine.allCases) { Text($0.name).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .debugFrame("settings-renderer")
+                if preferences.renderingEngine == .zerokit {
+                    Toggle(L10n.t("settings.showFrameRate"), isOn: Binding(get: { preferences.showFrameRate },
+                                                                         set: { preferences.showFrameRate = $0 }))
+                        .debugFrame("settings-show-frame-rate")
+                }
+            }
             Section {
                 AppIconPicker(preference: appIcon)
                     .debugFrame("settings-app-icon")

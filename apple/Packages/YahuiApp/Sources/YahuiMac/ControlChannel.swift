@@ -942,7 +942,9 @@ import TerminalSession
                                "show_message_times": model.preferences.showMessageTimes,
                                "show_home_first": model.preferences.showHomeFirst,
                                "show_backends": model.preferences.showBackends,
-                               "group_projects": model.preferences.groupProjects]
+                               "group_projects": model.preferences.groupProjects,
+                               "rendering_engine": model.preferences.renderingEngine.rawValue,
+                               "show_frame_rate": model.preferences.showFrameRate] as [String: Any]
         // The footer's usage meters as drawn now (id, title, quota group, bars with their period marks), and the quota
         // groups this Mac hides.
         let meters = model.usage.shown, meterNow = Date()

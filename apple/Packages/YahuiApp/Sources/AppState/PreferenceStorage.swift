@@ -81,6 +81,18 @@ public enum MessageWidth: String, Codable, CaseIterable, Identifiable, Sendable 
     public var name: String { L10n.t("settings.messageWidth.\(rawValue)") }
 }
 
+/// Settings › Appearance › Renderer (the Mac): what draws chat panes and the file viewer, the
+/// web page or ZeroKit's Metal canvas. Web by default. A pane or the viewer can switch for the
+/// running session (`ChatStore.renderers`, `FilePanelStore.viewerRenderer`); a change of the
+/// setting drops those choices.
+public enum RenderingEngine: String, Codable, CaseIterable, Identifiable, Sendable {
+    case web, zerokit
+    public var id: String { rawValue }
+    public var name: String { L10n.t("settings.renderer.\(rawValue)") }
+    public var chatRenderer: ChatRenderer { self == .zerokit ? .zerokit : .web }
+    public var viewerRenderer: ViewerRenderer { self == .zerokit ? .zerokit : .web }
+}
+
 /// Row density (Settings › Appearance › Sidebar, iPhone and iPad): how tall the Home lists'
 /// rows are (the iPad's sidebar) and the inspector's Files and Changes rows on touch. The Mac
 /// does not offer it.
@@ -265,6 +277,22 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         chatZoomPercent = clamped
         storage.save(clamped, forKey: PreferenceKey.chatZoom)
     }
+    /// Settings › Appearance › Renderer (Web by default), kept under its own key. A change reaches
+    /// AppModel (`onRenderingEngine`): every pane and the viewer take it, their own choices dropped.
+    public var renderingEngine: RenderingEngine {
+        didSet {
+            guard renderingEngine != oldValue else { return }
+            storage.save(renderingEngine, forKey: PreferenceKey.renderingEngine)
+            onRenderingEngine?(renderingEngine)
+        }
+    }
+    /// Set by AppModel: passes `renderingEngine` on to the chat panes and the file viewer.
+    @ObservationIgnored public var onRenderingEngine: ((RenderingEngine) -> Void)?
+    /// "Show frame rate" (under Renderer while ZeroKit is chosen): ZeroKit's chat draws its frame rate
+    /// at the top right. Off by default: nothing is drawn for it.
+    public var showFrameRate: Bool {
+        didSet { if showFrameRate != oldValue { storage.save(showFrameRate, forKey: PreferenceKey.showFrameRate) } }
+    }
     /// "Fewer preloads on cellular": on cellular, preloading (03.03 §8.2) takes only the hovered pane and
     /// the current tab's other panes; off, the same panes as on Wi-Fi. On by default. Low Data Mode always
     /// takes fewer.
@@ -291,6 +319,8 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         self.storage = storage
         let zoom = storage.load(Int.self, forKey: PreferenceKey.chatZoom) ?? 100
         chatZoomPercent = Self.chatZoomRange.contains(zoom) ? zoom : 100
+        renderingEngine = storage.load(RenderingEngine.self, forKey: PreferenceKey.renderingEngine) ?? .web
+        showFrameRate = storage.load(Bool.self, forKey: PreferenceKey.showFrameRate) ?? false
         let s = storage.load(Saved.self, forKey: PreferenceKey.appearance) ?? Saved()
         showAgentStatus = s.showAgentStatus
         showInspectorOnLaunch = s.showInspectorOnLaunch
@@ -336,6 +366,10 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
 public enum PreferenceKey {
     public static let appearance = "yahui.appearance"
     public static let chatZoom = "yahui.chatZoom"
+    /// Settings › Appearance › Renderer (AppPreferences.renderingEngine).
+    public static let renderingEngine = "yahui.renderingEngine"
+    /// Settings › Appearance › Show frame rate (AppPreferences.showFrameRate).
+    public static let showFrameRate = "yahui.showFrameRate"
     public static let sidebar = "yahui.sidebar"
     public static let shortcuts = "yahui.shortcuts"
     public static let terminalAppearance = "yahui.terminalAppearance"

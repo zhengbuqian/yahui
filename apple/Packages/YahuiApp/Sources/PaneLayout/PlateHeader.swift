@@ -460,7 +460,7 @@ private struct ChatRendererControl: View {
         case .split: "Comparing Web & ZeroKit · Switch to ZeroKit Only"
         }
         Button(action: action) {
-            Image(systemName: isZeroKitActive ? "bolt.fill" : "bolt")
+            Image(systemName: "arrow.left.arrow.right")
                 .font(.yahui(metrics.glyph))
                 .foregroundStyle(theme.color(isZeroKitActive ? .link : hovered ? .nativeText : .nativeSecondary))
                 .frame(width: metrics.control, height: metrics.control)
@@ -496,7 +496,8 @@ private struct ChatCompareControl: View {
         let isSplit = renderer == .split
         let tip = isSplit ? "Exit Side-by-Side Compare (Web | ZeroKit)" : "Compare Web & ZeroKit Side by Side"
         Button(action: action) {
-            Image(systemName: isSplit ? "square.split.2x1.fill" : "square.split.2x1")
+            // Not the split's rectangle (Split Right): two squares side by side, compared.
+            Image(systemName: "square.and.line.vertical.and.square")
                 .font(.yahui(metrics.glyph))
                 .foregroundStyle(theme.color(isSplit ? .link : hovered ? .nativeText : .nativeSecondary))
                 .frame(width: metrics.control, height: metrics.control)

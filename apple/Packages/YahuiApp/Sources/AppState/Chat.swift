@@ -1050,8 +1050,10 @@ public enum ChatPush: Equatable, Sendable {
     @ObservationIgnored private var sessions: [String: ChatSession] = [:]
     /// The user's choice per pane (machine/pane); absent: the default from the binding.
     public private(set) var modes: [String: PaneMode] = [:]
-    /// Which GUI renderer draws a chat pane (machine/pane); defaults to `.web` unless overridden.
+    /// A pane's own renderer for the running session (machine/pane), never saved; absent: `defaultRenderer`.
     public private(set) var renderers: [String: ChatRenderer] = [:]
+    /// The renderer of a pane without its own: Settings › Appearance › Renderer (`useRenderer`).
+    public private(set) var defaultRenderer: ChatRenderer = .web
     @ObservationIgnored private let storage: PreferenceStorage
     @ObservationIgnored private var drafts: [String: String]
     /// What the pending requests of each watched conversation (machine/conversation) ask for.
@@ -1096,23 +1098,15 @@ public enum ChatPush: Equatable, Sendable {
         onModeChange?()
     }
 
-    private static var defaultRenderer: ChatRenderer {
-        if let raw = ProcessInfo.processInfo.environment["YAHUI_CHAT_RENDERER"]?.lowercased() {
-            switch raw {
-            case "zerokit": return .zerokit
-            case "split": return .split
-            case "web": return .web
-            default: break
-            }
-        }
-        if Bundle.main.bundleIdentifier == "local.yahui.mac" {
-            return .zerokit
-        }
-        return .web
+    /// The renderer setting changed: every pane takes `renderer`, its own choice (side by side
+    /// included) dropped.
+    public func useRenderer(_ renderer: ChatRenderer) {
+        defaultRenderer = renderer
+        renderers = [:]
     }
 
     public func renderer(machineId: String, paneId: String) -> ChatRenderer {
-        renderers[Self.key(machineId, paneId)] ?? Self.defaultRenderer
+        renderers[Self.key(machineId, paneId)] ?? defaultRenderer
     }
 
     public func setRenderer(_ renderer: ChatRenderer, machineId: String, paneId: String) {

@@ -88,7 +88,7 @@ public struct PaneMenu: View {
                 model.toggleChatSplitRenderer(machineId, paneId)
             } label: {
                 Label(cur == .split ? "Exit Side-by-Side Compare" : "Compare Web & ZeroKit Side by Side",
-                      systemImage: cur == .split ? "square.split.2x1.fill" : "square.split.2x1")
+                      systemImage: "square.and.line.vertical.and.square")
             }
             #endif
         }

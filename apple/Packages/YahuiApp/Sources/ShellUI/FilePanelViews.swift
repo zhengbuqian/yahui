@@ -431,22 +431,20 @@ struct FileViewerPanel: View {
         } else {
             ZStack(alignment: .bottomTrailing) {
                 ViewerView(controller: shell.viewer)
-                if Bundle.main.bundleIdentifier == "local.yahui.mac" {
-                    Button {
-                        shell.model.filePanel.toggleViewerRenderer()
-                    } label: {
-                        Text("Web")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(theme.color(.code).opacity(0.92), in: RoundedRectangle(cornerRadius: 5))
-                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(theme.color(.line), lineWidth: 0.75))
-                            .foregroundStyle(theme.color(.secondary))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(10)
-                    .help("Switch File Viewer to ZeroKit Metal renderer")
+                Button {
+                    shell.model.filePanel.toggleViewerRenderer()
+                } label: {
+                    Text("Web")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(theme.color(.code).opacity(0.92), in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(theme.color(.line), lineWidth: 0.75))
+                        .foregroundStyle(theme.color(.secondary))
                 }
+                .buttonStyle(.plain)
+                .padding(10)
+                .help("Switch File Viewer to ZeroKit Metal renderer")
             }
         }
         #else
