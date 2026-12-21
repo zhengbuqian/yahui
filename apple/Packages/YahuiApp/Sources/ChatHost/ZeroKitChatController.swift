@@ -117,8 +117,10 @@ import simd
 #if os(macOS)
     public var paneMenu: (@MainActor () -> [NSMenuItem])?
 #endif
-    /// The touch message box's link for this chat. It has no source yet: the box shows its initial, disabled state.
+    /// The touch message box's link for this chat: its backend is `composer`.
     public let composerLink = ChatComposerLink()
+    /// The composer's rules for this chat (the touch message box draws its state).
+    public let composer = ZeroKitComposerModel()
     public var onComposerEvent: ((ZeroKitChatTimeline.HeaderState, [OutboxEntryValue], ComposerState) -> Void)?
     public var onPresentMediaModal: (([ZeroKitMediaModalItem], Int) -> Void)?
     public var onTakeBackToComposer: (([String], [String]) -> Void)?
@@ -424,6 +426,7 @@ import simd
         self.machineId = machineId
         self.paneId = paneId
         self.model = model
+        wireComposer()
         // Message times say the date only for other days: the local date changing (the app left open overnight)
         // labels them again.
         dayChangeObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
@@ -490,6 +493,7 @@ import simd
             }
             observerId = nil
             session = newSession
+            composerSessionChanged()
             rowAnimById.removeAll()
             animatingRowIds.removeAll()
             invalidateMeasureCaches()
@@ -714,6 +718,74 @@ import simd
 
     private func notifyComposer() {
         onComposerEvent?(timeline.header, timeline.outbox, timeline.composer)
+        // The composer model takes the conversation once per turn of the main queue: pushes come in bursts.
+        guard !composerDue else { return }
+        composerDue = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.composerDue = false
+            self.composer.update(header: self.timeline.header, outbox: self.timeline.outbox, composer: self.timeline.composer)
+        }
+    }
+
+    /// The composer model is to take the conversation's latest state.
+    private var composerDue = false
+
+    /// The draft's key: the conversation's, else the pane's.
+    private var composerDraftKey: String { "\(machineId)/\(session?.conversationId ?? paneId)" }
+
+    /// The composer model behind the touch message box: its state goes to the box, its effects to the app.
+    private func wireComposer() {
+        composerLink.backend = ZeroKitComposerBackend(
+            model: composer,
+            pane: { [weak self] in self.map { ($0.machineId, $0.paneId) } },
+            hidden: { [weak self] in
+                guard let self, let model = self.model else { return false }
+                return model.chats.composerHidden(machineId: self.machineId, paneId: self.paneId)
+            })
+        composer.onState = { [weak self] json in self?.composerLink.update(json) }
+        composer.onDraft = { [weak self] text in
+            guard let self, let model = self.model else { return }
+            model.chats.setDraft(text, key: self.composerDraftKey)
+        }
+        composer.onOpenTerminal = { [weak self] in
+            guard let self, let model = self.model else { return }
+            model.showTerminal(self.machineId, self.paneId)
+        }
+        composer.onOpenLink = { [weak self] raw in
+            guard let self, let model = self.model else { return }
+            let pane = model.catalog.catalog(self.machineId)?.pane(self.paneId)
+            let source = LinkSource(machineId: self.machineId, workspaceId: pane?.workspaceId, terminalId: pane?.terminalId,
+                                    conversationId: self.session?.conversationId)
+            Task { @MainActor in await model.openLink(raw, from: source) }
+        }
+        composer.onPicker = { [weak self] command in
+            guard let self, let session = self.session else { return }
+            Task { @MainActor [weak self] in
+                let r = await session.send(command)
+                guard let self, r.receipt != "refused", let model = self.model else { return }
+                model.showTerminal(self.machineId, self.paneId)
+            }
+        }
+        composer.onSent = { [weak self] in
+            guard let self, self.model?.preferences.scrollToBottomOnSend == true else { return }
+            self.snapToLatest()
+        }
+    }
+
+    /// A new conversation for the composer: its draft, its commands and setting choices.
+    private func composerSessionChanged() {
+        composer.session = session
+        composer.readOnly = session?.viewOnly ?? false
+        composer.reset(draft: model?.chats.draft(key: composerDraftKey) ?? "")
+        composer.setCatalog(nil)
+        guard let s = session else { return }
+        Task { @MainActor [weak self, weak s] in
+            guard let s else { return }
+            let raw = await s.commandsJSON()
+            guard let self, self.session === s else { return }
+            self.composer.setCatalog(ZeroKitCommandCatalog.parse(raw))
+        }
     }
 
     public func requestRender(immediateWake: Bool = false) {
@@ -1172,7 +1244,7 @@ import simd
             if entry.receipt == "refused" {
                 session.dismiss(entry.commandId)
                 if let text = entry.text, !text.isEmpty {
-                    onTakeBackToComposer?([text], [])
+                    takeBackToComposer([text], [])
                 }
             } else if let text = entry.text {
                 Task { @MainActor [weak self] in
@@ -1180,7 +1252,7 @@ import simd
                     guard let self, r.receipt != "refused" else { return }
                     let texts = r.taken.map(\.text)
                     let attIds = r.taken.flatMap(\.attachmentIds)
-                    self.onTakeBackToComposer?(texts, attIds)
+                    self.takeBackToComposer(texts, attIds)
                 }
             }
         case "anyway":
@@ -1196,6 +1268,12 @@ import simd
         default:
             break
         }
+    }
+
+    /// Messages back into the composer (Edit of a refused or held one): the Mac's view takes them when it is there,
+    /// else the composer model (the touch message box).
+    private func takeBackToComposer(_ texts: [String], _ attachmentIds: [String]) {
+        if let cb = onTakeBackToComposer { cb(texts, attachmentIds) } else { composer.takeBack(texts) }
     }
 
     private func isHeadItem(_ entry: ZeroKitChatTimeline.Entry) -> Bool {

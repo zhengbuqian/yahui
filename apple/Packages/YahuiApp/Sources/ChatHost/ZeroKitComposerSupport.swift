@@ -7,8 +7,8 @@ import AppKit
 import SwiftUI
 #endif
 
-/// Platform-independent slash command catalog, model/effort chip resolution, and
-/// human-readable capability/refusal descriptions matching the Web Chat protocol.
+/// Platform-independent slash command catalog, model/effort chip resolution, and the reasons in words, as the
+/// chat page words them (requests.js `REASONS`).
 public struct ZeroKitCommandCatalog: Equatable, Sendable {
     public struct CommandItem: Equatable, Sendable, Identifiable {
         public var id: String { text }
@@ -363,7 +363,7 @@ public struct ZeroKitCommandCatalog: Equatable, Sendable {
     public static func reasonDescription(_ code: String?, agentName: String, fallback: String? = nil) -> (text: String, helpsInTerminal: Bool) {
         let agent = agentName.isEmpty ? "The agent" : agentName
         guard let code, !code.isEmpty else {
-            return (fallback ?? "Unavailable", false)
+            return (fallback ?? "", false)
         }
         let template: String? = switch code {
         case "view_only": "View only on this device"
@@ -393,7 +393,7 @@ public struct ZeroKitCommandCatalog: Equatable, Sendable {
         case "session_unreadable": "Yahui couldn't read the session on {agent}'s panel. A wider pane may help"
         case "no_match": "{agent} named a session this terminal doesn't hold"
         case "session_unclear": "{agent} has another session open in its terminal besides the one this chat shows, and Yahui can't tell which one takes input. Use the terminal"
-        case "session_unverified": "Read-only: install shell integration and restart {agent} to send from here, or use the terminal"
+        case "session_unverified": "Read-only: without Herdr's integration Yahui can't tell in time if {agent} switched sessions in its terminal. Install it (herdr integration install) and restart {agent} to send from here, or use the terminal"
         case "draft_present": "{agent}'s input box in the terminal has text you haven't sent"
         case "request_pending": "Answer the request above first"
         case "menu_open": "A menu is open in {agent}'s terminal"
@@ -401,13 +401,13 @@ public struct ZeroKitCommandCatalog: Equatable, Sendable {
         case "answer_in_terminal": "Answer this in the terminal"
         case "nothing_held": "{agent} holds no queued message now"
         case "request_gone": "Not answered: this dialog is no longer open in the terminal"
-        case "request_changed": "Not answered: the terminal shows a different request now"
+        case "request_changed": "Not answered: the terminal shows a different request now. Read it before answering"
         case "option_gone": "Not answered: that choice is no longer offered"
         case "text_unsupported": "This answer needs text: answer it in the terminal"
         case "selection_not_confirmed": "Not answered: Yahui couldn't confirm the choice in the terminal"
         case "answer_differs": "{agent} recorded a different answer than the one chosen. Check the terminal"
-        case "not_delivered": "Not delivered"
-        case "not_sent": "Not sent: the connection failed"
+        case "not_delivered": "Not answered: it never reached the machine"
+        case "not_sent": "Not answered: the connection failed"
         case "first_run_setup": "{agent} shows its first-run setup: finish it in the terminal"
         case "launch_timeout": "{agent} is taking longer than expected to start"
         case "command_not_found": "{agent} wasn't found on this machine"

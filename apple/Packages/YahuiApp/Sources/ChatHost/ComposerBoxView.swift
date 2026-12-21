@@ -552,10 +552,10 @@ private struct TasksButton: View {
     }
 }
 
-/// The pane's account usage at `now` (`AppModel.paneAccountUsage`), with the session's own rate limits the page
-/// passed; nil while the page has no pane.
+/// The pane's account usage at `now` (`AppModel.paneAccountUsage`), with the session's own rate limits the state
+/// passed; nil while the box has no pane.
 @MainActor private func paneUsage(_ app: AppModel, _ link: ChatComposerLink, _ box: ComposerBox, now: Date) -> PaneAccountUsage? {
-    link.controller.map { app.paneAccountUsage(machineId: $0.machineId, paneId: $0.paneId, session: box.sessionWindows, now: now) }
+    link.pane.map { app.paneAccountUsage(machineId: $0.machineId, paneId: $0.paneId, session: box.sessionWindows, now: now) }
 }
 
 /// The context ring's place in the controls: the ring while it is offered (`ComposerBox.ringOffered`: a context

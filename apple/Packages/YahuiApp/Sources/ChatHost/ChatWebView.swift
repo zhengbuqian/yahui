@@ -191,7 +191,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
         webView = ChatPhoneWebView(frame: .zero, configuration: config)
         #endif
         super.init()
-        composerLink.controller = self
+        composerLink.backend = ChatWebComposerBackend(controller: self)
         // Latency debug switched: the page posts its paint notices, or stops.
         tracingObserver = NotificationCenter.default.addObserver(forName: DebugSwitches.latencyChanged, object: nil, queue: .main) { [weak self] n in
             let on = n.object as? Bool == true

@@ -806,8 +806,8 @@ struct PaneBody: View {
                                        description: Text(L10n.t("plate.unreachableMessage")))
                     .accessibilityIdentifier(active ? "pane.unreachable" : "pane.unreachable.neighbour")
             } else if model.paneMode(machineId, paneId) == .chat, model.chatRenderer(machineId, paneId) == .zerokit {
-                // ZeroKit draws the conversation above the native message box; the box has no source for this
-                // renderer yet: it shows its initial state, in which nothing can be typed or sent.
+                // ZeroKit draws the conversation above the native message box; the box draws the chat's composer
+                // model (`ZeroKitChatController.composer`) and hands it every action.
                 let zk = ZeroKitChatRegistry.shared.controller(machineId: machineId, paneId: paneId, model: model)
                 VStack(spacing: 0) {
                     // Drawn under the status bar and the glass top bar; the content starts below both, where the

@@ -2,17 +2,52 @@ import AppState
 import Foundation
 import ImageIO
 import Observation
-#if os(iOS)
 import UniformTypeIdentifiers
-#endif
 
-/// The native message box on touch (the iPhone's pane, the iPad's chat plate) and its pane's page. The page keeps the
-/// composer's rules and posts what the box shows (`composerState`); the box's actions go to the page
-/// (`yahuiChat.composer.*`), which sends, stops, retries and sets as its own composer would. The
-/// attachment chips come from the host directly (their thumbnails never pass through the page's
-/// state), and "+" opens the host's pickers through the page (it knows whether "+" is offered).
+/// What the native message box's actions go to and where its state comes from: the chat page
+/// (`ChatWebComposerBackend`, the page keeps the composer's rules) or ZeroKit's composer model
+/// (`ZeroKitComposerBackend`). Each action is one of the box's own; the backend applies its rules to it.
+@MainActor public protocol ChatComposerBackend: AnyObject {
+    /// The pane the box belongs to (nil: none yet).
+    var pane: (machineId: String, paneId: String)? { get }
+    /// Show or Hide Composer: the user hid this pane's box (kept in the chat store).
+    var composerHidden: Bool { get }
+    /// The field's text changed.
+    func input(_ text: String)
+    /// Send, or Stop while the button is Stop.
+    func send()
+    /// A status line's or the hint's action, or the answer to Send anyway (`ComposerBox.Status.Act.act`).
+    func act(_ kind: String)
+    /// A model or effort chosen in the sheet.
+    func setting(_ category: String, _ value: String)
+    /// A setting chosen in the agent's own picker (its command typed in the terminal).
+    func picker(_ category: String)
+    /// The context ring's popover shown or closed.
+    func context(_ open: Bool)
+    /// A sub-agent row of the tasks sheet.
+    func task(_ id: String)
+    /// "+": `photos` or `files`.
+    func attach(_ source: String)
+    /// An attachment chip's `remove` or `retry`.
+    func file(_ kind: String, _ id: String)
+    /// A send waiting for its uploads, cancelled.
+    func cancelQueued()
+    /// The field took the keyboard.
+    func focused()
+    /// A session link (its pull request).
+    func open(_ url: String)
+    /// Text dropped on the box, at the draft's end (`quote`: a quote dragged out of a transcript).
+    func dropText(_ text: String, quote: Bool)
+    /// A file or an image dropped on the box, under the host's limits.
+    func dropFile(_ suggested: String?, type: UTType, data: Data)
+}
+
+/// The native message box on touch (the iPhone's pane, the iPad's chat plate) and its backend. The backend keeps
+/// the composer's rules and gives the state the box shows (`composerState`, as the page's JSON); the box's
+/// actions go to the backend, which sends, stops, retries and sets as its own composer would. The attachment
+/// chips come from the host directly (their thumbnails never pass through the state).
 @MainActor @Observable public final class ChatComposerLink {
-    /// The page's last `composerState` (JSON; AppState's `ComposerBox` reads it).
+    /// The backend's last state (JSON; AppState's `ComposerBox` reads it).
     public private(set) var stateJSON: String?
     /// The page's load: a page loaded again counts its text revisions from 0.
     public private(set) var epoch = 0
@@ -20,18 +55,21 @@ import UniformTypeIdentifiers
     public private(set) var files: [ComposerAttachment] = []
     /// The host asks the field to take the keyboard (the handoff from the pane's terminal); the box clears it.
     public var focusPending = false
-    /// Show or Hide Composer: the user hid this pane's box (`ChatWebController.composerHidden`, kept in the chat store).
-    public var hidden: Bool { controller?.composerHidden ?? false }
+    /// Show or Hide Composer: the user hid this pane's box.
+    public var hidden: Bool { backend?.composerHidden ?? false }
     public internal(set) var automaticallyHidden = false
     public var isHidden: Bool { hidden || automaticallyHidden }
 
-    @ObservationIgnored weak var controller: ChatWebController?
+    /// Where the box's actions go; nil: nowhere (the box shows its initial state).
+    @ObservationIgnored public var backend: (any ChatComposerBackend)?
     @ObservationIgnored private var thumbs: [String: CGImage] = [:]
 
     init() {}
 
-    /// `machine/pane` of the page: which chat holds the keyboard (KeyboardHandoff).
-    var paneKey: String? { controller.map { "\($0.machineId)/\($0.paneId)" } }
+    /// The pane the box belongs to.
+    public var pane: (machineId: String, paneId: String)? { backend?.pane }
+    /// `machine/pane` of the chat: which chat holds the keyboard (KeyboardHandoff).
+    var paneKey: String? { pane.map { "\($0.machineId)/\($0.paneId)" } }
 
     func pageLoaded() { epoch += 1; stateJSON = nil }
     func update(_ json: String) { if json != stateJSON { stateJSON = json } }
@@ -59,41 +97,76 @@ import UniformTypeIdentifiers
                                      kCGImageSourceCreateThumbnailWithTransform: true]
         return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
     }
+    // MARK: - The box's actions (the backend applies its rules to each)
 
-    // MARK: - The box's actions (the page applies its rules to each)
+    public func input(_ text: String) { backend?.input(text) }
+    public func send() { backend?.send() }
+    /// check, resolve, retry, dismiss, dismiss-receipt, open-terminal, resolve-gate, verify-session, anyway,
+    /// anyway-go, anyway-cancel.
+    public func act(_ kind: String) { backend?.act(kind) }
+    public func setting(_ category: String, _ value: String) { backend?.setting(category, value) }
+    public func picker(_ category: String) { backend?.picker(category) }
+    /// The context ring's popover shown or closed: while it is shown the backend reads the agent's breakdown and
+    /// puts it in the state (`context.detail`); shown again after a failed read, it reads again.
+    public func context(_ open: Bool) { backend?.context(open) }
+    /// A sub-agent row of the tasks sheet: the backend shows its conversation, which the tasks sheet pushes
+    /// (`SubagentSheets.inTasks`).
+    public func task(_ id: String) { backend?.task(id) }
+    public func attach(_ source: String) { backend?.attach(source) }
+    public func removeFile(_ id: String) { backend?.file("remove", id) }
+    public func retryFile(_ id: String) { backend?.file("retry", id) }
+    public func cancelQueued() { backend?.cancelQueued() }
+    public func focused() { backend?.focused() }
+    public func open(_ url: String) { backend?.open(url) }
+    func dropText(_ text: String, quote: Bool) { backend?.dropText(text, quote: quote) }
+}
 
-    private func page(_ fn: String, _ args: String...) {
-        controller?.call("yahuiChat.composer.\(fn)(\(args.joined(separator: ",")))")
+/// The chat page as the box's backend: every action is the page's `yahuiChat.composer.*`, which applies the web
+/// composer's rules; the page posts the state back (`composerState`).
+@MainActor final class ChatWebComposerBackend: ChatComposerBackend {
+    private weak var controller: ChatWebController?
+    /// Runs a script in the page.
+    private let run: @MainActor (String) -> Void
+
+    init(controller: ChatWebController) {
+        self.controller = controller
+        run = { [weak controller] in controller?.call($0) }
     }
 
-    /// The field's text changed.
-    public func input(_ text: String) { page("input", ChatWebController.js(text)) }
-    /// Send, or Stop while the button is Stop.
-    public func send() { page("send") }
-    /// A status line's action: check, resolve, retry, dismiss, dismiss-receipt, open-terminal.
-    public func act(_ kind: String) { page("act", ChatWebController.js(kind)) }
-    /// A model or effort chosen in the sheet.
-    public func setting(_ category: String, _ value: String) { page("setting", ChatWebController.js(category), ChatWebController.js(value)) }
-    /// A setting chosen in the agent's own picker (its command typed in the terminal).
-    public func picker(_ category: String) { page("picker", ChatWebController.js(category)) }
-    /// The context ring's popover shown or closed: while it is shown the page reads the agent's breakdown and
-    /// puts it in the state (`context.detail`); shown again after a failed read, it reads again.
-    public func context(_ open: Bool) { page("context", open ? "true" : "false") }
-    /// A sub-agent row of the tasks sheet: the page asks the app to show its conversation, which the tasks
-    /// sheet pushes (`SubagentSheets.inTasks`).
-    public func task(_ id: String) { page("task", ChatWebController.js(id)) }
-    /// "+": `photos` or `files`.
-    public func attach(_ source: String) { page("attach", ChatWebController.js(source)) }
-    public func removeFile(_ id: String) { page("file", ChatWebController.js("remove"), ChatWebController.js(id)) }
-    public func retryFile(_ id: String) { page("file", ChatWebController.js("retry"), ChatWebController.js(id)) }
-    /// A send waiting for its uploads, cancelled.
-    public func cancelQueued() { page("cancelQueued") }
-    /// The field took the keyboard: the page's popovers over it close.
-    public func focused() { page("focused") }
-    /// A session link (its pull request): as a link of the page.
-    public func open(_ url: String) { controller?.open(link: url) }
-    /// Text dropped on the box, at the draft's end: a quote dragged out of a transcript as a Markdown quote.
+    /// A backend whose scripts go to `run` (no page).
+    init(run: @escaping @MainActor (String) -> Void) {
+        self.run = run
+    }
+
+    var pane: (machineId: String, paneId: String)? { controller.map { ($0.machineId, $0.paneId) } }
+    var composerHidden: Bool { controller?.composerHidden ?? false }
+
+    /// The script that calls the page's `yahuiChat.composer.<fn>` with `args` (each already a script value).
+    static func script(_ fn: String, _ args: [String]) -> String {
+        "yahuiChat.composer.\(fn)(\(args.joined(separator: ",")))"
+    }
+
+    private func page(_ fn: String, _ args: String...) { run(Self.script(fn, args)) }
+
+    func input(_ text: String) { page("input", ChatWebController.js(text)) }
+    func send() { page("send") }
+    func act(_ kind: String) { page("act", ChatWebController.js(kind)) }
+    func setting(_ category: String, _ value: String) { page("setting", ChatWebController.js(category), ChatWebController.js(value)) }
+    func picker(_ category: String) { page("picker", ChatWebController.js(category)) }
+    func context(_ open: Bool) { page("context", open ? "true" : "false") }
+    func task(_ id: String) { page("task", ChatWebController.js(id)) }
+    func attach(_ source: String) { page("attach", ChatWebController.js(source)) }
+    func file(_ kind: String, _ id: String) { page("file", ChatWebController.js(kind), ChatWebController.js(id)) }
+    func cancelQueued() { page("cancelQueued") }
+    func focused() { page("focused") }
+    /// As a link of the page.
+    func open(_ url: String) { controller?.open(link: url) }
     func dropText(_ text: String, quote: Bool) { page("drop", ChatWebController.js(text), quote ? "true" : "false") }
+    func dropFile(_ suggested: String?, type: UTType, data: Data) {
+        #if os(iOS)
+        controller?.dropFile(suggested, type: type, data: data)
+        #endif
+    }
 }
 
 #if os(iOS)
@@ -121,7 +194,7 @@ extension ChatComposerLink {
     /// Items dropped on the box (an iPad plate): files and images attach under the host's limits, as a drop
     /// on the page does; text goes into the draft (a quote out of a transcript as a Markdown quote).
     public func drop(_ providers: [NSItemProvider]) -> Bool {
-        guard controller != nil, !providers.isEmpty else { return false }
+        guard backend != nil, !providers.isEmpty else { return false }
         for p in providers {
             let types = p.registeredTypeIdentifiers.compactMap { UTType($0) }
             if types.contains(where: { $0.conforms(to: .plainText) }), !types.contains(where: { $0.conforms(to: .image) }) {
@@ -133,7 +206,7 @@ extension ChatComposerLink {
                 let suggested = p.suggestedName
                 p.loadDataRepresentation(forTypeIdentifier: type.identifier) { d, _ in
                     guard let d else { return }
-                    Task { @MainActor [weak self] in self?.controller?.dropFile(suggested, type: type, data: d) }
+                    Task { @MainActor [weak self] in self?.backend?.dropFile(suggested, type: type, data: d) }
                 }
             }
         }
