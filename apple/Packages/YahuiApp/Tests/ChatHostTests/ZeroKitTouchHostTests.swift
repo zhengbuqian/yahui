@@ -87,14 +87,60 @@ struct ZeroKitTouchHostTests {
         #expect(moving < start - 140)
         #expect(c.touchScroller.phase == .decelerating)
 
-        // A finger stops it where it is; its lift taps nothing.
+        // A finger stops it where it is (on the pixel grid, within half a pixel) and it is drawn there; its lift
+        // taps nothing, and nothing moves after the lift, also once the chat is drawn at rest.
         c.touchBegan(now: 10.1)
         _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 10.4)
-        #expect(c.scroll.offset == moving)
+        #expect(abs(c.scroll.offset - moving) <= 0.25)
+        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let held = c.scroll.offset
+        let drawn = c.rowsOnScreenForTesting().map { "\($0.id)@\($0.screenTop)" }
+        #expect(!drawn.isEmpty)
         #expect(!c.takeTouchTap())
         c.touchEnded(now: 10.5)
         #expect(c.touchScroller.phase == .idle)
-        #expect(c.scroll.offset == moving)
+        #expect(c.scroll.offset == held)
+        for i in 1...3 { _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 10.5 + Double(i) / 120) }
+        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(c.scroll.offset == held, "the caught fling does not move on: \(held) → \(c.scroll.offset)")
+        #expect(c.rowsOnScreenForTesting().map { "\($0.id)@\($0.screenTop)" } == drawn)
+    }
+
+    /// A tap at rest on blank space or a message's body puts the keyboard away; one on a button, one that moves past
+    /// the slop, a cancelled one, one during a drag and one that stops a fling do not.
+    @Test func aTapOnNothingThatActsPutsTheKeyboardAwayAndATouchThatStopsAFlingDoesNot() throws {
+        let viewport = CGSize(width: 390, height: 700)
+        let c = controller(rows: 40)
+        let v = try canvas(c, viewport)
+        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+        var rule = ZeroKitTouchKeyboardRule()
+        let p = CGPoint(x: 200, y: 300)
+        func tap(at now: Double, hit: AXRole?, moveBy: CGFloat = 0, cancelled: Bool = false, drag: Bool = false) -> Bool {
+            let touch = NSObject(), id = ObjectIdentifier(touch)
+            c.touchBegan(now: now)
+            rule.began(id, at: p, caught: c.swallowsTouchTap, hit: hit)
+            if drag { rule.dragBegan() }
+            c.touchEnded(now: now + 0.1)
+            _ = c.takeTouchTap()
+            return withExtendedLifetime(touch) { rule.ended(id, at: CGPoint(x: p.x, y: p.y + moveBy), cancelled: cancelled) }
+        }
+        #expect(tap(at: 10, hit: nil), "blank space")
+        #expect(tap(at: 11, hit: .group), "a message's body")
+        #expect(tap(at: 12, hit: nil, moveBy: 7), "within the slop")
+        #expect(!tap(at: 13, hit: .button), "a button")
+        #expect(!tap(at: 14, hit: .link), "a link")
+        #expect(!tap(at: 15, hit: nil, moveBy: 12), "past the slop")
+        #expect(!tap(at: 16, hit: nil, cancelled: true), "cancelled")
+        #expect(!tap(at: 17, hit: nil, drag: true), "a drag")
+
+        // A fling caught by the touch.
+        c.touchBegan(now: 20)
+        c.touchPanBegan(fingerY: 10, now: 20)
+        c.touchPanChanged(fingerY: 110)
+        c.touchPanEnded(fingerVelocityY: 2000, now: 20.02)
+        _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 20.1)
+        #expect(c.touchScroller.phase == .decelerating)
+        #expect(!tap(at: 20.1, hit: nil), "a touch that stops a fling")
     }
 }
 #endif

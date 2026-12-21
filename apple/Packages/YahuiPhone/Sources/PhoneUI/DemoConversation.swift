@@ -6,9 +6,14 @@ import Foundation
 /// the native message box without a hub (PhoneComposerTests and their screenshots). Made-up content;
 /// the protocol's shapes. A prompt is pending for a few seconds, then delivered and in the transcript;
 /// one with "unknown" in it gets no result (Result unknown), one with "refuse" is refused (the terminal's
-/// input box has text). The model and the effort change by `setting.set`; attachments upload at once.
+/// input box has text). The model and the effort change by `setting.set`; attachments upload at once. Made long
+/// (`long`), it has two tasks: a sub-agent that runs (its conversation is `subagentId`, a short one of its own) and
+/// a background shell that finished.
 final class DemoConversation: ConversationHandle, @unchecked Sendable {
     static let id = "demo-conversation"
+    /// The running sub-agent's conversation.
+    static let subagentId = "demo-conversation-subagent"
+    let conversationId: String
     static let delivery: Duration = .seconds(4)
 
     private let lock = NSLock()
@@ -25,9 +30,18 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
     private var effort = "medium"
     private var working = false
 
-    init() {
+    init(id: String = DemoConversation.id) {
+        conversationId = id
         let stream = AsyncStream<ConversationSignal> { c in lock.withLock { continuation = c } }
         iterator = stream.makeAsyncIterator()
+        if id == Self.subagentId {
+            add(id: "s1", kind: "user_message", turn: "S1", text: "Review the compaction plan: does any step delete data before the swap?")
+            add(id: "s2", kind: "assistant_message", turn: "S1",
+                text: "No step deletes data before the swap. The old segments stay until the grace period ends, "
+                    + "so a failed run can always fall back to them. I am now checking how the grace period is configured.")
+            working = true
+            return
+        }
         add(id: "u1", kind: "user_message", turn: "T1", text: "Why does the index build take longer on the second run?")
         add(id: "a1", kind: "assistant_message", turn: "T1",
             text: "The second run rebuilds the segments the first one left sealed, so it reads every vector again. "
@@ -143,17 +157,28 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
                 "{\"id\":\"\(t.id)\",\"position\":\"\(t.position)\",\"revision\":\"1\",\"state\":\"ended\",\"outcome\":\"completed\",\"duration_ms\":4000}"
             }.joined(separator: ",") + "]"
             return ConversationHeaderValue(
-                conversationId: Self.id, agentKind: "claude", generation: "g1", revision: "\(revision)", title: "Index build",
-                activity: working ? "working" : "idle", itemCount: order.count, turnsJSON: turnsJSON,
+                conversationId: conversationId, agentKind: "claude", generation: "g1", revision: "\(revision)",
+                title: conversationId == Self.subagentId ? "Review the compaction plan" : "Index build",
+                activity: working ? "working" : "idle", itemCount: order.count,
+                conversationJSON: "{\"id\":\"\(conversationId)\",\"agent\":{\"kind\":\"claude\"},\"generation\":\"g1\"}", turnsJSON: turnsJSON,
                 infoJSON: "{\"cwd\":\"/Users/example/src/kingfish\",\"settings\":[{\"category\":\"model\",\"value\":\"\(model)\"},{\"category\":\"effort\",\"value\":\"\(effort)\"}],"
                     + "\"context\":{\"used_tokens\":52000,\"window_tokens\":200000}}",
-                liveJSON: "{\"activity\":{\"state\":\"\(working ? "working" : "idle")\"},\"requests\":[],\"queue\":[],\"schedules\":[],\"settings\":[],\"tasks\":[]}",
+                liveJSON: "{\"activity\":{\"state\":\"\(working ? "working" : "idle")\"},\"requests\":[],\"queue\":[],\"schedules\":[],\"settings\":[],"
+                    + "\"tasks\":\(conversationId == Self.id && Self.long ? Self.tasksJSON : "[]")}",
                 // Stop only while it works, as a source says it (03.03 §7.3).
                 capabilitiesJSON: working
                     ? "{\"available\":[\"prompt.submit\",\"agent.interrupt\",\"setting.set\"],\"unavailable\":{}}"
                     : "{\"available\":[\"prompt.submit\",\"setting.set\"],\"unavailable\":{\"agent.interrupt\":\"not_working\"}}")
         }
     }
+
+    /// The long demo's tasks: a sub-agent that runs (started four minutes before the demo first showed it) and a
+    /// background shell that finished.
+    static let tasksJSON = "["
+        + "{\"id\":\"task-review\",\"kind\":\"subagent\",\"title\":\"Review the compaction plan\",\"state\":\"running\","
+        + "\"child_conversation\":\"\(subagentId)\",\"started_at\":\"\(ISO8601DateFormatter().string(from: Date().addingTimeInterval(-240)))\"},"
+        + "{\"id\":\"task-bench\",\"kind\":\"background_shell\",\"title\":\"Benchmark the grouping on machine-a\","
+        + "\"state\":\"completed\",\"duration_ms\":125000}]"
 
     func itemStamps() -> [String: ItemStampValue] { lock.withLock { Dictionary(uniqueKeysWithValues: order.map { ($0, ItemStampValue(revision: "1")) }) } }
     func items(ids: [String]) -> [String] { lock.withLock { ids.compactMap { items[$0] } } }

@@ -1,5 +1,6 @@
 @testable import AppState
 import Foundation
+import Observation
 import Testing
 @testable import ChatHost
 
@@ -29,7 +30,20 @@ import Testing
         return ("delivered", nil, nil, "c2")
     }
     func dismiss(_ id: String) { calls.append("dismiss:\(id)") }
+    /// Contents by id; a missing one is gone, `readError` fails every read.
+    var contents: [String: Data] = [:]
+    var readError: ChatSendError?
+    func readContent(id: String, version: String, size: UInt64, offset: UInt64, maxBytes: UInt64) async throws
+        -> (text: String?, data: Data, nextOffset: UInt64, eof: Bool, size: UInt64) {
+        calls.append("read:\(id)@\(version)")
+        if let readError { throw readError }
+        guard let d = contents[id] else { throw ChatSendError(code: "not_found", message: "") }
+        return (nil, d, UInt64(d.count), true, UInt64(d.count))
+    }
 }
+
+/// Dismissed task keys kept as the app's chat store keeps them (observed).
+@MainActor @Observable final class DismissedStore { var keys: [String] = [] }
 
 @MainActor
 @Suite("ZeroKit composer model and the touch box's state", .serialized)
@@ -298,6 +312,180 @@ struct ZeroKitComposerModelTests {
         c = box(m).context
         #expect(c?.label == "Context 12k / ~200k · ~6% · window estimated")
         #expect(c?.top?.amount == "12.3k / ~200k")
+    }
+
+    /// A breakdown as an agent reports it (03.03 §7.2.1): counted categories, the room, a deferred one, the lists.
+    static let report = #"""
+    {"estimated":true,"used_tokens":98400,"window_tokens":200000,
+     "categories":[{"kind":"system_prompt","label":"System prompt","tokens":3100},
+                   {"kind":"messages","label":"Messages","tokens":73900,"percent":36.95},
+                   {"kind":"free","label":"Free space","tokens":69200},
+                   {"kind":"autocompact_buffer","label":"Autocompact buffer","tokens":45000},
+                   {"kind":"system_tools","label":"System tools (deferred)","tokens":4400,"deferred":true},
+                   {"kind":"novel","label":"Something new","tokens":1000}],
+     "memory_files":[{"name":"/Users/example/src/kingfish/AGENTS.md","source":"Project","tokens":1200},
+                     {"name":"/Users/example/.config/agent/RULES.md","source":"User","tokens":476}],
+     "mcp_servers":[{"name":"demo-docs","count":30,"tokens":9600},{"name":"demo-search","source":"Plugin","count":4,"tokens":1250000}]}
+    """#
+
+    private func breakdownHeader(at: Int? = 98_400, version: String = "v1") -> Header {
+        var h = header()
+        h.usedTokens = 98_400; h.windowTokens = 200_000; h.cwd = "/Users/example/src/kingfish"
+        h.breakdown = .init(contentId: "bd-1", version: version, size: UInt64(Self.report.utf8.count), observedAt: "2026-01-05T10:00:00Z",
+                            atUsedTokens: at)
+        return h
+    }
+
+    @Test func theOpenPopoverReadsTheBreakdownOnceAndShowsItAsThePageDoes() async throws {
+        let (m, s) = make(breakdownHeader())
+        s.contents["bd-1"] = Data(Self.report.utf8)
+        m.home = "/Users/example"
+        m.now = { ZeroKitContextBreakdown.date("2026-01-05T10:05:30Z")! }
+        // Closed: nothing read, no detail.
+        #expect(box(m).context?.detail == nil)
+        #expect(s.calls.isEmpty)
+        let read = m.context(true)
+        // Open: loading until the content is in.
+        #expect(box(m).context?.detail?.state == "loading")
+        await read?.value
+        let c = try #require(box(m).context)
+        let d = try #require(c.detail)
+        #expect(s.calls == ["read:bd-1@v1"])
+        #expect(d.state == "ready" && !d.stale && d.update == nil && d.message == nil)
+        #expect(d.foot == "Estimated as of 5 min ago")
+        #expect(c.top == .init(head: "49% used", amount: "98.4k / 200k"), "the report's own total")
+        #expect(d.rows.map(\.label) == ["System prompt", "Messages", "Something new", "Free space", "Autocompact buffer", "System tools (deferred)"])
+        #expect(d.rows.map(\.part) == ["counted", "counted", "counted", "room", "room", "deferred"])
+        #expect(d.rows.map(\.kind) == ["system_prompt", "messages", "other", "free", "autocompact_buffer", "system_tools"])
+        #expect(d.rows.map(\.tokens) == ["3.1k", "73.9k", "1k", "69.2k", "45k", "4.4k"])
+        #expect(d.rows.map(\.percent) == ["1.6%", "37%", "0.5%", "34.6%", "22.5%", "—"])
+        #expect(d.bar?.segs.map(\.kind) == ["system_prompt", "messages", "other", "free", "autocompact_buffer"])
+        #expect(d.bar?.rest == 7800)
+        #expect(d.groups.map(\.head) == ["Memory files", "Deferred MCP tools"])
+        #expect(d.groups[0].rows.map(\.name) == ["AGENTS.md", "~/.config/agent/RULES.md"])
+        #expect(d.groups[0].count == 2)
+        #expect(d.groups[1].count == 34)
+        #expect(d.groups[1].rows.map(\.source) == ["30 tools", "Plugin · 4 tools"])
+        #expect(d.groups[1].rows.map(\.tokens) == ["9.6k", "1.3M"])
+        // Closed and opened again: not read again.
+        m.context(false)
+        #expect(box(m).context?.detail == nil)
+        await m.context(true)?.value
+        #expect(s.calls == ["read:bd-1@v1"])
+        // The reading moved since the report: stale, with how to update it.
+        var moved = breakdownHeader(); moved.usedTokens = 120_000
+        m.update(header: moved, outbox: [], composer: ComposerState(mode: "send", canSend: true))
+        #expect(box(m).context?.detail?.stale == true)
+        #expect(box(m).context?.detail?.update == "Run /context to update")
+    }
+
+    @Test func aBreakdownThatCannotBeReadSaysSoAndIsReadAgainWhenOpenedAgain() async {
+        let (m, s) = make(breakdownHeader())
+        s.readError = ChatSendError(code: "unreachable", message: "")
+        await m.context(true)?.value
+        #expect(box(m).context?.detail?.state == "failed")
+        #expect(box(m).context?.detail?.message == "Couldn't load it")
+        s.readError = nil
+        s.contents["bd-1"] = Data(Self.report.utf8)
+        m.context(false)
+        await m.context(true)?.value
+        #expect(box(m).context?.detail?.state == "ready")
+        #expect(s.calls == ["read:bd-1@v1", "read:bd-1@v1"])
+        // A new version while open is read; one no longer there is gone.
+        m.update(header: breakdownHeader(version: "v2"), outbox: [], composer: ComposerState(mode: "send", canSend: true))
+        for _ in 0..<50 where box(m).context?.detail?.state == "loading" { await Task.yield() }
+        #expect(s.calls.last == "read:bd-1@v2")
+        s.contents = [:]
+        m.update(header: { var h = breakdownHeader(version: "v3"); h.breakdown = .init(contentId: "bd-9", version: "v3", size: 10, observedAt: nil, atUsedTokens: nil); return h }(),
+                 outbox: [], composer: ComposerState(mode: "send", canSend: true))
+        for _ in 0..<50 where box(m).context?.detail?.state == "loading" { await Task.yield() }
+        #expect(box(m).context?.detail?.state == "gone")
+        #expect(box(m).context?.detail?.message == "No longer available")
+        #expect(box(m).context?.detail?.stale == true, "no reading when it was reported: stale once there is one")
+    }
+
+    @Test func theConversationsAgentNamesThePlaceholder() {
+        let tl = ZeroKitChatTimeline()
+        tl.apply(.apply(headerJSON: #"{"conversation":{"id":"c1","agent":{"kind":"claude"},"generation":"g1"}}"#, upserts: [], removed: []))
+        #expect(tl.header.agentName == "Claude")
+        tl.apply(.apply(headerJSON: #"{"conversation":{"id":"c1","agent":{"kind":"codex","name":"Ferret"},"generation":"g1"}}"#, upserts: [], removed: []))
+        #expect(tl.header.agentName == "Ferret")
+        let m = ZeroKitComposerModel()
+        m.update(header: tl.header, outbox: [], composer: ComposerState(mode: "send", canSend: true))
+        #expect(box(m).placeholder == "Message Ferret")
+    }
+
+    // MARK: - The tasks
+
+    private func task(_ id: String, kind: String? = "subagent", title: String? = nil, state: String?, child: String? = nil,
+                      launchedBy: String? = nil, parent: String? = nil, started: String? = nil, ms: Int? = nil) -> ZeroKitChatTimeline.LiveTaskItem {
+        .init(id: id, kind: kind, title: title, state: state, childConversationId: child, launchedBy: launchedBy, parentTaskId: parent,
+              model: nil, lastEvent: nil, startedAt: started, durationMs: ms, toolCalls: nil, tokens: nil)
+    }
+
+    private func withTasks(_ tasks: [ZeroKitChatTimeline.LiveTaskItem]) -> Header {
+        var h = header(); h.tasks = tasks; return h
+    }
+
+    @Test func theTasksAreTheButtonAndTheSheetsRowsAsThePageSendsThem() throws {
+        // A finished parent with a running child: the child at the top level by its own state; a running parent's
+        // finished child beneath it; one waiting on background work; a task without a title named by its launch.
+        let (m, _) = make(withTasks([
+            task("done-1", title: "Old review", state: "completed", child: "conv-d1", ms: 125_000),
+            task("run-1", title: "Explore the reader", state: "running", child: "conv-r1", started: "2026-01-05T10:00:00Z"),
+            task("sh-1", kind: "background_shell", state: "completed", launchedBy: "call-7", parent: "run-1", ms: 40_000),
+            task("kid-1", title: "Child of old", state: "running", parent: "done-1"),
+            task("wait-1", title: "Waiting one", state: "waiting_background", child: "conv-w1", started: "2026-01-05T09:00:00Z"),
+            task("mon-1", kind: "file_watch", title: "Watch", state: "pending"),
+        ]))
+        m.launchName = { $0 == "call-7" ? "npm test" : nil }
+        let b = box(m)
+        let t = try #require(b.tasks)
+        #expect(t.rows.map(\.id) == ["run-1", "sh-1", "kid-1", "mon-1", "wait-1", "done-1"])
+        #expect(t.rows.map(\.parent) == [nil, "run-1", nil, nil, nil, nil])
+        #expect(t.rows.map(\.name) == ["Explore the reader", "npm test", "Child of old", "Watch", "Waiting one", "Old review"])
+        #expect(t.rows.map(\.kindLabel) == ["Sub-agent", "Background shell", "Sub-agent", "File watch", "Sub-agent", "Sub-agent"])
+        #expect(t.rows.map(\.since) == ["2026-01-05T10:00:00Z", nil, nil, nil, nil, nil], "only a running one is timed")
+        #expect(t.rows.map(\.duration) == [nil, "40s", nil, nil, nil, "2m 05s"])
+        #expect(t.rows.map(\.child) == ["conv-r1", nil, nil, nil, "conv-w1", "conv-d1"])
+        #expect(b.tasksButton == 3, "run-1, kid-1 and mon-1 run")
+        #expect(t.sections.running.map(\.id) == ["run-1", "sh-1", "kid-1", "mon-1"])
+        #expect(t.sections.running.map(\.depth) == [0, 1, 0, 0])
+        #expect(t.sections.waiting.map(\.id) == ["wait-1"])
+        #expect(t.sections.finished.map { $0.map(\.id) } == [["done-1"]])
+        // No task: no button.
+        m.update(header: withTasks([]), outbox: [], composer: ComposerState(mode: "send", canSend: true))
+        #expect(box(m).tasks == nil && box(m).tasksButton == nil)
+    }
+
+    @Test func dismissedTasksLeaveTheBoxWhenTheyAreDismissed() async {
+        let store = DismissedStore()
+        let (m, _) = make(withTasks([task("a", title: "A", state: "running"), task("b", title: "B", state: "completed", started: "2026-01-05T10:00:00Z")]))
+        m.dismissedOf = { store.keys }
+        #expect(box(m).tasks?.rows.map(\.id) == ["a", "b"])
+        store.keys = ["b@2026-01-05T10:00:00Z"]
+        for _ in 0..<50 where box(m).tasks?.rows.count == 2 { await Task.yield() }
+        #expect(box(m).tasks?.rows.map(\.id) == ["a"], "a dismissal updates the box without a new header")
+        // A running task with that key is not dismissed.
+        store.keys = ["a"]
+        for _ in 0..<50 where box(m).tasks?.rows.count == 1 { await Task.yield() }
+        #expect(box(m).tasks?.rows.map(\.id) == ["a", "b"])
+    }
+
+    @Test func aSubAgentRowOpensItsConversationAndItsStateFollows() {
+        let (m, _) = make(withTasks([task("r", title: "Reader", state: "running", child: "conv-r"), task("s", kind: "background_shell", title: "Shell", state: "running")]))
+        var opened: [String] = [], states: [String] = []
+        m.onOpenTask = { opened.append("\($0)|\($1)|\($2 ?? "-")") }
+        m.onTaskState = { states.append("\($0)|\($1 ?? "-")") }
+        m.task("s")
+        #expect(opened.isEmpty, "a shell opens nothing")
+        m.task("r")
+        #expect(opened == ["conv-r|Reader|running"])
+        m.update(header: withTasks([task("r", title: "Reader", state: "completed", child: "conv-r")]), outbox: [], composer: ComposerState(mode: "send", canSend: true))
+        #expect(states == ["conv-r|completed"])
+        m.taskSheetClosed()
+        m.update(header: withTasks([task("r", title: "Reader", state: "failed", child: "conv-r")]), outbox: [], composer: ComposerState(mode: "send", canSend: true))
+        #expect(states == ["conv-r|completed"], "not followed once the sheet closed")
     }
 
     @Test func webLinksOnly() {

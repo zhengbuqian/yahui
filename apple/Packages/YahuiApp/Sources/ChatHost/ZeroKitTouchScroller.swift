@@ -82,9 +82,11 @@ public struct ZeroKitTouchScroller: Sendable {
     }
 
     /// A finger came down. While idle the scroller takes `offset` (the position others last set). A running
-    /// motion stops where it is (`held`); returns true then: that touch is not a tap.
+    /// motion stops where it is (`held`), within the ends on the pixel grid of `scale` (pixels per point; 0: no
+    /// grid), where the end of a motion comes to rest: the content does not move again when the finger lifts.
+    /// Returns true then: that touch is not a tap.
     @discardableResult
-    public mutating func touchDown(now: Double, offset: Float) -> Bool {
+    public mutating func touchDown(now: Double, offset: Float, scale: Float = 0) -> Bool {
         switch phase {
         case .idle:
             position = offset
@@ -92,6 +94,9 @@ public struct ZeroKitTouchScroller: Sendable {
         case .decelerating, .springing:
             advance(to: now)
             phase = .held
+            if scale > 0, position >= 0, position <= maxOffset {
+                position = max(0, min(maxOffset, (position * scale).rounded() / scale))
+            }
             return true
         case .held, .tracking:
             return false

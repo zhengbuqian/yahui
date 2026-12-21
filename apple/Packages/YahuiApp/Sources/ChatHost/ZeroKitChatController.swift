@@ -1369,7 +1369,7 @@ import simd
 
     /// A finger came down: a fling, bounce or scroll animation stops at once, and that touch does not tap.
     public func touchBegan(now: CFTimeInterval) {
-        swallowsTouchTap = touchScroller.touchDown(now: now, offset: scroll.offset)
+        swallowsTouchTap = touchScroller.touchDown(now: now, offset: scroll.offset, scale: lastRenderScale)
         if !swallowsTouchTap && !touchScroller.isActive && scroll.isInMotion {
             scroll.snapTo(scroll.offset)
             swallowsTouchTap = true

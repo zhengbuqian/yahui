@@ -51,6 +51,30 @@ struct ZeroKitTouchScrollerTests {
         #expect(abs(c60 - d120) < 0.01)
     }
 
+    /// A finger that stops a motion holds it on the pixel grid, where the end of a motion rests (the content is put
+    /// there at rest): its lift moves nothing. Without a grid it holds where the motion was.
+    @Test func aCaughtMotionIsHeldOnThePixelGridAndStaysThereAfterTheLift() {
+        var s = ZeroKitTouchScroller(position: 500, maxOffset: 100_000, viewportLength: 800)
+        s.beginTracking(fingerY: 0, now: 0, offset: 500)
+        s.release(velocity: 3000, now: 0)
+        var plain = s
+        plain.advance(to: 0.2031)
+        let moving = plain.position
+        #expect((moving * 3).rounded() / 3 != moving, "the motion is between pixels then: \(moving)")
+        let stopped = s.touchDown(now: 0.2031, offset: 0, scale: 3)
+        #expect(stopped)
+        #expect(s.phase == .held)
+        #expect(abs(s.position - moving) <= 1.0 / 6 + 0.0001)
+        #expect(s.position == (s.position * 3).rounded() / 3, "on the grid: \(s.position)")
+        let held = s.position
+        s.liftWithoutTracking(now: 0.5)
+        #expect(s.phase == .idle)
+        #expect(s.position == held)
+        let stoppedPlain = plain.touchDown(now: 0.2031, offset: 0)
+        #expect(stoppedPlain)
+        #expect(plain.position == moving)
+    }
+
     @Test func aTouchDuringDecelerationStopsItAtOnceAndIsNotATap() {
         var s = ZeroKitTouchScroller(position: 500, maxOffset: 100_000, viewportLength: 800)
         s.beginTracking(fingerY: 0, now: 0, offset: 500)

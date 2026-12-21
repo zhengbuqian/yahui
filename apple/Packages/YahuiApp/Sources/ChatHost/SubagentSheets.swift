@@ -3,6 +3,18 @@ import Foundation
 import Observation
 import SwiftUI
 
+/// What opens a sub-agent sheet: a chat's page, or a ZeroKit chat's message box. Its app is told which sub-agent
+/// is shown; it is told when the sheet closes.
+@MainActor protocol SubagentSheetOpener: AnyObject {
+    var model: AppModel? { get }
+    /// The sheet it opened closed (`conversationId`: the sheet's first level).
+    func subagentSheetClosed(_ conversationId: String)
+}
+
+extension ChatWebController: SubagentSheetOpener {
+    func subagentSheetClosed(_ conversationId: String) { call("yahuiChat.sheetClosed(\(ChatWebController.js(conversationId)))") }
+}
+
 /// The iPhone's sub-agent sheet: a sub-agent opened from a chat is shown in a
 /// native sheet with its own chat page, not in the page's side view. One stack: a sub-agent opened
 /// from inside the sheet (a nested one) is pushed and the sheet's back button pops it.
@@ -27,8 +39,8 @@ import SwiftUI
     nonisolated static let panePrefix = "sub:"
 
     public var stack: [Entry] = []
-    /// The page that opened the first one (told when the sheet closes).
-    @ObservationIgnored weak var opener: ChatWebController?
+    /// What opened the first one (told when the sheet closes).
+    @ObservationIgnored weak var opener: (any SubagentSheetOpener)?
     @ObservationIgnored private var sessions: [String: ChatSession] = [:]
     /// Why a sheet's conversation could not be watched (its page says so instead of loading forever).
     @ObservationIgnored private var failures: [String: String] = [:]
@@ -53,7 +65,7 @@ import SwiftUI
         return String(describing: error)
     }
 
-    func open(_ e: Entry, from page: ChatWebController) {
+    func open(_ e: Entry, from page: any SubagentSheetOpener) {
         if stack.isEmpty { opener = page }
         if let i = stack.firstIndex(where: { $0.conversationId == e.conversationId }) {
             stack.removeSubrange((i + 1)...)
@@ -118,7 +130,7 @@ import SwiftUI
         sessions = [:]
         failures = [:]
         tellShown()
-        if let first { opener?.call("yahuiChat.sheetClosed(\(ChatWebController.js(first)))") }
+        if let first { opener?.subagentSheetClosed(first) }
         opener = nil
     }
 

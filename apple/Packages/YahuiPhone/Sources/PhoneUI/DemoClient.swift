@@ -652,7 +652,7 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
     func openTerminalView(machineId: String, terminalId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle { throw Unavailable() }
     func watchConversation(machineId: String, conversationId: String) throws -> any ConversationHandle {
         guard conversationId.hasPrefix(DemoConversation.id) else { throw Unavailable() }
-        return DemoConversation()
+        return DemoConversation(id: conversationId)
     }
     func shutdown() { lock.withLock { continuation?.finish(); continuation = nil } }
 }

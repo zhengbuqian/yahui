@@ -1431,10 +1431,11 @@ public final class ZeroKitChatTimeline {
         if let hm = obj["has_more"] as? Bool { header.hasMore = hm }
         if let idx = obj["index_state"] as? String { header.indexState = idx }
 
-        if let conv = obj["conversation"] as? [String: Any] {
-            if let name = conv["agent_name"] as? String, !name.isEmpty {
+        // The conversation's agent (`Conversation.agent`: its kind and display name).
+        if let agent = (obj["conversation"] as? [String: Any])?["agent"] as? [String: Any] {
+            if let name = agent["name"] as? String, !name.isEmpty {
                 header.agentName = name
-            } else if let kind = conv["agent_kind"] as? String, !kind.isEmpty {
+            } else if let kind = agent["kind"] as? String, !kind.isEmpty {
                 header.agentName = ChatSession.displayName(kind)
             }
         }

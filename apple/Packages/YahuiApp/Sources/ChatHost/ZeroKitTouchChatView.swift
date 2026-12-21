@@ -1,11 +1,50 @@
+import CoreGraphics
+import ZeroKitCore
 #if os(iOS)
 import AppState
 import DesignSystem
 import QuartzCore
 import SwiftUI
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+#endif
+
+/// When a touch on the chat puts the keyboard away (the message box gives up the focus), as a tap on a
+/// conversation does anywhere: a tap (lifted within the canvas's tap slop of where it came down, not cancelled,
+/// no drag begun meanwhile) that stopped no moving scroll and came down on nothing that acts on a tap. A message's
+/// body acts on none; a button, link, toggle or image does, and keeps the keyboard.
+struct ZeroKitTouchKeyboardRule {
+    /// The canvas's tap slop (pt): a touch that moves further is not a tap.
+    static let slop: CGFloat = 8
+    /// The touches down that may put the keyboard away, where each came down.
+    private var downs: [ObjectIdentifier: CGPoint] = [:]
+
+    /// A finger came down at `point`. `caught`: it stopped a moving scroll; `hit`: the role of the region under it.
+    mutating func began(_ id: ObjectIdentifier, at point: CGPoint, caught: Bool, hit: AXRole?) {
+        downs[id] = caught || hit.map(Self.acts) == true ? nil : point
+    }
+
+    /// A drag began: no touch down now is a tap.
+    mutating func dragBegan() { downs.removeAll() }
+
+    /// The touch lifted at `point` (or was cancelled): true when it puts the keyboard away.
+    mutating func ended(_ id: ObjectIdentifier, at point: CGPoint, cancelled: Bool) -> Bool {
+        guard let down = downs.removeValue(forKey: id), !cancelled else { return false }
+        return hypot(point.x - down.x, point.y - down.y) <= Self.slop
+    }
+
+    /// The roles of the regions that act on a tap.
+    static func acts(_ role: AXRole) -> Bool {
+        switch role {
+        case .button, .toggle, .tab, .slider, .popUpButton, .menu, .menuItem, .link, .image, .textField, .textArea, .searchField:
+            true
+        default:
+            false
+        }
+    }
+}
+
+#if os(iOS)
 
 /// A chat drawn by ZeroKit on touch: the library's canvas for one `ZeroKitChatController`, scrolled by the finger.
 public struct ZeroKitTouchChatView: UIViewRepresentable {
@@ -37,6 +76,7 @@ public struct ZeroKitTouchChatView: UIViewRepresentable {
         controller.theme = theme
         controller.showFrameRate = showFrameRate
         controller.attach(session: session, launchJSON: launchJSON)
+        controller.hostComposer()
         view.host(controller, isLight: theme.appearance == .light)
         if changed { controller.requestRender(immediateWake: true) }
     }
@@ -48,7 +88,7 @@ public struct ZeroKitTouchChatView: UIViewRepresentable {
 /// and starts below it, `contentTop`) and the pan that scrolls the chat. The canvas is suspended while the app is in
 /// the background, where no GPU work is allowed: from did-enter-background to will-enter-foreground. While the app is
 /// only inactive (Control Centre, a banner, the app switcher opening) it keeps drawing, so the last frame shown, which
-/// the system's snapshot takes, is current.
+/// the system's snapshot takes, is current. A tap on the chat puts the keyboard away (`ZeroKitTouchKeyboardRule`).
 public final class ZeroKitTouchChatHostView: UIView {
     private let canvas: ZeroKitIOSCanvasView?
     private let adapter = ZeroKitTouchChatAdapter()
@@ -147,12 +187,13 @@ public final class ZeroKitTouchChatHostView: UIView {
 }
 
 /// The library's touch page controller over the chat controller: steps and draws it with the safe area (at the top,
-/// down to `contentTop` at least) as content insets, and gives it taps, touches and the pan. The canvas calls none of
-/// it while suspended.
+/// down to `contentTop` at least) as content insets, and gives it taps, touches and the pan; a tap on nothing that
+/// acts on it puts the keyboard away (`ZeroKitTouchKeyboardRule`). The canvas calls none of it while suspended.
 @MainActor final class ZeroKitTouchChatAdapter: NSObject, ZeroKitIOSPageController, UIGestureRecognizerDelegate {
     weak var chat: ZeroKitChatController?
-    /// The canvas, for its place in the window.
+    /// The canvas, for its place in the window and its last scene (what a touch comes down on).
     weak var view: UIView?
+    private var keyboard = ZeroKitTouchKeyboardRule()
     /// Where the content starts in the window: below the bars over the canvas's top, which its own safe area
     /// leaves out (they are SwiftUI's).
     var contentTop: CGFloat?
@@ -239,6 +280,9 @@ public final class ZeroKitTouchChatHostView: UIView {
         #if DEBUG
         lastDown = "\(before)>\(Self.describe(chat))"
         #endif
+        // What the canvas takes the tap for: the region under the finger in the scene drawn.
+        let hit = (view as? ZeroKitIOSCanvasView)?.lastScene?.hitTest(pointPt: pointPt)
+        keyboard.began(id, at: pointPt, caught: chat.swallowsTouchTap, hit: hit?.role)
         // Claimed, so the lift is reported too.
         return true
     }
@@ -249,6 +293,7 @@ public final class ZeroKitTouchChatHostView: UIView {
         #if DEBUG
         lastUp = Self.describe(chat)
         #endif
+        if keyboard.ended(id, at: pointPt, cancelled: cancelled) { view?.window?.endEditing(true) }
     }
 
     #if DEBUG
@@ -258,8 +303,9 @@ public final class ZeroKitTouchChatHostView: UIView {
     }
 
     /// The UI tests' reading: the scroller now, the last touch-down (before>after) and lift, the taps acted on and
-    /// dropped, the content's top inset, whether the chat follows the latest message, and the canvas's frames and
-    /// suspension (`noteSuspended`).
+    /// dropped, the content's top inset, whether the chat follows the latest message, the canvas's frames and
+    /// suspension (`noteSuspended`), the viewport's height, and the latest item's text (`lastItem`, its spaces as
+    /// `_`).
     var debugState: String {
         guard let chat else { return "none" }
         return "now=\(Self.describe(chat)) max=\(String(format: "%.1f", chat.scroll.maxOffset)) down=\(lastDown) up=\(lastUp) "
@@ -268,7 +314,14 @@ public final class ZeroKitTouchChatHostView: UIView {
             + "viewTop=\(String(format: "%.1f", view?.convert(CGPoint.zero, to: nil).y ?? -1)) follow=\(chat.isAutoFollow ? 1 : 0) "
             + "suspended=\((view as? ZeroKitIOSCanvasView)?.isSuspended == true ? 1 : 0) frames=\(frames) "
             + "suspends=\(suspends) framesAtSuspend=\(framesAtSuspend) framesAtResume=\(framesAtResume) "
-            + "offsetAtSuspend=\(String(format: "%.1f", offsetAtSuspend))"
+            + "offsetAtSuspend=\(String(format: "%.1f", offsetAtSuspend)) "
+            + "viewHeight=\(String(format: "%.1f", view?.bounds.height ?? -1)) items=\(chat.timeline.orderedEntries.count) "
+            + "lastItem=\(Self.oneWord(chat.timeline.orderedEntries.last?.rawMarkdown ?? ""))"
+    }
+
+    /// `s` as one word of the reading: whitespace as `_`.
+    static func oneWord(_ s: String) -> String {
+        s.split(whereSeparator: { $0.isWhitespace }).joined(separator: "_")
     }
     #endif
 
@@ -277,6 +330,7 @@ public final class ZeroKitTouchChatHostView: UIView {
         let now = CACurrentMediaTime()
         switch pan.state {
         case .began:
+            keyboard.dragBegan()
             chat.touchPanBegan(fingerY: pan.translation(in: view).y, now: now)
         case .changed:
             chat.touchPanChanged(fingerY: pan.translation(in: view).y)

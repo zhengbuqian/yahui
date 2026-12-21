@@ -16,6 +16,9 @@ private func nul(_ v: Any?) -> Any { v ?? NSNull() }
     func resolve(_ id: String) async -> String?
     func retry(_ id: String) async -> (receipt: String, reason: String?, message: String?, commandId: String?)
     func dismiss(_ id: String)
+    /// A content's bytes (the context breakdown's).
+    func readContent(id: String, version: String, size: UInt64, offset: UInt64, maxBytes: UInt64) async throws
+        -> (text: String?, data: Data, nextOffset: UInt64, eof: Bool, size: UInt64)
 }
 
 extension ChatSession: ZeroKitComposerSession {}
@@ -73,6 +76,19 @@ extension ChatSession: ZeroKitComposerSession {}
     public var canOpenTerminal = true
     /// This device only views the conversation (the source lists no override for it either).
     public var readOnly = false
+    /// The machine's home folder: memory files under it are named from "~".
+    public var home: String?
+    /// The time now ("As of 5 min ago").
+    @ObservationIgnored public var now: () -> Date = { Date() }
+    /// The keys of this conversation's finished tasks the user dismissed (`ZeroKitTaskDismissal.key`): they leave
+    /// the tasks. Read through an observation, so a dismissal anywhere updates the box.
+    @ObservationIgnored public var dismissedOf: (() -> [String])? { didSet { watchDismissed() } }
+    /// The short name of the call that launched a task (`launched_by`), for a task without a title.
+    @ObservationIgnored public var launchName: ((String) -> String?)?
+    /// A sub-agent row of the tasks sheet: its conversation, its name and its state, to be shown.
+    @ObservationIgnored public var onOpenTask: ((_ conversationId: String, _ title: String, _ state: String?) -> Void)?
+    /// The state of the sub-agent being shown changed.
+    @ObservationIgnored public var onTaskState: ((_ conversationId: String, _ state: String?) -> Void)?
 
     @ObservationIgnored public weak var session: (any ZeroKitComposerSession)?
     /// The box's state as JSON, each time it changes.
@@ -92,6 +108,14 @@ extension ChatSession: ZeroKitComposerSession {}
     @ObservationIgnored private var textRev = 0
     @ObservationIgnored private var focusRev = 0
     @ObservationIgnored private var lastJSON: String?
+    /// The context breakdowns read, by `id@version`.
+    @ObservationIgnored private var breakdowns: [String: ZeroKitContextBreakdown.Read] = [:]
+    /// While the popover is open its "As of" is kept current.
+    @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private var dismissed: Set<String> = []
+    @ObservationIgnored private var dismissedWatch = 0
+    /// The sub-agent shown from the tasks sheet and its state as last told.
+    @ObservationIgnored private var shownTask: (id: String, state: String?)?
 
     public init() {}
 
@@ -107,6 +131,12 @@ extension ChatSession: ZeroKitComposerSession {}
         followOwn()
         settleSetting()
         if verifyNote != nil && verifyState == nil { verifyNote = nil }
+        // A new breakdown while the popover is open is read (a failed one is read again only when it is opened).
+        if contextOpen { readBreakdown(again: false) }
+        if let c = shownTask {
+            let state = header.tasks.first { $0.childConversationId == c.id }?.state
+            if state != c.state { shownTask?.state = state; onTaskState?(c.id, state) }
+        }
         publish()
     }
 
@@ -122,7 +152,10 @@ extension ChatSession: ZeroKitComposerSession {}
         own = nil; receipt = nil; anyway = nil; letGo = []
         settingBusy = nil; settingFailed = nil; settingUnconfirmed = nil
         verifyBusy = false; verifyNote = nil; contextOpen = false
+        ticker?.cancel(); ticker = nil
+        shownTask = nil
         seenDraft = nil
+        watchDismissed()
         publish()
     }
 
@@ -373,8 +406,157 @@ extension ChatSession: ZeroKitComposerSession {}
         let label = "Context \(Self.ringTokens(used)) / \(est)\(Self.ringTokens(win)) · \(est)\(p)%\(est.isEmpty ? "" : " · window estimated")"
         let exact = Double(used) / Double(win) * 100
         let head = "\(exact > 0 && exact < 1 ? "<1" : "\(Int(exact.rounded()))")% used"
-        return ["percent": p, "label": label, "breakdown": header.breakdown != nil, "open": contextOpen,
-                "top": ["head": head, "amount": "\(Self.popoverTokens(used)) / \(est)\(Self.popoverTokens(win))"], "detail": NSNull()]
+        var out: [String: Any] = ["percent": p, "label": label, "breakdown": header.breakdown != nil, "open": contextOpen,
+                                  "top": ["head": head, "amount": "\(Self.popoverTokens(used)) / \(est)\(Self.popoverTokens(win))"],
+                                  "detail": NSNull()]
+        guard contextOpen, let bd = header.breakdown else { return out }
+        // The breakdown while the popover is open: its state, the report's words, stale once the reading moved
+        // from what it was when the agent reported (none then: once there is one), and when it was reported.
+        let read = breakdowns[Self.key(bd)] ?? .loading
+        let stale = bd.atUsedTokens.map { $0 != used } ?? true
+        var estimated = false
+        var d: [String: Any] = ["stale": stale, "update": stale ? "Run /context to update" : NSNull(), "message": NSNull(),
+                                "bar": NSNull(), "rows": [Any](), "groups": [Any]()]
+        switch read {
+        case .loading: d["state"] = "loading"
+        case .failed(let gone):
+            d["state"] = gone ? "gone" : "failed"
+            d["message"] = gone ? "No longer available" : "Couldn't load it"
+        case .ready(let report):
+            d["state"] = "ready"
+            estimated = report["estimated"] as? Bool == true
+            let parts = ZeroKitContextBreakdown.parts(report, used: used, window: win, windowEstimated: header.windowEstimated,
+                                                      cwd: header.cwd, home: home)
+            if !(parts["top"] is NSNull) { out["top"] = parts["top"] }
+            d["bar"] = parts["bar"]; d["rows"] = parts["rows"]; d["groups"] = parts["groups"]
+        }
+        d["foot"] = (estimated ? "Estimated as of " : "As of ") + ZeroKitContextBreakdown.ago(bd.observedAt, now: now())
+        out["detail"] = d
+        return out
+    }
+
+    private static func key(_ ref: ZeroKitChatTimeline.ContextBreakdownRef) -> String { "\(ref.contentId)@\(ref.version)" }
+
+    /// Reads the agent's breakdown once per version (`again`: a failed read is read again); the box gets it when
+    /// it is in.
+    @discardableResult private func readBreakdown(again: Bool) -> Task<Void, Never>? {
+        guard let ref = header.breakdown, let session else { return nil }
+        let key = Self.key(ref)
+        switch breakdowns[key] {
+        case .failed where again, nil: break
+        default: return nil
+        }
+        breakdowns[key] = .loading
+        return Task { @MainActor [weak self] in
+            let read = await ZeroKitContextBreakdown.read(ref) { offset, maxBytes in
+                let r = try await session.readContent(id: ref.contentId, version: ref.version, size: ref.size, offset: offset, maxBytes: maxBytes)
+                return (r.data, r.nextOffset, r.eof)
+            }
+            guard let self else { return }
+            self.breakdowns[key] = read
+            self.publish()
+        }
+    }
+
+    // MARK: - The tasks
+
+    /// A task's group: `done` (finished), `waiting` (on background work: not counted, not timed) or `running`.
+    static func taskGroup(_ t: ZeroKitChatTimeline.LiveTaskItem) -> String {
+        t.isDone ? "done" : t.state == "waiting_background" ? "waiting" : "running"
+    }
+
+    /// A task's kind in words; a word not known here, as it is.
+    static func taskKind(_ kind: String?) -> String {
+        guard let k = kind, !k.isEmpty else { return "Task" }
+        switch k {
+        case "subagent": return "Sub-agent"
+        case "background_agent": return "Background agent"
+        case "background_shell": return "Background shell"
+        case "monitor": return "Monitor"
+        case "workflow": return "Workflow"
+        default:
+            let w = k.replacingOccurrences(of: "_", with: " ")
+            return w.prefix(1).uppercased() + w.dropFirst()
+        }
+    }
+
+    /// A duration in words: "<1s", "40s", "2m 05s", "1h 05m", "2d 3h".
+    static func duration(_ ms: Int) -> String {
+        if ms < 1000 { return "<1s" }
+        let s = Int((Double(ms) / 1000).rounded())
+        if s < 60 { return "\(s)s" }
+        let m = s / 60, r = s % 60
+        if m < 60 { return "\(m)m " + String(format: "%02d", r) + "s" }
+        let h = m / 60
+        if h < 24 { return "\(h)h " + String(format: "%02d", m % 60) + "m" }
+        return "\(h / 24)d \(h % 24)h"
+    }
+
+    /// The tasks as listed, each with its depth, in the order drawn: the groups in turn (running, waiting, done),
+    /// each in the source's order. A task whose parent is among them is drawn directly beneath it, unless the parent
+    /// finished and the task did not (then it is at the top level by its own state, as is a task whose parent is not
+    /// there); parents that name each other: the first at the top level, the others beneath it.
+    static func taskList(_ tasks: [ZeroKitChatTimeline.LiveTaskItem]) -> [(task: ZeroKitChatTimeline.LiveTaskItem, depth: Int)] {
+        var byId: [String: Int] = [:]
+        for (i, t) in tasks.enumerated() { byId[t.id] = i }
+        var kids: [String: [Int]] = [:]
+        var roots: [Int] = []
+        for (i, t) in tasks.enumerated() {
+            if let pid = t.parentTaskId, pid != t.id, let p = byId[pid], !(tasks[p].isDone && !t.isDone) {
+                kids[tasks[p].id, default: []].append(i)
+            } else {
+                roots.append(i)
+            }
+        }
+        var out: [(task: ZeroKitChatTimeline.LiveTaskItem, depth: Int)] = []
+        var placed: Set<Int> = []
+        func walk(_ i: Int, _ depth: Int) {
+            guard placed.insert(i).inserted else { return }
+            out.append((tasks[i], depth))
+            for c in kids[tasks[i].id] ?? [] { walk(c, depth + 1) }
+        }
+        for from in [roots, Array(tasks.indices)] {
+            for g in ["running", "waiting", "done"] {
+                for i in from where taskGroup(tasks[i]) == g { walk(i, 0) }
+            }
+        }
+        return out
+    }
+
+    /// A task's name: its title, else the short name of the call that launched it, else its id.
+    private func taskName(_ t: ZeroKitChatTimeline.LiveTaskItem) -> String {
+        if let title = t.title, !title.isEmpty { return title }
+        if let call = t.launchedBy, let name = launchName?(call), !name.isEmpty { return name }
+        return t.id
+    }
+
+    /// The tasks not dismissed, as the tasks button and its sheet draw them; null without any.
+    func tasksState() -> Any {
+        let shown = ZeroKitTaskDismissal.shown(header.tasks, dismissed: dismissed)
+        guard !shown.isEmpty else { return NSNull() }
+        let rows = Self.taskList(shown).map { (t, depth) -> [String: Any] in
+            let group = Self.taskGroup(t)
+            return ["id": t.id, "name": taskName(t), "kind": nul(t.kind), "kindLabel": Self.taskKind(t.kind), "state": nul(t.state),
+                    "group": group, "since": group == "running" ? nul(t.startedAt) : NSNull(),
+                    "duration": group == "done" ? nul(t.durationMs.map(Self.duration)) : NSNull(),
+                    "child": nul(t.childConversationId), "parent": depth > 0 ? nul(t.parentTaskId) : NSNull()]
+        }
+        return ["running": shown.filter { Self.taskGroup($0) == "running" }.count, "rows": rows] as [String: Any]
+    }
+
+    /// The dismissed tasks read again, and again whenever they change.
+    private func watchDismissed() {
+        dismissedWatch += 1
+        let id = dismissedWatch
+        guard let read = dismissedOf else { dismissed = []; return }
+        let now = withObservationTracking { Set(read()) } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, id == self.dismissedWatch else { return }
+                self.watchDismissed()
+                self.publish()
+            }
+        }
+        dismissed = now
     }
 
     // MARK: - The box's state
@@ -398,7 +580,7 @@ extension ChatSession: ZeroKitComposerSession {}
             "links": mode == "readonly" ? [] : header.links.filter { $0.url.hasPrefix("http://") || $0.url.hasPrefix("https://") }.map {
                 ["url": $0.url, "label": $0.label, "kind": nul($0.kind)] as [String: Any]
             },
-            "tasks": NSNull(),
+            "tasks": tasksState(),
         ]
         if mode == "send", let st = statusLine(hint) {
             var o: [String: Any] = ["bad": st.bad, "head": st.head, "words": st.words, "acts": st.acts.map(Self.actJSON)]
@@ -605,13 +787,38 @@ extension ChatSession: ZeroKitComposerSession {}
         onPicker?(command)
     }
 
-    /// The context ring's popover shown or closed.
-    public func context(_ open: Bool) {
+    /// The context ring's popover shown or closed. Shown, the agent's breakdown is read (once per version; shown
+    /// again after a failed read, read again) and its "As of" kept current.
+    @discardableResult public func context(_ open: Bool) -> Task<Void, Never>? {
         contextOpen = open && contextState() != nil
+        let read = contextOpen ? readBreakdown(again: true) : nil
+        if contextOpen, ticker == nil {
+            ticker = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(30))
+                    guard let self, !Task.isCancelled else { return }
+                    self.publish()
+                }
+            }
+        } else if !contextOpen {
+            ticker?.cancel(); ticker = nil
+        }
         publish()
+        return read
     }
 
     public func open(_ url: String) { onOpenLink?(url) }
+
+    /// A row of the tasks sheet: a sub-agent's conversation is shown (a row without one does nothing).
+    public func task(_ id: String) {
+        guard let t = ZeroKitTaskDismissal.shown(header.tasks, dismissed: dismissed).first(where: { $0.id == id }),
+              let child = t.childConversationId else { return }
+        shownTask = (child, t.state)
+        onOpenTask?(child, taskName(t), t.state)
+    }
+
+    /// The sub-agent sheet opened from here closed.
+    public func taskSheetClosed() { shownTask = nil }
 
     /// Text dropped on the box, at the draft's end: a quote as a Markdown quote.
     public func dropText(_ text: String, quote: Bool) {
@@ -655,7 +862,7 @@ extension ChatSession: ZeroKitComposerSession {}
     func setting(_ category: String, _ value: String) { model.setting(category, value) }
     func picker(_ category: String) { model.picker(category) }
     func context(_ open: Bool) { model.context(open) }
-    func task(_ id: String) {}
+    func task(_ id: String) { model.task(id) }
     func attach(_ source: String) {}
     func file(_ kind: String, _ id: String) {}
     func cancelQueued() {}
