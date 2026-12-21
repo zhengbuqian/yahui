@@ -1327,7 +1327,10 @@ extension ZeroKitCanvasView {
             requestRender()
             return true
         }
-        if textSelection.beginDrag(at: pointPt, atlas: atlas) {
+        // A press on blank space starts at the nearest text position; on a scrollable box's scrollbar strip
+        // only a press on text does.
+        let target = isOnNestedScrollbar(pointPt) ? pointPt : (textSelection.nearestTextPoint(to: pointPt) ?? pointPt)
+        if textSelection.beginDrag(at: target, atlas: atlas) {
             isSelectingText = true
             requestRender()
             return true
@@ -1335,6 +1338,11 @@ extension ZeroKitCanvasView {
         textSelection.clear()
         requestRender()
         return false
+    }
+
+    /// The strip at the right edge of a scrollable box where its scrollbar is drawn.
+    private func isOnNestedScrollbar(_ pt: CGPoint) -> Bool {
+        nestedVerticalZones.contains { $0.maxOffsetY > 0.5 && $0.rectPt.contains(pt) && pt.x >= $0.rectPt.maxX - 8 }
     }
 
     public func handlePointerDrag(pointPt: CGPoint) {
@@ -1357,8 +1365,8 @@ extension ZeroKitCanvasView {
             requestRender(immediateWake: true)
             return
         }
-        if isSelectingText, let atlas = lastAtlas {
-            textSelection.updateDrag(at: pointPt, atlas: atlas)
+        if isSelectingText, let atlas = lastAtlas, let target = textSelection.nearestTextPoint(to: pointPt) {
+            textSelection.updateDrag(at: target, atlas: atlas)
             requestRender()
         }
     }
@@ -6323,6 +6331,27 @@ private struct ResolvedColors {
 private extension SIMD4 where Scalar == Float {
     func withAlpha(_ a: Float) -> SIMD4<Float> {
         SIMD4<Float>(x, y, z, a)
+    }
+}
+
+extension NativeTextSelection {
+    /// Where a press or drag at `pt` lands in the text, as a document does it: `pt` itself on a line; on blank
+    /// space, a point on the nearest line by vertical distance (by horizontal distance among lines that share
+    /// the band, such as table cells side by side), its x clamped into the line, so left of the line gives its
+    /// start and right of it gives its end. Nil when no line is drawn.
+    func nearestTextPoint(to pt: CGPoint) -> CGPoint? {
+        var best: (rect: CGRect, dy: CGFloat, dx: CGFloat)?
+        for line in lines {
+            let r = line.rectPt
+            // The slack the selection's own hit test gives a line.
+            if r.insetBy(dx: -4, dy: -2).contains(pt) { return pt }
+            let dy = max(0, r.minY - pt.y, pt.y - r.maxY)
+            let dx = max(0, r.minX - pt.x, pt.x - r.maxX)
+            if let b = best, dy > b.dy + 0.5 || (dy >= b.dy - 0.5 && dx >= b.dx) { continue }
+            best = (r, dy, dx)
+        }
+        guard let r = best?.rect else { return nil }
+        return CGPoint(x: min(max(pt.x, r.minX), r.maxX), y: r.midY)
     }
 }
 #endif

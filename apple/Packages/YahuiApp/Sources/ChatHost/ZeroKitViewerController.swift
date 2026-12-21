@@ -1094,6 +1094,10 @@ private extension FileRef {
     public let textSelection = NativeTextSelection()
     private var isSelectingText: Bool = false
     private var selectableTextZones: [CGRect] = []
+    /// The line-number gutters drawn this frame.
+    private var gutterRects: [CGRect] = []
+    /// The one sideways scroll area: the whole pane while its widest line is wider than the pane.
+    static let horizontalScrollZoneID = "viewer-hscroll"
     private var blockPlainTextByIndex: [Int: String] = [:]
     private var interactiveHitIds: Set<String> = []
     private var actionLinks: [String: String] = [:]
@@ -1234,6 +1238,7 @@ private extension FileRef {
         if let pointerPt { lastPointerPt = pointerPt }
         textSelection.beginFrame()
         selectableTextZones.removeAll(keepingCapacity: true)
+        gutterRects.removeAll(keepingCapacity: true)
         blockPlainTextByIndex.removeAll(keepingCapacity: true)
         interactiveHitIds.removeAll(keepingCapacity: true)
         actionLinks.removeAll(keepingCapacity: true)
@@ -1293,12 +1298,13 @@ private extension FileRef {
                 maxHorizontalOffset = 0
                 drawLoadingScreen(ctx: ctx, vpRect: vpRect, palette: palette, detail: detail)
 
-            case .text(let lines, let lang, _, _, _):
+            case .text(let lines, let lang, _, let revision, _):
                 drawSourceView(
                     ctx: ctx,
                     vpRect: vpRect,
                     palette: palette,
                     tabId: tab.id,
+                    revision: revision,
                     lines: lines,
                     languageId: lang.id,
                     wrapLines: viewer.wrapLines,
@@ -1306,7 +1312,7 @@ private extension FileRef {
                     currentMatchIndex: viewer.findMatchIndex
                 )
 
-            case .markdown(let source, let blocks, _, _):
+            case .markdown(let source, let blocks, _, let revision):
                 if tab.showMarkdownSource {
                     let lines = ZeroKitDiffEngine.splitLines(source)
                     drawSourceView(
@@ -1314,6 +1320,7 @@ private extension FileRef {
                         vpRect: vpRect,
                         palette: palette,
                         tabId: tab.id + "#src",
+                        revision: revision,
                         lines: lines,
                         languageId: "markdown",
                         wrapLines: true,
@@ -1391,6 +1398,11 @@ private extension FileRef {
                 )
             }
 
+            // The canvas sends sideways scrolling only to a registered horizontal scroll zone.
+            if maxHorizontalOffset > 0.5 {
+                ctx.registerScrollZone(id: Self.horizontalScrollZoneID, rectPt: vpRect, isHorizontal: true)
+            }
+
             if textSelection.hasSelection {
                 for selRect in textSelection.selectionRects(atlas: ctx.atlas) {
                     let clipped = selRect.intersection(vpRect)
@@ -1410,13 +1422,15 @@ private extension FileRef {
         vpRect: CGRect,
         palette: ZeroKitViewerPalette,
         tabId: String,
+        revision: String?,
         lines: [String],
         languageId: String,
         wrapLines: Bool,
         findMatches: [ZeroKitSearchMatch],
         currentMatchIndex: Int
     ) {
-        let contentKey = "\(tabId)|\(languageId)|\(lines.count)|\(lines.first ?? "")|\(lines.last ?? "")"
+        // A reload gets a new revision, so a changed middle line is measured and highlighted again.
+        let contentKey = "\(tabId)|\(revision ?? "-")|\(languageId)|\(lines.count)|\(lines.first ?? "")|\(lines.last ?? "")"
         let monoSz: CGFloat = 12.5
         if cachedHighlightsTabKey != contentKey {
             cachedHighlightsTabKey = contentKey
@@ -1473,6 +1487,7 @@ private extension FileRef {
 
         // Gutter background & divider
         let gutterRect = CGRect(x: vpRect.minX, y: vpRect.minY, width: CGFloat(gutterW), height: vpRect.height)
+        gutterRects.append(gutterRect)
         ctx.addRect(gutterRect, radiusPt: 0, fill: palette.codeBg.withAlpha(0.32), clipPt: vpRect, layer: .baseChrome)
         ctx.addRect(CGRect(x: CGFloat(vpRect.minX) + CGFloat(gutterW), y: vpRect.minY, width: 0.75, height: vpRect.height),
                     fill: palette.line.withAlpha(0.55), clipPt: vpRect, layer: .baseChrome)
@@ -1596,6 +1611,7 @@ private extension FileRef {
         horizontalOffset = max(0, min(horizontalOffset, maxHorizontalOffset))
 
         let gutterArea = CGRect(x: vpRect.minX, y: vpRect.minY, width: CGFloat(oldGutterW + newGutterW), height: vpRect.height)
+        gutterRects.append(gutterArea)
         ctx.addRect(gutterArea, fill: palette.codeBg.withAlpha(0.32), clipPt: vpRect, layer: .baseChrome)
         ctx.addRect(CGRect(x: vpRect.minX + CGFloat(oldGutterW + newGutterW), y: vpRect.minY, width: 0.75, height: vpRect.height),
                     fill: palette.line.withAlpha(0.55), clipPt: vpRect, layer: .baseChrome)
@@ -1757,10 +1773,11 @@ private extension FileRef {
         horizontalOffset = max(0, min(horizontalOffset, maxHorizontalOffset))
 
         // Gutters + center divider
-        ctx.addRect(CGRect(x: leftPane.minX, y: leftPane.minY, width: CGFloat(gutterW), height: vpRect.height),
-                    fill: palette.codeBg.withAlpha(0.32), clipPt: leftPane, layer: .baseChrome)
-        ctx.addRect(CGRect(x: rightPane.minX, y: rightPane.minY, width: CGFloat(gutterW), height: vpRect.height),
-                    fill: palette.codeBg.withAlpha(0.32), clipPt: rightPane, layer: .baseChrome)
+        let leftGutter = CGRect(x: leftPane.minX, y: leftPane.minY, width: CGFloat(gutterW), height: vpRect.height)
+        let rightGutter = CGRect(x: rightPane.minX, y: rightPane.minY, width: CGFloat(gutterW), height: vpRect.height)
+        gutterRects.append(contentsOf: [leftGutter, rightGutter])
+        ctx.addRect(leftGutter, fill: palette.codeBg.withAlpha(0.32), clipPt: leftPane, layer: .baseChrome)
+        ctx.addRect(rightGutter, fill: palette.codeBg.withAlpha(0.32), clipPt: rightPane, layer: .baseChrome)
         ctx.addRect(CGRect(x: rightPane.minX, y: vpRect.minY, width: 1, height: vpRect.height),
                     fill: palette.line.withAlpha(0.8), clipPt: vpRect, layer: .cards)
 
@@ -2417,7 +2434,11 @@ private extension FileRef {
             requestRender()
             return true
         }
-        if textSelection.beginDrag(at: pointPt, atlas: atlas) {
+        // A press on blank space starts at the nearest text position; in a line-number gutter only a press on
+        // text does.
+        let inGutter = gutterRects.contains { $0.contains(pointPt) }
+        let target = inGutter ? pointPt : (textSelection.nearestTextPoint(to: pointPt) ?? pointPt)
+        if textSelection.beginDrag(at: target, atlas: atlas) {
             isSelectingText = true
             requestRender()
             return true
@@ -2437,8 +2458,8 @@ private extension FileRef {
             requestRender(immediateWake: true)
             return
         }
-        if isSelectingText, let atlas = lastAtlas {
-            textSelection.updateDrag(at: pointPt, atlas: atlas)
+        if isSelectingText, let atlas = lastAtlas, let target = textSelection.nearestTextPoint(to: pointPt) {
+            textSelection.updateDrag(at: target, atlas: atlas)
             requestRender()
         }
     }
@@ -2488,10 +2509,12 @@ private extension FileRef {
         requestRender(immediateWake: true)
     }
 
-    public func handleHorizontalScroll(deltaX: Float, isPrecise: Bool, viewportPt: CGSize) {
+    public func handleHorizontalScroll(zoneID: String, deltaX: Float, isPrecise: Bool, began: Bool, ended: Bool, viewportPt: CGSize) {
         _ = isPrecise
+        _ = began
+        _ = ended
         _ = viewportPt
-        guard maxHorizontalOffset > 0.5 else { return }
+        guard zoneID == Self.horizontalScrollZoneID, maxHorizontalOffset > 0.5 else { return }
         let next = max(0, min(maxHorizontalOffset, horizontalOffset + deltaX))
         if abs(next - horizontalOffset) > 0.01 {
             horizontalOffset = next

@@ -2104,6 +2104,233 @@ struct ZeroKitChatTests {
         #expect(container.canvasView.frame.size == CGSize(width: 340, height: 420))
     }
 
+    /// The x of the caret before character `idx` of `l` (a hair right of it, so a press there lands on it).
+    @MainActor
+    private static func caretPoint(_ l: SelectableLine, _ idx: Int, atlas: GlyphAtlas) -> CGPoint {
+        var remaining = idx
+        for run in l.runs {
+            let ns = run.text as NSString
+            if remaining <= ns.length {
+                let w = atlas.measureWidth(text: ns.substring(to: remaining), role: run.role, sizePt: run.sizePt)
+                return CGPoint(x: l.rectPt.minX + run.xOffsetPt + run.textInsetPt + w + 0.3, y: l.rectPt.midY)
+            }
+            remaining -= ns.length
+        }
+        let w = atlas.measureWidth(text: (l.text as NSString).substring(to: min(idx, (l.text as NSString).length)), role: l.role, sizePt: l.sizePt)
+        return CGPoint(x: l.rectPt.minX + w + 0.3, y: l.rectPt.midY)
+    }
+
+    @MainActor
+    @Test func chatDragFromBlankSpaceSelectsFromTheNearestTextPosition() throws {
+        let (controller, _, canvas) = try Self.renderSelectionFixture()
+        let atlas = canvas.compositor.atlas
+        let lines = controller.textSelection.lines
+        func line(_ text: String) throws -> SelectableLine { try #require(lines.first { $0.text == text }) }
+        func point(_ l: SelectableLine, _ idx: Int) -> CGPoint { Self.caretPoint(l, idx, atlas: atlas) }
+        // Press at `start`, drag through `path`, release; the selected range and what copy gives.
+        func select(from start: CGPoint, through path: [CGPoint]) throws -> (range: [TextSelectionAnchor?], copy: String?) {
+            _ = controller.handlePointerDown(pointPt: start, clickCount: 1, modifiers: [])
+            for p in path { controller.handlePointerDrag(pointPt: p) }
+            controller.handlePointerUp(pointPt: path.last ?? start)
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            let range = [controller.textSelection.anchor, controller.textSelection.head]
+            let copied = controller.copySelectionAsPlainText() ? NSPasteboard.yahui.string(forType: .string) : nil
+            return (range, copied)
+        }
+
+        let intro = try line("Intro with bold words and code span then a link end.")
+        let second = try line("Second paragraph here.")
+        let after = try line("After table.")
+        let itemOne = try line("item one")
+        let prompt2 = try line("Second prompt line")
+        let afterLen = (after.text as NSString).length
+        let secondLen = (second.text as NSString).length
+
+        // The reported case: a press right of and just below the end of a paragraph's short last line, dragged up
+        // and to the left over blank space and across the paragraphs above. It selects as if the press were on
+        // the line's end.
+        try #require(itemOne.rectPt.minY - after.rectPt.maxY > 4)
+        let belowEnd = CGPoint(x: after.rectPt.maxX + 60, y: after.rectPt.maxY + 1.5)
+        let upLeft = [CGPoint(x: second.rectPt.maxX + 40, y: second.rectPt.midY), point(intro, 6)]
+        let onText = try select(from: point(after, afterLen), through: upLeft)
+        let fromBlank = try select(from: belowEnd, through: upLeft)
+        #expect(onText.range[0] != nil)
+        #expect(fromBlank.range == onText.range, "blank press anchors at the end of the line")
+        #expect(fromBlank.copy == "with bold words and code span then a link end.\nSecond paragraph here.\nName\tValue\nalpha\tone\nbeta\ttwo\ngamma\tthree\nAfter table.")
+        #expect(!controller.textSelection.selectionRects(atlas: atlas).isEmpty)
+
+        // The drag's moving end over blank space: left of a line gives its start, right of it gives its end.
+        let toBlank = try select(from: point(second, 7), through: [CGPoint(x: intro.rectPt.minX - 18, y: intro.rectPt.midY)])
+        let toStart = try select(from: point(second, 7), through: [point(intro, 0)])
+        #expect(toBlank.range == toStart.range)
+        #expect(toBlank.copy == "Intro with bold words and code span then a link end.\nSecond ")
+
+        // The gap between two rows (a user message and the reply under it): the nearer line by height.
+        try #require(intro.rectPt.minY - prompt2.rectPt.maxY > 8)
+        let inGap = CGPoint(x: point(intro, 6).x, y: intro.rectPt.minY - 3)
+        let gapText = try select(from: point(intro, 6), through: [point(second, 6)])
+        let gapBlank = try select(from: inGap, through: [point(second, 6)])
+        #expect(gapBlank.range == gapText.range)
+        #expect(gapBlank.copy == "with bold words and code span then a link end.\nSecond")
+
+        // The margin left of the text column, dragged to the blank space right of the same line: the whole line.
+        try #require(second.rectPt.minX > 24)
+        let leftMargin = CGPoint(x: second.rectPt.minX - 20, y: second.rectPt.midY)
+        let wholeText = try select(from: point(second, 0), through: [point(second, secondLen)])
+        let wholeBlank = try select(from: leftMargin, through: [CGPoint(x: second.rectPt.maxX + 50, y: second.rectPt.midY + 2)])
+        #expect(wholeBlank.range == wholeText.range)
+        #expect(wholeBlank.copy == "Second paragraph here.")
+
+        // A press and release on blank space without a drag clears the selection and selects nothing.
+        _ = controller.handlePointerDown(pointPt: leftMargin, clickCount: 1, modifiers: [])
+        controller.handlePointerUp(pointPt: leftMargin)
+        #expect(!controller.textSelection.hasSelection)
+        #expect(!controller.copySelectionAsPlainText())
+    }
+
+    @MainActor
+    private static func openViewerFile(_ path: String, files: [String: String], oldSide: String = "", newSide: String = "",
+                                       size: CGSize = CGSize(width: 680, height: 480), firstFrameBeforeContent: Bool = false)
+        async throws -> (ZeroKitViewerController, ZeroKitViewerContainerView, MockViewerFilesAndGitAPI, AppModel) {
+        let model = AppModel(storage: MemoryStorage())
+        let api = MockViewerFilesAndGitAPI(files: files, oldSide: oldSide, newSide: newSide)
+        model.filesOverride = api
+        model.gitOverride = api
+        let viewer = ZeroKitViewerController(model: model)
+        let container = try ZeroKitViewerContainerView(controller: viewer)
+        container.frame = NSRect(origin: .zero, size: size)
+        container.layoutSubtreeIfNeeded()
+        if firstFrameBeforeContent {
+            _ = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        }
+        model.filePanel.open(FileRef(machineId: "m1", scope: .workspace("ws1"), path: path), preview: false)
+        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        if firstFrameBeforeContent {
+            _ = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        _ = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        return (viewer, container, api, model)
+    }
+
+    @MainActor
+    @Test func viewerDragFromBlankSpaceSelectsFromTheNearestTextPosition() async throws {
+        let source = "import Foundation\nfunc greet(name: String) -> String {\n    return name\n}"
+        // The model is kept: the viewer holds it unowned.
+        let (viewer, container, _, model) = try await Self.openViewerFile("Sources/Greet.swift", files: ["Sources/Greet.swift": source])
+        defer { withExtendedLifetime(model) {} }
+        let ctl = viewer.canvasController
+        let canvas = container.canvasView
+        let atlas = canvas.compositor.atlas
+        let lines = ctl.textSelection.lines
+        func line(_ text: String) throws -> SelectableLine { try #require(lines.first { $0.text == text }) }
+        func point(_ l: SelectableLine, _ idx: Int) -> CGPoint { Self.caretPoint(l, idx, atlas: atlas) }
+        func select(from start: CGPoint, through path: [CGPoint]) throws -> (pressed: Bool, range: [TextSelectionAnchor?], copy: String?) {
+            let pressed = ctl.handlePointerDown(pointPt: start, clickCount: 1, modifiers: [])
+            for p in path { ctl.handlePointerDrag(pointPt: p) }
+            ctl.handlePointerUp(pointPt: path.last ?? start)
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            let range = [ctl.textSelection.anchor, ctl.textSelection.head]
+            let copied = ctl.copySelection() ? NSPasteboard.yahui.string(forType: .string) : nil
+            return (pressed, range, copied)
+        }
+        let importLine = try line("import Foundation")
+        let funcLine = try line("func greet(name: String) -> String {")
+        let returnLine = try line("    return name")
+        let closing = try line("}")
+
+        // Right of a line's end (and a little below its middle), dragged up and left to another line.
+        let rightOfEnd = CGPoint(x: funcLine.rectPt.maxX + 80, y: funcLine.rectPt.midY + 3)
+        let onText = try select(from: point(funcLine, (funcLine.text as NSString).length), through: [point(importLine, 7)])
+        let fromBlank = try select(from: rightOfEnd, through: [CGPoint(x: importLine.rectPt.maxX + 120, y: importLine.rectPt.midY), point(importLine, 7)])
+        #expect(onText.range[0] != nil)
+        #expect(fromBlank.range == onText.range, "blank press anchors at the end of the line")
+        #expect(fromBlank.copy == "Foundation\nfunc greet(name: String) -> String {")
+
+        // Below the last line: the end of the text.
+        let belowLast = CGPoint(x: closing.rectPt.minX + 200, y: closing.rectPt.maxY + 40)
+        let endText = try select(from: point(closing, 1), through: [point(returnLine, 4)])
+        let endBlank = try select(from: belowLast, through: [point(returnLine, 4)])
+        #expect(endBlank.range == endText.range)
+        #expect(endBlank.copy == "return name\n}")
+
+        // The line-number gutter keeps its behaviour: a press there selects nothing and clears the selection.
+        let inGutter = CGPoint(x: 8, y: importLine.rectPt.midY)
+        try #require(inGutter.x < importLine.rectPt.minX - 12)
+        let gutter = try select(from: inGutter, through: [point(returnLine, 4)])
+        #expect(gutter.pressed == false)
+        #expect(gutter.copy == nil)
+    }
+
+    @MainActor
+    @Test func viewerScrollsSidewaysWhenWrapIsOff() async throws {
+        let wide = "let wideLine = [" + (1...80).map(String.init).joined(separator: ", ") + "]"
+        // The pane's first frame has no content; the file arrives after it.
+        let (viewer, container, _, model) = try await Self.openViewerFile(
+            "Sources/Wide.swift",
+            files: ["Sources/Wide.swift": "import Foundation\n\(wide)\nlet done = true"],
+            oldSide: "let a = 1\n\(wide)\nlet c = 3",
+            newSide: "let a = 2\n\(wide)\nlet c = 3",
+            size: CGSize(width: 600, height: 400),
+            firstFrameBeforeContent: true
+        )
+        defer { withExtendedLifetime(model) {} }
+        let ctl = viewer.canvasController
+        let canvas = container.canvasView
+        #expect(viewer.wrapLines == false)
+        func wideMinX() throws -> CGFloat { try #require(ctl.textSelection.lines.first { $0.text == wide }).rectPt.minX }
+        func swipe(_ dx: Float) {
+            let pt = CGPoint(x: 300, y: 200)
+            canvas.processScrollEvent(deltaX: dx, deltaY: 0, locationPt: pt, isPrecise: true, phase: .began, momentumPhase: [])
+            canvas.processScrollEvent(deltaX: 0, deltaY: 0, locationPt: pt, isPrecise: true, phase: .ended, momentumPhase: [])
+        }
+        func expectScrollsSideways(_ view: String) throws {
+            #expect(ctl.maxHorizontalOffset > 100, "\(view): the wide line is wider than the pane")
+            let x0 = try wideMinX()
+            swipe(60)
+            #expect(abs(ctl.horizontalOffset - 60) < 0.5, "\(view): a sideways swipe scrolls")
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            #expect(abs((x0 - (try wideMinX())) - 60) < 0.5, "\(view): the text moved left by the swipe")
+            swipe(-200)
+            #expect(ctl.horizontalOffset == 0, "\(view): swiping back stops at the start")
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        }
+
+        try expectScrollsSideways("source")
+
+        let cf = ChangedFile(path: "Sources/Wide.swift", section: "unstaged", status: "modified",
+                             old: GitSide(version: .head, path: "Sources/Wide.swift"), new: GitSide(version: .worktree, path: "Sources/Wide.swift"))
+        model.openChange(machineId: "m1", workspaceId: "ws1", file: cf, pinned: true)
+        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        try await Task.sleep(for: .milliseconds(80))
+        viewer.setDiffLayout("split")
+        viewer.setDiffLayout("unified")
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        try expectScrollsSideways("unified diff")
+        viewer.setDiffLayout("split")
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        try expectScrollsSideways("split diff")
+    }
+
+    @MainActor
+    @Test func viewerWidestLineFollowsAReloadThatKeepsTheFirstAndLastLines() async throws {
+        let wide = "let wideLine = [" + (1...80).map(String.init).joined(separator: ", ") + "]"
+        let path = "Sources/Reload.swift"
+        let (viewer, container, api, model) = try await Self.openViewerFile(path, files: [path: "import Foundation\nlet short = 1\nlet done = true"],
+                                                                             size: CGSize(width: 600, height: 400))
+        defer { withExtendedLifetime(model) {} }
+        let ctl = viewer.canvasController
+        #expect(ctl.maxHorizontalOffset == 0)
+        // The file changes on disk: same line count, same first and last lines, a new revision.
+        api.files[path] = "import Foundation\n\(wide)\nlet done = true"
+        api.revision = "rev2"
+        viewer.command("retry")
+        try await Task.sleep(for: .milliseconds(80))
+        _ = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(ctl.textSelection.lines.contains { $0.text == wide })
+        #expect(ctl.maxHorizontalOffset > 100, "the reloaded wide line can be scrolled to")
+    }
+
     private static func jsonStringLiteral(_ raw: String) -> String {
         let data = try! JSONSerialization.data(withJSONObject: [raw])
         let arr = String(data: data, encoding: .utf8)!
@@ -2114,7 +2341,8 @@ struct ZeroKitChatTests {
 
 #if os(macOS)
 private final class MockViewerFilesAndGitAPI: FilesAPI, GitAPI, @unchecked Sendable {
-    let files: [String: String]
+    var files: [String: String]
+    var revision = "rev1"
     let oldSide: String
     let newSide: String
 
@@ -2133,13 +2361,13 @@ private final class MockViewerFilesAndGitAPI: FilesAPI, GitAPI, @unchecked Senda
     }
 
     func filesStat(machineId: String, scope: FileScope, path: String) async throws -> FileStat {
-        FileStat(kind: "text", size: UInt64(files[path]?.utf8.count ?? 0), revision: "rev1")
+        FileStat(kind: "text", size: UInt64(files[path]?.utf8.count ?? 0), revision: revision)
     }
 
     func filesRead(machineId: String, scope: FileScope, path: String, offset: UInt64, maxBytes: UInt64?, revision: String?) async throws -> FileChunk {
         guard let content = files[path] else { throw FilesError(code: "not_found", message: path) }
         return FileChunk(root: FileRoot(scope: scope, dir: "/repo"), path: path, kind: "text",
-                         size: UInt64(content.utf8.count), revision: "rev1",
+                         size: UInt64(content.utf8.count), revision: self.revision,
                          offset: 0, nextOffset: UInt64(content.utf8.count), eof: true, text: content)
     }
 
