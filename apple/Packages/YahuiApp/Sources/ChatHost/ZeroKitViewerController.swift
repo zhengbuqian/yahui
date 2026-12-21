@@ -139,9 +139,19 @@ public struct ZeroKitViewerTab: Identifiable {
     public var column: Int?
     public var scrollY: Float = 0
     public var scrollX: Float = 0
-    public var showMarkdownSource: Bool = false
+    /// Markdown shows its source (the default) or its preview; saved as `view.mode` (`source`, `preview`).
+    public var showMarkdownSource: Bool = true
+    /// Word wrap of this tab; nil until it is set (off). Saved as `view.wrap`.
+    public var wrap: Bool?
     public var revision: String?
     public var content: ZeroKitViewerContent
+}
+
+/// The first line a source view shows (1-based) and how many points it is scrolled past: the saved `view.scroll`
+/// (`{line, offset}`), in the encoding both viewers read and write.
+struct ZeroKitViewerSourceTop: Equatable {
+    var line: Int
+    var offset: Int
 }
 
 // MARK: - ZeroKitViewerController
@@ -171,17 +181,26 @@ public final class ZeroKitViewerController {
     public private(set) var activeTabId: String?
     public private(set) var maximized: Bool = false
     public private(set) var theme: Theme = Theme.system(for: .dark)
-    public private(set) var wrapLines: Bool = false
     public private(set) var firstFileMs: Double?
     public private(set) var firstDiffMs: Double?
+    /// The pane has room for a diff side by side: maximised, or at least `sideBySideMinWidth` wide.
+    public private(set) var diffWide = false
 
     public var findBarVisible: Bool = false
     public var findQuery: String = ""
     public var findMatches: [ZeroKitSearchMatch] = []
     public var findMatchIndex: Int = -1
+    /// Counts the requests to put the keyboard in the find field (each ⌘F, also with the bar shown).
+    public var findFocusSerial = 0
     public var gotoBarVisible: Bool = false
     public var gotoInput: String = ""
     public var statusToast: String?
+
+    /// Per tab, the first line its source view shows, as saved (`view.scroll`).
+    @ObservationIgnored var sourceTops: [String: ZeroKitViewerSourceTop] = [:]
+    /// The tabs whose source view goes to its saved first line when it is next drawn.
+    @ObservationIgnored var pendingSourceTops: Set<String> = []
+    @ObservationIgnored private var tabsSnapshotQueued = false
 
     @ObservationIgnored private var currentOwnerKey: String?
     @ObservationIgnored private var openedSerials: Set<Int> = []
@@ -204,8 +223,27 @@ public final class ZeroKitViewerController {
         return tabs.first(where: { $0.id == activeTabId })
     }
 
+    /// Word wrap of the shown tab (off unless set for it).
+    public var wrapLines: Bool { activeTab?.wrap ?? false }
+
+    /// The diff layout the user chose (`unified`, `split`).
     public var diffLayout: String {
         model.filePanel.diffLayout == "split" ? "split" : "unified"
+    }
+
+    /// Below this width a diff chosen side by side is shown unified, unless the viewer is maximised.
+    static let sideBySideMinWidth: CGFloat = 900
+
+    /// The layout a diff is drawn in now: side by side only when chosen and the pane has room for it.
+    public var shownDiffLayout: String {
+        diffLayout == "split" && canvasController.hasRoomForSideBySide ? "split" : "unified"
+    }
+
+    /// The canvas found it has or lacks room for a side-by-side diff (its width or maximised changed).
+    func sideBySideRoomChanged(_ wide: Bool) {
+        guard diffWide != wide else { return }
+        diffWide = wide
+        if activeTab?.isDiff == true { syncFindMatches(jumpToFirst: false) }
     }
 
     public func setTheme(_ id: String) {
@@ -227,6 +265,20 @@ public final class ZeroKitViewerController {
         syncFindMatches(jumpToFirst: false)
     }
 
+    /// A source view rests with `top` its first line: saved, as the web viewer saves its position while it scrolls.
+    func sourceTopSettled(tabId: String, _ top: ZeroKitViewerSourceTop) {
+        guard sourceTops[tabId] != top, tabs.contains(where: { $0.id == tabId }) else { return }
+        sourceTops[tabId] = top
+        // Out of the frame being drawn: saving changes the observed panel.
+        guard !tabsSnapshotQueued else { return }
+        tabsSnapshotQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.tabsSnapshotQueued = false
+            self.pushTabsSnapshot()
+        }
+    }
+
     // MARK: - Owner Snapshot Switching & Tab Synchronization
 
     public func show(key: String?) {
@@ -238,6 +290,8 @@ public final class ZeroKitViewerController {
         activeTabId = nil
         findBarVisible = false
         gotoBarVisible = false
+        sourceTops = [:]
+        pendingSourceTops = []
 
         guard let key, let snap = Optional(model.filePanel.current), model.filePanel.key == key else {
             canvasController.syncFromActiveTab(jumpToLine: nil)
@@ -248,7 +302,7 @@ public final class ZeroKitViewerController {
         for t in rawTabs {
             guard let id = t["tabId"] as? String, let file = snap.files[id] else { continue }
             let preview = (t["preview"] as? Bool) ?? false
-            restored.append(ZeroKitViewerTab(
+            var tab = ZeroKitViewerTab(
                 id: id,
                 file: file,
                 title: file.displayName,
@@ -256,7 +310,16 @@ public final class ZeroKitViewerController {
                 line: nil,
                 column: nil,
                 content: .loading(detail: file.path)
-            ))
+            )
+            // The tab's view as either viewer saved it; the selection is the web viewer's alone.
+            let view = t["view"] as? [String: Any] ?? [:]
+            tab.wrap = view["wrap"] as? Bool
+            tab.showMarkdownSource = (view["mode"] as? String) != "preview"
+            if let s = view["scroll"] as? [String: Any], let line = (s["line"] as? NSNumber)?.intValue, line > 0 {
+                sourceTops[id] = ZeroKitViewerSourceTop(line: line, offset: max(0, (s["offset"] as? NSNumber)?.intValue ?? 0))
+                pendingSourceTops.insert(id)
+            }
+            restored.append(tab)
         }
         // Fallback if snapshot had files map without JSON metadata
         if restored.isEmpty && !snap.files.isEmpty {
@@ -425,17 +488,41 @@ public final class ZeroKitViewerController {
             guard tabs.count > 1, let id = activeTabId, let i = tabs.firstIndex(where: { $0.id == id }) else { return }
             selectTab(tabs[(i - 1 + tabs.count) % tabs.count].id)
         case "toggleWrap":
-            wrapLines.toggle()
+            // Wraps a file's text (a diff is not wrapped); the first line shown stays first.
+            guard let id = activeTabId, let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+            switch tabs[idx].content {
+            case .text, .markdown: break
+            default: return
+            }
+            if let top = canvasController.shownSourceTop(tabId: id) {
+                sourceTops[id] = ZeroKitViewerSourceTop(line: top.line, offset: 0)
+                pendingSourceTops.insert(id)
+            }
+            tabs[idx].wrap = !(tabs[idx].wrap ?? false)
             canvasController.invalidateLayout()
+            pushTabsSnapshot()
         case "togglePreview":
             guard let id = targetId, let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
             guard case .markdown = tabs[idx].content else { return }
             tabs[idx].showMarkdownSource.toggle()
+            // Back in the source: at the line it showed.
+            if tabs[idx].showMarkdownSource, sourceTops[id] != nil { pendingSourceTops.insert(id) }
             canvasController.syncFromActiveTab(jumpToLine: nil)
+            pushTabsSnapshot()
         case "find":
             findBarVisible = true
             gotoBarVisible = false
-            syncFindMatches(jumpToFirst: false)
+            findFocusSerial += 1
+            // A selection on one line is the query.
+            if let q = canvasController.selectedSingleLineText() {
+                useAsFindQuery(q)
+            } else {
+                syncFindMatches(jumpToFirst: false)
+            }
+        case "useSelectionForFind":
+            if let q = canvasController.selectedSingleLineText() { useAsFindQuery(q) }
+        case "selectAll":
+            canvasController.selectAll()
         case "findNext":
             stepFindMatch(delta: 1)
         case "findPrevious":
@@ -483,6 +570,31 @@ public final class ZeroKitViewerController {
     public func updateFindQuery(_ q: String, jumpToFirst: Bool = true) {
         findQuery = q
         syncFindMatches(jumpToFirst: jumpToFirst)
+    }
+
+    /// `q` (the selected text) becomes the query; the current match is the first from the selection on, so the view
+    /// stays where it is.
+    private func useAsFindQuery(_ q: String) {
+        findQuery = q
+        findMatches = currentFindMatches()
+        let start = canvasController.selectionStartRow()
+        let split = shownDiffLayout == "split" && activeTab?.isDiff == true
+        findMatchIndex = findMatches.isEmpty ? -1 : start.flatMap { s in
+            findMatches.firstIndex { $0.rowIndex >= s.row && (!split || ($0.isRightSide ? 1 : 0) == s.block) }
+        } ?? 0
+        canvasController.requestRender()
+    }
+
+    /// Esc in the find field: the bar closes and the viewer has the keyboard again.
+    public func closeFindBar() {
+        findBarVisible = false
+        canvasController.takeKeyboard()
+    }
+
+    /// Esc in the go-to field: the bar closes and the viewer has the keyboard again.
+    public func closeGotoBar() {
+        gotoBarVisible = false
+        canvasController.takeKeyboard()
     }
 
     public func stepFindMatch(delta: Int) {
@@ -902,7 +1014,7 @@ public final class ZeroKitViewerController {
 
     private func stepDiffHunk(delta: Int) {
         guard let tab = activeTab, case .diff(_, let proj, _, _, _, _) = tab.content else { return }
-        let indices = diffLayout == "split" ? proj.splitHunkRowIndices : proj.unifiedHunkRowIndices
+        let indices = shownDiffLayout == "split" ? proj.splitHunkRowIndices : proj.unifiedHunkRowIndices
         guard !indices.isEmpty else { return }
         canvasController.stepDiffHunk(rowIndices: indices, delta: delta)
     }
@@ -972,29 +1084,31 @@ public final class ZeroKitViewerController {
 
     // MARK: - Helpers
 
+    /// The matches of the query in the shown view.
+    private func currentFindMatches() -> [ZeroKitSearchMatch] {
+        guard !findQuery.isEmpty, let tab = activeTab else { return [] }
+        switch tab.content {
+        case .text(let lines, _, _, _, _):
+            return ZeroKitSearchEngine.findAll(query: findQuery, inLines: lines)
+        case .markdown(let source, _, _, _):
+            return tab.showMarkdownSource ? ZeroKitSearchEngine.findAll(query: findQuery, inLines: ZeroKitDiffEngine.splitLines(source)) : []
+        case .diff(_, let proj, _, _, _, _):
+            return shownDiffLayout == "split"
+                ? ZeroKitSearchEngine.findAll(query: findQuery, inSplit: proj.splitRows)
+                : ZeroKitSearchEngine.findAll(query: findQuery, inUnified: proj.unifiedRows)
+        default:
+            return []
+        }
+    }
+
     private func syncFindMatches(jumpToFirst: Bool) {
-        guard !findQuery.isEmpty, let tab = activeTab else {
+        guard !findQuery.isEmpty, activeTab != nil else {
             findMatches = []
             findMatchIndex = -1
             canvasController.requestRender()
             return
         }
-        switch tab.content {
-        case .text(let lines, _, _, _, _):
-            findMatches = ZeroKitSearchEngine.findAll(query: findQuery, inLines: lines)
-        case .markdown(let source, _, _, _):
-            if tab.showMarkdownSource {
-                findMatches = ZeroKitSearchEngine.findAll(query: findQuery, inLines: ZeroKitDiffEngine.splitLines(source))
-            } else {
-                findMatches = []
-            }
-        case .diff(_, let proj, _, _, _, _):
-            findMatches = diffLayout == "split"
-                ? ZeroKitSearchEngine.findAll(query: findQuery, inSplit: proj.splitRows)
-                : ZeroKitSearchEngine.findAll(query: findQuery, inUnified: proj.unifiedRows)
-        default:
-            findMatches = []
-        }
+        findMatches = currentFindMatches()
         if findMatches.isEmpty {
             findMatchIndex = -1
         } else if jumpToFirst || findMatchIndex >= findMatches.count || findMatchIndex < 0 {
@@ -1048,15 +1162,71 @@ public final class ZeroKitViewerController {
         changesListeners.removeAll()
     }
 
+    /// Saves the tab list into the owner's saved one, which either viewer writes (the web viewer's `tabsChanged`
+    /// shape): each tab keeps its saved entry, fields this viewer does not know included, and gets only what this
+    /// viewer changes written into it (`preview`, `view.wrap`, `view.mode`, `view.scroll`); a tab opened here gets
+    /// the entry the web viewer would make for it.
     private func pushTabsSnapshot() {
-        let encodedTabs: [[String: Any]] = tabs.map {
-            ["tabId": $0.id, "preview": $0.preview]
+        // Only into the list of the owner this viewer shows.
+        guard currentOwnerKey == model.filePanel.key else { return }
+        var top: [String: Any] = [:]
+        if let s = model.filePanel.current.pageJSON, let d = s.data(using: .utf8),
+           let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            top = o
         }
-        var obj: [String: Any] = ["tabs": encodedTabs]
-        if let activeTabId { obj["active"] = activeTabId }
-        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+        var saved: [String: [String: Any]] = [:]
+        for e in top["tabs"] as? [[String: Any]] ?? [] {
+            if let id = e["tabId"] as? String, saved[id] == nil { saved[id] = e }
+        }
+        let ids = Set(tabs.map(\.id))
+        sourceTops = sourceTops.filter { ids.contains($0.key) }
+        pendingSourceTops.formIntersection(ids)
+        top["tabs"] = tabs.map { tab -> [String: Any] in
+            var e = saved[tab.id] ?? newSavedEntry(for: tab)
+            e["tabId"] = tab.id
+            if e["preview"] as? Bool != tab.preview { e["preview"] = tab.preview }
+            var view = e["view"] as? [String: Any] ?? [:]
+            if let wrap = tab.wrap, view["wrap"] as? Bool != wrap { view["wrap"] = wrap }
+            // An absent or unknown mode reads as Source.
+            let savedPreview = view["mode"] as? String == "preview"
+            if savedPreview == tab.showMarkdownSource { view["mode"] = tab.showMarkdownSource ? "source" : "preview" }
+            if let t = sourceTops[tab.id] {
+                let s = view["scroll"] as? [String: Any]
+                if (s?["line"] as? NSNumber)?.intValue != t.line || (s?["offset"] as? NSNumber)?.intValue != t.offset {
+                    view["scroll"] = ["line": t.line, "offset": t.offset]
+                }
+            }
+            e["view"] = view
+            return e
+        }
+        if let activeTabId { top["active"] = activeTabId } else { top.removeValue(forKey: "active") }
+        guard let data = try? JSONSerialization.data(withJSONObject: top),
               let json = String(data: data, encoding: .utf8) else { return }
         model.filePanel.pageTabsChanged(json)
+    }
+
+    /// The saved entry of a tab opened here: what the web viewer rebuilds a tab from, as it saves one it opened.
+    private func newSavedEntry(for tab: ZeroKitViewerTab) -> [String: Any] {
+        let f = tab.file
+        var e: [String: Any] = [
+            "tabId": tab.id, "path": f.path, "displayName": f.displayName, "rootLabel": rootLabel(f),
+            "absolutePath": f.absolute ?? NSNull(), "preview": tab.preview,
+            "view": ["scroll": NSNull(), "selection": NSNull(), "wrap": NSNull(), "mode": "source"] as [String: Any],
+        ]
+        if let d = f.diff {
+            e["diff"] = ["section": d.section, "status": d.status, "oldPath": d.oldPath ?? NSNull(),
+                         "sectionLabel": Self.sectionLabels[d.section] ?? ""] as [String: Any]
+        }
+        return e
+    }
+
+    private static let sectionLabels = ["conflicted": "Conflicted", "staged": "Staged", "unstaged": "Unstaged",
+                                        "untracked": "Untracked", "branch": "Branch"]
+
+    /// The name of the root a file is read from: its workspace's, else its machine's.
+    private func rootLabel(_ f: FileRef) -> String {
+        if case .workspace(let w) = f.scope { return model.catalog.catalog(f.machineId)?.workspace(w)?.label ?? "" }
+        return model.machineName(f.machineId)
     }
 }
 
@@ -1158,6 +1328,23 @@ struct ZeroKitViewerSelectionText {
     /// line), its text, its offset in the selectable text, and its syntax spans.
     private typealias SourceRow = (lineNumber: Int, text: String, start: Int, spans: [ZeroKitCodeHighlighter.Span])
     private var cachedMarkdownLayout: (tabKey: String, widthInt: Int, height: Float, blocks: [MarkdownBlockLayout])?
+    /// The first line of the source view drawn last, by tab.
+    private var lastSourceTop: (tabId: String, top: ZeroKitViewerSourceTop)?
+    /// The height of a row of the view drawn last: what ↑ and ↓ scroll.
+    private var rowStep: Float = 20
+    /// Whether the last frame had room for a side-by-side diff.
+    private var lastHadSideBySideRoom: Bool?
+
+    /// The pane has room for a diff side by side: the viewer is maximised, or the pane is at least
+    /// `ZeroKitViewerController.sideBySideMinWidth` wide.
+    var hasRoomForSideBySide: Bool {
+        (viewer?.maximized ?? false) || lastViewportPt.width >= ZeroKitViewerController.sideBySideMinWidth
+    }
+
+    /// The first line the source view of `tabId` showed when it was drawn last.
+    func shownSourceTop(tabId: String) -> ZeroKitViewerSourceTop? {
+        lastSourceTop?.tabId == tabId ? lastSourceTop?.top : nil
+    }
 
     public var isScrollingInMotion: Bool {
         isDirectTouchGestureActive || isMomentumScrollActive || isDraggingScrollbar || scroll.isInMotion || highlightFlashAlpha > 0.01
@@ -1181,13 +1368,19 @@ struct ZeroKitViewerSelectionText {
         selectionTextsKey = ""
         horizontalOffset = viewer?.activeTab?.scrollX ?? 0
         if let line = jumpToLine ?? viewer?.activeTab?.line, line > 0 {
+            // A line to go to wins over a saved first line.
+            if let id = viewer?.activeTabId { viewer?.pendingSourceTops.remove(id) }
             highlightedLine = line
             highlightFlashAlpha = 1.0
             jumpToSourceLine(line)
         } else {
             highlightedLine = nil
             highlightFlashAlpha = 0
-            scroll.snapTo(viewer?.activeTab?.scrollY ?? 0)
+            // The tab's own offset, clamped when the tab's content is drawn: the extents now are the view drawn last,
+            // and a shorter tab's would cut it (also in `step`, before the next frame's draw).
+            scroll.snapTo(0)
+            scroll.contentExtent = 1e9
+            scroll.offset = viewer?.activeTab?.scrollY ?? 0
         }
         requestRender(immediateWake: true)
     }
@@ -1293,6 +1486,12 @@ struct ZeroKitViewerSelectionText {
         defer { updatePointer(at: lastPointerPt, hoveredID: lastPointerPt.flatMap { ctx.currentHitID(at: $0) }) }
 
         guard let viewer else { return }
+        let sideBySideRoom = hasRoomForSideBySide
+        if lastHadSideBySideRoom != sideBySideRoom {
+            lastHadSideBySideRoom = sideBySideRoom
+            // Out of the frame being drawn: the toolbar observes it.
+            DispatchQueue.main.async { [weak viewer] in viewer?.sideBySideRoomChanged(sideBySideRoom) }
+        }
         let theme = viewer.theme
         let isLight = theme.appearance == .light
         let palette: ZeroKitViewerPalette
@@ -1345,12 +1544,14 @@ struct ZeroKitViewerSelectionText {
                 maxHorizontalOffset = 0
                 drawLoadingScreen(ctx: ctx, vpRect: vpRect, palette: palette, detail: detail)
 
-            case .text(let lines, let lang, _, let revision, _):
+            case .text(let lines, let lang, _, let revision, let partial):
                 drawSourceView(
                     ctx: ctx,
                     vpRect: vpRect,
                     palette: palette,
                     tabId: tab.id,
+                    sourceTabId: tab.id,
+                    complete: !partial,
                     revision: revision,
                     lines: lines,
                     languageId: lang.id,
@@ -1367,10 +1568,12 @@ struct ZeroKitViewerSelectionText {
                         vpRect: vpRect,
                         palette: palette,
                         tabId: tab.id + "#src",
+                        sourceTabId: tab.id,
+                        complete: true,
                         revision: revision,
                         lines: lines,
                         languageId: "markdown",
-                        wrapLines: true,
+                        wrapLines: viewer.wrapLines,
                         findMatches: viewer.findMatches,
                         currentMatchIndex: viewer.findMatchIndex
                     )
@@ -1385,7 +1588,7 @@ struct ZeroKitViewerSelectionText {
                 }
 
             case .diff(let doc, let proj, _, _, _, _):
-                if viewer.diffLayout == "split" {
+                if viewer.diffLayout == "split" && sideBySideRoom {
                     drawSplitDiffView(
                         ctx: ctx,
                         vpRect: vpRect,
@@ -1469,6 +1672,8 @@ struct ZeroKitViewerSelectionText {
         vpRect: CGRect,
         palette: ZeroKitViewerPalette,
         tabId: String,
+        sourceTabId: String,
+        complete: Bool,
         revision: String?,
         lines: [String],
         languageId: String,
@@ -1535,6 +1740,9 @@ struct ZeroKitViewerSelectionText {
         let contentH = Float(max(1, visualRows.count)) * lineH + 28.0
         scroll.updateExtents(content: contentH, viewport: max(40, Float(vpRect.height)))
         if scroll.offset > scroll.maxOffset { scroll.snapTo(scroll.maxOffset) }
+        rowStep = lineH
+        syncSourceTop(tabId: sourceTabId, complete: complete, lineCount: lines.count,
+                      lineNumbers: visualRows.map(\.lineNumber), lineH: lineH)
 
         // Gutter background & divider
         let gutterRect = CGRect(x: vpRect.minX, y: vpRect.minY, width: CGFloat(gutterW), height: vpRect.height)
@@ -1627,6 +1835,34 @@ struct ZeroKitViewerSelectionText {
         }
     }
 
+    /// The source view's first line: a saved one is scrolled to once the text has that line; otherwise the line shown
+    /// first is saved when the view rests. Rows are `lineH` high from 10 points down; `lineNumbers` has each row's
+    /// line, 0 on the further rows of a wrapped line.
+    private func syncSourceTop(tabId: String, complete: Bool, lineCount: Int, lineNumbers: [Int], lineH: Float) {
+        guard let viewer, !lineNumbers.isEmpty else { return }
+        if viewer.pendingSourceTops.contains(tabId) {
+            guard let top = viewer.sourceTops[tabId] else {
+                viewer.pendingSourceTops.remove(tabId)
+                return
+            }
+            // A partly read file: wait for the line.
+            guard complete || top.line <= lineCount else { return }
+            viewer.pendingSourceTops.remove(tabId)
+            let line = max(1, min(top.line, lineCount))
+            let row = lineNumbers.firstIndex(of: line) ?? 0
+            var rows = 1
+            while row + rows < lineNumbers.count && lineNumbers[row + rows] == 0 { rows += 1 }
+            let into = Float(row) * lineH + min(Float(top.offset), Float(rows) * lineH - 1)
+            scroll.snapTo(into <= 0 ? 0 : 10 + into)
+        }
+        let y = scroll.offset - 10
+        var row = y <= 0 ? 0 : min(lineNumbers.count - 1, Int(floor(y / lineH)))
+        while row > 0 && lineNumbers[row] == 0 { row -= 1 }
+        let top = ZeroKitViewerSourceTop(line: max(1, lineNumbers[row]), offset: max(0, Int((y - Float(row) * lineH).rounded())))
+        lastSourceTop = (tabId, top)
+        if !isScrollingInMotion { viewer.sourceTopSettled(tabId: tabId, top) }
+    }
+
     // MARK: - Unified & Split Diff Views
 
     private func drawUnifiedDiffView(
@@ -1644,6 +1880,7 @@ struct ZeroKitViewerSelectionText {
         _ = wrapLines
         let rows = projection.unifiedRows
         let rowH: Float = 21.0
+        rowStep = rowH
         let monoSz: CGFloat = 12.2
         let oldGutterW: Float = 44.0
         let newGutterW: Float = 44.0
@@ -1808,6 +2045,7 @@ struct ZeroKitViewerSelectionText {
         _ = wrapLines
         let rows = projection.splitRows
         let rowH: Float = 21.0
+        rowStep = rowH
         let monoSz: CGFloat = 12.0
         let gutterW: Float = 42.0
         let halfW = Float(vpRect.width) * 0.5
@@ -2017,6 +2255,7 @@ struct ZeroKitViewerSelectionText {
         tab: ZeroKitViewerTab,
         blocks: [ZeroKitMarkdown.Block]
     ) {
+        rowStep = 20
         let maxColW = min(Float(vpRect.width) - 48, 860)
         let colX = Float(vpRect.minX) + max(24, (Float(vpRect.width) - maxColW) * 0.5)
         let widthInt = Int(maxColW.rounded())
@@ -2510,7 +2749,6 @@ struct ZeroKitViewerSelectionText {
     }
 
     public func handlePointerDown(pointPt: CGPoint, clickCount: Int, modifiers: KeyModifiers) -> Bool {
-        _ = modifiers
         if lastScrollbarThumb.height > 1 && lastScrollbarThumb.insetBy(dx: -5, dy: -4).contains(pointPt) {
             isDraggingScrollbar = true
             scrollbarGrabOffsetY = pointPt.y - lastScrollbarThumb.minY
@@ -2537,9 +2775,20 @@ struct ZeroKitViewerSelectionText {
             requestRender()
             return true
         }
+        let inGutter = gutterRects.contains { $0.contains(pointPt) }
+        // Shift-click: the selection goes from its anchor to here (and on with a drag), in the anchor's text.
+        if modifiers.contains(.shift), let anchor = textSelection.anchor,
+           let target = inGutter ? pointPt : textSelection.nearestTextPoint(to: pointPt, inBlock: anchor.blockIndex) {
+            textSelection.isDragging = true
+            textSelection.updateDrag(at: target, atlas: atlas)
+            isSelectingText = true
+            dragBlock = anchor.blockIndex
+            updatePointer(at: pointPt, hoveredID: nil)
+            requestRender()
+            return true
+        }
         // A press on blank space starts at the nearest text position; in a line-number gutter only a press on
         // text does.
-        let inGutter = gutterRects.contains { $0.contains(pointPt) }
         let target = inGutter ? pointPt : (textSelection.nearestTextPoint(to: pointPt) ?? pointPt)
         if textSelection.beginDrag(at: target, atlas: atlas) {
             isSelectingText = true
@@ -2695,6 +2944,83 @@ struct ZeroKitViewerSelectionText {
             rects.append(CGRect(x: x, y: line.rectPt.minY, width: w, height: line.rectPt.height))
         }
         return rects
+    }
+
+    /// ⌘A: the whole selectable text of the view: the file (the lines not drawn too), a side-by-side diff's column
+    /// (the one the selection or the last click is in), a unified diff's text, a Markdown preview's text.
+    func selectAll() {
+        // The texts of the view drawn last; none for an image or a message, or before the shown view is drawn.
+        switch viewer?.activeTab?.content {
+        case .text?, .markdown?, .diff?: break
+        default: return
+        }
+        guard !selectionTexts.isEmpty, !selectionTextsKey.isEmpty else { return }
+        let block = min(max(0, textSelection.anchor?.blockIndex ?? 0), selectionTexts.count - 1)
+        textSelection.anchor = TextSelectionAnchor(blockIndex: block, utf16Offset: 0)
+        textSelection.head = TextSelectionAnchor(blockIndex: block, utf16Offset: selectionTexts[block].text.length)
+        textSelection.isDragging = false
+        isSelectingText = false
+        requestRender()
+    }
+
+    /// The selected text when it is on one line (a find query); nil for none or more than one line.
+    func selectedSingleLineText() -> String? {
+        let t = selectedText()
+        return t.isEmpty || t.contains("\n") ? nil : t
+    }
+
+    /// Where the selection starts: its text (a diff's column) and the row of the view its line is on.
+    func selectionStartRow() -> (block: Int, row: Int)? {
+        guard let a = textSelection.anchor, let h = textSelection.head else { return nil }
+        let lo = min(a, h)
+        guard lo.blockIndex >= 0, lo.blockIndex < selectionTexts.count else { return nil }
+        let row = selectionTexts[lo.blockIndex].rowRanges.firstIndex { r in
+            r.map { lo.utf16Offset >= $0.location && lo.utf16Offset <= $0.location + $0.length } ?? false
+        }
+        return row.map { (lo.blockIndex, $0) }
+    }
+
+    /// Gives the canvas the keyboard (a bar of the viewer closed with Esc).
+    func takeKeyboard() {
+        guard let canvasView, let window = canvasView.window else { return }
+        window.makeFirstResponder(canvasView)
+    }
+
+    // MARK: - Keyboard
+
+    /// The read-only view's keys while the canvas has the keyboard: ↑/↓ a row; Page Up/Down and Space/⇧Space a page
+    /// less a row; Home/End and ⌘↑/⌘↓ the top and the bottom; ←/→ a few characters sideways while a line is wider
+    /// than the pane. The canvas also offers ⌘ keys here while another view has the keyboard: those are not taken.
+    public func handleKeyDown(_ event: KeyEvent) -> Bool {
+        guard let canvasView, canvasView.window?.firstResponder === canvasView else { return false }
+        let mods = event.modifiers
+        let page = max(rowStep, Float(lastViewportPt.height) - rowStep)
+        switch event.keyCode {
+        case 126 where mods.isEmpty: scrollByKey(to: scroll.offset - rowStep)
+        case 125 where mods.isEmpty: scrollByKey(to: scroll.offset + rowStep)
+        case 126 where mods == .command, 115 where mods.isEmpty: scrollByKey(to: 0)
+        case 125 where mods == .command, 119 where mods.isEmpty: scrollByKey(to: scroll.maxOffset)
+        case 116 where mods.isEmpty, 49 where mods == .shift: scrollByKey(to: scroll.offset - page)
+        case 121 where mods.isEmpty, 49 where mods.isEmpty: scrollByKey(to: scroll.offset + page)
+        case 123 where mods.isEmpty: scrollSidewaysByKey(-1)
+        case 124 where mods.isEmpty: scrollSidewaysByKey(1)
+        default: return false
+        }
+        return true
+    }
+
+    private func scrollByKey(to offset: Float) {
+        scroll.snapTo(offset)
+        scrollbarHoldRemaining = 0.7
+        requestRender(immediateWake: true)
+    }
+
+    /// Four characters of the source text sideways (a read-only view takes ← and → also with nothing to scroll).
+    private func scrollSidewaysByKey(_ direction: Float) {
+        guard maxHorizontalOffset > 0.5 else { return }
+        let step = Float(lastAtlas?.measureWidth(text: "0000", role: .mono, sizePt: 12.5) ?? 30)
+        horizontalOffset = max(0, min(maxHorizontalOffset, horizontalOffset + direction * step))
+        requestRender(immediateWake: true)
     }
 
     /// Edit › Copy, ⌘C and the context menu's Copy reach the canvas view, which asks these two.

@@ -161,6 +161,9 @@ import ZeroKitMac
             case "f": return "find"
             case "g": return "findNext"
             case "l": return "gotoLine"
+            // The canvas's Select All acts on an editable text only; Edit › Select All's key comes here first.
+            case "a": return "selectAll"
+            case "e": return "useSelectionForFind"
             default: return nil
             }
         }
@@ -177,6 +180,46 @@ import ZeroKitMac
             return f.contains(.shift) ? "previousTab" : "nextTab"
         }
         return nil
+    }
+
+    // MARK: Edit › Find
+
+    // The menu's Find items go to the first responder and on: the canvas does not implement them, so they reach
+    // its container.
+    @objc public func performFindPanelAction(_ sender: Any?) {
+        if let c = Self.findCommand(tag: Self.tag(of: sender)) { viewer?.command(c) }
+    }
+
+    @objc public override func performTextFinderAction(_ sender: Any?) {
+        if let c = Self.findCommand(tag: Self.tag(of: sender)) { viewer?.command(c) }
+    }
+
+    private static func tag(of sender: Any?) -> Int {
+        (sender as? NSMenuItem)?.tag ?? (sender as? NSControl)?.tag ?? NSTextFinder.Action.showFindInterface.rawValue
+    }
+
+    /// The viewer's command for a find item's tag (`NSTextFinder.Action`; the older find panel's tags are the same
+    /// numbers); nil for replacing, which a read-only view does not do.
+    static func findCommand(tag: Int) -> String? {
+        switch NSTextFinder.Action(rawValue: tag) {
+        case .showFindInterface?: "find"
+        case .nextMatch?: "findNext"
+        case .previousMatch?: "findPrevious"
+        case .setSearchString?: "useSelectionForFind"
+        default: nil
+        }
+    }
+}
+
+extension ZeroKitViewerContainerView: NSMenuItemValidation {
+    public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(performFindPanelAction(_:)), #selector(performTextFinderAction(_:)):
+            guard let viewer, viewer.activeTab != nil, let c = Self.findCommand(tag: menuItem.tag) else { return false }
+            return c != "useSelectionForFind" || viewer.canvasController.selectedSingleLineText() != nil
+        default:
+            return true
+        }
     }
 }
 
@@ -251,8 +294,9 @@ public struct ZeroKitViewerPaneView: View {
             .zeroKitPointerStyle(controller.canvasController.pointer)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onChange(of: controller.findBarVisible) { _, show in
-            if show { findFieldFocused = true }
+        // Each ⌘F puts the keyboard in the find field, also with the bar shown.
+        .onChange(of: controller.findFocusSerial) { _, _ in
+            findFieldFocused = true
         }
         .onChange(of: controller.gotoBarVisible) { _, show in
             if show { gotoFieldFocused = true }
@@ -438,17 +482,20 @@ public struct ZeroKitViewerPaneView: View {
                 }
                 .buttonStyle(.plain).help("Next change (F7)")
 
-                HStack(spacing: 1) {
-                    Button("Unified") { controller.setDiffLayout("unified") }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10.5, weight: controller.diffLayout == "unified" ? .semibold : .regular))
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(controller.diffLayout == "unified" ? theme.color(.code) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
-                    Button("Split") { controller.setDiffLayout("split") }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10.5, weight: controller.diffLayout == "split" ? .semibold : .regular))
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(controller.diffLayout == "split" ? theme.color(.code) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                // Side by side only where the pane has room for it.
+                if controller.diffWide {
+                    HStack(spacing: 1) {
+                        Button("Unified") { controller.setDiffLayout("unified") }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: controller.diffLayout == "unified" ? .semibold : .regular))
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(controller.diffLayout == "unified" ? theme.color(.code) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                        Button("Split") { controller.setDiffLayout("split") }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: controller.diffLayout == "split" ? .semibold : .regular))
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(controller.diffLayout == "split" ? theme.color(.code) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                    }
                 }
             }
             .foregroundStyle(theme.color(.secondary))
@@ -510,6 +557,7 @@ public struct ZeroKitViewerPaneView: View {
             .font(.system(size: 12))
             .focused($findFieldFocused)
             .onSubmit { controller.stepFindMatch(delta: 1) }
+            .onExitCommand { controller.closeFindBar() }
 
             if !controller.findQuery.isEmpty {
                 let countText = controller.findMatches.isEmpty
@@ -544,6 +592,7 @@ public struct ZeroKitViewerPaneView: View {
                 .font(.system(size: 12, design: .monospaced))
                 .focused($gotoFieldFocused)
                 .onSubmit { controller.jumpToLine(controller.gotoInput) }
+                .onExitCommand { controller.closeGotoBar() }
             Button("Go") { controller.jumpToLine(controller.gotoInput) }
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .semibold))

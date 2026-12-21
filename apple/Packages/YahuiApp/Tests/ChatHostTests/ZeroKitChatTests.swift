@@ -2391,7 +2391,8 @@ struct ZeroKitChatTests {
             files: ["Sources/Wide.swift": "import Foundation\n\(wide)\nlet done = true"],
             oldSide: "let a = 1\n\(wide)\nlet c = 3",
             newSide: "let a = 2\n\(wide)\nlet c = 3",
-            size: CGSize(width: 600, height: 400),
+            // Wide enough for a diff side by side.
+            size: CGSize(width: 960, height: 400),
             firstFrameBeforeContent: true
         )
         defer { withExtendedLifetime(model) {} }
@@ -2556,6 +2557,8 @@ struct ZeroKitChatTests {
         model.filePanel.open(FileRef(machineId: "m1", scope: .workspace("ws1"), path: "Notes.md"), preview: false)
         if let p = model.filePanel.pendingOpen { viewer.open(p) }
         try await Task.sleep(for: .milliseconds(80))
+        // A Markdown file opens in Source.
+        viewer.command("togglePreview")
         _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
         rows = ctl.textSelection.lines
         let paraRows = rows.filter { !$0.text.isEmpty && paragraph.contains($0.text) }
@@ -2571,7 +2574,9 @@ struct ZeroKitChatTests {
             path,
             files: [path: "let a = 1"],
             oldSide: "let a = 1\n\nlet b = 2\n    let c = 3  \nlet d = 4",
-            newSide: "let a = 1\n\nlet b = 20\n\n    let c = 3  \nlet d = 4"
+            newSide: "let a = 1\n\nlet b = 20\n\n    let c = 3  \nlet d = 4",
+            // Wide enough for a diff side by side.
+            size: CGSize(width: 960, height: 480)
         )
         defer { withExtendedLifetime(model) {} }
         let pasteboard = "yahui-test-viewer-copy-\(UUID().uuidString)"
@@ -2683,6 +2688,493 @@ struct ZeroKitChatTests {
         #expect(!copyEnabled())
     }
 
+    // MARK: - Viewer: the saved state of its tabs
+
+    /// A file panel showing owner `m1/t/t1` with `files` opened in it (and a diff tab for each of `diffs`); the
+    /// tab ids by path (`diff:` before a diff tab's path).
+    @MainActor
+    private static func viewerPanel(files: [String: String], diffs: [String] = [], oldSide: String = "", newSide: String = "")
+        -> (model: AppModel, ids: [String: String]) {
+        let model = AppModel(storage: MemoryStorage())
+        let api = MockViewerFilesAndGitAPI(files: files, oldSide: oldSide, newSide: newSide)
+        model.filesOverride = api
+        model.gitOverride = api
+        let panel = model.filePanel
+        panel.show(key: "m1/t/t1", fallback: .narrow)
+        for path in files.keys.sorted() {
+            panel.open(FileRef(machineId: "m1", scope: .workspace("ws1"), path: path), preview: false)
+        }
+        for path in diffs {
+            model.openChange(machineId: "m1", workspaceId: "ws1",
+                             file: ChangedFile(path: path, section: "unstaged", status: "modified",
+                                               old: GitSide(version: .head, path: path), new: GitSide(version: .worktree, path: path)),
+                             pinned: true)
+        }
+        panel.pendingOpen = nil
+        var ids: [String: String] = [:]
+        for (id, ref) in panel.current.files { ids[ref.diff == nil ? ref.path : "diff:" + ref.path] = id }
+        return (model, ids)
+    }
+
+    /// Saves `tabs` as the shown owner's tab list, the way the web viewer reports it (`tabsChanged`).
+    @MainActor
+    private static func saveViewerTabs(_ tabs: [[String: Any]], active: String?, in model: AppModel) throws {
+        var top: [String: Any] = ["tabs": tabs]
+        if let active { top["active"] = active }
+        model.filePanel.pageTabsChanged(String(decoding: try JSONSerialization.data(withJSONObject: top), as: UTF8.self))
+    }
+
+    /// A new ZeroKit viewer showing the panel's owner, its active tab read and drawn.
+    @MainActor
+    private static func showSavedViewer(_ model: AppModel, size: CGSize = CGSize(width: 680, height: 480)) async throws
+        -> (ZeroKitViewerController, ZeroKitViewerContainerView) {
+        let viewer = ZeroKitViewerController(model: model)
+        let container = try ZeroKitViewerContainerView(controller: viewer)
+        container.frame = NSRect(origin: .zero, size: size)
+        container.layoutSubtreeIfNeeded()
+        viewer.show(key: model.filePanel.key)
+        try await Task.sleep(for: .milliseconds(80))
+        _ = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        return (viewer, container)
+    }
+
+    /// The saved tab entries by tab id.
+    @MainActor
+    private static func savedViewerEntries(_ model: AppModel) -> [String: [String: Any]] {
+        var out: [String: [String: Any]] = [:]
+        for e in model.filePanel.current.pageTabs().tabs {
+            if let id = e["tabId"] as? String { out[id] = e }
+        }
+        return out
+    }
+
+    /// Two JSON values are the same (null included); a missing value is the same as nothing else.
+    private static func sameJSON(_ a: Any?, _ b: Any?) -> Bool {
+        guard let a, let b else { return false }
+        let da = try? JSONSerialization.data(withJSONObject: [a], options: .sortedKeys)
+        let db = try? JSONSerialization.data(withJSONObject: [b], options: .sortedKeys)
+        return da != nil && da == db
+    }
+
+    @MainActor
+    @Test func viewerKeepsEverySavedTabFieldItDoesNotChange() async throws {
+        let source = (1...200).map { "let value\($0) = \($0)" }.joined(separator: "\n")
+        let (model, ids) = Self.viewerPanel(files: ["Sources/Alpha.swift": source, "Notes/Guide.md": "# Guide\n\nPlain words for a guide.\n"],
+                                            diffs: ["Sources/Beta.swift"], oldSide: "let beta = 1\n", newSide: "let beta = 2\n")
+        defer { withExtendedLifetime(model) {} }
+        let alpha = try #require(ids["Sources/Alpha.swift"])
+        let guide = try #require(ids["Notes/Guide.md"])
+        let beta = try #require(ids["diff:Sources/Beta.swift"])
+        // The tab list as the web viewer saves it, with a field neither viewer knows.
+        let saved: [[String: Any]] = [
+            ["tabId": alpha, "path": "Sources/Alpha.swift", "displayName": "Alpha.swift", "rootLabel": "project",
+             "absolutePath": "/Users/example/project/Sources/Alpha.swift", "preview": false,
+             "view": ["scroll": ["line": 12, "offset": 3], "selection": ["anchor": 40, "head": 52], "wrap": NSNull(), "mode": "source"],
+             "laterField": ["kept": true, "count": 2]],
+            ["tabId": guide, "path": "Notes/Guide.md", "displayName": "Guide.md", "rootLabel": "project", "absolutePath": NSNull(),
+             "preview": false, "view": ["scroll": NSNull(), "selection": ["anchor": 2, "head": 7], "wrap": true, "mode": "preview"]],
+            ["tabId": beta, "path": "Sources/Beta.swift", "displayName": "Beta.swift", "rootLabel": "project", "absolutePath": NSNull(),
+             "preview": false, "view": ["scroll": NSNull(), "selection": NSNull(), "wrap": NSNull(), "mode": "source"],
+             "diff": ["section": "unstaged", "status": "modified", "oldPath": NSNull(), "sectionLabel": "Unstaged"]],
+        ]
+        try Self.saveViewerTabs(saved, active: alpha, in: model)
+
+        let (viewer, container) = try await Self.showSavedViewer(model)
+        #expect(viewer.tabs.map(\.id) == [alpha, guide, beta])
+        // Another tab shown, its wrap toggled, back, a third tab closed.
+        viewer.selectTab(guide)
+        try await Task.sleep(for: .milliseconds(80))
+        _ = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        viewer.command("toggleWrap")
+        viewer.selectTab(alpha)
+        viewer.closeTab(beta)
+        try await Task.sleep(for: .milliseconds(80))
+        _ = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        try await Task.sleep(for: .milliseconds(20))
+
+        let (tabs, active) = model.filePanel.current.pageTabs()
+        #expect(active == alpha)
+        #expect(tabs.compactMap { $0["tabId"] as? String } == [alpha, guide])
+        let entries = Self.savedViewerEntries(model)
+        // Every field saved before keeps its value; the one thing changed here (the guide's wrap) is written.
+        var guideWant = saved[1]
+        guideWant["view"] = (saved[1]["view"] as? [String: Any] ?? [:]).merging(["wrap": false]) { $1 }
+        for (id, want) in [(alpha, saved[0]), (guide, guideWant)] {
+            let got = entries[id] ?? [:]
+            for (key, value) in want where key != "view" {
+                #expect(Self.sameJSON(got[key], value), "\(key) of \(id): \(String(describing: got[key]))")
+            }
+            let gotView = got["view"] as? [String: Any] ?? [:]
+            for (key, value) in want["view"] as? [String: Any] ?? [:] {
+                #expect(Self.sameJSON(gotView[key], value), "view.\(key) of \(id): \(String(describing: gotView[key]))")
+            }
+        }
+    }
+
+    @MainActor
+    @Test func viewerKeepsWrapAndMarkdownModePerTabAndRestoresThem() async throws {
+        let model = AppModel(storage: MemoryStorage())
+        let api = MockViewerFilesAndGitAPI(files: ["Sources/One.swift": "let one = 1\n", "Docs/Two.md": "# Two\n\nSome text.\n"],
+                                           oldSide: "", newSide: "")
+        model.filesOverride = api
+        model.gitOverride = api
+        model.filePanel.show(key: "m1/t/t1", fallback: .narrow)
+        let viewer = ZeroKitViewerController(model: model)
+        let container = try ZeroKitViewerContainerView(controller: viewer)
+        container.frame = NSRect(origin: .zero, size: CGSize(width: 680, height: 480))
+        container.layoutSubtreeIfNeeded()
+        viewer.show(key: "m1/t/t1")
+        for path in ["Sources/One.swift", "Docs/Two.md"] {
+            model.filePanel.open(FileRef(machineId: "m1", scope: .workspace("ws1"), path: path), preview: false)
+            if let p = model.filePanel.pendingOpen { viewer.open(p) }
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        _ = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let one = try #require(viewer.tabs.first { $0.file.path == "Sources/One.swift" }?.id)
+        let two = try #require(viewer.tabs.first { $0.file.path == "Docs/Two.md" }?.id)
+
+        // A Markdown file opens in Source, with wrap off.
+        #expect(viewer.activeTabId == two)
+        #expect(viewer.activeTab?.showMarkdownSource == true)
+        #expect(!viewer.wrapLines)
+        viewer.command("toggleWrap")
+        viewer.command("togglePreview")
+        #expect(viewer.wrapLines)
+        #expect(viewer.activeTab?.showMarkdownSource == false)
+        // Wrap belongs to the tab.
+        viewer.selectTab(one)
+        #expect(!viewer.wrapLines)
+        viewer.selectTab(two)
+        #expect(viewer.wrapLines)
+
+        // Saved in the web viewer's values; a tab opened here also saves what the web viewer rebuilds it from.
+        let entries = Self.savedViewerEntries(model)
+        let twoView = entries[two]?["view"] as? [String: Any]
+        let oneView = entries[one]?["view"] as? [String: Any]
+        #expect(twoView?["wrap"] as? Bool == true)
+        #expect(twoView?["mode"] as? String == "preview")
+        #expect(oneView?["mode"] as? String == "source")
+        #expect((oneView?["wrap"] as? Bool ?? false) == false)
+        #expect(entries[one]?["path"] as? String == "Sources/One.swift")
+        #expect(entries[one]?["displayName"] as? String == "One.swift")
+        #expect(entries[one]?["rootLabel"] is String)
+        #expect(entries[one]?.keys.contains("absolutePath") == true)
+
+        // Read back by a new viewer, as after a relaunch.
+        let (again, _) = try await Self.showSavedViewer(model)
+        #expect(again.tabs.map(\.id) == [one, two])
+        #expect(again.activeTabId == two)
+        #expect(again.wrapLines)
+        #expect(again.activeTab?.showMarkdownSource == false)
+        again.selectTab(one)
+        #expect(!again.wrapLines)
+        #expect(again.activeTab?.showMarkdownSource == true)
+    }
+
+    @MainActor
+    @Test func viewerRestoresAndSavesTheFirstShownLineAsTheWebViewerDoes() async throws {
+        let source = (1...300).map { "let value\($0) = \($0)" }.joined(separator: "\n")
+        let (model, ids) = Self.viewerPanel(files: ["Sources/Long.swift": source])
+        defer { withExtendedLifetime(model) {} }
+        let long = try #require(ids["Sources/Long.swift"])
+        try Self.saveViewerTabs([["tabId": long, "path": "Sources/Long.swift", "displayName": "Long.swift", "rootLabel": "project",
+                                  "absolutePath": NSNull(), "preview": false,
+                                  "view": ["scroll": ["line": 40, "offset": 0], "selection": NSNull(), "wrap": NSNull(), "mode": "source"]]],
+                                active: long, in: model)
+        let (viewer, container) = try await Self.showSavedViewer(model)
+        let ctl = viewer.canvasController
+        func firstShownLine() -> String? { ctl.textSelection.lines.first { $0.rectPt.minY <= 0.5 && $0.rectPt.maxY > 0.5 }?.text }
+        func savedScroll() -> [String: Any]? {
+            (Self.savedViewerEntries(model)[long]?["view"] as? [String: Any])?["scroll"] as? [String: Any]
+        }
+
+        // The saved first line is the first line shown.
+        #expect(firstShownLine() == "let value40 = 40")
+        // Scrolled: the new first line, and how far it is scrolled past, are saved in the same encoding.
+        ctl.scroll.snapTo(995)
+        _ = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(firstShownLine() == "let value50 = 50")
+        #expect(savedScroll()?["line"] as? Int == 50)
+        #expect(savedScroll()?["offset"] as? Int == 5)
+        // Wrap toggled: the same line stays first.
+        viewer.command("toggleWrap")
+        _ = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(firstShownLine() == "let value50 = 50")
+    }
+
+    @MainActor
+    @Test func viewerShowsADiffSideBySideOnlyWhenThePaneIsWide() async throws {
+        let path = "Sources/Pair.swift"
+        let (viewer, container, _, model) = try await Self.openViewerFile(path, files: [path: "let a = 1"],
+                                                                         oldSide: "let a = 1\nlet b = 2\n", newSide: "let a = 1\nlet b = 3\n")
+        defer { withExtendedLifetime(model) {} }
+        let canvas = container.canvasView
+        let cf = ChangedFile(path: path, section: "unstaged", status: "modified",
+                             old: GitSide(version: .head, path: path), new: GitSide(version: .worktree, path: path))
+        model.openChange(machineId: "m1", workspaceId: "ws1", file: cf, pinned: true)
+        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        try await Task.sleep(for: .milliseconds(80))
+        viewer.setDiffLayout("split")
+        func sideBySide(width: CGFloat) throws -> Bool {
+            container.setFrameSize(NSSize(width: width, height: 480))
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            let mid = canvas.bounds.midX
+            return viewer.canvasController.textSelection.lines.contains { $0.rectPt.minX >= mid }
+        }
+        #expect(try !sideBySide(width: 680), "narrow: one column")
+        #expect(try !sideBySide(width: 899), "narrow: one column")
+        #expect(try sideBySide(width: 900), "wide: side by side")
+        #expect(try !sideBySide(width: 680))
+        viewer.setMaximized(true)
+        #expect(try sideBySide(width: 680), "maximised: side by side")
+        // The layout the user chose stays.
+        #expect(model.filePanel.diffLayout == "split")
+    }
+
+    // MARK: - Viewer: read-only keys
+
+    /// A viewer in a window, its file read and drawn, beside a view that can take the keyboard instead.
+    @MainActor
+    private static func hostedViewer(_ path: String, files: [String: String], oldSide: String = "", newSide: String = "",
+                                     size: CGSize = CGSize(width: 680, height: 480)) async throws -> ViewerKeyHost {
+        let (viewer, container, _, model) = try await Self.openViewerFile(path, files: files, oldSide: oldSide, newSide: newSide, size: size)
+        let host = ViewerKeyHost(viewer: viewer, container: container, model: model, size: size)
+        try host.frame()
+        return host
+    }
+
+    private static func functionKey(_ k: Int) -> String { String(Character(Unicode.Scalar(UInt32(k))!)) }
+
+    @MainActor
+    @Test func viewerSelectAllKeySelectsTheWholeTextOfTheView() async throws {
+        let fileLines = (1...120).map { "let item\($0) = \($0)" }
+        let path = "Sources/Many.swift"
+        let host = try await Self.hostedViewer(path, files: [path: fileLines.joined(separator: "\n"),
+                                                             "Docs/Page.md": "# Page\n\nFirst paragraph.\n\n- a list item\n\nLast paragraph.\n"],
+                                               oldSide: "let a = 1\nlet b = 2\n", newSide: "let a = 1\nlet b = 3\nlet c = 4\n",
+                                               size: CGSize(width: 960, height: 480))
+        let pasteboard = "yahui-test-viewer-copy-\(UUID().uuidString)"
+        defer { NSPasteboard(name: NSPasteboard.Name(pasteboard)).releaseGlobally() }
+        let atlas = host.canvas.compositor.atlas
+
+        // The source view: the whole file, the lines not drawn too.
+        try host.click(Self.caretPoint(host.ctl.textSelection.lines[0], 2, atlas: atlas))
+        try #require(host.window.firstResponder === host.canvas)
+        try host.press(0, "a", .command)
+        #expect(host.copy(pasteboard) == fileLines.joined(separator: "\n"))
+        // With the keyboard in another view the viewer's selection stays as it is.
+        host.ctl.textSelection.clear()
+        host.window.makeFirstResponder(host.other)
+        try host.press(0, "a", .command)
+        #expect(!host.ctl.textSelection.hasSelection)
+        #expect(host.other.keys == 1)
+
+        // A side-by-side diff: the column clicked in.
+        let cf = ChangedFile(path: path, section: "unstaged", status: "modified",
+                             old: GitSide(version: .head, path: path), new: GitSide(version: .worktree, path: path))
+        host.model.openChange(machineId: "m1", workspaceId: "ws1", file: cf, pinned: true)
+        if let p = host.model.filePanel.pendingOpen { host.viewer.open(p) }
+        try await Task.sleep(for: .milliseconds(80))
+        host.viewer.setDiffLayout("split")
+        try host.frame()
+        let mid = host.canvas.bounds.midX
+        let right = try #require(host.ctl.textSelection.lines.first { $0.rectPt.minX >= mid && !$0.text.isEmpty })
+        let left = try #require(host.ctl.textSelection.lines.first { $0.rectPt.minX < mid && !$0.text.isEmpty })
+        try host.click(Self.caretPoint(right, 1, atlas: atlas))
+        try host.press(0, "a", .command)
+        #expect(host.copy(pasteboard) == "let a = 1\nlet b = 3\nlet c = 4")
+        try host.click(Self.caretPoint(left, 1, atlas: atlas))
+        try host.press(0, "a", .command)
+        #expect(host.copy(pasteboard) == "let a = 1\nlet b = 2")
+        // A unified diff: its text.
+        host.viewer.setDiffLayout("unified")
+        try host.frame()
+        try host.click(Self.caretPoint(host.ctl.textSelection.lines[0], 1, atlas: atlas))
+        try host.press(0, "a", .command)
+        #expect(host.copy(pasteboard) == "let a = 1\nlet b = 2\nlet b = 3\nlet c = 4")
+
+        // A Markdown preview: its selectable text.
+        host.model.filePanel.open(FileRef(machineId: "m1", scope: .workspace("ws1"), path: "Docs/Page.md"), preview: false)
+        if let p = host.model.filePanel.pendingOpen { host.viewer.open(p) }
+        try await Task.sleep(for: .milliseconds(80))
+        if host.viewer.activeTab?.showMarkdownSource == true { host.viewer.command("togglePreview") }
+        try host.frame()
+        let para = try #require(host.ctl.textSelection.lines.first { $0.text == "First paragraph." })
+        try host.click(Self.caretPoint(para, 2, atlas: atlas))
+        try host.press(0, "a", .command)
+        #expect(host.copy(pasteboard) == "Page\nFirst paragraph.\nLast paragraph.")
+    }
+
+    @MainActor
+    @Test func viewerShiftClickExtendsTheSelectionFromItsAnchor() async throws {
+        let path = "Sources/Shift.swift"
+        let host = try await Self.hostedViewer(path, files: [path: "let first = 1\n\nlet third = 3"])
+        let pasteboard = "yahui-test-viewer-copy-\(UUID().uuidString)"
+        defer { NSPasteboard(name: NSPasteboard.Name(pasteboard)).releaseGlobally() }
+        let atlas = host.canvas.compositor.atlas
+        let rows = host.ctl.textSelection.lines
+        try #require(rows.map(\.text) == ["let first = 1", "", "let third = 3"])
+
+        try host.click(Self.caretPoint(rows[0], 4, atlas: atlas))
+        #expect(!host.ctl.textSelection.hasSelection)
+        try host.click(Self.caretPoint(rows[2], 9, atlas: atlas), flags: .shift)
+        #expect(host.copy(pasteboard) == "first = 1\n\nlet third")
+        // Again: from the same anchor.
+        try host.click(Self.caretPoint(rows[0], 8, atlas: atlas), flags: .shift)
+        #expect(host.copy(pasteboard) == "firs")
+        // A click without Shift starts again.
+        try host.click(Self.caretPoint(rows[2], 4, atlas: atlas))
+        #expect(!host.ctl.textSelection.hasSelection)
+    }
+
+    @MainActor
+    @Test func viewerScrollsByKeyboard() async throws {
+        let wide = "let wideLine = [" + (1...80).map(String.init).joined(separator: ", ") + "]"
+        let fileLines = ["import Foundation", wide] + (3...300).map { "let value\($0) = \($0)" }
+        let path = "Sources/Keys.swift"
+        let host = try await Self.hostedViewer(path, files: [path: fileLines.joined(separator: "\n")])
+        let atlas = host.canvas.compositor.atlas
+        try host.click(Self.caretPoint(host.ctl.textSelection.lines[0], 1, atlas: atlas))
+        try #require(host.window.firstResponder === host.canvas)
+        let up = Self.functionKey(NSUpArrowFunctionKey), down = Self.functionKey(NSDownArrowFunctionKey)
+        let leftKey = Self.functionKey(NSLeftArrowFunctionKey), rightKey = Self.functionKey(NSRightArrowFunctionKey)
+        let arrow: NSEvent.ModifierFlags = [.function, .numericPad]
+        func offset() -> Float { host.ctl.scroll.offset }
+        let line: Float = 20
+        let page: Float = 480 - line
+
+        try host.press(125, down, arrow)
+        #expect(offset() == line, "↓: one line")
+        try host.press(126, up, arrow)
+        #expect(offset() == 0, "↑: one line")
+        try host.press(121, Self.functionKey(NSPageDownFunctionKey), .function)
+        #expect(offset() == page, "Page Down: a page less a line")
+        try host.press(49, " ")
+        #expect(offset() == 2 * page, "Space: a page")
+        try host.press(49, " ", .shift)
+        #expect(offset() == page, "Shift-Space: a page back")
+        try host.press(116, Self.functionKey(NSPageUpFunctionKey), .function)
+        #expect(offset() == 0, "Page Up")
+        let bottom = host.ctl.scroll.maxOffset
+        #expect(bottom > 2 * page)
+        try host.press(119, Self.functionKey(NSEndFunctionKey), .function)
+        #expect(offset() == bottom, "End")
+        try host.press(115, Self.functionKey(NSHomeFunctionKey), .function)
+        #expect(offset() == 0, "Home")
+        try host.press(125, down, arrow.union(.command))
+        #expect(offset() == bottom, "⌘↓")
+        try host.press(126, up, arrow.union(.command))
+        #expect(offset() == 0, "⌘↑")
+
+        // Sideways, while the widest line is wider than the pane.
+        try host.frame()
+        #expect(host.ctl.maxHorizontalOffset > 100)
+        try host.press(124, rightKey, arrow)
+        let step = host.ctl.horizontalOffset
+        #expect(step > 10 && step < 60, "→: a few characters, got \(step)")
+        try host.press(124, rightKey, arrow)
+        #expect(abs(host.ctl.horizontalOffset - 2 * step) < 0.01)
+        try host.press(123, leftKey, arrow)
+        try host.press(123, leftKey, arrow)
+        #expect(host.ctl.horizontalOffset == 0, "←")
+
+        // With the keyboard in another view the viewer does not move.
+        host.window.makeFirstResponder(host.other)
+        try host.press(125, down, arrow)
+        try host.press(49, " ")
+        try host.press(125, down, arrow.union(.command))
+        try host.press(124, rightKey, arrow)
+        #expect(offset() == 0)
+        #expect(host.ctl.horizontalOffset == 0)
+        #expect(host.other.keys == 4)
+    }
+
+    @MainActor
+    @Test func viewerFindKeysUseTheSelectionAndStepThroughMatches() async throws {
+        let path = "Sources/Find.swift"
+        let host = try await Self.hostedViewer(path, files: [path: "let needle = 1\nlet other = needle\nlet needle2 = other"])
+        let atlas = host.canvas.compositor.atlas
+        let rows = host.ctl.textSelection.lines
+        try #require(rows.map(\.text) == ["let needle = 1", "let other = needle", "let needle2 = other"])
+        let viewer = host.viewer
+
+        // ⌘F with a selection on one line: the selection is the query.
+        try host.click(Self.caretPoint(rows[0], 4, atlas: atlas), dragTo: Self.caretPoint(rows[0], 10, atlas: atlas))
+        try host.press(3, "f", .command)
+        #expect(viewer.findBarVisible)
+        #expect(viewer.findQuery == "needle")
+        #expect(viewer.findMatches.count == 3)
+        #expect(viewer.findMatchIndex == 0)
+        try host.press(5, "g", .command)
+        #expect(viewer.findMatchIndex == 1, "⌘G: next")
+        try host.press(5, "g", [.command, .shift])
+        #expect(viewer.findMatchIndex == 0, "⇧⌘G: previous")
+        // ⌘E: the selection becomes the query.
+        try host.click(Self.caretPoint(rows[1], 4, atlas: atlas), dragTo: Self.caretPoint(rows[1], 9, atlas: atlas))
+        try host.press(14, "e", .command)
+        #expect(viewer.findQuery == "other")
+        #expect(viewer.findMatches.count == 2)
+        // Esc closes the find bar; the viewer keeps the keyboard.
+        try host.press(53, "\u{1b}")
+        #expect(!viewer.findBarVisible)
+        #expect(host.window.firstResponder === host.canvas)
+        // A selection over two lines is not a query.
+        try host.click(Self.caretPoint(rows[0], 4, atlas: atlas), dragTo: Self.caretPoint(rows[1], 3, atlas: atlas))
+        try host.press(3, "f", .command)
+        #expect(viewer.findBarVisible)
+        #expect(viewer.findQuery == "other")
+    }
+
+    @MainActor
+    @Test func viewerAnswersTheEditMenusFindItems() async throws {
+        let path = "Sources/Menu.swift"
+        let host = try await Self.hostedViewer(path, files: [path: "let needle = 1\nlet other = needle\nlet needle2 = other"])
+        let atlas = host.canvas.compositor.atlas
+        let rows = host.ctl.textSelection.lines
+        let viewer = host.viewer
+        func item(_ action: Selector, _ tag: Int) -> NSMenuItem {
+            let i = NSMenuItem(title: "", action: action, keyEquivalent: "")
+            i.tag = tag
+            return i
+        }
+        let textFinder = #selector(NSResponder.performTextFinderAction(_:))
+        let findPanel = #selector(NSTextView.performFindPanelAction(_:))
+
+        try host.click(Self.caretPoint(rows[0], 4, atlas: atlas), dragTo: Self.caretPoint(rows[0], 10, atlas: atlas))
+        // Use Selection for Find.
+        #expect(host.enabled(item(textFinder, 7)))
+        #expect(host.perform(item(textFinder, 7)))
+        #expect(viewer.findQuery == "needle")
+        // Find…, Find Next, Find Previous.
+        #expect(host.enabled(item(textFinder, 1)))
+        #expect(host.perform(item(textFinder, 1)))
+        #expect(viewer.findBarVisible)
+        #expect(host.perform(item(textFinder, 2)))
+        #expect(viewer.findMatchIndex == 1)
+        #expect(host.perform(item(findPanel, 3)))
+        #expect(viewer.findMatchIndex == 0)
+        // Replace does not apply to a read-only view.
+        #expect(!host.enabled(item(textFinder, 12)))
+    }
+
+    @MainActor
+    @Test func viewerFindBarGivesTheKeyboardBackWhenItCloses() async throws {
+        let path = "Sources/Bar.swift"
+        let host = try await Self.hostedViewer(path, files: [path: "let needle = 1"])
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 80, height: 20))
+        host.window.contentView?.addSubview(field)
+        host.viewer.command("find")
+        let serial = host.viewer.findFocusSerial
+        host.viewer.command("find")
+        #expect(host.viewer.findFocusSerial == serial + 1, "⌘F again puts the keyboard in the field again")
+        // Esc in the find field: the bar closes and the viewer has the keyboard.
+        host.window.makeFirstResponder(field)
+        host.viewer.closeFindBar()
+        #expect(!host.viewer.findBarVisible)
+        #expect(host.window.firstResponder === host.canvas)
+    }
+
     private static func jsonStringLiteral(_ raw: String) -> String {
         let data = try! JSONSerialization.data(withJSONObject: [raw])
         let arr = String(data: data, encoding: .utf8)!
@@ -2692,6 +3184,97 @@ struct ZeroKitChatTests {
 }
 
 #if os(macOS)
+/// A view that takes the keyboard instead of the viewer (as a terminal or a composer does) and counts the keys it gets.
+private final class KeyTakingView: NSView {
+    var keys = 0
+    override var acceptsFirstResponder: Bool { true }
+    override func keyDown(with event: NSEvent) { keys += 1 }
+}
+
+/// A ZeroKit viewer in a window beside a `KeyTakingView`; clicks, keys and menu items reach them as the window
+/// delivers them.
+@MainActor
+private final class ViewerKeyHost {
+    let viewer: ZeroKitViewerController
+    let container: ZeroKitViewerContainerView
+    let model: AppModel
+    let window: NSWindow
+    let other = KeyTakingView()
+    var canvas: ZeroKitCanvasView { container.canvasView }
+    var ctl: ZeroKitViewerCanvasController { viewer.canvasController }
+
+    init(viewer: ZeroKitViewerController, container: ZeroKitViewerContainerView, model: AppModel, size: CGSize) {
+        self.viewer = viewer
+        self.container = container
+        self.model = model
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: true)
+        let root = NSView(frame: NSRect(origin: .zero, size: size))
+        container.frame = root.bounds
+        root.addSubview(container)
+        other.frame = NSRect(x: 0, y: 0, width: 1, height: 1)
+        root.addSubview(other)
+        window.contentView = root
+        root.layoutSubtreeIfNeeded()
+    }
+
+    func frame() throws { _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0) }
+
+    private func mouse(_ type: NSEvent.EventType, _ pt: CGPoint, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(pt, to: nil), modifierFlags: flags, timestamp: 0,
+                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    /// A press at `a` (dragged to `b`), released, and a frame drawn.
+    func click(_ a: CGPoint, dragTo b: CGPoint? = nil, flags: NSEvent.ModifierFlags = []) throws {
+        canvas.mouseDown(with: try mouse(.leftMouseDown, a, flags))
+        if let b { canvas.mouseDragged(with: try mouse(.leftMouseDragged, b, flags)) }
+        canvas.mouseUp(with: try mouse(.leftMouseUp, b ?? a, flags))
+        try frame()
+    }
+
+    /// A key pressed: a key with ⌘ is offered to the window's views as a key equivalent first (AppKit does so
+    /// before the menu bar), then it goes to the first responder.
+    func press(_ keyCode: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags = []) throws {
+        let e = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                              windowNumber: window.windowNumber, context: nil, characters: chars,
+                                              charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode))
+        if flags.contains(.command), window.contentView?.performKeyEquivalent(with: e) == true { return }
+        window.firstResponder?.keyDown(with: e)
+    }
+
+    /// What Edit › Copy puts on the pasteboard named `pasteboard`; nil when it copies nothing.
+    func copy(_ pasteboard: String) -> String? {
+        YahuiPasteboard.$scoped.withValue(pasteboard) {
+            NSPasteboard.yahui.clearContents()
+            _ = window.firstResponder?.tryToPerform(#selector(NSText.copy(_:)), with: nil)
+            return NSPasteboard.yahui.string(forType: .string)
+        }
+    }
+
+    /// The responder a menu item's action goes to: the first responder or the first one after it that implements it.
+    private func target(_ item: NSMenuItem) -> NSResponder? {
+        guard let action = item.action else { return nil }
+        var r = window.firstResponder
+        while let cur = r {
+            if cur.responds(to: action) { return cur }
+            r = cur.nextResponder
+        }
+        return nil
+    }
+
+    /// Whether the menu item is enabled, as the menu bar asks.
+    func enabled(_ item: NSMenuItem) -> Bool {
+        guard let t = target(item) else { return false }
+        return (t as? NSMenuItemValidation)?.validateMenuItem(item) ?? true
+    }
+
+    /// The menu item chosen: its action sent through the responder chain.
+    func perform(_ item: NSMenuItem) -> Bool {
+        guard let action = item.action else { return false }
+        return window.firstResponder?.tryToPerform(action, with: item) ?? false
+    }
+}
+
 private final class MockViewerFilesAndGitAPI: FilesAPI, GitAPI, @unchecked Sendable {
     var files: [String: String]
     var revision = "rev1"
