@@ -1,0 +1,138 @@
+import Foundation
+import Testing
+@testable import ChatHost
+
+@Suite("ZeroKit touch scroller")
+struct ZeroKitTouchScrollerTests {
+    private static let lam = ZeroKitTouchScroller.decay
+
+    /// Advances from `start` to `end` in frames of `1 / hz` s and returns the position at `end`.
+    private func run(_ s: inout ZeroKitTouchScroller, from start: Double, to end: Double, hz: Double) -> Float {
+        var t = start
+        while t < end - 1e-9 {
+            t = min(end, t + 1 / hz)
+            s.advance(to: t)
+        }
+        return s.position
+    }
+
+    @Test func contentFollowsTheFingerOneToOneFromTheFirstMovePastTheSlop() {
+        var s = ZeroKitTouchScroller(position: 500, maxOffset: 2000, viewportLength: 800)
+        // The recogniser reports the pan 12 pt after touch-down: tracking starts there, nothing jumps.
+        s.beginTracking(fingerY: 312, now: 0, offset: 500)
+        #expect(s.position == 500)
+        s.track(fingerY: 300)
+        #expect(s.position == 512)
+        s.track(fingerY: 412)
+        #expect(s.position == 400)
+        #expect(s.phase == .tracking)
+    }
+
+    @Test func releaseDeceleratesAtTheNormalRateInClosedFormWhateverTheFrameRate() {
+        var a = ZeroKitTouchScroller(position: 500, maxOffset: 100_000, viewportLength: 800)
+        a.beginTracking(fingerY: 0, now: 0, offset: 500)
+        a.release(velocity: 1500, now: 1.0)
+        var b = a
+        let at60 = run(&a, from: 1.0, to: 1.8, hz: 60)
+        let at120 = run(&b, from: 1.0, to: 1.8, hz: 120)
+        let expected = 500 + 1500 / Self.lam * (1 - pow(0.998, 800))
+        #expect(abs(Double(at60) - expected) < 0.01)
+        #expect(abs(Double(at120) - expected) < 0.01)
+        #expect(abs(Double(a.velocity(at: 1.1)) - 1500 * pow(0.998, 100)) < 0.01)
+
+        // A fling that reaches the end and springs back: the same position at the same time too.
+        var c = ZeroKitTouchScroller(position: 900, maxOffset: 1000, viewportLength: 800)
+        c.beginTracking(fingerY: 0, now: 0, offset: 900)
+        c.release(velocity: 2500, now: 0)
+        var d = c
+        let c60 = run(&c, from: 0, to: 0.3, hz: 60)
+        let d120 = run(&d, from: 0, to: 0.3, hz: 120)
+        #expect(c.phase == .springing && d.phase == .springing)
+        #expect(abs(c60 - d120) < 0.01)
+    }
+
+    @Test func aTouchDuringDecelerationStopsItAtOnceAndIsNotATap() {
+        var s = ZeroKitTouchScroller(position: 500, maxOffset: 100_000, viewportLength: 800)
+        s.beginTracking(fingerY: 0, now: 0, offset: 500)
+        s.release(velocity: 3000, now: 0)
+        s.advance(to: 0.2)
+        let caught = s.position
+        let stopped = s.touchDown(now: 0.2, offset: 0)
+        #expect(stopped)
+        #expect(s.phase == .held)
+        s.advance(to: 0.6)
+        #expect(s.position == caught)
+        s.liftWithoutTracking(now: 0.7)
+        #expect(s.phase == .idle)
+        #expect(s.position == caught)
+        // A touch on content at rest stops nothing: it may be a tap.
+        let stoppedAtRest = s.touchDown(now: 1.0, offset: caught)
+        #expect(!stoppedAtRest)
+    }
+
+    @Test func dragPastAnEndIsResistedAndSpringsBack() {
+        var s = ZeroKitTouchScroller(position: 0, maxOffset: 1000, viewportLength: 800)
+        s.beginTracking(fingerY: 0, now: 0, offset: 0)
+        s.track(fingerY: 100)
+        let resisted = 800 * 0.55 * 100 / (800 + 0.55 * 100)
+        #expect(abs(Double(s.position) + resisted) < 0.001)
+        s.release(velocity: 0, now: 0)
+        #expect(s.phase == .springing)
+        var t = 0.0
+        while s.isMoving && t < 3 {
+            t += 1.0 / 120
+            s.advance(to: t)
+            #expect(s.position <= 0)
+        }
+        #expect(s.phase == .idle)
+        #expect(s.position == 0)
+
+        // Past the end too.
+        var e = ZeroKitTouchScroller(position: 1000, maxOffset: 1000, viewportLength: 800)
+        e.beginTracking(fingerY: 0, now: 0, offset: 1000)
+        e.track(fingerY: -100)
+        #expect(abs(Double(e.position) - (1000 + resisted)) < 0.001)
+    }
+
+    @Test func aFlingIntoAnEndOvershootsInProportionToItsSpeedAndSettlesThere() {
+        func peak(_ v: Float) -> (overshoot: Float, hitSpeed: Double, rest: Float) {
+            var s = ZeroKitTouchScroller(position: 900, maxOffset: 1000, viewportLength: 800)
+            s.beginTracking(fingerY: 0, now: 0, offset: 900)
+            s.release(velocity: v, now: 0)
+            let lam = Self.lam
+            let left = 1 - 100 * lam / Double(v)
+            let hitSpeed = Double(v) * left
+            var top: Float = 0
+            var t = 0.0
+            while s.isActive && t < 4 {
+                t += 1.0 / 240
+                s.advance(to: t)
+                top = max(top, s.position - 1000)
+            }
+            return (top, hitSpeed, s.position)
+        }
+        let slow = peak(1200)
+        let fast = peak(3000)
+        #expect(slow.overshoot > 1 && fast.overshoot > slow.overshoot)
+        let ratio = Double(fast.overshoot / slow.overshoot)
+        #expect(abs(ratio - fast.hitSpeed / slow.hitSpeed) < 0.05 * ratio)
+        #expect(slow.rest == 1000 && fast.rest == 1000)
+    }
+
+    @Test func contentMovingUnderADecelerationKeepsItsVelocity() {
+        var a = ZeroKitTouchScroller(position: 500, maxOffset: 100_000, viewportLength: 800)
+        a.beginTracking(fingerY: 0, now: 0, offset: 500)
+        a.release(velocity: 1500, now: 0)
+        var b = a
+        a.advance(to: 0.1)
+        b.advance(to: 0.1)
+        let before = a.velocity(at: 0.1)
+        a.shift(by: 300)
+        #expect(a.position == b.position + 300)
+        #expect(a.velocity(at: 0.1) == before)
+        #expect(a.phase == .decelerating)
+        a.advance(to: 0.4)
+        b.advance(to: 0.4)
+        #expect(abs(a.position - (b.position + 300)) < 0.01)
+    }
+}

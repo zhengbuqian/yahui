@@ -99,6 +99,8 @@ with open(os.path.join(out, "BuildInfo.plist"), "w") as fh:
              # One window: the app's state (selection, layout, the one terminal runtime) is per process, so
              # iPadOS offers no second window of it. That one window takes any size the system gives it.
              '<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>'
+             # ZeroKit's chat draws at up to 120 Hz on ProMotion iPhones (above 60 Hz needs this key).
+             '<key>CADisableMinimumFrameDurationOnPhone</key><true/>'
              '</dict></plist>\n')
 assets_ref = add("ref/AppIcons.xcassets", "PBXFileReference", lastKnownFileType="folder.assetcatalog", path="AppIcons.xcassets", sourceTree="<group>")
 # The privacy manifest App Store Connect asks for: the required-reason APIs the binary uses (stat and

@@ -4,15 +4,35 @@
 // "Pasting from …" banner over the window being photographed, and the user's own clipboard stays untouched.
 #if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
+#if os(macOS) || os(iOS)
 public enum YahuiPasteboard {
     /// The private pasteboard's name in the debug test mode; nil: the general pasteboard.
     nonisolated(unsafe) public static var testName: String?
     /// A private pasteboard's name for the work of one task and the tasks it starts (`$scoped.withValue`), before
     /// `testName`: tests that run side by side in one process each copy to their own.
     @TaskLocal public static var scoped: String?
-}
 
+    /// Puts `text` on the pasteboard as its only content.
+    @MainActor public static func copy(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.yahui.clearContents()
+        NSPasteboard.yahui.setString(text, forType: .string)
+        #else
+        if let name = scoped ?? testName, let named = UIPasteboard(name: UIPasteboard.Name(name), create: true) {
+            named.string = text
+        } else {
+            UIPasteboard.general.string = text
+        }
+        #endif
+    }
+}
+#endif
+
+#if os(macOS)
 public extension NSPasteboard {
     /// The general pasteboard, or the test one (`YahuiPasteboard.scoped`, else `YahuiPasteboard.testName`).
     static var yahui: NSPasteboard {

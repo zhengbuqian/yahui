@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+#endif
 import Observation
 import SwiftUI
 import ZeroKitCore
@@ -11,6 +12,7 @@ public enum ZeroKitPointerKind: Equatable, Sendable {
     case link
     case plain
 
+    #if os(macOS)
     /// The kind of the cursor a page controller's `preferredCursor(for:pointPt:)` returns.
     @MainActor public init(_ cursor: NSCursor?) {
         if cursor == NSCursor.iBeam {
@@ -29,6 +31,16 @@ public enum ZeroKitPointerKind: Equatable, Sendable {
         case .plain: .default
         }
     }
+
+    /// The cursor of this kind.
+    @MainActor var cursor: NSCursor {
+        switch self {
+        case .text: .iBeam
+        case .link: .pointingHand
+        case .plain: .arrow
+        }
+    }
+    #endif
 }
 
 /// The pointer kind of one ZeroKit canvas, observable by SwiftUI. Only a change of the kind is published.
@@ -74,6 +86,7 @@ extension RenderContext {
 /// The opacity of the pressed-look veil.
 private let pressedVeilAlpha: Float = 0.12
 
+#if os(macOS)
 /// SwiftUI's hosting view decides the pointer over the views it hosts, and with no pointer style it decides on
 /// the arrow. This gives it the pointer the canvas wants, so both set the same one. The modifier observes only
 /// `state`: a kind change re-evaluates this modifier, not the view that applies it.

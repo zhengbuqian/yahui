@@ -805,6 +805,22 @@ struct PaneBody: View {
                 ContentUnavailableView(L10n.t("plate.unreachable", model.machineName(machineId)), systemImage: "network.slash",
                                        description: Text(L10n.t("plate.unreachableMessage")))
                     .accessibilityIdentifier(active ? "pane.unreachable" : "pane.unreachable.neighbour")
+            } else if model.paneMode(machineId, paneId) == .chat, model.chatRenderer(machineId, paneId) == .zerokit {
+                // ZeroKit draws the conversation above the native message box; the box has no source for this
+                // renderer yet: it shows its initial state, in which nothing can be typed or sent.
+                let zk = ZeroKitChatRegistry.shared.controller(machineId: machineId, paneId: paneId, model: model)
+                VStack(spacing: 0) {
+                    // Drawn under the status bar and the glass top bar; the content starts below both, where the
+                    // pane's safe area starts (the canvas's own safe area leaves out the top bar, a SwiftUI inset).
+                    GeometryReader { g in
+                        ZeroKitTouchChatView(controller: zk, session: model.chatSession(machineId, paneId),
+                                             launchJSON: model.paneLaunch(machineId, paneId)?.json, theme: theme,
+                                             showFrameRate: model.preferences.showFrameRate,
+                                             contentTop: g.frame(in: .global).minY, interactive: active)
+                            .ignoresSafeArea(.container, edges: .top)
+                    }
+                    ComposerBoxView(app: model, link: zk.composerLink, interactive: active)
+                }
             } else if model.paneMode(machineId, paneId) == .chat {
                 // A bound conversation, or an agent being started (the page draws its launch):
                 // the page above, the native message box under it.

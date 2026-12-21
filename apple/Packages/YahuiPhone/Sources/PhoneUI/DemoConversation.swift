@@ -37,6 +37,85 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
             add(id: "a2", kind: "assistant_message", turn: "T2",
                 text: "It stopped an hour ago. The bench run in studio:w5:t1:p1 waits on you; studio:w9:t1:p1 is not there any more.")
         }
+        if Self.long { addLongTranscript() }
+    }
+
+    /// With `YAHUI_UITEST_DEMO_LONG` (the ZeroKit touch chat's tests): several screens more of made-up turns with
+    /// paragraphs, lists, a code block, a table and a tool call.
+    static let long = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_LONG"] != nil
+
+    private func addLongTranscript() {
+        add(id: "lu1", kind: "user_message", turn: "L1", text: "Walk me through what the compaction job does, step by step.")
+        add(id: "la1", kind: "assistant_message", turn: "L1", text: """
+            The compaction job runs in four steps:
+
+            1. It lists the sealed segments of each partition and sorts them by size.
+            2. It groups small neighbours until a group reaches the target size.
+            3. It writes each group as one new segment and checks its row count.
+            4. It swaps the new segments in and drops the old ones after a grace period.
+
+            Nothing is deleted before the swap, so a failed run leaves the old segments in place.
+            """)
+        add(id: "lu2", kind: "user_message", turn: "L2", text: "Show me the grouping code.")
+        add(id: "la2", kind: "assistant_message", turn: "L2", text: """
+            This is the part that builds the groups:
+
+            ```swift
+            func groups(_ segments: [Segment], target: Int) -> [[Segment]] {
+                var out: [[Segment]] = []
+                var current: [Segment] = []
+                var size = 0
+                for s in segments.sorted(by: { $0.size < $1.size }) {
+                    if size + s.size > target, !current.isEmpty {
+                        out.append(current)
+                        current = []
+                        size = 0
+                    }
+                    current.append(s)
+                    size += s.size
+                }
+                if !current.isEmpty { out.append(current) }
+                return out
+            }
+            ```
+
+            Groups never mix partitions: the caller runs it once per partition.
+            """)
+        addRaw(id: "lt1", turn: "L2", json: "\"kind\":\"tool_call\",\"call_id\":\"call-lt1\",\"name\":\"Read\",\"tool_kind\":\"read\","
+            + "\"state\":\"succeeded\",\"summary\":\"/Users/example/compaction/plan.swift\",\"duration_ms\":30")
+        add(id: "lu3", kind: "user_message", turn: "L3", text: "How long do the runs take on machine-a?")
+        add(id: "la3", kind: "assistant_message", turn: "L3", text: """
+            From the last week of runs:
+
+            | Partition | Segments in | Segments out | Minutes |
+            | --- | ---: | ---: | ---: |
+            | events | 412 | 37 | 18 |
+            | sessions | 128 | 12 | 6 |
+            | audit | 64 | 5 | 3 |
+
+            The events partition dominates; it also has the most small segments.
+
+            - Raising the target size halves the number of output segments.
+            - Lowering it keeps each run shorter but runs more often.
+            - The grace period does not change the run time.
+            """)
+        for i in 1...6 {
+            add(id: "lu\(3 + i)", kind: "user_message", turn: "L\(3 + i)", text: "Note \(i): what should I watch while it runs?")
+            add(id: "la\(3 + i)", kind: "assistant_message", turn: "L\(3 + i)", text: """
+                Watch the queue of pending groups and the write rate. A queue that keeps growing means the job \
+                falls behind the ingest; a write rate that drops to zero for more than a minute means a group is \
+                stuck on a lock.
+
+                If either happens, pause the job, note the group it was writing, and start it again from that group.
+                """)
+        }
+    }
+
+    private func addRaw(id: String, turn: String, json: String) {
+        let n = order.count + 1
+        items[id] = "{\"id\":\"\(id)\",\"turn_id\":\"\(turn)\",\"position\":\"\(n * 256)\",\"revision\":\"1\",\(json)}"
+        order.append(id)
+        if !turns.contains(where: { $0.id == turn }) { turns.append((turn, n * 256 - 1)) }
     }
 
     /// With `YAHUI_UITEST_DEMO_LINKS` (HerdrLinkTests): a second turn whose messages hold Herdr addresses: meadow's logs

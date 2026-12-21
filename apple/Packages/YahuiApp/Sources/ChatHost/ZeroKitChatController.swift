@@ -1,5 +1,3 @@
-#if os(macOS)
-import AppKit
 import AppState
 import CoreGraphics
 import DesignSystem
@@ -7,7 +5,6 @@ import Metal
 import QuartzCore
 import SwiftUI
 import ZeroKitCore
-import ZeroKitMac
 import simd
 
 /// Retains one `ZeroKitChatController` per `(model, machineId, paneId)` so scroll position,
@@ -60,101 +57,10 @@ import simd
     }
 }
 
-/// Hosts `ZeroKitCanvasView` inside a Yahui glass plate without letting `ZeroKitCanvasView.applyBehindWindowMode()`
-/// overwrite `MainWindow.isOpaque` or `MainWindow.backgroundColor`.
-@MainActor public final class ZeroKitChatContainerView: NSView {
-    public let canvasView: ZeroKitCanvasView
-    private var preservedWindowOpaque: Bool?
-    private var preservedWindowBackground: NSColor?
-    private var endProgrammaticResizeWorkItem: DispatchWorkItem?
-
-    public init(controller: ZeroKitChatController) throws {
-        let view = try ZeroKitCanvasView(frame: .zero)
-        view.behindWindowMode = .transparentOverlay
-        view.followSystemAppearance = false
-        view.controller = controller
-        self.canvasView = view
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = nil
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    public override func viewDidMoveToWindow() {
-        if let w = window {
-            let prevOpaque = w.isOpaque
-            let prevBg = w.backgroundColor
-            preservedWindowOpaque = prevOpaque
-            preservedWindowBackground = prevBg
-            if canvasView.superview !== self {
-                canvasView.frame = bounds
-                addSubview(canvasView)
-            }
-            super.viewDidMoveToWindow()
-            restoreWindowBackdrop(w, opaque: prevOpaque, background: prevBg)
-        } else {
-            super.viewDidMoveToWindow()
-        }
-    }
-
-    public override func layout() {
-        super.layout()
-        if canvasView.frame != bounds {
-            if window != nil && !inLiveResize && canvasView.frame.size != bounds.size {
-                canvasView.isProgrammaticLiveResize = true
-                endProgrammaticResizeWorkItem?.cancel()
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    if !self.inLiveResize {
-                        self.canvasView.isProgrammaticLiveResize = false
-                    }
-                }
-                endProgrammaticResizeWorkItem = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
-            }
-            canvasView.frame = bounds
-        }
-        if let w = window, let op = preservedWindowOpaque {
-            restoreWindowBackdrop(w, opaque: op, background: preservedWindowBackground)
-        }
-    }
-
-    private func restoreWindowBackdrop(_ w: NSWindow, opaque: Bool, background: NSColor?) {
-        if w.isOpaque != opaque { w.isOpaque = opaque }
-        if w.backgroundColor != background { w.backgroundColor = background }
-        if canvasView.metalLayer.isOpaque { canvasView.metalLayer.isOpaque = false }
-        if canvasView.metalLayer.backgroundColor != nil { canvasView.metalLayer.backgroundColor = nil }
-    }
-
-    @objc public func performFindPanelAction(_ sender: Any?) {
-        dispatchFindTag((sender as? NSControl)?.tag ?? (sender as? NSMenuItem)?.tag ?? 1)
-    }
-
-    @objc override public func performTextFinderAction(_ sender: Any?) {
-        dispatchFindTag((sender as? NSControl)?.tag ?? (sender as? NSMenuItem)?.tag ?? 1)
-    }
-
-    private func dispatchFindTag(_ tag: Int) {
-        guard let ctrl = canvasView.controller as? ZeroKitChatController else { return }
-        switch tag {
-        case 2:
-            ctrl.stepSearchMatch(delta: 1)
-        case 3:
-            ctrl.stepSearchMatch(delta: -1)
-        default:
-            ctrl.onRequestFindBar?()
-        }
-    }
-}
-
 /// Direct-to-Metal `ZeroKitPageController` rendering Yahui's `ChatSession` timeline at up to 120 Hz
 /// with `0 Hz` idle suspension, `0.0 pt` scroll-anchor stability, GFM Markdown, syntax highlighting,
 /// GPU-textured images, LaTeX math, and Mermaid diagrams.
-@MainActor public final class ZeroKitChatController: ZeroKitPageController {
+@MainActor public final class ZeroKitChatController {
     public let machineId: String
     public private(set) var paneId: String
     public weak var model: AppModel?
@@ -208,7 +114,11 @@ import simd
     /// When the next finished task falls due for automatic dismissal; nil: none waiting.
     private(set) var nextAutoDismissAt: Date?
     private var dayChangeObserver: NSObjectProtocol?
+#if os(macOS)
     public var paneMenu: (@MainActor () -> [NSMenuItem])?
+#endif
+    /// The touch message box's link for this chat. It has no source yet: the box shows its initial, disabled state.
+    public let composerLink = ChatComposerLink()
     public var onComposerEvent: ((ZeroKitChatTimeline.HeaderState, [OutboxEntryValue], ComposerState) -> Void)?
     public var onPresentMediaModal: (([ZeroKitMediaModalItem], Int) -> Void)?
     public var onTakeBackToComposer: (([String], [String]) -> Void)?
@@ -268,10 +178,13 @@ import simd
         }
     }
 
-    public weak var canvasView: ZeroKitCanvasView?
+    /// The canvas this controller draws in (`ZeroKitCanvasView` on the Mac, `ZeroKitIOSCanvasView` on touch).
+    public weak var canvasHost: (any ZeroKitCanvasHost)?
     /// The pointer `preferredCursor(for:pointPt:)` gives where the pointer is, for the SwiftUI pointer style.
     public let pointer = ZeroKitPointerState()
+#if os(macOS)
     public weak var composerTextView: NSTextView?
+#endif
     public var isMediaModalOpen: Bool = false
     private var texturePool: TexturePool?
 
@@ -279,19 +192,28 @@ import simd
     public var scroll = ScrollAxisState()
     public var isAutoFollow: Bool = true
     public private(set) var maxAnchorDriftPt: Float = 0
-    private var lastScrollWasPrecise: Bool = true
-    private var isDirectTouchGestureActive: Bool = false
-    private var isMomentumScrollActive: Bool = false
-    private var lastMomentumEventTime: CFTimeInterval = 0
+    var lastScrollWasPrecise: Bool = true
+    var isDirectTouchGestureActive: Bool = false
+    var isMomentumScrollActive: Bool = false
+    var lastMomentumEventTime: CFTimeInterval = 0
     private var wasScrollingInMotion: Bool = false
     private var lastRenderScale: Float = 2.0
-    private var suppressOutwardMomentum: Bool = false
-    private var collapseMayRestoreAutoFollow: Bool = false
+    var suppressOutwardMomentum: Bool = false
+    var collapseMayRestoreAutoFollow: Bool = false
     private var scrollbarHoldRemaining: Float = 0
     public private(set) var scrollbarAlpha: Float = 0
 
+    /// Touch scrolling (iPhone and iPad): owns the offset while a finger is down or its motion runs.
+    public private(set) var touchScroller = ZeroKitTouchScroller()
+    /// A finger stopped a moving scroll: its lift is not a tap, and it shows no pressed look.
+    public private(set) var swallowsTouchTap = false
+    /// Space at the top and bottom of the view (the safe area on touch): the first row starts below the top one and
+    /// the last ends above the bottom one; rows scroll under both.
+    public var contentInsetTop: Float = 0
+    public var contentInsetBottom: Float = 0
+
     public var isScrollingInMotion: Bool {
-        isDirectTouchGestureActive || isMomentumScrollActive || isDraggingScrollbar || scroll.isInMotion || !animatingRowIds.isEmpty
+        touchScroller.isActive || isDirectTouchGestureActive || isMomentumScrollActive || isDraggingScrollbar || scroll.isInMotion || !animatingRowIds.isEmpty
     }
 
     // Horizontal & nested vertical scroll zones (tables, code blocks, display math, long tool bodies)
@@ -303,10 +225,10 @@ import simd
 
     private var horizontalOffsets: [String: Float] = [:]
     private var horizontalMaxOffsets: [String: Float] = [:]
-    public private(set) var nestedVerticalOffsets: [String: Float] = [:]
+    public internal(set) var nestedVerticalOffsets: [String: Float] = [:]
     public private(set) var nestedVerticalZones: [NestedScrollZone] = []
-    private var activeNestedScrollZoneID: String?
-    private var lastPointerPt: CGPoint?
+    var activeNestedScrollZoneID: String?
+    var lastPointerPt: CGPoint?
     private var pendingFoldRevealWorkId: String?
     private var pendingFoldRevealUntil: CFTimeInterval = 0
     private var lastShowMessageTimes: Bool = false
@@ -407,7 +329,7 @@ import simd
     private var lastViewportPt: CGSize = CGSize(width: 480, height: 400)
     private var lastPaletteSnapshot: ResolvedColors?
     private var lastViewportH: Float = 400
-    private var lastAtlas: GlyphAtlas?
+    var lastAtlas: GlyphAtlas?
     private var anchoredRowID: String?
     private var anchoredRowScreenY: Float = 0
     private var pendingRestorePosition: SavedReadingPosition?
@@ -418,13 +340,13 @@ import simd
 
     // Selection & scrollbar
     public let textSelection = NativeTextSelection()
-    private var selectableTextZones: [CGRect] = []
+    var selectableTextZones: [CGRect] = []
     public private(set) var selectableLineRectsByBlockID: [String: [CGRect]] = [:]
-    private var isSelectingText = false
-    private var isDraggingScrollbar = false
-    private var scrollbarGrabOffsetY: CGFloat = 0
-    private var lastScrollbarTrack: CGRect = .zero
-    private var lastScrollbarThumb: CGRect = .zero
+    var isSelectingText = false
+    var isDraggingScrollbar = false
+    var scrollbarGrabOffsetY: CGFloat = 0
+    var lastScrollbarTrack: CGRect = .zero
+    var lastScrollbarThumb: CGRect = .zero
     /// The text a reader can select in one row: exactly the selectable characters the row draws, in reading
     /// order. A message's text is its blocks (`ZeroKitMarkdown.SelectionText`); any other row's text is the
     /// source lines of its open text areas joined by a newline (a line wrapped on screen stays one line).
@@ -479,22 +401,22 @@ import simd
     private var copyCodeBodies: [String: String] = [:]
     private var codeCollapseToggleKeys: [String: String] = [:]
     private var mermaidToggleKeys: [String: String] = [:]
-    private var latexCopyBodies: [String: String] = [:]
-    private var mediaAssetsByHitId: [String: ZeroKitRasterAsset] = [:]
-    private var mediaHitIds: Set<String> = []
-    private struct PendingMediaPress {
+    var latexCopyBodies: [String: String] = [:]
+    var mediaAssetsByHitId: [String: ZeroKitRasterAsset] = [:]
+    var mediaHitIds: Set<String> = []
+    struct PendingMediaPress {
         let hitId: String
         let startPt: CGPoint
         var didDrag: Bool
     }
-    private var pendingMediaPress: PendingMediaPress?
-    private var messageCopyBodies: [String: (plain: String, markdown: String, time: String?)] = [:]
+    var pendingMediaPress: PendingMediaPress?
+    var messageCopyBodies: [String: (plain: String, markdown: String, time: String?)] = [:]
     private var pendingRequestActions: [String: (requestId: String, optionId: String)] = [:]
     private var outboxActions: [String: (action: String, entry: OutboxEntryValue)] = [:]
     private var userAttachmentPaths: [String: String] = [:]
     private var subagentActions: [String: (conversationId: String, title: String)] = [:]
-    private var interactiveHitIds: Set<String> = []
-    private var lastHoverID: String?
+    var interactiveHitIds: Set<String> = []
+    var lastHoverID: String?
     private var copiedButtonID: String?
     private var copiedButtonUntil: CFTimeInterval = 0
 
@@ -703,30 +625,7 @@ import simd
         model.chats.setPosition(json, machineId: machineId, paneId: paneId, conversationId: conversationId)
     }
 
-    public func focusComposer() {
-        guard !isMediaModalOpen, let tv = composerTextView, let w = tv.window else { return }
-        if w.firstResponder !== tv {
-            w.makeFirstResponder(tv)
-        }
-    }
-
-    /// Focuses the composer when activating this pane from elsewhere without stealing
-    /// active focus from inside the composer, transcript canvas, or split WebView.
-    public func restoreFocusIfOutsidePane() {
-        guard !isMediaModalOpen, let tv = composerTextView, let w = tv.window else { return }
-        if let fr = w.firstResponder as? NSView {
-            if fr === tv || fr.isDescendant(of: tv) || (canvasView != nil && (fr === canvasView || fr.isDescendant(of: canvasView!))) {
-                return
-            }
-            if let web = ChatViewRegistry.shared.existing(machineId: machineId, paneId: paneId, model: model)?.webView,
-               fr === web || fr.isDescendant(of: web) {
-                return
-            }
-        }
-        w.makeFirstResponder(tv)
-    }
-
-    private func flashScrollbar() {
+    func flashScrollbar() {
         scrollbarHoldRemaining = 0.55
     }
 
@@ -818,12 +717,12 @@ import simd
     }
 
     public func requestRender(immediateWake: Bool = false) {
-        canvasView?.requestRender(immediateWake: immediateWake)
+        canvasHost?.requestRender(immediateWake: immediateWake)
     }
 
     private func resolveTexturePool() -> TexturePool? {
         if let existing = texturePool { return existing }
-        guard let comp = canvasView?.compositor else { return nil }
+        guard let comp = canvasHost?.compositor else { return nil }
         let pool = TexturePool(device: comp.device, commandQueue: comp.commandQueue, maxBudgetMB: 128)
         texturePool = pool
         return pool
@@ -848,7 +747,22 @@ import simd
         if isMomentumScrollActive && (now - lastMomentumEventTime) > 0.10 {
             isMomentumScrollActive = false
         }
-        if scroll.step(dt: dt) {
+        if touchScroller.isActive {
+            touchScroller.setExtents(maxOffset: scroll.maxOffset, viewportLength: lastViewportH)
+            let wasMoving = touchScroller.isMoving
+            let moving = touchScroller.advance(to: now)
+            scroll.offset = touchScroller.position
+            if wasMoving {
+                active = true
+                captureScrollAnchor()
+                checkLoadEarlier()
+                if !isAutoFollow && scroll.maxOffset > 0 && touchScroller.velocity(at: now) > 0 && scroll.offset >= scroll.maxOffset - 4.0 {
+                    isAutoFollow = true
+                    anchoredRowID = nil
+                }
+                if !moving { scheduleSaveReadingPosition() }
+            }
+        } else if scroll.step(dt: dt) {
             active = true
             clampScrollOverscroll()
             checkLoadEarlier()
@@ -927,7 +841,7 @@ import simd
                 active = true
             }
         }
-        if isAutoFollow && abs(scroll.maxOffset - scroll.offset) > 0.4 {
+        if isAutoFollow && !touchScroller.isActive && abs(scroll.maxOffset - scroll.offset) > 0.4 {
             let k = 1.0 - expf(-max(0.001, dt) * 16.0)
             let next = scroll.offset + (scroll.maxOffset - scroll.offset) * k
             scroll.snapTo(abs(scroll.maxOffset - next) < 0.4 ? scroll.maxOffset : next)
@@ -1065,12 +979,12 @@ import simd
         lastSceneBuildMs = (CACurrentMediaTime() - buildStart) * 1000.0
     }
 
-    private func updatePointer(at pointPt: CGPoint?, hoveredID: String?) {
+    func updatePointer(at pointPt: CGPoint?, hoveredID: String?) {
         guard let pointPt else {
             pointer.update(.plain)
             return
         }
-        pointer.update(ZeroKitPointerKind(preferredCursor(for: hoveredID, pointPt: pointPt)))
+        pointer.update(pointerKind(for: hoveredID, pointPt: pointPt))
     }
 
     // MARK: - Pointer, Scroll & Actions
@@ -1094,8 +1008,7 @@ import simd
             return
         }
         if let code = copyCodeBodies[id] {
-            NSPasteboard.yahui.clearContents()
-            NSPasteboard.yahui.setString(code, forType: .string)
+            YahuiPasteboard.copy(code)
             copiedButtonID = id
             copiedButtonUntil = CACurrentMediaTime() + 1.2
             requestRender(immediateWake: true)
@@ -1359,120 +1272,78 @@ import simd
         }
     }
 
-    public func handlePointerDown(pointPt: CGPoint, clickCount: Int, modifiers: KeyModifiers) -> Bool {
-        if lastScrollbarThumb.height > 1 && lastScrollbarThumb.insetBy(dx: -5, dy: -4).contains(pointPt) {
-            isDraggingScrollbar = true
-            scrollbarGrabOffsetY = pointPt.y - lastScrollbarThumb.minY
+    // MARK: - Touch
+
+    /// A finger came down: a fling, bounce or scroll animation stops at once, and that touch does not tap.
+    public func touchBegan(now: CFTimeInterval) {
+        swallowsTouchTap = touchScroller.touchDown(now: now, offset: scroll.offset)
+        if !swallowsTouchTap && !touchScroller.isActive && scroll.isInMotion {
+            scroll.snapTo(scroll.offset)
+            swallowsTouchTap = true
+        }
+        scroll.offset = touchScroller.isActive ? touchScroller.position : scroll.offset
+        if swallowsTouchTap { requestRender(immediateWake: true) }
+    }
+
+    /// The finger lifted without dragging (or a gesture took it): a stopped motion past an end springs back.
+    public func touchEnded(now: CFTimeInterval) {
+        guard touchScroller.phase == .held else { return }
+        touchScroller.liftWithoutTracking(now: now)
+        scroll.offset = touchScroller.position
+        if !touchScroller.isActive { scheduleSaveReadingPosition() }
+        requestRender(immediateWake: true)
+    }
+
+    /// A tap lifted: false when its touch stopped a moving scroll (the tap is dropped). Each lift asks once.
+    public func takeTouchTap() -> Bool {
+        defer { swallowsTouchTap = false }
+        return !swallowsTouchTap
+    }
+
+    /// The drag began with the finger at `fingerY` (its travel since touch-down, past the recogniser's slop).
+    public func touchPanBegan(fingerY: CGFloat, now: CFTimeInterval) {
+        if !touchScroller.isActive && scroll.isInMotion { scroll.snapTo(scroll.offset) }
+        touchScroller.setExtents(maxOffset: scroll.maxOffset, viewportLength: lastViewportH)
+        touchScroller.beginTracking(fingerY: Float(fingerY), now: now, offset: scroll.offset)
+        scroll.offset = touchScroller.position
+        requestRender(immediateWake: true)
+    }
+
+    /// The finger moved to `fingerY`: the content follows it, under the same following rules as a trackpad.
+    public func touchPanChanged(fingerY: CGFloat) {
+        guard touchScroller.phase == .tracking else { return }
+        let previous = scroll.offset
+        touchScroller.track(fingerY: Float(fingerY))
+        scroll.offset = touchScroller.position
+        if scroll.offset < previous - 0.0005 {
             isAutoFollow = false
-            flashScrollbar()
-            updatePointer(at: pointPt, hoveredID: lastHoverID)
-            return true
+        } else if scroll.offset > previous + 0.0005 && scroll.maxOffset > 0 && scroll.offset >= scroll.maxOffset - 8.0 {
+            isAutoFollow = true
         }
-        if lastScrollbarTrack.height > 1 && lastScrollbarTrack.insetBy(dx: -4, dy: 0).contains(pointPt) {
-            let ratio = max(0, min(1, Float((pointPt.y - lastScrollbarTrack.minY) / max(1, lastScrollbarTrack.height))))
-            isAutoFollow = false
-            flashScrollbar()
-            scroll.animateTo(ratio * scroll.maxOffset)
-            requestRender(immediateWake: true)
-            return true
-        }
-
-        if let hit = canvasView?.lastScene?.hitTest(pointPt: pointPt) {
-            if mediaHitIds.contains(hit.id), clickCount == 1 {
-                pendingMediaPress = PendingMediaPress(hitId: hit.id, startPt: pointPt, didDrag: false)
-                return true
-            }
-            if interactiveHitIds.contains(hit.id) {
-                return false
-            }
-        }
-
-        guard let atlas = lastAtlas else {
-            textSelection.clear()
-            return false
-        }
-        if clickCount >= 2, textSelection.selectWord(at: pointPt, atlas: atlas) != nil {
-            isSelectingText = false
-            requestRender()
-            return true
-        }
-        // A press on blank space starts at the nearest text position; on a scrollable box's scrollbar strip
-        // only a press on text does.
-        let target = isOnNestedScrollbar(pointPt) ? pointPt : (textSelection.nearestTextPoint(to: pointPt) ?? pointPt)
-        if textSelection.beginDrag(at: target, atlas: atlas) {
-            isSelectingText = true
-            updatePointer(at: pointPt, hoveredID: lastHoverID)
-            requestRender()
-            return true
-        }
-        textSelection.clear()
-        requestRender()
-        return false
+        flashScrollbar()
+        captureScrollAnchor()
+        checkLoadEarlier()
+        scheduleSaveReadingPosition(coalesceDuringScroll: true)
+        requestRender(immediateWake: true)
     }
 
-    /// The strip at the right edge of a scrollable box where its scrollbar is drawn.
-    private func isOnNestedScrollbar(_ pt: CGPoint) -> Bool {
-        nestedVerticalZones.contains { $0.maxOffsetY > 0.5 && $0.rectPt.contains(pt) && pt.x >= $0.rectPt.maxX - 8 }
+    /// The finger lifted moving at `fingerVelocityY` (pt/s): the content decelerates the other way, or springs back
+    /// from past an end.
+    public func touchPanEnded(fingerVelocityY: CGFloat, now: CFTimeInterval) {
+        guard touchScroller.phase == .tracking else { return }
+        touchScroller.release(velocity: -Float(fingerVelocityY), now: now)
+        scroll.offset = touchScroller.position
+        if !touchScroller.isActive { scheduleSaveReadingPosition() }
+        requestRender(immediateWake: true)
     }
 
-    public func handlePointerDrag(pointPt: CGPoint) {
-        if var p = pendingMediaPress {
-            if hypot(pointPt.x - p.startPt.x, pointPt.y - p.startPt.y) > 5.0 {
-                p.didDrag = true
-                pendingMediaPress = p
-            }
-            return
-        }
-        if isDraggingScrollbar {
-            let travel = max(1, Float(lastScrollbarTrack.height - lastScrollbarThumb.height))
-            let newThumbY = Float(pointPt.y - scrollbarGrabOffsetY - lastScrollbarTrack.minY)
-            let frac = max(0, min(1, newThumbY / travel))
-            isAutoFollow = (frac >= 0.995)
-            flashScrollbar()
-            scroll.snapTo(frac * scroll.maxOffset)
-            captureScrollAnchor()
-            checkLoadEarlier()
-            requestRender(immediateWake: true)
-            return
-        }
-        if isSelectingText, let atlas = lastAtlas, let target = textSelection.nearestTextPoint(to: pointPt) {
-            textSelection.updateDrag(at: target, atlas: atlas)
-            requestRender()
-        }
-    }
-
-    public func handlePointerUp(pointPt: CGPoint) {
-        if let p = pendingMediaPress {
-            pendingMediaPress = nil
-            if !p.didDrag {
-                openMediaModal(hitId: p.hitId)
-            }
-            requestRender(immediateWake: true)
-            return
-        }
-        let wasDragging = isDraggingScrollbar
-        isDraggingScrollbar = false
-        if wasDragging {
-            scheduleSaveReadingPosition()
-        }
-        let wasSelecting = isSelectingText
-        if isSelectingText {
-            isSelectingText = false
-            textSelection.endDrag()
-            requestRender()
-        }
-        if wasDragging || wasSelecting {
-            updatePointer(at: pointPt, hoveredID: canvasView?.lastScene?.hitTest(pointPt: pointPt)?.id)
-        }
-    }
-
-    public func handleHover(id: String?, pointerPt: CGPoint?) {
-        lastPointerPt = pointerPt
-        if id != lastHoverID {
-            lastHoverID = id
-            requestRender()
-        }
-        updatePointer(at: pointerPt, hoveredID: id)
+    /// Ends a touch motion where it is, within the ends (the app left the foreground).
+    public func stopTouchMotion() {
+        swallowsTouchTap = false
+        guard touchScroller.isActive else { return }
+        touchScroller.stop()
+        scroll.offset = touchScroller.position
+        scheduleSaveReadingPosition()
     }
 
     public func setPointerLocationForTesting(_ pt: CGPoint?) {
@@ -1483,7 +1354,7 @@ import simd
         horizontalOffsets[zoneID] ?? 0
     }
 
-    private func clampScrollOverscroll() {
+    func clampScrollOverscroll() {
         if !lastScrollWasPrecise {
             scroll.velocity = max(-2200, min(2200, scroll.velocity))
             if scroll.offset <= 0 {
@@ -1504,176 +1375,6 @@ import simd
                 if scroll.velocity > 0 { scroll.velocity = 0 }
             }
         }
-    }
-
-    public func handleVerticalScroll(deltaY: Float, isPrecise: Bool, began: Bool, ended: Bool, viewportPt: CGSize) {
-        let curEvent = NSApp.currentEvent
-        let isAppKitMomentum = isPrecise && (curEvent?.type == .scrollWheel) && (curEvent?.momentumPhase != [])
-        handleVerticalScroll(
-            deltaY: deltaY,
-            isPrecise: isPrecise,
-            began: began,
-            ended: ended,
-            isMomentum: isAppKitMomentum,
-            isStatelessPrecise: false,
-            viewportPt: viewportPt
-        )
-    }
-
-    public func handleVerticalScroll(
-        deltaY: Float,
-        isPrecise: Bool,
-        began: Bool,
-        ended: Bool,
-        isMomentum: Bool,
-        isStatelessPrecise: Bool,
-        viewportPt: CGSize
-    ) {
-        lastScrollWasPrecise = isPrecise
-        collapseMayRestoreAutoFollow = false
-
-        if began {
-            activeNestedScrollZoneID = nil
-            isDirectTouchGestureActive = isPrecise && !isMomentum && !isStatelessPrecise
-            isMomentumScrollActive = false
-            suppressOutwardMomentum = false
-        }
-        if isPrecise && isMomentum {
-            isMomentumScrollActive = !ended
-            lastMomentumEventTime = CACurrentMediaTime()
-        } else if !isPrecise {
-            isMomentumScrollActive = false
-        }
-
-        // Route vertical wheel/trackpad scrolling to an interior scrollable tool/diff/reasoning box first.
-        // Settings › Chat › "Keep scrolling inside output and code" (read as the event arrives): on, a gesture that
-        // started in a box that could move stays in it at its end; off, what the box cannot take scrolls the
-        // conversation.
-        var deltaY = deltaY
-        if let pt = canvasView?.pointerPt ?? lastPointerPt {
-            let candidateZone: NestedScrollZone?
-            if let lockedID = activeNestedScrollZoneID {
-                candidateZone = nestedVerticalZones.first { $0.id == lockedID && $0.maxOffsetY > 0.5 }
-            } else {
-                candidateZone = nestedVerticalZones.last { $0.rectPt.contains(pt) && $0.maxOffsetY > 0.5 }
-            }
-            if let zone = candidateZone {
-                let cur = nestedVerticalOffsets[zone.id] ?? 0
-                let canScrollInside = (deltaY > 0.0005 && cur < zone.maxOffsetY - 0.5)
-                    || (deltaY < -0.0005 && cur > 0.5)
-                if activeNestedScrollZoneID == zone.id || canScrollInside {
-                    activeNestedScrollZoneID = zone.id
-                    var rest: Float = 0
-                    if abs(deltaY) > 0.0005 {
-                        let next = max(0, min(zone.maxOffsetY, cur + deltaY))
-                        if abs(next - cur) > 0.0005 {
-                            nestedVerticalOffsets[zone.id] = next
-                            requestRender()
-                        }
-                        rest = deltaY - (next - cur)
-                    }
-                    let keepInside = model?.preferences.keepInnerScroll ?? false
-                    if keepInside || abs(rest) <= 0.0005 {
-                        if ended {
-                            activeNestedScrollZoneID = nil
-                            if isPrecise {
-                                isDirectTouchGestureActive = false
-                                isMomentumScrollActive = false
-                            }
-                        }
-                        return
-                    }
-                    deltaY = rest
-                }
-            }
-        }
-        if ended {
-            activeNestedScrollZoneID = nil
-        }
-
-        // Suppress post-release macOS trackpad momentum when hitting/already at top (0) or bottom (maxOffset)
-        // so the elastic spring settles smoothly once instead of re-bouncing against the momentum tail.
-        if isPrecise {
-            let curEvent = NSApp.currentEvent
-            let isAppKitMomentum = (curEvent?.type == .scrollWheel) && (curEvent?.momentumPhase != [])
-            let isMomentumSample = isMomentum || isAppKitMomentum || (!began && !isDirectTouchGestureActive && !isStatelessPrecise)
-            if !isMomentum && ended && abs(deltaY) < 0.05 {
-                isDirectTouchGestureActive = false
-                if scroll.offset < -0.5 || scroll.offset > scroll.maxOffset + 0.5 {
-                    suppressOutwardMomentum = true
-                }
-            }
-            if isMomentumSample && abs(deltaY) > 0.0005 {
-                if (suppressOutwardMomentum || scroll.offset <= 0.5) && deltaY < 0 {
-                    suppressOutwardMomentum = true
-                    isMomentumScrollActive = false
-                    scroll.endGesture()
-                    requestRender()
-                    return
-                }
-                if (suppressOutwardMomentum || scroll.offset >= scroll.maxOffset - 0.5) && deltaY > 0 {
-                    suppressOutwardMomentum = true
-                    isMomentumScrollActive = false
-                    scroll.endGesture()
-                    requestRender()
-                    return
-                }
-                if scroll.offset > 0 && scroll.offset + deltaY <= 0 {
-                    scroll.snapTo(0)
-                    suppressOutwardMomentum = true
-                    isMomentumScrollActive = false
-                    isAutoFollow = false
-                    captureScrollAnchor()
-                    checkLoadEarlier()
-                    scheduleSaveReadingPosition(coalesceDuringScroll: false)
-                    requestRender()
-                    return
-                }
-                if scroll.offset < scroll.maxOffset && scroll.offset + deltaY >= scroll.maxOffset {
-                    scroll.snapTo(scroll.maxOffset)
-                    suppressOutwardMomentum = true
-                    isMomentumScrollActive = false
-                    isAutoFollow = true
-                    captureScrollAnchor()
-                    checkLoadEarlier()
-                    scheduleSaveReadingPosition(coalesceDuringScroll: false)
-                    requestRender()
-                    return
-                }
-            }
-            if ended {
-                isDirectTouchGestureActive = false
-                if isMomentum { isMomentumScrollActive = false }
-            }
-        } else {
-            isDirectTouchGestureActive = false
-            isMomentumScrollActive = false
-            suppressOutwardMomentum = false
-        }
-
-        let prevOffset = scroll.offset
-        scroll.applyDelta(
-            deltaY,
-            isPreciseTrackpad: isPrecise,
-            isGestureBegan: began,
-            isGestureEnded: ended,
-            isMomentum: isMomentum,
-            smoothStatelessPrecise: isStatelessPrecise
-        )
-        clampScrollOverscroll()
-        if !isPrecise || abs(deltaY) > 0.005 || began {
-            flashScrollbar()
-        }
-        let movedUp = deltaY < -0.0005 || scroll.offset < prevOffset - 0.0005
-        if movedUp {
-            isAutoFollow = false
-        } else if deltaY > 0.0005 && scroll.offset >= scroll.maxOffset - 8.0 && scroll.maxOffset > 0 {
-            isAutoFollow = true
-        }
-        captureScrollAnchor()
-        checkLoadEarlier()
-        scheduleSaveReadingPosition(coalesceDuringScroll: !ended)
-        requestRender()
     }
 
     public func handleHorizontalScroll(
@@ -1697,22 +1398,19 @@ import simd
         }
     }
 
-    private func checkLoadEarlier() {
+    func checkLoadEarlier() {
         if timeline.header.hasMore && !timeline.isLoadingEarlier && scroll.offset < 220 {
             session?.loadEarlier()
         }
     }
 
-    public func preferredCursor(for hoveredID: String?, pointPt: CGPoint) -> NSCursor? {
-        if isDraggingScrollbar { return .arrow }
-        if isSelectingText { return .iBeam }
-        if let hoveredID, interactiveHitIds.contains(hoveredID) {
-            return .pointingHand
-        }
-        if selectableTextZones.contains(where: { $0.contains(pointPt) }) {
-            return .iBeam
-        }
-        return .arrow
+    /// What the pointer shows where it is: an I-beam over selectable text, a hand over something clickable.
+    func pointerKind(for hoveredID: String?, pointPt: CGPoint) -> ZeroKitPointerKind {
+        if isDraggingScrollbar { return .plain }
+        if isSelectingText { return .text }
+        if let hoveredID, interactiveHitIds.contains(hoveredID) { return .link }
+        if selectableTextZones.contains(where: { $0.contains(pointPt) }) { return .text }
+        return .plain
     }
 
     private func collectMediaModalItems() -> [ZeroKitMediaModalItem] {
@@ -1782,8 +1480,7 @@ import simd
             self?.rowSelectionText(at: idx)?.text
         }
         guard !txt.isEmpty else { return false }
-        NSPasteboard.yahui.clearContents()
-        NSPasteboard.yahui.setString(txt, forType: .string)
+        YahuiPasteboard.copy(txt)
         return true
     }
 
@@ -1811,8 +1508,7 @@ import simd
         if result.isEmpty {
             return copySelectionAsPlainText()
         }
-        NSPasteboard.yahui.clearContents()
-        NSPasteboard.yahui.setString(result, forType: .string)
+        YahuiPasteboard.copy(result)
         return true
     }
 
@@ -1892,105 +1588,9 @@ import simd
         }
     }
 
-    public func handleKeyDown(_ event: KeyEvent) -> Bool {
-        let mods = event.modifiers
-        let key = event.charactersIgnoringModifiers.lowercased()
-        if mods == .command && (key == "f" || event.keyCode == 3) {
-            onRequestFindBar?()
-            return true
-        }
-        if !searchQuery.isEmpty && mods.contains(.command) && !mods.contains(.control) && !mods.contains(.option) && (key == "g" || event.keyCode == 5) {
-            stepSearchMatch(delta: mods.contains(.shift) ? -1 : 1)
-            return true
-        }
-        if !searchQuery.isEmpty && mods.isEmpty && event.keyCode == 53 {
-            onDismissFindBar?()
-            return true
-        }
-        return false
-    }
-
-    public func contextMenu(at pointPt: CGPoint, hit: HitRegion?, defaultMenu: NSMenu?) -> NSMenu? {
-        let menu = NSMenu(title: "Chat")
-        let useMarkdown = model?.preferences.copyMarkdown ?? true
-        if textSelection.hasSelection {
-            let copySel = NSMenuItem(title: "Copy", action: #selector(ZeroKitCanvasView.copy(_:)), keyEquivalent: "")
-            copySel.target = canvasView
-            menu.addItem(copySel)
-
-            if useMarkdown {
-                let copyPlain = NSMenuItem(title: "Copy as Plain Text",
-                                           action: #selector(ZeroKitChatMenuTarget.copyPlainSelection(_:)), keyEquivalent: "")
-                copyPlain.target = menuTarget
-                menu.addItem(copyPlain)
-            }
-        }
-        if let hit, let asset = mediaAssetsByHitId[hit.id] {
-            let copyImg = NSMenuItem(title: "Copy Image", action: #selector(ZeroKitChatMenuTarget.copyImage(_:)), keyEquivalent: "")
-            copyImg.target = menuTarget
-            copyImg.representedObject = asset
-            menu.addItem(copyImg)
-
-            let saveImg = NSMenuItem(title: "Save Image As…", action: #selector(ZeroKitChatMenuTarget.saveImage(_:)), keyEquivalent: "")
-            saveImg.target = menuTarget
-            saveImg.representedObject = asset
-            menu.addItem(saveImg)
-
-            if model?.isThisMac(machineId) == true, let p = asset.localPath, p.hasPrefix("/") {
-                let reveal = NSMenuItem(title: "Show in Finder", action: #selector(ZeroKitChatMenuTarget.revealFile(_:)), keyEquivalent: "")
-                reveal.target = menuTarget
-                reveal.representedObject = p
-                menu.addItem(reveal)
-            }
-        }
-        if let hit, let tex = latexCopyBodies[hit.id] {
-            let copyTex = NSMenuItem(title: "Copy LaTeX", action: #selector(ZeroKitChatMenuTarget.copyMessage(_:)), keyEquivalent: "")
-            copyTex.target = menuTarget
-            copyTex.representedObject = tex
-            menu.addItem(copyTex)
-        }
-        if let hit, let msg = messageCopyBodies[hit.id] {
-            if let time = msg.time {
-                let timeItem = NSMenuItem(title: time, action: nil, keyEquivalent: "")
-                timeItem.isEnabled = false
-                menu.addItem(timeItem)
-                menu.addItem(.separator())
-            }
-            let primaryCopy = useMarkdown ? msg.markdown : msg.plain
-            let copyMsg = NSMenuItem(title: textSelection.hasSelection ? "Copy Message" : "Copy",
-                                     action: #selector(ZeroKitChatMenuTarget.copyMessage(_:)), keyEquivalent: "")
-            copyMsg.target = menuTarget
-            copyMsg.representedObject = primaryCopy
-            menu.addItem(copyMsg)
-
-            if useMarkdown && msg.markdown != msg.plain {
-                let copyMsgPlain = NSMenuItem(title: "Copy Message as Plain Text",
-                                              action: #selector(ZeroKitChatMenuTarget.copyMessage(_:)), keyEquivalent: "")
-                copyMsgPlain.target = menuTarget
-                copyMsgPlain.representedObject = msg.plain
-                menu.addItem(copyMsgPlain)
-            }
-        }
-        if !menu.items.isEmpty { menu.addItem(.separator()) }
-        let switchItem = NSMenuItem(title: "Switch to Web Chat",
-                                    action: #selector(ZeroKitChatMenuTarget.switchToWeb(_:)), keyEquivalent: "")
-        switchItem.target = menuTarget
-        menu.addItem(switchItem)
-
-        let compareTitle = (model?.chatRenderer(machineId, paneId) == .split) ? "Exit Side-by-Side Compare" : "Compare Web & ZeroKit Side by Side"
-        let compareItem = NSMenuItem(title: compareTitle,
-                                     action: #selector(ZeroKitChatMenuTarget.toggleSplitCompare(_:)), keyEquivalent: "")
-        compareItem.target = menuTarget
-        menu.addItem(compareItem)
-
-        if let paneItems = paneMenu?(), !paneItems.isEmpty {
-            menu.addItem(.separator())
-            for item in paneItems { menu.addItem(item) }
-        }
-        return menu
-    }
-
-    private lazy var menuTarget = ZeroKitChatMenuTarget(controller: self)
+#if os(macOS)
+    lazy var menuTarget = ZeroKitChatMenuTarget(controller: self)
+#endif
 
     // MARK: - Layout & Scroll Anchor
 
@@ -2087,8 +1687,27 @@ import simd
         }
     }
 
+    /// Moves the offset to `desired` (the anchored row's new place) keeping a running motion: a touch motion moves
+    /// with the content, past an end too; otherwise the offset stays within the ends.
     private func shiftScrollPreservingMomentum(to desired: Float) {
+        if touchScroller.isActive {
+            touchScroller.shift(by: desired - touchScroller.position)
+            scroll.offset = touchScroller.position
+            return
+        }
         scroll.shiftPreservingMotion(to: desired)
+    }
+
+    /// Keeps the end of the content on screen: at once, or, while touch owns the offset, by moving the touch
+    /// motion with the end.
+    private func holdBottom() {
+        guard touchScroller.isActive else {
+            scroll.snapTo(scroll.maxOffset)
+            return
+        }
+        touchScroller.shift(by: scroll.maxOffset - touchScroller.maxOffset)
+        touchScroller.setExtents(maxOffset: scroll.maxOffset, viewportLength: lastViewportH)
+        scroll.offset = touchScroller.position
     }
 
     private func recomputeLayoutIfNeeded(widthPt: Float, viewportPt: CGSize, palette: ResolvedColors, atlas: GlyphAtlas?) {
@@ -2298,14 +1917,14 @@ import simd
             case .none:
                 break
             case .bottom:
-                scroll.snapTo(scroll.maxOffset)
+                holdBottom()
             case .row(let idx, let screenY, let keepsMotion):
                 guard idx < rowTopY.count else { break }
-                let desired = max(0, min(scroll.maxOffset, rowTopY[idx] - screenY))
+                let desired = rowTopY[idx] - screenY
                 if keepsMotion {
                     shiftScrollPreservingMomentum(to: desired)
                 } else {
-                    scroll.snapTo(desired)
+                    scroll.snapTo(max(0, min(scroll.maxOffset, desired)))
                 }
                 if cachedRows[idx].id == anchoredRowID && keepsMotion {
                     anchoredRowScreenY = rowTopY[idx] - scroll.offset
@@ -2405,10 +2024,10 @@ import simd
         if anyChanged {
             layoutRowOffsets(viewportPt: lastViewportPt)
             if isAutoFollow {
-                scroll.snapTo(scroll.maxOffset)
+                holdBottom()
             } else if let aid = oldAnchorID, let prevY = oldScreenY,
                       let newIdx = cachedRows.firstIndex(where: { $0.id == aid }) {
-                let desired = max(0, min(scroll.maxOffset, rowTopY[newIdx] - prevY))
+                let desired = rowTopY[newIdx] - prevY
                 shiftScrollPreservingMomentum(to: desired)
                 anchoredRowScreenY = rowTopY[newIdx] - scroll.offset
             }
@@ -2480,9 +2099,9 @@ import simd
 
         layoutRowOffsets(viewportPt: viewportPt)
         if isAutoFollow {
-            scroll.snapTo(scroll.maxOffset)
+            holdBottom()
         } else if let idx = oldAnchorIdx, let prevY = oldScreenY {
-            let desired = max(0, min(scroll.maxOffset, rowTopY[idx] - prevY))
+            let desired = rowTopY[idx] - prevY
             shiftScrollPreservingMomentum(to: desired)
             anchoredRowScreenY = rowTopY[idx] - scroll.offset
             if collapseMayRestoreAutoFollow && scroll.maxOffset > 0 && scroll.offset >= scroll.maxOffset - 1.0 && animatingRowIds.isEmpty {
@@ -2493,7 +2112,7 @@ import simd
     }
 
     private func layoutRowOffsets(viewportPt: CGSize) {
-        var curY: Float = 16
+        var curY: Float = 16 + contentInsetTop
         let gap = Float(DesignTokens.Spacing.nodeGap)
         rowTopY = Array(repeating: 0, count: cachedRows.count)
         rowHeights = Array(repeating: 40, count: cachedRows.count)
@@ -2513,8 +2132,16 @@ import simd
         if !showsRequestsInNativeDock && !timeline.header.requests.isEmpty {
             curY += Float(timeline.header.requests.count) * 76 + 12
         }
-        totalContentH = curY + 24
-        scroll.updateExtents(content: totalContentH, viewport: max(40, Float(viewportPt.height)))
+        totalContentH = curY + 24 + contentInsetBottom
+        let viewportH = max(40, Float(viewportPt.height))
+        let heightChanged = abs(viewportH - scroll.viewportExtent) > 0.5
+        scroll.updateExtents(content: totalContentH, viewport: viewportH)
+        if touchScroller.isActive {
+            scroll.offset = touchScroller.position
+        } else if heightChanged && isAutoFollow {
+            // Following, the end stays on screen in the same frame as the view's height changes.
+            scroll.snapTo(scroll.maxOffset)
+        }
     }
 
     // MARK: - Measurement
@@ -3210,8 +2837,8 @@ import simd
         let botCull = Float(vpRect.maxY) + Self.drawCullMarginPt
 
         if timeline.header.hasMore {
-            let loadY = Float(vpRect.minY) + 8 - curScroll
-            if loadY > topCull && loadY < 60 {
+            let loadY = Float(vpRect.minY) + contentInsetTop + 8 - curScroll
+            if loadY > topCull && loadY < contentInsetTop + 60 {
                 let label = timeline.isLoadingEarlier ? "Loading earlier messages…" : "↑ Load earlier messages"
                 let lw = Float(ctx.atlas.measureWidth(text: label, role: .medium, sizePt: 11.5)) + 20
                 let pill = CGRect(x: colRect.midX - CGFloat(lw * 0.5), y: CGFloat(loadY), width: CGFloat(lw), height: 22)
@@ -6205,11 +5832,11 @@ import simd
     }
 
     private func drawTopStatusBadge(ctx: RenderContext, vpRect: CGRect, palette: ResolvedColors) {
-        let isIdle = canvasView?.isDisplayLinkPaused ?? true
-        let fps = Int((canvasView?.liveFPS ?? 0).rounded())
+        let isIdle = canvasHost?.isRenderingIdle ?? true
+        let fps = Int((canvasHost?.framesPerSecond ?? 0).rounded())
         let text = isIdle || fps == 0 ? "ZeroKit Metal · 0 Hz" : "ZeroKit Metal · \(fps) Hz"
         let w = Float(ctx.atlas.measureWidth(text: text, role: .monoMedium, sizePt: 10.5)) + 16
-        let badge = CGRect(x: vpRect.maxX - CGFloat(w) - 14, y: vpRect.minY + 8, width: CGFloat(w), height: 20)
+        let badge = CGRect(x: vpRect.maxX - CGFloat(w) - 14, y: vpRect.minY + CGFloat(contentInsetTop) + 8, width: CGFloat(w), height: 20)
         ctx.addSoftShadow(badge, radiusPt: 10, sigmaPt: 4, offsetYPt: 1,
                           color: SIMD4<Float>(0, 0, 0, palette.isLight ? 0.08 : 0.22),
                           clipPt: vpRect, layer: .overlay)
@@ -6223,7 +5850,7 @@ import simd
         guard !isAutoFollow && (scroll.maxOffset - scroll.offset) > 24 else { return }
         let label = "↓ Latest"
         let w = Float(ctx.atlas.measureWidth(text: label, role: .semibold, sizePt: 12)) + 24
-        let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: vpRect.maxY - 38, width: CGFloat(w), height: 28)
+        let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: vpRect.maxY - CGFloat(contentInsetBottom) - 38, width: CGFloat(w), height: 28)
         let isHover = hoveredID == "latest-pill"
         ctx.addSoftShadow(pill, radiusPt: 14, sigmaPt: 6, offsetYPt: 2,
                           color: SIMD4<Float>(0, 0, 0, palette.isLight ? 0.12 : 0.30),
@@ -6243,7 +5870,8 @@ import simd
             lastScrollbarThumb = .zero
             return
         }
-        let track = CGRect(x: vpRect.maxX - 9, y: vpRect.minY + 34, width: 4, height: max(20, vpRect.height - 46))
+        let track = CGRect(x: vpRect.maxX - 9, y: vpRect.minY + CGFloat(contentInsetTop) + 34, width: 4,
+                           height: max(20, vpRect.height - CGFloat(contentInsetTop + contentInsetBottom) - 46))
         let fracVisible = min(1, Float(vpRect.height) / max(1, totalContentH))
         let thumbH = max(24, Float(track.height) * fracVisible)
         let travel = max(1, Float(track.height) - thumbH)
@@ -6339,52 +5967,6 @@ import simd
     }
 }
 
-@MainActor private final class ZeroKitChatMenuTarget: NSObject {
-    weak var controller: ZeroKitChatController?
-    init(controller: ZeroKitChatController) { self.controller = controller }
-
-    @objc func copyPlainSelection(_ sender: NSMenuItem) {
-        _ = controller?.copySelectionAsPlainText()
-    }
-
-    @objc func copyMessage(_ sender: NSMenuItem) {
-        let text = sender.representedObject as? String ?? ""
-        NSPasteboard.yahui.clearContents()
-        NSPasteboard.yahui.setString(text, forType: .string)
-    }
-
-    @objc func copyImage(_ sender: NSMenuItem) {
-        guard let asset = sender.representedObject as? ZeroKitRasterAsset else { return }
-        NSPasteboard.yahui.clearContents()
-        NSPasteboard.yahui.writeObjects([asset.nsImage])
-    }
-
-    @objc func saveImage(_ sender: NSMenuItem) {
-        guard let asset = sender.representedObject as? ZeroKitRasterAsset else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = asset.suggestedName
-        if panel.runModal() == .OK, let url = panel.url,
-           let out = asset.rawData ?? ZeroKitRichBlockRasterizer.encodePNG(asset.cgImage) {
-            try? out.write(to: url)
-        }
-    }
-
-    @objc func revealFile(_ sender: NSMenuItem) {
-        guard let path = sender.representedObject as? String else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-    }
-
-    @objc func switchToWeb(_ sender: NSMenuItem) {
-        guard let c = controller else { return }
-        c.model?.toggleChatRenderer(c.machineId, c.paneId)
-    }
-
-    @objc func toggleSplitCompare(_ sender: NSMenuItem) {
-        guard let c = controller else { return }
-        c.model?.toggleChatSplitRenderer(c.machineId, c.paneId)
-    }
-}
-
 private struct ResolvedColors {
     let isLight: Bool
     let textPrimary: SIMD4<Float>
@@ -6442,10 +6024,7 @@ private struct ResolvedColors {
     }
 
     static func rgba(_ color: Color) -> SIMD4<Float> {
-        let ns = NSColor(color).usingColorSpace(.sRGB) ?? NSColor.white
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        ns.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return SIMD4<Float>(Float(r), Float(g), Float(b), Float(a))
+        ZeroKitColorShim.srgba(color)
     }
 
     static func hex(_ c: SIMD4<Float>) -> String {
@@ -6482,4 +6061,3 @@ extension NativeTextSelection {
         return CGPoint(x: min(max(pt.x, r.minX), r.maxX), y: r.midY)
     }
 }
-#endif
