@@ -48,7 +48,6 @@ import ObjectiveC
         #if DEBUG
         webView.isInspectable = true
         #endif
-        PageZoom.apply(webView)
     }
 }
 
@@ -63,7 +62,7 @@ import ObjectiveC
 /// the right edge with an empty area under the composer (and overflowed at a
 /// larger size). CSS zoom on the root element scales lengths while the root's
 /// 100% boxes still fill the view.
-@MainActor enum PageZoom {
+@MainActor struct PageZoom {
     static func factor(_ category: UIContentSizeCategory) -> CGFloat {
         let body = UIFontMetrics(forTextStyle: .body).scaledValue(for: 17, compatibleWith: UITraitCollection(preferredContentSizeCategory: category))
         return min(max(body / 17, 0.85), 1.5)
@@ -76,10 +75,14 @@ import ObjectiveC
         "document.documentElement.style.zoom = '\(String(format: "%.3f", z))';"
     }
 
-    /// On every update of the hosting view (cheap; a text size change applies at once).
-    static func apply(_ webView: WKWebView, scale: CGFloat = 1) {
+    private var applied: CGFloat?
+
+    mutating func apply(_ webView: WKWebView, scale: CGFloat = 1, newDocument: Bool = false) {
         if webView.pageZoom != 1 { webView.pageZoom = 1 }
-        webView.evaluateJavaScript(script(current() * scale), completionHandler: nil)
+        let value = Self.current() * scale
+        guard newDocument || applied != value else { return }
+        applied = value
+        webView.evaluateJavaScript(Self.script(value), completionHandler: nil)
     }
 }
 
@@ -103,16 +106,18 @@ public struct ChatPhoneView: UIViewRepresentable {
     let coversSafeArea: Bool
     /// The page's text size on top of Dynamic Type (`PageZoom`): an iPad plate's chat text size, else 1.
     let textScale: CGFloat
+    let automaticallyHideComposer: Bool
 
     public init(controller: ChatWebController, session: ChatSession?, launchJSON: String? = nil, metaJSON: String, themeId: String,
                 interactive: Bool = true, terminalId: String? = nil, failure: String? = nil, coversSafeArea: Bool = true,
-                textScale: CGFloat = 1) {
+                textScale: CGFloat = 1, automaticallyHideComposer: Bool = false) {
         self.controller = controller; self.session = session; self.launchJSON = launchJSON; self.metaJSON = metaJSON; self.themeId = themeId
         self.interactive = interactive
         self.terminalId = terminalId
         self.failure = failure
         self.coversSafeArea = coversSafeArea
         self.textScale = textScale
+        self.automaticallyHideComposer = automaticallyHideComposer
     }
 
     public func makeUIView(context: Context) -> ChatPhoneHostView { ChatPhoneHostView() }
@@ -120,6 +125,7 @@ public struct ChatPhoneView: UIViewRepresentable {
     public func updateUIView(_ view: ChatPhoneHostView, context: Context) {
         view.exposesContent = interactive
         view.isUserInteractionEnabled = interactive
+        controller.setAutomaticallyHidden(automaticallyHideComposer)
         let controller = controller, terminalId = terminalId, interactive = interactive
         view.onWindow = {
             guard interactive, KeyboardHandoff.toComposer(terminalId: terminalId, nothingHoldsNow: true) else { return }
@@ -142,6 +148,7 @@ public struct ChatPhoneView: UIViewRepresentable {
 /// the web view's own scroll view at the origin.
 public final class ChatPhoneHostView: UIView {
     private weak var hosted: WKWebView?
+    private weak var viewport: WebViewport?
     private var offsetWatch: NSKeyValueObservation?
     /// Runs once the view is in a window (the keyboard handoff from the pane's terminal).
     var onWindow: (@MainActor () -> Void)?
@@ -170,15 +177,16 @@ public final class ChatPhoneHostView: UIView {
     }
 
     func host(_ v: WKWebView?) {
-        if hosted === v { return }
-        if let h = hosted, h.superview === self { h.removeFromSuperview() }
+        if hosted === v, viewport?.superview === self { return }
+        if viewport?.superview === self { viewport?.removeFromSuperview() }
+        viewport = nil
         offsetWatch = nil
         hosted = v
-        guard let v else { return }
-        v.removeFromSuperview()
-        v.frame = bounds
-        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addSubview(v)
+        guard let v, let parent = v.superview as? WebViewport else { return }
+        viewport = parent
+        addSubview(parent)
+        parent.fit(in: self)
+        setNeedsLayout()
         offsetWatch = v.scrollView.observe(\.contentOffset, options: [.new]) { sv, _ in
             MainActor.assumeIsolated { if sv.contentOffset != .zero { sv.contentOffset = .zero } }
         }
@@ -187,7 +195,8 @@ public final class ChatPhoneHostView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        if let h = hosted, h.frame != bounds { h.frame = bounds }
+        guard let viewport, viewport.superview === self else { return }
+        viewport.fit(in: self)
         if let h = hosted { NoFormAccessoryBar.apply(h) }
     }
 }
@@ -235,6 +244,7 @@ public struct ChatPaneContent: View {
     let metaJSON: String
     let themeId: String
     let focused: Bool
+    let automaticallyHideComposer: Bool
     let terminalId: String?
     /// The window's chat text size (View › Increase, Decrease and Reset Text Size: `AppPreferences.chatZoomPercent`),
     /// on top of Dynamic Type.
@@ -245,10 +255,11 @@ public struct ChatPaneContent: View {
     /// iPad: the Mac's in-pane context menu has no counterpart (the plate header's menu serves), nor its
     /// keyboard claim (`stillWants`: a tap in the page or the box takes the keyboard).
     public init(controller: ChatWebController, session: ChatSession?, launchJSON: String? = nil, metaJSON: String, themeId: String,
-                focused: Bool, terminalId: String? = nil, contextMenu: (@MainActor () -> Void)? = nil,
+                focused: Bool, automaticallyHideComposer: Bool = false, terminalId: String? = nil, contextMenu: (@MainActor () -> Void)? = nil,
                 stillWants: (@MainActor () -> Bool)? = nil) {
         self.controller = controller; self.session = session; self.launchJSON = launchJSON; self.metaJSON = metaJSON
         self.themeId = themeId; self.focused = focused
+        self.automaticallyHideComposer = automaticallyHideComposer
         self.terminalId = terminalId
     }
 
@@ -263,7 +274,8 @@ public struct ChatPaneContent: View {
         let scale = CGFloat(zoomPercent) / 100
         VStack(spacing: 0) {
             ChatPhoneView(controller: controller, session: session, launchJSON: launchJSON, metaJSON: Self.native(metaJSON),
-                          themeId: themeId, terminalId: terminalId, coversSafeArea: false, textScale: scale)
+                          themeId: themeId, terminalId: terminalId, coversSafeArea: false, textScale: scale,
+                          automaticallyHideComposer: automaticallyHideComposer)
             if let app = controller.model {
                 // A wide plate: the box under the page's text column, as wide as the tray above it.
                 let _ = typeSize

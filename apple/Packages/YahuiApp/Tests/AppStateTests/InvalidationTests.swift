@@ -7,6 +7,79 @@ import Testing
 /// machine is not invalidated by another machine's change.
 @Suite("Invalidation") @MainActor
 struct InvalidationTests {
+    @Test func selectionOnlyInvalidatesTheTwoRowsThatChange() {
+        let window = WindowState(storage: MemoryStorage())
+        let a = SidebarRow(id: "a", kind: .workspace, title: "a")
+        let b = SidebarRow(id: "b", kind: .workspace, title: "b")
+        window.select(row: a, workspace: nil)
+        #expect(!invalidates({ _ = window[selected: "c"] }, by: {
+            window.select(row: b, workspace: nil)
+        }))
+        #expect(window[selected: b.id])
+        #expect(invalidates({ _ = window[selected: b.id] }, by: {
+            window.select(row: nil, workspace: nil)
+        }))
+        #expect(!window[selected: nil])
+        #expect(invalidates({ _ = window[selected: a.id] }, by: {
+            window.select(row: a, workspace: nil)
+        }))
+    }
+
+    @Test func workspaceSelectionOnlyInvalidatesTheAffectedWorkspaces() {
+        let window = WindowState(storage: MemoryStorage())
+        let a = WorkspaceRef(machineId: "m1", workspaceId: "w1")
+        let b = WorkspaceRef(machineId: "m2", workspaceId: "w1")
+        let other = WorkspaceRef(machineId: "m1", workspaceId: "w2")
+        window.select(row: nil, workspace: a)
+        #expect(!invalidates({ _ = window[picked: other] }, by: { window.select(row: nil, workspace: b) }))
+        #expect(window[picked: b])
+        #expect(!window[picked: a])
+        #expect(invalidates({ _ = window[picked: b] }, by: { window.select(row: nil, workspace: nil) }))
+        #expect(invalidates({ _ = window[picked: a] }, by: { window.select(row: nil, workspace: a) }))
+    }
+
+    @Test func navigationIgnoresActivityButTracksFreshnessAndMembership() async {
+        let (c, m) = await twoMachines()
+        let read = { _ = m.catalog.navigationRevision }
+        #expect(!invalidates(read, by: {
+            c.catalogs["m1"]?.terminals[0].status = "working"
+            m.catalog.refresh(["m1"], from: c)
+        }))
+        #expect(invalidates(read, by: {
+            c.catalogs["m1"]?.stale.toggle()
+            m.catalog.refresh(["m1"], from: c)
+        }))
+        #expect(invalidates(read, by: {
+            c.catalogs["m1"]?.tabs.removeLast()
+            m.catalog.refresh(["m1"], from: c)
+        }))
+        #expect(invalidates(read, by: {
+            c.catalogs["m1"]?.workspaces.removeLast()
+            m.catalog.refresh(["m1"], from: c)
+        }))
+    }
+
+    @Test func badgeIgnoresLabelsButTracksAttentionAndPaneAvailability() {
+        let c = NeedsYouTests.muteClient()
+        let m = NeedsYouTests.attached(c)
+        let read = { _ = NeedsYou.badge(model: m) }
+        #expect(!invalidates(read, by: {
+            c.catalogs["m1"]?.terminals[0].label = "renamed"
+            m.catalog.refresh(["m1"], from: c)
+        }))
+        #expect(invalidates(read, by: {
+            c.catalogs["m1"]?.terminals[0].alertsMuted = true
+            m.catalog.refresh(["m1"], from: c)
+        }))
+        #expect(NeedsYou.count(model: m) == 2)
+        #expect(invalidates(read, by: {
+            c.catalogs["m1"]?.panes.removeLast()
+            m.catalog.refresh(["m1"], from: c)
+        }))
+        #expect(NeedsYou.count(model: m) == 1)
+        #expect(NeedsYou.count(model: m) == NeedsYou.sections(model: m).flatMap(\.entries).count)
+    }
+
     /// Two machines, each with the fixture's catalog.
     private func twoMachines() async -> (FakeClient, AppModel) {
         let c = Fixture.client()

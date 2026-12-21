@@ -62,8 +62,9 @@ final class FakeClient: ClientAPI, @unchecked Sendable {
     }
     func discoverySettled() -> Bool { lock.withLock { settled } }
 
+    var catalogReads = 0
     func catalog(machineId: String) -> CatalogSnapshot? {
-        lock.withLock { watched.contains(machineId) ? catalogs[machineId] : nil }
+        lock.withLock { catalogReads += 1; return watched.contains(machineId) ? catalogs[machineId] : nil }
     }
 
     func watchCatalog(machineId: String) { lock.withLock { watched.insert(machineId); calls.append("watch \(machineId)") } }

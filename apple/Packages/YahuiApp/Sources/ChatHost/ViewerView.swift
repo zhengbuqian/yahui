@@ -70,17 +70,15 @@ public final class ViewerHostView: NSView {
     func host(_ c: ViewerController?) {
         if controller === c { show(); return }
         if let old = controller {
-            if old.webView.superview === self { old.webView.removeFromSuperview() }
+            if old.viewport.superview === self { old.viewport.removeFromSuperview() }
             old.endMediaIfGone()
         }
         controller = c
         generation += 1
         guard let c else { return hide() }
-        let v = c.webView
-        v.removeFromSuperview()
-        v.frame = bounds
-        v.autoresizingMask = [.width, .height]
-        addSubview(v, positioned: .below, relativeTo: nil)
+        addSubview(c.viewport, positioned: .below, relativeTo: nil)
+        c.viewport.fit(in: self)
+        needsLayout = true
         observe(c, generation)
         show()
     }
@@ -97,7 +95,7 @@ public final class ViewerHostView: NSView {
 
     public override func layout() {
         super.layout()
-        if let v = controller?.webView, v.superview === self, v.frame != bounds { v.frame = bounds }
+        controller?.viewport.fit(in: self)
         show()
     }
 
@@ -111,13 +109,13 @@ public final class ViewerHostView: NSView {
     /// The web view goes to another container (maximise, restore): the player shows there.
     public override func willRemoveSubview(_ subview: NSView) {
         super.willRemoveSubview(subview)
-        if subview === controller?.webView { hide() }
+        if subview === controller?.viewport { hide() }
     }
 
     /// Puts the player over the page's media area, or takes it away.
     private func show() {
-        guard let c = controller, c.webView.superview === self, window != nil, let s = c.media.shown,
-              let r = MediaOverlayFrame.rect(s.frame, web: c.webView.frame, flipped: isFlipped) else { return hide() }
+        guard let c = controller, c.viewport.superview === self, window != nil, let s = c.media.shown,
+              let r = MediaOverlayFrame.rect(s.frame, web: c.viewport.frame, flipped: isFlipped) else { return hide() }
         let p = playerView ?? makePlayer()
         if p.player !== s.player { p.player = s.player }
         // In full screen the player is AVKit's until it comes back (`fullScreenEnded`).
@@ -130,7 +128,7 @@ public final class ViewerHostView: NSView {
     private func hide() {
         guard let p = playerView, !fullScreen else { return }
         if let w = window, let r = w.firstResponder as? NSView, r.isDescendant(of: p) {
-            if let v = controller?.webView, v.superview === self { w.makeFirstResponder(v) } else { w.makeFirstResponder(nil) }
+            if let c = controller, c.viewport.superview === self { w.makeFirstResponder(c.webView) } else { w.makeFirstResponder(nil) }
         }
         if p.player != nil { p.player = nil }
         p.isHidden = true
@@ -231,7 +229,7 @@ public struct ViewerView: UIViewControllerRepresentable {
     public func makeUIViewController(context: Context) -> ViewerHostController { ViewerHostController() }
     public func updateUIViewController(_ host: ViewerHostController, context: Context) {
         host.host(controller)
-        if controller.platform == "phone" { PageZoom.apply(controller.webView) }
+        controller.updateZoom()
     }
     public static func dismantleUIViewController(_ host: ViewerHostController, coordinator: ()) { host.host(nil) }
 }
@@ -279,17 +277,15 @@ public final class ViewerHostController: UIViewController {
         loadViewIfNeeded()
         if controller === c { show(); return }
         if let old = controller {
-            if old.webView.superview === view { old.webView.removeFromSuperview() }
+            if old.viewport.superview === view { old.viewport.removeFromSuperview() }
             old.endMediaIfGone()
         }
         controller = c
         generation += 1
         guard let c else { return hide() }
-        let v = c.webView
-        v.removeFromSuperview()
-        v.frame = view.bounds
-        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.insertSubview(v, at: 0)
+        view.insertSubview(c.viewport, at: 0)
+        c.viewport.fit(in: view)
+        view.setNeedsLayout()
         observe(c, generation)
         show()
     }
@@ -306,12 +302,12 @@ public final class ViewerHostController: UIViewController {
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if let v = controller?.webView, v.superview === view, v.frame != view.bounds { v.frame = view.bounds }
+        controller?.viewport.fit(in: view)
         show()
     }
 
     fileprivate func removing(_ subview: UIView) {
-        if subview === controller?.webView { hide() }
+        if subview === controller?.viewport { hide() }
     }
 
     fileprivate func movedToWindow() {
@@ -321,8 +317,8 @@ public final class ViewerHostController: UIViewController {
 
     /// Puts the player over the page's media area, or takes it away.
     private func show() {
-        guard let c = controller, c.webView.superview === view, let s = c.media.shown,
-              let r = MediaOverlayFrame.rect(s.frame, web: c.webView.frame, flipped: true) else { return hide() }
+        guard let c = controller, c.viewport.superview === view, let s = c.media.shown,
+              let r = MediaOverlayFrame.rect(s.frame, web: c.viewport.frame, flipped: true) else { return hide() }
         let p = playerController ?? makePlayer()
         if p.player !== s.player { p.player = s.player }
         // In full screen the player is AVKit's until it comes back (`fullScreenEnds`).
@@ -428,7 +424,7 @@ public final class ViewerHostController: UIViewController {
 
     #if DEBUG
     static let all = NSHashTable<ViewerHostController>.weakObjects()
-    var hosted: ViewerController? { controller.flatMap { $0.webView.superview === view ? $0 : nil } }
+    var hosted: ViewerController? { controller.flatMap { $0.viewport.superview === view ? $0 : nil } }
 
     var debug: [String: Any] {
         guard let p = playerController else { return ["overlay": [], "hidden": true] }
@@ -506,16 +502,16 @@ extension ViewerController {
             d["buffered"] = n(item?.loadedTimeRanges.last.map { $0.timeRangeValue.end })
         }
         #if os(macOS)
-        if let h = webView.superview as? ViewerHostView { d["host"] = h.debug }
+        if let h = viewport.superview as? ViewerHostView { d["host"] = h.debug }
         #else
-        if let h = (webView.superview as? ViewerHostView)?.owner { d["host"] = h.debug }
+        if let h = (viewport.superview as? ViewerHostView)?.owner { d["host"] = h.debug }
         #endif
         return d
     }
 
     #if os(macOS)
     /// The player's view (the checks find it on the screen).
-    public var mediaPlayerView: NSView? { (webView.superview as? ViewerHostView)?.playerView }
+    public var mediaPlayerView: NSView? { (viewport.superview as? ViewerHostView)?.playerView }
 
     /// The player's controls as accessibility has them: role, label, and the frame in screen points from the top left.
     public var mediaControls: [[String: Any]] {

@@ -68,7 +68,22 @@ public struct NeedsYouSection: Equatable, Hashable, Sendable, Identifiable {
     }
 
     /// How many agents wait on the user (the Needs You button's count, the phone's badge).
-    public static func count(model: AppModel) -> Int { sections(model: model).reduce(0) { $0 + $1.entries.count } }
+    public static func count(model: AppModel) -> Int {
+        // Badges need neither project grouping nor formatted labels. Follow the same
+        // agent rows as sections, including nested agents and disconnected machines.
+        var total = 0
+        func visit(_ rows: [SidebarRow]) {
+            for row in rows {
+                if row.kind == .agent, let m = row.machineId, let tid = row.terminalId,
+                   let value = model.catalog.attention(m, tid), model.withRequests(value, machineId: m).needed {
+                    total += 1
+                }
+                if !row.children.isEmpty { visit(row.children) }
+            }
+        }
+        visit(model.sidebar.shape.agents)
+        return total
+    }
 
     /// The Mac's Dock badge: `count`, the same number as the Needs You button's; nil for none.
     public static func badge(model: AppModel) -> String? {

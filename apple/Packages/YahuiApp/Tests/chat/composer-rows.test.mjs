@@ -149,3 +149,27 @@ test('Mac composer: a space hanging at the end of a full second line keeps the c
 test('a space hanging at the end of a full second line, WebKit', {skip: skip || skipWebKit}, () => trailingSpace('webkit', 700));
 test('a space with room on the line (701 px), Chromium', {skip}, () => trailingSpace('chromium', 701));
 test('a space with room on the line (701 px), WebKit', {skip: skip || skipWebKit}, () => trailingSpace('webkit', 701));
+
+for (const engine of ['chromium', 'webkit']) {
+  test('one text measurement per input burst in ' + engine, {skip: engine === 'webkit' ? skipWebKit : skip}, async () => {
+    const t = await setUp(engine, 700);
+    try {
+      const result = await t.page.locator('#composer-input').evaluate(async ta => {
+        const get = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight').get;
+        const reads = [];
+        Object.defineProperty(ta, 'scrollHeight', {configurable: true, get() {
+          reads.push(this.value);
+          return get.call(this);
+        }});
+        for (const value of ['a', 'ab', 'abc']) {
+          ta.value = value;
+          ta.dispatchEvent(new Event('input', {bubbles: true}));
+        }
+        await new Promise(requestAnimationFrame);
+        delete ta.scrollHeight;
+        return reads;
+      });
+      assert.deepEqual(result, ['abc']);
+    } finally { await t.browser.close(); }
+  });
+}

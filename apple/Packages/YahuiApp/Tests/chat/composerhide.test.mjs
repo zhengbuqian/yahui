@@ -83,6 +83,21 @@ for (const engine of ['chromium', 'webkit']) {
     } finally { await t.browser.close(); }
   });
 
+  test(`${engine}: automatic visibility keeps a draft and does not grab the keyboard when restored`, opts, async () => {
+    const t = await setUp(engine, {held: false});
+    try {
+      await t.page.fill('#composer-input', 'unfinished draft');
+      await t.page.evaluate(() => yahuiChat.setComposerHidden(true, false));
+      assert.equal((await t.state()).composer, 0);
+      await t.page.evaluate(() => yahuiChat.setComposerHidden(false, false));
+      const shown = await t.state();
+      assert.ok(shown.composer > 20);
+      assert.notEqual(shown.focused, 'composer-input');
+      assert.equal(await t.page.$eval('#composer-input', e => e.value), 'unfinished draft');
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
   test(`${engine}: hidden with nothing else in the dock, the list reaches the pane's bottom`, opts, async () => {
     const t = await setUp(engine, {held: false});
     try {

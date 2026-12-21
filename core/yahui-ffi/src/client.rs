@@ -260,6 +260,16 @@ impl YahuiClient {
             .map(|c| Catalog::of(&c.state, c.hub, c.stale))
     }
 
+    /// One per watched machine and consumer, so a second window cannot
+    /// consume another window's updates.
+    pub fn catalog_reader(&self, machine_id: String) -> Arc<CatalogReader> {
+        Arc::new(CatalogReader {
+            client: self.client.clone(),
+            machine: MachineId::from(machine_id),
+            last: Default::default(),
+        })
+    }
+
     /// Submits one command (`kind`, e.g. `workspace.create`, with its input
     /// as a JSON object) to a runtime of the machine, with the runtime epoch
     /// of the kept catalog (watched if needed), and waits for its final
@@ -869,4 +879,79 @@ mod tests {
             })
         );
     }
+}
+
+
+/// A weak reference keeps allocation identity without keeping the old
+/// catalog alive. Arc::make_mut detaches weak readers on an in-place patch.
+struct CatalogStamp {
+    state: std::sync::Weak<yahui_protocol::catalog::CatalogState>,
+    hub: usize,
+    stale: bool,
+}
+
+impl CatalogStamp {
+    fn changed(last: &mut Option<Self>, current: &yahui_client::SharedCatalog) -> bool {
+        let state = Arc::downgrade(&current.state);
+        if last.as_ref().is_some_and(|old| {
+            old.state.ptr_eq(&state) && old.hub == current.hub && old.stale == current.stale
+        }) {
+            return false;
+        }
+        *last = Some(Self { state, hub: current.hub, stale: current.stale });
+        true
+    }
+}
+
+#[derive(uniffi::Enum)]
+pub enum CatalogRead {
+    Unchanged,
+    Snapshot { value: Option<Catalog> },
+}
+
+#[derive(uniffi::Object)]
+pub struct CatalogReader {
+    client: Client,
+    machine: MachineId,
+    last: std::sync::Mutex<Option<CatalogStamp>>,
+}
+
+#[uniffi::export]
+impl CatalogReader {
+    pub fn read(&self) -> CatalogRead {
+        let mut last = self.last.lock().unwrap();
+        let Some(current) = self.client.catalog_shared(&self.machine) else {
+            *last = None;
+            return CatalogRead::Snapshot { value: None };
+        };
+        if !CatalogStamp::changed(&mut last, &current) {
+            return CatalogRead::Unchanged;
+        }
+        CatalogRead::Snapshot {
+            value: Some(Catalog::of(&current.state, current.hub, current.stale)),
+        }
+    }
+}
+
+#[test]
+fn catalog_reader_detects_patches_resync_and_route_changes() {
+    use yahui_protocol::catalog::CatalogState;
+    let snap = serde_json::json!({"machine_id": "machine-a", "revision": "1",
+        "runtimes": [], "workspaces": [], "tabs": [], "panes": [], "terminals": []});
+    let mut current = yahui_client::SharedCatalog {
+        state: Arc::new(CatalogState::from_snapshot(serde_json::from_value(snap).unwrap()).unwrap()),
+        hub: 0,
+        stale: false,
+    };
+    let mut last = None;
+    assert!(CatalogStamp::changed(&mut last, &current));
+    assert!(!CatalogStamp::changed(&mut last, &current));
+    current.stale = true;
+    assert!(CatalogStamp::changed(&mut last, &current));
+    current.hub = 1;
+    assert!(CatalogStamp::changed(&mut last, &current));
+    assert_eq!(Arc::strong_count(&current.state), 1);
+    let _ = Arc::make_mut(&mut current.state);
+    assert!(CatalogStamp::changed(&mut last, &current));
+    assert!(!CatalogStamp::changed(&mut last, &current));
 }

@@ -48,7 +48,7 @@ private func report(down: UInt64, up: UInt64, rateDown: UInt64, rateUp: UInt64, 
         #expect(NetRouteClass.kind(address: "wss://relay.example.com/x") == .internet)
         #expect(NetRouteClass.title(route: .relayViaHub, address: nil, hubAddress: "100.100.1.1") == "Relay · via Mac")
         #expect(NetRouteClass.title(route: .viaHub, address: nil, hubAddress: "100.100.1.1") == "Tailscale · via Mac")
-        #expect(NetRouteClass.title(route: .direct, address: "192.168.1.9", hubAddress: nil) == "LAN · direct")
+        #expect(NetRouteClass.title(route: .direct, address: "192.168.254.123", hubAddress: nil) == "LAN · direct")
     }
 
     /// A hub link through the device's own node (route word `tailnet`) is named apart from the system's
@@ -56,12 +56,12 @@ private func report(down: UInt64, up: UInt64, rateDown: UInt64, rateUp: UInt64, 
     @Test func theDevicesOwnNodeIsNamedApart() {
         #expect(NetRouteClass.kind(link: "tailnet", address: "100.100.1.1:7443") == .tailnet)
         #expect(NetRouteClass.kind(link: "tls", address: "100.100.1.1:7443") == .tailscale)
-        #expect(NetRouteClass.kind(link: nil, address: "192.168.1.9") == .lan)
+        #expect(NetRouteClass.kind(link: nil, address: "192.168.254.123") == .lan)
         #expect(NetRouteClass.title(route: .direct, address: "100.100.1.1", hubAddress: nil, link: "tailnet") == "Tailscale (Yahui) · direct")
         #expect(NetRouteClass.title(route: .viaHub, address: nil, hubAddress: "100.100.1.1", link: "tailnet") == "Tailscale (Yahui) · via Mac")
         #expect(NetRouteClass.title(route: .relayViaHub, address: nil, hubAddress: "100.100.1.1", link: "tailnet") == "Relay · via Mac")
         // A machine's route takes the link of the hub it goes through.
-        let hubs = [HubInfo(index: 0, gatewayId: "g0", connected: true, address: "192.168.1.9:7443", route: "tls"),
+        let hubs = [HubInfo(index: 0, gatewayId: "g0", connected: true, address: "192.168.254.123:7443", route: "tls"),
                     HubInfo(index: 1, gatewayId: "g1", connected: true, address: "100.100.1.1:7443", route: "tailnet")]
         let s = NetCapsuleStore(storage: MemoryStorage(), source: { nil }, context: { (hubs, []) })
         s.observe(machines: [MachineInfo(id: "m", label: "studio", reachable: true, route: .direct, routeAddress: "100.100.1.1", hubIndex: 1),

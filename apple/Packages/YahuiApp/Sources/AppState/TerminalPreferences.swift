@@ -58,7 +58,11 @@ public struct TerminalPreferences: Equatable, Codable, Sendable {
     /// colours): the controls', then the applied Ghostty config entries.
     public var configLines: [String] {
         var lines: [String] = []
-        if let f = fontFamily?.trimmingCharacters(in: .whitespaces), !f.isEmpty { lines.append("font-family = \"\(f)\"") }
+        // An explicit list already contains the primary font and its fallbacks.
+        if !GhosttyUserConfig.entries(ghosttyConfig).contains(where: { $0.key == "font-family" && $0.value != nil }),
+           let f = fontFamily?.trimmingCharacters(in: .whitespaces), !f.isEmpty {
+            lines.append("font-family = \"\(f)\"")
+        }
         lines.append("macos-option-as-alt = \(optionAsMeta)")
         lines.append("copy-on-select = \(copyOnSelect ? "clipboard" : "none")")
         lines.append("clipboard-write = \(allowClipboardWrite ? "allow" : "deny")")
@@ -124,6 +128,33 @@ public struct TerminalPreferences: Equatable, Codable, Sendable {
     static func hex(_ s: String) -> String? {
         let h = s.hasPrefix("#") ? s : "#\(s)"
         return isHex(h) ? h : nil
+    }
+
+    /// The editor shows effective Ghostty settings; save only the changes
+    /// made by the user. Removing a setting returns it to its Yahui default.
+    public func applyingConfigEdit(from before: String, to after: String, defaultFontSize: Double) -> TerminalPreferences {
+        let keys = GhosttyUserConfig.changedKeys(from: before, to: after)
+        let entries = GhosttyUserConfig.groups(after)
+        var result = self
+        result.ghosttyConfig = GhosttyUserConfig.replacing(keys, in: ghosttyConfig, with: after)
+        let defaults = TerminalPreferences()
+        for control in Control.allCases where keys.contains(control.rawValue) {
+            let values = entries[control.rawValue]?.compactMap(\.value) ?? []
+            if !values.isEmpty {
+                result.take(control, values)
+                continue
+            }
+            switch control {
+            case .fontFamily: result.fontFamily = defaults.fontFamily
+            case .fontSize: result.fontSize = defaultFontSize
+            case .foreground: result.foreground = defaults.foreground
+            case .background: result.background = defaults.background
+            case .optionAsAlt: result.optionAsMeta = defaults.optionAsMeta
+            case .copyOnSelect: result.copyOnSelect = defaults.copyOnSelect
+            case .clipboardWrite: result.allowClipboardWrite = defaults.allowClipboardWrite
+            }
+        }
+        return result
     }
 
     /// These preferences replacing `old`: the side that changed wins and

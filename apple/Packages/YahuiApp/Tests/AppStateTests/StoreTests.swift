@@ -21,6 +21,63 @@ private func started(_ client: FakeClient = Fixture.client(), storage: MemorySto
 
 @Suite("Stores fed by the bridge") @MainActor
 struct BridgeTests {
+    @Test func homeIndexKeepsPaneOrderAndRefreshesWithoutPruningForStatus() async {
+        let c = NeedsYouTests.muteClient()
+        let m = await started(c)
+        let ref = WorkspaceRef(machineId: "m1", workspaceId: "w1")
+        let revision = m.catalog.navigationRevision
+        #expect(m.catalog.tabCount(ref) == 2)
+        #expect(m.catalog.placedTerminals("m1", workspaces: ["w1"]).map(\.id) == ["x1", "x2", "x3"])
+        c.catalogs["m1"]?.terminals[1].status = "working"
+        m.catalog.refresh(["m1"], from: c)
+        #expect(m.catalog.navigationRevision == revision)
+        #expect(m.catalog.placedTerminals("m1", workspaces: ["w1"])[1].status == "working")
+        c.catalogs["m1"]?.panes[1].workspaceId = "w2"
+        c.catalogs["m1"]?.tabs.removeLast()
+        m.catalog.refresh(["m1"], from: c)
+        #expect(m.catalog.navigationRevision != revision)
+        #expect(m.catalog.tabCount(ref) == 1)
+        #expect(m.catalog.placedTerminals("m1", workspaces: ["w1"]).map(\.id) == ["x1", "x3"])
+        #expect(m.catalog.placedTerminals("m1", workspaces: ["w2", "w1"]).map(\.id) == ["x1", "x2", "x3"])
+    }
+
+    @Test func sidebarMarksTrackRuntimesChildrenAndGroupCopies() {
+        let c = FakeClient()
+        let row = SidebarRow(id: "w", kind: .workspace, title: "workspace")
+        let runtime = SidebarRow(id: "r", kind: .machine, title: "runtime")
+        c.tree = SidebarTree(machines: [SidebarRow(id: "m", kind: .machine, title: "machine", children: [row], runtimes: [runtime])],
+                             groups: [SidebarGroupRow(id: "g", groupId: "g", storeMachineId: "m", name: "group", members: [row])])
+        let store = SidebarStore(storage: MemoryStorage())
+        store.refresh(from: c)
+        let shape = store.shape
+        store.apply([1, 2, 3].map { .init(index: $0, status: nil, ownStatus: nil, attention: $0, ownAttention: 0) })
+        #expect(store.tree.machines[0].runtimes[0].attentionCount == 1)
+        #expect(store.live(row).attentionCount == 2)
+        #expect(store.tree.groups[0].members[0].attentionCount == 3)
+        #expect(store.shape == shape)
+    }
+
+    @Test func commandOutcomeAloneDoesNotReadSidebar() async {
+        let c = Fixture.client()
+        let m = await started(c)
+        let reads = c.sidebarPrefs.count
+        let before = m.refreshCount
+        c.send(.commandUnconfirmed(machineId: "m1", commandId: "command", reason: "timeout"))
+        await settle(m) { m.refreshCount > before }
+        #expect(m.refreshCount > before)
+        #expect(c.sidebarPrefs.count == reads)
+        c.send(.groups)
+        await settle(m) { c.sidebarPrefs.count > reads }
+        #expect(c.sidebarPrefs.count == reads + 1)
+    }
+
+    @Test func initialWatchReadsEachCatalogOnce() async {
+        let c = Fixture.client()
+        let m = await started(c)
+        #expect(m.catalog.catalog("m1") != nil)
+        #expect(c.catalogReads == 1)
+    }
+
     @Test func firstRefreshReadsEverything() async {
         let c = Fixture.client()
         let m = await started(c)

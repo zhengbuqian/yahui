@@ -16,12 +16,14 @@ import SwiftUI
 struct SidebarSelectionAnchor {
     let rowId: String
     let bounds: Anchor<CGRect>
+    var pressed = false
 }
 
 struct SidebarSelectionAnchorKey: PreferenceKey {
     static var defaultValue: SidebarSelectionAnchor? { nil }
     static func reduce(value: inout SidebarSelectionAnchor?, nextValue: () -> SidebarSelectionAnchor?) {
-        value = value ?? nextValue()
+        if value?.pressed == true { return }
+        if let next = nextValue(), value == nil || next.pressed { value = next }
     }
 }
 
@@ -110,9 +112,13 @@ enum SidebarSelectionMotion {
         }
     }
 
-    /// The travel's spring: it starts when the lift ends.
+    /// On Mac, start moving as the capsule lifts so a click gets immediate feedback.
     static var travelAnimation: Animation {
+        #if os(macOS)
+        .spring(duration: travel.duration, bounce: 0.15)
+        #else
         .spring(duration: travel.duration, bounce: 0.15).delay(lift.duration)
+        #endif
     }
 }
 

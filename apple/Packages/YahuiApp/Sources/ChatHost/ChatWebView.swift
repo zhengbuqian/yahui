@@ -9,6 +9,30 @@ import Observation
 import SwiftUI
 import WebKit
 
+#if os(macOS)
+typealias WebViewportBase = NSView
+#else
+typealias WebViewportBase = UIView
+#endif
+
+/// The page stays in this view for its lifetime. Only the viewport changes
+/// hosts. Wait for real bounds before reflowing a long document.
+final class WebViewport: WebViewportBase {
+    func install(_ page: WKWebView) {
+        #if os(macOS)
+        page.autoresizingMask = [.width, .height]
+        #else
+        page.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        #endif
+        addSubview(page)
+    }
+
+    func fit(in host: WebViewportBase) {
+        guard superview === host, !host.bounds.isEmpty, frame != host.bounds else { return }
+        frame = host.bounds
+    }
+}
+
 /// The chat pane: one transparent web view per pane (Resources/Chat), fed by
 /// the pane's `ChatSession`. The page renders and keeps the reading position;
 /// this side owns the watch, content reads, sending and the bridge.
@@ -85,6 +109,8 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     /// The pane's id; a pending pane's page moves to the id its create returned (`handOver`).
     public private(set) var paneId: String
     public let webView: WKWebView
+    // Keep the page in its own viewport even while its tab has no SwiftUI host.
+    private let viewport = WebViewport()
     weak var model: AppModel?
     public private(set) var session: ChatSession?
     private(set) var child: ChatSession?
@@ -172,6 +198,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
             MainActor.assumeIsolated { self?.call("yahuiChat.setLatencyTracing(\(on))") }
         }
         followLaunch()
+        viewport.install(webView)
         #if os(macOS)
         ChatPopupDismissal.install()
         ChatEditMenu.install()
@@ -352,6 +379,22 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     var composerFocusPending = false
     /// The user hid this pane's composer (Show or Hide Composer).
     public internal(set) var composerHidden = false { didSet { composerLink.hidden = composerHidden } }
+
+    private var composerIsHidden: Bool { composerLink.isHidden }
+
+    /// Appearance rules are independent of a pane's manual Show/Hide toggle.
+    func setAutomaticallyHidden(_ hidden: Bool) {
+        guard composerLink.automaticallyHidden != hidden else { return }
+        let wasHidden = composerIsHidden
+        composerLink.automaticallyHidden = hidden
+        if composerIsHidden {
+            composerFocusPending = false
+            composerLink.focusPending = false
+        }
+        if wasHidden != composerIsHidden {
+            call("yahuiChat.setComposerHidden(\(composerIsHidden), false)")
+        }
+    }
     #if os(iOS)
     /// The page draws under the safe areas (`TouchChatPage.viewport`): set by each host as it takes the web
     /// view (the iPhone's full-screen pane, not an iPad plate), so a kept page moved to another host follows it.
@@ -366,11 +409,12 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     /// The page's text size on top of Dynamic Type (`PageZoom`): set by each host on every update (an iPad
     /// plate's chat text size, 1 elsewhere), so a kept page moved to another host follows it. `ready` sets it again
     /// over the zoom the page loaded with.
+    private var zoom = PageZoom()
     private(set) var textScale: CGFloat = 1
 
     func setTextScale(_ scale: CGFloat) {
         textScale = scale
-        PageZoom.apply(webView, scale: scale)
+        if ready { zoom.apply(webView, scale: scale) }
     }
     #endif
 
@@ -398,7 +442,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
             composerLink.pageLoaded()
             #if os(iOS)
             call(TouchChatPage.viewport(cover: coversSafeArea))
-            if textScale != 1 { call(PageZoom.script(PageZoom.current() * textScale)) }
+            zoom.apply(webView, scale: textScale, newDocument: true)
             #endif
             if let theme { call("yahuiChat.setTheme(\(Self.js(theme)))") }
             if let metaJSON { call("yahuiChat.setMeta(\(metaJSON))") }
@@ -411,7 +455,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
             // The attachments of this device's recent sends (their images are answered from memory when read).
             call("yahuiChat.sentAttachments(\(Self.jsonAny(SentAttachments.shared.pagePayload(machineId: machineId, paths: []))))")
             if launchJSON != nil { call(ChatLaunchContract.setLaunch(launchJSON)) }
-            if composerHidden { call("yahuiChat.setComposerHidden(true)") }
+            if composerIsHidden { call("yahuiChat.setComposerHidden(true, false)") }
             if composerFocusPending {
                 composerFocusPending = false
                 focusComposer()
@@ -829,15 +873,16 @@ extension ChatWebController {
         composerHidden.toggle()
         #if os(macOS)
         // Shown from the menu bar with the keyboard elsewhere: the page takes it, then its composer.
-        if !composerHidden, let w = webView.window, !ChatPaneContent.holds(w, webView) { w.makeFirstResponder(webView) }
+        if !composerIsHidden, let w = webView.window, !ChatPaneContent.holds(w, webView) { w.makeFirstResponder(webView) }
         #endif
-        call("yahuiChat.setComposerHidden(\(composerHidden))")
+        call("yahuiChat.setComposerHidden(\(composerIsHidden))")
         // The native box shown again takes the keyboard, as the page's composer does.
-        if nativeComposer, !composerHidden { composerLink.requestFocus() }
+        if nativeComposer, !composerIsHidden { composerLink.requestFocus() }
     }
 
     /// Focuses the composer (caret in it): the keyboard handoff from the pane's terminal, and checks.
     public func focusComposer() {
+        guard !composerIsHidden else { return }
         // The native box (touch): its field.
         if nativeComposer { composerLink.requestFocus(); return }
         // A page still loading takes it once ready (the handoff comes as the pane's chat first appears).
@@ -858,17 +903,19 @@ public struct ChatPaneContent: NSViewRepresentable {
     let metaJSON: String
     let themeId: String
     let focused: Bool
+    let automaticallyHideComposer: Bool
     /// The pane's terminal: when it held the keyboard as the pane switched to this chat, the composer takes it.
     let terminalId: String?
     let contextMenu: (@MainActor () -> [NSMenuItem])?
     /// Asked when a later claim runs: this pane is still the focused one (`focused` is the last update's).
     let stillWants: (@MainActor () -> Bool)?
 
-    public init(controller: ChatWebController, session: ChatSession?, launchJSON: String? = nil, metaJSON: String, themeId: String, focused: Bool,
+    public init(controller: ChatWebController, session: ChatSession?, launchJSON: String? = nil, metaJSON: String, themeId: String, focused: Bool, automaticallyHideComposer: Bool = false,
                 terminalId: String? = nil, contextMenu: (@MainActor () -> [NSMenuItem])? = nil,
                 stillWants: (@MainActor () -> Bool)? = nil) {
         self.controller = controller; self.session = session; self.launchJSON = launchJSON; self.metaJSON = metaJSON
         self.themeId = themeId; self.focused = focused
+        self.automaticallyHideComposer = automaticallyHideComposer
         self.terminalId = terminalId
         self.contextMenu = contextMenu
         self.stillWants = stillWants
@@ -889,6 +936,7 @@ public struct ChatPaneContent: NSViewRepresentable {
         (controller.webView as? ChatWKWebView)?.paneMenu = contextMenu
         controller.setTheme(themeId)
         controller.setMeta(metaJSON)
+        controller.setAutomaticallyHidden(automaticallyHideComposer)
         controller.attach(session, launch: launchJSON)
         let focused = focused, terminalId = terminalId, stillWants = stillWants
         view.onWindow = { @MainActor [weak view, controller] in
@@ -934,6 +982,7 @@ public struct ChatPaneContent: NSViewRepresentable {
 /// (Reload, Inspect Element, Look Up, Translate, Search, Share, Speech, Back,
 /// Forward, link and image items) are removed.
 public final class ChatWKWebView: WKWebView, PaneKeyboardView {
+
     var paneMenu: (@MainActor () -> [NSMenuItem])?
     /// `machine/pane`: which chat holds the keyboard (KeyboardHandoff).
     var paneKey = ""
@@ -1130,8 +1179,22 @@ extension KeyboardHandoff {
     }
 }
 
+
+
 public final class ChatHostView: NSView {
     private weak var hosted: WKWebView?
+    private var viewport: NSView?
+    public override func layout() {
+        super.layout()
+        fitViewport()
+    }
+
+    /// A replacement host can start at zero size. Preserve the last useful
+    /// viewport until layout instead of reflowing the transcript twice.
+    private func fitViewport() {
+        guard let viewport, viewport.superview === self, !bounds.isEmpty else { return }
+        if viewport.frame != bounds { viewport.frame = bounds }
+    }
     /// The pane's claim of the keyboard, run again once the view is in a window (the switch's first update
     /// comes before it is).
     var onWindow: (@MainActor () -> Void)?
@@ -1142,14 +1205,16 @@ public final class ChatHostView: NSView {
     }
 
     func host(_ v: WKWebView?) {
-        if hosted === v { return }
-        if let h = hosted, h.superview === self { h.removeFromSuperview() }
+        if hosted === v, viewport?.superview === self { return }
+        if viewport?.superview === self { viewport?.removeFromSuperview() }
+        viewport = nil
         hosted = v
         guard let v else { return }
-        v.removeFromSuperview()
-        v.frame = bounds
-        v.autoresizingMask = [.width, .height]
-        addSubview(v)
+        let parent = v.superview as? WebViewport ?? v
+        viewport = parent
+        addSubview(parent)
+        fitViewport()
+        needsLayout = true
     }
 }
 

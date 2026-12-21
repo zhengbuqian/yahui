@@ -167,6 +167,7 @@ struct PadSettingsView: View {
 /// Settings › Terminal: the text size (the view's grid follows) and the Ghostty config.
 struct TerminalSettingsSection: View {
     let env: PhoneEnvironment
+    @Environment(\.theme) private var theme
 
     var body: some View {
         let s = env.model.terminalSettings
@@ -178,7 +179,11 @@ struct TerminalSettingsSection: View {
             }
             .accessibilityIdentifier("settings.terminalFontSize")
             NavigationLink(L10n.t("settings.ghosttyConfig")) {
-                List { GhosttyConfigSection(settings: s, check: GhosttyRuntime.rejectedLines(in:)) }
+                List {
+                    GhosttyConfigSection(settings: s,
+                                         configText: { TerminalTheme.configText(for: theme, prefs: $0) },
+                                         changes: GhosttyRuntime.configChanges(in:), check: GhosttyRuntime.rejectedLines(in:))
+                }
                     .navigationTitle(L10n.t("settings.ghosttyConfig"))
                     .navigationBarTitleDisplayMode(.inline)
             }
@@ -504,6 +509,12 @@ struct AppearanceView: View {
                 }
             }
             Section(L10n.t("settings.sectionChat")) {
+                Toggle(L10n.t("settings.hideInputOfMutedPanes"), isOn: Binding(get: { preferences.hideInputOfMutedPanes }, set: { preferences.hideInputOfMutedPanes = $0 }))
+                    .accessibilityIdentifier("settings.hideInputOfMutedPanes")
+                if window {
+                    Toggle(L10n.t("settings.showInputOnlyInFocusedPane"), isOn: Binding(get: { preferences.showInputOnlyInFocusedPane }, set: { preferences.showInputOnlyInFocusedPane = $0 }))
+                        .accessibilityIdentifier("settings.showInputOnlyInFocusedPane")
+                }
                 Toggle(isOn: Binding(get: { preferences.showUnrenderable }, set: { preferences.showUnrenderable = $0 })) {
                     Text(L10n.t("settings.showUnrenderable"))
                     Text(L10n.t("settings.showUnrenderableDetail"))

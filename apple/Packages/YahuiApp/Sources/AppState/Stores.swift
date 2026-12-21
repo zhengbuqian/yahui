@@ -79,6 +79,27 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
     public init(line: String, terminal: TerminalPeek) { self.line = line; self.terminal = terminal }
 }
 
+public typealias SidebarReader = @MainActor (SidebarPreferences) -> SidebarRead
+
+public enum SidebarRead {
+    case snapshot(SidebarTree)
+    case marks([Mark])
+
+    public struct Mark {
+        public let index: Int
+        public let status, ownStatus: SidebarRowStatus?
+        public let attention, ownAttention: Int
+
+        public init(index: Int, status: SidebarRowStatus?, ownStatus: SidebarRowStatus?, attention: Int, ownAttention: Int) {
+            self.index = index
+            self.status = status
+            self.ownStatus = ownStatus
+            self.attention = attention
+            self.ownAttention = ownAttention
+        }
+    }
+}
+
 /// The sidebar projection of the client library, under the client's own
 /// preferences (machine order, collapsed rows), which persist.
 @MainActor @Observable public final class SidebarStore {
@@ -100,7 +121,10 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
     @ObservationIgnored private var statuses: [String: RowStatus] = [:]
     public private(set) var preferences: SidebarPreferences
     @ObservationIgnored private let storage: PreferenceStorage
-    @ObservationIgnored weak var client: (any ClientAPI)?
+    @ObservationIgnored weak var client: (any ClientAPI)? {
+        didSet { reader = client?.makeSidebarReader() }
+    }
+    @ObservationIgnored private var reader: SidebarReader?
 
     public init(storage: PreferenceStorage) {
         self.storage = storage
@@ -108,7 +132,13 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
     }
 
     func refresh(from client: any ClientAPI) {
-        let tree = client.sidebar(preferences: preferences)
+        let tree: SidebarTree
+        switch reader?(preferences) ?? .snapshot(client.sidebar(preferences: preferences)) {
+        case .snapshot(let snapshot): tree = snapshot
+        case .marks(let marks):
+            apply(marks)
+            return
+        }
         guard tree != self.tree else { return }
         self.tree = tree
         let groups = tree.groups.map { g in
@@ -118,16 +148,59 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
         }
         let shape = SidebarTree(sharedProjects: tree.sharedProjects.map(Self.shape), machines: tree.machines.map(Self.shape),
                                 agents: tree.agents.map(Self.shape), groups: groups, groupHome: tree.groupHome)
-        if shape != self.shape { self.shape = shape }
+        if shape != self.shape {
+            self.shape = shape
+            navigationRows = Set(shape.allRows.map(\.id))
+            groupIDs = shape.groups.map(\.id)
+        }
         // A machine's rows of its runtimes too (`SidebarRow.runtimes`).
         for row in tree.allRows.flatMap({ [$0] + $0.runtimes }) {
-            let s = status(row.id)
-            if s.status != row.status { s.status = row.status }
-            if s.attentionCount != row.attentionCount { s.attentionCount = row.attentionCount }
-            if s.ownStatus != row.ownStatus { s.ownStatus = row.ownStatus }
-            if s.ownAttentionCount != row.ownAttentionCount { s.ownAttentionCount = row.ownAttentionCount }
+            publish(row)
         }
     }
+
+    private func publish(_ row: SidebarRow) {
+        let s = status(row.id)
+        if s.status != row.status { s.status = row.status }
+        if s.attentionCount != row.attentionCount { s.attentionCount = row.attentionCount }
+        if s.ownStatus != row.ownStatus { s.ownStatus = row.ownStatus }
+        if s.ownAttentionCount != row.ownAttentionCount { s.ownAttentionCount = row.ownAttentionCount }
+    }
+
+    /// Same order as SidebarModel.refresh. A group member can have the
+    /// same id as a parent with rolled-up counts. Only the tree publishes
+    /// marks by id, exactly as on a full snapshot.
+    func apply(_ changes: [SidebarRead.Mark]) {
+        guard !changes.isEmpty else { return }
+        var remaining = changes[...]
+        var index = 0
+        func visit(_ rows: inout [SidebarRow], group: Bool = false) {
+            for i in rows.indices {
+                guard let next = remaining.first else { return }
+                if next.index == index {
+                    rows[i].status = next.status
+                    rows[i].ownStatus = next.ownStatus
+                    rows[i].attentionCount = next.attention
+                    rows[i].ownAttentionCount = next.ownAttention
+                    if !group { publish(rows[i]) }
+                    remaining.removeFirst()
+                }
+                index += 1
+                if !rows[i].runtimes.isEmpty { visit(&rows[i].runtimes, group: group) }
+                if !rows[i].children.isEmpty { visit(&rows[i].children, group: group) }
+            }
+        }
+        var updated = tree
+        visit(&updated.sharedProjects)
+        visit(&updated.machines)
+        visit(&updated.agents)
+        for i in updated.groups.indices where !remaining.isEmpty { visit(&updated.groups[i].members, group: true) }
+        assert(remaining.isEmpty)
+        tree = updated
+    }
+
+    public private(set) var navigationRows: Set<String> = []
+    public private(set) var groupIDs: [String] = []
 
     private static func shape(_ row: SidebarRow) -> SidebarRow {
         var r = row
@@ -307,6 +380,9 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
     }
 }
 
+public enum CatalogUpdate { case unchanged, snapshot(CatalogSnapshot?) }
+public typealias CatalogReader = @MainActor () -> CatalogUpdate
+
 /// Catalog values of the machines the window shows; watches only those.
 ///
 /// Each machine's catalog is observed on its own: a view that reads one
@@ -314,6 +390,41 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
 /// machine's catalog changes, not when another machine's agent changes status.
 /// `catalogs` (all of them) is observed as a whole.
 @MainActor @Observable public final class CatalogStore {
+    /// Build only for machines whose Home rows are read. A terminal may
+    /// appear in several panes. Keep their catalog order for agent priority.
+    private struct HomeIndex {
+        var panes: [String: [(Int, TerminalInfo)]] = [:]
+        var counts: [String: Int] = [:]
+        init(_ catalog: CatalogSnapshot) {
+            let terminals = Dictionary(catalog.terminals.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for (i, p) in catalog.panes.enumerated() {
+                if let t = p.terminalId.flatMap({ terminals[$0] }) {
+                    panes[p.workspaceId, default: []].append((i, t))
+                }
+            }
+            for tab in catalog.tabs { counts[tab.workspaceId, default: 0] += 1 }
+        }
+    }
+
+    @ObservationIgnored private var indexes: [String: HomeIndex] = [:]
+    private func index(_ machine: String) -> HomeIndex? {
+        guard let c = catalog(machine) else { return nil }
+        if let index = indexes[machine] { return index }
+        let index = HomeIndex(c)
+        indexes[machine] = index
+        return index
+    }
+
+    public func placedTerminals(_ machine: String, workspaces: Set<String>) -> [TerminalInfo] {
+        guard !workspaces.isEmpty, let index = index(machine) else { return [] }
+        if workspaces.count == 1, let id = workspaces.first { return index.panes[id]?.map(\.1) ?? [] }
+        return workspaces.flatMap { index.panes[$0] ?? [] }.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
+    public func tabCount(_ ref: WorkspaceRef) -> Int { index(ref.machineId)?.counts[ref.workspaceId] ?? 0 }
+
+    public private(set) var navigationRevision = 0
+    @ObservationIgnored private var readers: [String: CatalogReader] = [:]
     /// One machine's catalog (nil: none yet, or no longer watched).
     @MainActor @Observable final class Entry {
         var value: CatalogSnapshot?
@@ -322,6 +433,7 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
         var runtimes: [RuntimeInfo] = []
         var agentKinds: [String: String] = [:]
         var conversations: [String: String] = [:]
+        var attention: [String: TerminalInfo.Attention] = [:]
         var remoteURLs: [String: String] = [:]
         /// Workspaces whose Move Up / Move Down are not hidden (they can be dragged).
         var movable: Set<String> = []
@@ -346,7 +458,16 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
             for t in c?.terminals ?? [] { if let k = t.agentKind ?? t.launch?.agent { kinds[t.id] = k } }
             if kinds != agentKinds { agentKinds = kinds }
             var convs: [String: String] = [:]
-            for t in c?.terminals ?? [] { if let conv = t.chatBinding?.conversationId { convs[t.id] = conv } }
+            let panes = Set(c?.panes.map(\.id) ?? [])
+            var eligible: [String: TerminalInfo.Attention] = [:]
+            for t in c?.terminals ?? [] {
+                if let conv = t.chatBinding?.conversationId { convs[t.id] = conv }
+                // Match the list's first-pane rule even while a catalog is incomplete.
+                if !t.alertsMuted, let first = t.paneIds.first, panes.contains(first) {
+                    eligible[t.id] = TerminalInfo.Attention(t)
+                }
+            }
+            if eligible != attention { attention = eligible }
             if convs != conversations { conversations = convs }
             var remotes: [String: String] = [:]
             for w in c?.workspaces ?? [] { if let r = w.remoteURL { remotes[w.id] = r } }
@@ -367,7 +488,9 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
     /// The machines that have a catalog: observed only when it changes.
     private var present: Set<String> = []
     public private(set) var watched: Set<String> = []
-    @ObservationIgnored weak var client: (any ClientAPI)?
+    @ObservationIgnored weak var client: (any ClientAPI)? {
+        didSet { readers.removeAll() }
+    }
 
     public init() {}
 
@@ -388,6 +511,11 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
     private func set(_ machineId: String, _ value: CatalogSnapshot?) {
         let e = entry(machineId)
         guard e.value != value else { return }
+        if e.value?.stale != value?.stale || e.value?.workspaces.map(\.id) != value?.workspaces.map(\.id)
+            || e.value?.tabs.map(\.workspaceId) != value?.tabs.map(\.workspaceId) {
+            navigationRevision &+= 1
+        }
+        indexes[machineId] = nil
         e.value = value
         e.derive()
         if (value != nil) != present.contains(machineId) {
@@ -396,20 +524,26 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
     }
 
     /// Watch exactly these machines (those the sidebar displays).
-    func setDisplayed(_ machineIds: Set<String>) {
-        guard let client, machineIds != watched else { return }
+    func setDisplayed(_ machineIds: Set<String>) -> Bool {
+        guard let client, machineIds != watched else { return false }
         for m in machineIds.subtracting(watched) { client.watchCatalog(machineId: m) }
         for m in watched.subtracting(machineIds) {
+            readers[m] = nil
             client.unwatchCatalog(machineId: m)
             set(m, nil)
         }
         watched = machineIds
-        refresh(machineIds, from: client)
+        navigationRevision &+= 1
+        return true
     }
 
     func refresh(_ machineIds: some Sequence<String>, from client: any ClientAPI) {
         for m in machineIds where watched.contains(m) {
-            set(m, client.catalog(machineId: m))
+            if readers[m] == nil { readers[m] = client.makeCatalogReader(machineId: m) }
+            switch readers[m]?() ?? .snapshot(client.catalog(machineId: m)) {
+            case .unchanged: continue
+            case .snapshot(let value): set(m, value)
+            }
         }
     }
 
@@ -432,6 +566,10 @@ public struct SidebarTerminalCursor: Equatable, Sendable {
 
     /// The conversation a terminal's agent is bound to (observed apart from the rest of its catalog).
     public func conversationId(_ machineId: String, _ terminalId: String) -> String? { entry(machineId).conversations[terminalId] }
+
+    func attention(_ machineId: String, _ terminalId: String) -> TerminalInfo.Attention? {
+        entry(machineId).attention[terminalId]
+    }
 
     /// A workspace's repository remote (observed apart from the rest of its catalog).
     public func remoteURL(_ ref: WorkspaceRef) -> String? { entry(ref.machineId).remoteURLs[ref.workspaceId] }

@@ -16,6 +16,13 @@ import WebKit
 /// `yahui-file:` and keeps the row of tabs in the window's `FilePanelStore`.
 @MainActor public final class ViewerController: NSObject, WKNavigationDelegate {
     public let webView: WKWebView
+    let viewport = WebViewport()
+    #if os(iOS)
+    private var zoom = PageZoom()
+    func updateZoom(newDocument: Bool = false) {
+        if ready, platform == "phone" { zoom.apply(webView, newDocument: newDocument) }
+    }
+    #endif
     public let platform: String
     weak var model: AppModel?
     private var ready = false
@@ -91,6 +98,7 @@ import WebKit
         webView = WKWebView(frame: .zero, configuration: config)
         #endif
         super.init()
+        viewport.install(webView)
         config.userContentController.add(ViewerHandler(self), name: "yahui")
         webView.navigationDelegate = self
         #if os(macOS)
@@ -202,6 +210,9 @@ import WebKit
         switch type {
         case "ready":
             ready = true
+            #if os(iOS)
+            updateZoom(newDocument: true)
+            #endif
             var intents: [String] = []
             #if os(macOS)
             intents = ["openExternal", "revealInFinder"]
