@@ -155,4 +155,99 @@ final class ZeroKitTouchChatTests: XCTestCase {
         atRest(chat)
         shot("zk-05-end")
     }
+
+    /// Home, and time for the app to reach the background. Whether it did is read from the chat's state on return
+    /// (`suspends`): the reported application state is not reliable right after the press.
+    func leave() {
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        shot("zk-suspend-away")
+    }
+
+    /// Back to the app, then until it is in the foreground.
+    func comeBack() {
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "the app came back")
+    }
+
+    func int(_ value: String?) -> Int { Int(value ?? "") ?? -1 }
+
+    /// The canvas draws nothing while the app is in the background, also when the appearance changes there (as for
+    /// the system's snapshots): no frame is built between suspend and resume. On return it is not suspended, draws
+    /// again and scrolls under the finger. A fling running when the app leaves stops where it was and does not move on.
+    func testSuspendsDrawingInTheBackground() {
+        let device = XCUIDevice.shared
+        let appearance = device.appearance
+        addTeardownBlock { XCUIDevice.shared.appearance = appearance }
+        device.appearance = .light
+        // The theme follows the system, so an appearance change in the background asks the canvas to draw.
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "system"]
+        app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
+        app.launchEnvironment["YAHUI_UITEST_DEMO_LONG"] = "1"
+        app.launch()
+        app.showHomeTab("Settings")
+        wait(el("settings.appearance"), 10, "Settings › Appearance").tap()
+        wait(app.buttons["ZeroKit (Beta)"], 5, "the ZeroKit segment").tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.showHomeTab("Machines")
+        wait(el("home.row.kingfish"), 15, "kingfish on build-box").tap()
+        var chat = wait(el("pane.chat.zerokit"), 15, "the ZeroKit chat")
+        atRest(chat)
+        let before = state()
+        XCTAssertEqual(before["suspended"], "0", "drawing before leaving")
+        XCTAssertGreaterThan(int(before["frames"]), 0, "frames were built")
+
+        // Away, with the appearance changed and changed back meanwhile.
+        leave()
+        device.appearance = .dark
+        Thread.sleep(forTimeInterval: 1.5)
+        device.appearance = .light
+        Thread.sleep(forTimeInterval: 1.5)
+        comeBack()
+        chat = wait(el("pane.chat.zerokit"), 10, "the ZeroKit chat after return")
+        atRest(chat)
+        let back = state()
+        shot("zk-suspend-01-back")
+        XCTAssertEqual(int(back["suspends"]), int(before["suspends"]) + 1, "suspended once in the background")
+        XCTAssertGreaterThanOrEqual(int(back["framesAtSuspend"]), int(before["frames"]), "the count at suspend")
+        XCTAssertEqual(int(back["framesAtResume"]), int(back["framesAtSuspend"]), "no frame built in the background")
+        XCTAssertEqual(back["suspended"], "0", "not suspended after return")
+        XCTAssertGreaterThan(int(back["frames"]), int(back["framesAtResume"]), "drawn again after return")
+
+        // A drag scrolls again.
+        let upper = chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        let lower = chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+        upper.press(forDuration: 0.05, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.3)
+        atRest(chat)
+        let dragged = state()
+        XCTAssertLessThan(offset(dragged["now"]), offset(back["now"]) - 50, "a drag down after return shows earlier messages")
+        shot("zk-suspend-02-dragged")
+
+        // A fling toward the start, and away while it moves.
+        chat.swipeDown(velocity: .fast)
+        let flung = state()
+        XCTAssertTrue(["decelerating", "springing"].contains(phase(flung["now"])), "the fling moves")
+        leave()
+        Thread.sleep(forTimeInterval: 1.5)
+        comeBack()
+        chat = wait(el("pane.chat.zerokit"), 10, "the ZeroKit chat after the second return")
+        let caught = state()
+        XCTAssertEqual(int(caught["suspends"]), int(back["suspends"]) + 1, "suspended again")
+        XCTAssertEqual(int(caught["framesAtResume"]), int(caught["framesAtSuspend"]), "no frame built in the background")
+        XCTAssertEqual(phase(caught["now"]), "idle", "the fling stopped")
+        XCTAssertEqual(offset(caught["now"]), Double(caught["offsetAtSuspend"] ?? "") ?? .nan, accuracy: 0.5,
+                       "where it was when the app left")
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertEqual(offset(state()["now"]), offset(caught["now"]), accuracy: 0.01, "and it does not move on")
+        shot("zk-suspend-03-fling-back")
+
+        // The app switcher opened from the app (a swipe up from the bottom edge, held): its card, for the screenshot.
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.998))
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+        edge.press(forDuration: 0.05, thenDragTo: middle, withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 1.2)
+        Thread.sleep(forTimeInterval: 1)
+        shot("zk-suspend-04-switcher")
+        comeBack()
+        _ = state()
+    }
 }
