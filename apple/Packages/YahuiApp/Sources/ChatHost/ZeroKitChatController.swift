@@ -424,6 +424,16 @@ import simd
     var messageCopyBodies: [String: (plain: String, markdown: String, time: String?)] = [:]
     private var pendingRequestActions: [String: (requestId: String, optionId: String)] = [:]
     private var outboxActions: [String: (action: String, entry: OutboxEntryValue)] = [:]
+    /// The outbox entries drawn at the transcript's end (`ZeroKitOutboxRows`), taken once per layout: the layout's
+    /// height and the drawing use the same list.
+    private var drawnOutbox: [OutboxEntryValue] = []
+    /// `drawnOutbox` as last worked out: the timeline's revision and the composer's own send it was worked out for.
+    private var drawnOutboxKey: (revision: UInt64, own: ZeroKitOutboxRows.Own?)?
+    /// Per command id, the last item's position when its outbox entry was first seen (nil: no items then): a
+    /// delivered prompt leaves the transcript's end once a user message recorded after that has its text.
+    private var sentAfter: [String: ZeroKitChatTimeline.PositionKey?] = [:]
+    /// The outbox's command ids when the composer's own send left, until the receipt names its command.
+    private var outboxAtOwnSend: Set<String> = []
     private var userAttachmentPaths: [String: String] = [:]
     private var subagentActions: [String: (conversationId: String, title: String)] = [:]
     var interactiveHitIds: Set<String> = []
@@ -436,6 +446,7 @@ import simd
         self.paneId = paneId
         self.model = model
         wireComposer()
+        observeOwnSend()
         // Message times say the date only for other days: the local date changing (the app left open overnight)
         // labels them again.
         dayChangeObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
@@ -526,6 +537,7 @@ import simd
                 isAutoFollow = true
                 scroll.snapTo(0)
                 timeline.apply(.reset)
+                noteSends()
                 notifyComposer()
                 requestRender()
             }
@@ -550,6 +562,7 @@ import simd
         let wasNearBottom = isAutoFollow || (scroll.maxOffset - scroll.offset <= 24)
         captureScrollAnchor()
         timeline.apply(push)
+        noteSends()
         if case .reset = push {
             rowAnimById.removeAll()
             animatingRowIds.removeAll()
@@ -740,6 +753,42 @@ import simd
     /// The composer model is to take the conversation's latest state.
     private var composerDue = false
 
+    /// Marks where the record stood for each outbox entry seen for the first time; forgets entries gone.
+    private func noteSends() {
+        let ids = Set(timeline.outbox.map(\.commandId))
+        sentAfter = sentAfter.filter { ids.contains($0.key) }
+        let last = timeline.orderedEntries.last?.positionKey
+        for o in timeline.outbox where sentAfter[o.commandId] == nil {
+            sentAfter[o.commandId] = .some(last)
+        }
+    }
+
+    /// The composer's own send as the outbox rows exclude it (only the touch message box sends through the model).
+    private var ownSend: ZeroKitOutboxRows.Own? {
+        guard let o = composer.own else { return nil }
+        return o.id.map { .command($0) } ?? .before(outboxAtOwnSend)
+    }
+
+    /// Works out `drawnOutbox` for this layout (again only when the timeline or the composer's own send changed).
+    private func refreshDrawnOutbox() {
+        let own = ownSend
+        if let k = drawnOutboxKey, k.revision == timeline.revisionCounter, k.own == own { return }
+        let recorded = ZeroKitOutboxRows.recorded(timeline.outbox, entries: timeline.orderedEntries, after: sentAfter)
+        drawnOutbox = ZeroKitOutboxRows.rows(timeline.outbox, own: own, recorded: recorded)
+        drawnOutboxKey = (timeline.revisionCounter, own)
+    }
+
+    /// The composer's own send changing (sent, its command named, settled) changes the rows: draw again.
+    private func observeOwnSend() {
+        withObservationTracking { _ = composer.own } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.requestRender(immediateWake: true)
+                self.observeOwnSend()
+            }
+        }
+    }
+
     /// The draft's key: the conversation's, else the pane's.
     private var composerDraftKey: String { "\(machineId)/\(session?.conversationId ?? paneId)" }
 
@@ -777,7 +826,9 @@ import simd
             }
         }
         composer.onSent = { [weak self] in
-            guard let self, self.model?.preferences.scrollToBottomOnSend == true else { return }
+            guard let self else { return }
+            self.outboxAtOwnSend = Set(self.timeline.outbox.map(\.commandId))
+            guard self.model?.preferences.scrollToBottomOnSend == true else { return }
             self.snapToLatest()
         }
     }
@@ -1044,7 +1095,7 @@ import simd
             recomputeLayoutIfNeeded(widthPt: layoutWidth, viewportPt: viewportPt, palette: palette, atlas: ctx.atlas)
 
             let clip = vpRect
-            if cachedRows.isEmpty && timeline.outbox.isEmpty && timeline.header.requests.isEmpty {
+            if cachedRows.isEmpty && drawnOutbox.isEmpty && timeline.header.requests.isEmpty {
                 drawEmptyState(ctx: ctx, colRect: colRect, palette: palette, zoom: zoom, clip: clip)
             } else {
                 drawTimeline(
@@ -2219,8 +2270,9 @@ import simd
             let nextIsFoldChild = (i + 1 < cachedRows.count) && cachedRows[i + 1].indented
             curY += h + (nextIsFoldChild ? 2 : gap)
         }
-        if !timeline.outbox.isEmpty {
-            curY += Float(timeline.outbox.count) * 48 + 8
+        refreshDrawnOutbox()
+        if !drawnOutbox.isEmpty {
+            curY += Float(drawnOutbox.count) * 48 + 8
         }
         if !showsRequestsInNativeDock && !timeline.header.requests.isEmpty {
             curY += Float(timeline.header.requests.count) * 76 + 12
@@ -3015,7 +3067,7 @@ import simd
         }
         var footerY = Float(vpRect.minY) + lastRowEnd - curScroll
 
-        for entry in timeline.outbox {
+        for entry in drawnOutbox {
             let box = CGRect(x: colRect.minX, y: CGFloat(footerY), width: colRect.width, height: 40)
             if box.maxY >= CGFloat(topCull) && box.minY <= CGFloat(botCull) {
                 drawOutboxRow(entry, rect: box, ctx: ctx, clip: vpRect, palette: palette, zoom: zoom, hoveredID: hoveredID)
@@ -5823,6 +5875,15 @@ import simd
             badge = "Queued"
             badgeColor = palette.link
             body = entry.text ?? ""
+        } else if entry.receipt == "delivered" && entry.unseen {
+            badge = "Not in the conversation"
+            badgeColor = palette.textSecondary
+            body = entry.text ?? "\(agentName) doesn't show it"
+        } else if entry.receipt == "delivered" {
+            // Delivered; drawn until the record shows it.
+            badge = "Sent"
+            badgeColor = palette.textSecondary
+            body = entry.text ?? ""
         } else {
             badge = "Sending…"
             badgeColor = palette.textSecondary
@@ -5859,6 +5920,8 @@ import simd
             if caps.canSteer {
                 buttons.append(("steer", "Send now", true))
             }
+        } else if entry.receipt == "delivered" && entry.unseen && entry.queue == nil {
+            buttons.append(("dismiss", "Dismiss", false))
         }
 
         var btnX = Float(rect.maxX) - 10
