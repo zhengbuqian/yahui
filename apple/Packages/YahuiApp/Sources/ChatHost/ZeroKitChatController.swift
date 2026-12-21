@@ -172,6 +172,42 @@ import simd
     public var showCopyFinal: Bool = false
     /// Settings › Appearance › Show frame rate: the "ZeroKit Metal · N Hz" badge at the top right. Off: not drawn.
     public var showFrameRate: Bool = false
+    /// Settings › Appearance › Chat › "Show items Yahui can't display" (`ZeroKitChatTimeline.showUnrenderable`).
+    /// A change keeps the row at the top of the view where it is.
+    public var showUnrenderable: Bool {
+        get { timeline.showUnrenderable }
+        set {
+            guard newValue != timeline.showUnrenderable else { return }
+            captureScrollAnchor()
+            timeline.showUnrenderable = newValue
+        }
+    }
+    /// Settings › Appearance › Chat › "Show hook events" (`ZeroKitChatTimeline.showHooks`), kept in place like the above.
+    public var showHooks: Bool {
+        get { timeline.showHooks }
+        set {
+            guard newValue != timeline.showHooks else { return }
+            captureScrollAnchor()
+            timeline.showHooks = newValue
+        }
+    }
+    /// Settings › Appearance › Chat › "Grey out compacted messages": rows before the newest compaction
+    /// (`DisplayRow.dimmed`) are drawn at `DesignTokens.Opacity.compactedContext`.
+    public var dimCompacted: Bool = true
+    /// Settings › Appearance › Chat › "Dismiss finished tasks automatically" (`autoDismissFinishedTasks`).
+    public var autoDismissTasks: Bool = false {
+        didSet { if autoDismissTasks != oldValue { autoDismissFinishedTasks() } }
+    }
+    /// The clock automatic dismissal and message times read.
+    var now: () -> Date = { Date() }
+    /// The conversation dismissals are kept for when no session is attached (tests).
+    var conversationIdForTesting: String?
+    /// When each finished task (by `ZeroKitTaskDismissal.key`) was first seen finished.
+    private var taskDoneSeen: [String: Date] = [:]
+    private var autoDismissWorkItem: DispatchWorkItem?
+    /// When the next finished task falls due for automatic dismissal; nil: none waiting.
+    private(set) var nextAutoDismissAt: Date?
+    private var dayChangeObserver: NSObjectProtocol?
     public var paneMenu: (@MainActor () -> [NSMenuItem])?
     public var onComposerEvent: ((ZeroKitChatTimeline.HeaderState, [OutboxEntryValue], ComposerState) -> Void)?
     public var onPresentMediaModal: (([ZeroKitMediaModalItem], Int) -> Void)?
@@ -466,10 +502,52 @@ import simd
         self.machineId = machineId
         self.paneId = paneId
         self.model = model
+        // Message times say the date only for other days: the local date changing (the app left open overnight)
+        // labels them again.
+        dayChangeObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.localDayChanged() }
+        }
     }
 
     func handOver(to newPaneId: String) {
+        model?.chats.handOverComposerHidden(machineId: machineId, from: paneId, to: newPaneId)
         self.paneId = newPaneId
+    }
+
+    /// The local date changed: message times are labelled again (redrawn now while they are shown).
+    func localDayChanged() {
+        entryMetaCache.removeAll(keepingCapacity: true)
+        if showMessageTimes { requestRender() }
+    }
+
+    /// Settings › Appearance › Chat › "Dismiss finished tasks automatically", as the chat page does it: a finished
+    /// task of the shown conversation is dismissed `ZeroKitTaskDismissal.autoDismissDelay` after this pane first saw
+    /// it finished, each at its own time. Runs on every update the controller applies (mounted or not) and when the
+    /// setting changes; nothing while a launch is shown, and the first-seen times are forgotten while it is off.
+    func autoDismissFinishedTasks() {
+        autoDismissWorkItem?.cancel()
+        autoDismissWorkItem = nil
+        nextAutoDismissAt = nil
+        guard autoDismissTasks, launchJSON == nil, let model,
+              let convId = session?.conversationId ?? conversationIdForTesting else {
+            taskDoneSeen.removeAll()
+            return
+        }
+        let current = now()
+        let dismissed = Set(model.chats.dismissedTasks(machineId: machineId, conversationId: convId))
+        let result = ZeroKitTaskDismissal.due(tasks: timeline.header.tasks, dismissed: dismissed, firstSeen: &taskDoneSeen, now: current)
+        if !result.due.isEmpty {
+            model.chats.dismissTasks(result.due, machineId: machineId, conversationId: convId)
+        }
+        guard let next = result.next else { return }
+        nextAutoDismissAt = next
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.autoDismissWorkItem = nil
+            self.autoDismissFinishedTasks()
+        }
+        autoDismissWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, next.timeIntervalSince(current)), execute: item)
     }
 
     public func attach(session newSession: ChatSession?, launchJSON: String?) {
@@ -477,10 +555,12 @@ import simd
         self.launchJSON = launchJSON
         if launchChanged {
             self.launchAgentName = Self.parseLaunchAgent(launchJSON)
+            autoDismissFinishedTasks()
             requestRender()
         }
 
         if newSession !== session {
+            taskDoneSeen.removeAll()
             positionSaveWorkItem?.cancel()
             positionSaveWorkItem = nil
             if let old = session, let oid = observerId {
@@ -520,6 +600,9 @@ import simd
     public func detach() {
         positionSaveWorkItem?.cancel()
         positionSaveWorkItem = nil
+        autoDismissWorkItem?.cancel()
+        autoDismissWorkItem = nil
+        if let o = dayChangeObserver { NotificationCenter.default.removeObserver(o); dayChangeObserver = nil }
         if let s = session, let oid = observerId {
             s.removeObserver(oid)
         }
@@ -539,9 +622,11 @@ import simd
             horizontalOffsets.removeAll()
             textSelection.clear()
             isAutoFollow = true
+            taskDoneSeen.removeAll()
         } else if wasNearBottom {
             isAutoFollow = true
         }
+        if case .apply = push { autoDismissFinishedTasks() }
         notifyComposer()
         requestRender(immediateWake: true)
     }
@@ -1460,8 +1545,11 @@ import simd
             isMomentumScrollActive = false
         }
 
-        // Route vertical wheel/trackpad scrolling to an interior scrollable tool/diff/reasoning box first
-        // (`overscroll-behavior: contain` while locked during a gesture).
+        // Route vertical wheel/trackpad scrolling to an interior scrollable tool/diff/reasoning box first.
+        // Settings › Chat › "Keep scrolling inside output and code" (read as the event arrives): on, a gesture that
+        // started in a box that could move stays in it at its end; off, what the box cannot take scrolls the
+        // conversation.
+        var deltaY = deltaY
         if let pt = canvasView?.pointerPt ?? lastPointerPt {
             let candidateZone: NestedScrollZone?
             if let lockedID = activeNestedScrollZoneID {
@@ -1475,21 +1563,27 @@ import simd
                     || (deltaY < -0.0005 && cur > 0.5)
                 if activeNestedScrollZoneID == zone.id || canScrollInside {
                     activeNestedScrollZoneID = zone.id
+                    var rest: Float = 0
                     if abs(deltaY) > 0.0005 {
                         let next = max(0, min(zone.maxOffsetY, cur + deltaY))
                         if abs(next - cur) > 0.0005 {
                             nestedVerticalOffsets[zone.id] = next
                             requestRender()
                         }
+                        rest = deltaY - (next - cur)
                     }
-                    if ended {
-                        activeNestedScrollZoneID = nil
-                        if isPrecise {
-                            isDirectTouchGestureActive = false
-                            isMomentumScrollActive = false
+                    let keepInside = model?.preferences.keepInnerScroll ?? false
+                    if keepInside || abs(rest) <= 0.0005 {
+                        if ended {
+                            activeNestedScrollZoneID = nil
+                            if isPrecise {
+                                isDirectTouchGestureActive = false
+                                isMomentumScrollActive = false
+                            }
                         }
+                        return
                     }
-                    return
+                    deltaY = rest
                 }
             }
         }
@@ -1902,7 +1996,9 @@ import simd
 
     private func columnRect(in vpRect: CGRect) -> CGRect {
         let gutter = DesignTokens.Spacing.chatContentGutter
-        let maxW = ChatColumn.maxWidth(messageWidth) ?? vpRect.width
+        // The Message width's measure at the chat zoom, as the composer's box and the web column take it.
+        let zoom = CGFloat(max(70, min(200, zoomPercent))) / 100.0
+        let maxW = ChatColumn.maxWidth(messageWidth).map { $0 * zoom } ?? vpRect.width
         let targetW = min(vpRect.width, maxW)
         let innerW = max(180, targetW - 2 * gutter)
         let x = vpRect.minX + (vpRect.width - innerW) * 0.5
@@ -2320,12 +2416,22 @@ import simd
         }
     }
 
+    /// The opacity row `index` is drawn at: its fade-in, greyed when it comes before the newest compaction
+    /// (`DisplayRow.dimmed`) and "Grey out compacted messages" is on.
+    private func rowDrawAlpha(_ index: Int) -> Float {
+        let row = cachedRows[index]
+        let alpha = index < rowAlphas.count ? rowAlphas[index] : (rowAnimById[row.id]?.alpha ?? 1.0)
+        return row.dimmed && dimCompacted ? alpha * Float(DesignTokens.Opacity.compactedContext) : alpha
+    }
+
     struct RowPlacementProbe {
         let id: String
         let screenTop: Float
         let height: Float
         /// The row measured from scratch (no layout cache) at the width the column is drawn at.
         let freshHeight: Float
+        /// The opacity the row is drawn at.
+        let alpha: Float
     }
 
     /// The rows intersecting the viewport as the last layout placed them.
@@ -2345,9 +2451,15 @@ import simd
         var probes: [RowPlacementProbe] = []
         for (i, row) in cachedRows.enumerated() where rowTopY[i] < bottom && rowTopY[i] + rowHeights[i] > top {
             let fresh = measureRowHeight(row, widthPt: drawnWidth, zoom: zoom, palette: palette, atlas: lastAtlas)
-            probes.append(RowPlacementProbe(id: row.id, screenTop: rowTopY[i] - top, height: rowHeights[i], freshHeight: fresh))
+            probes.append(RowPlacementProbe(id: row.id, screenTop: rowTopY[i] - top, height: rowHeights[i], freshHeight: fresh,
+                                            alpha: rowDrawAlpha(i)))
         }
         return probes
+    }
+
+    /// The time label a drawn message row shows with its message (nil: none).
+    func messageTimeLabelForTesting(_ rowId: String) -> String? {
+        messageCopyBodies["msg:\(rowId)"]?.time
     }
 
     /// Runs the deferred measurement passes that follow a width change to the end, as the idle main queue would.
@@ -2943,7 +3055,7 @@ import simd
                 markdown = plain
             }
         }
-        let timeLabel = MessageTimeText.menuTitle(entry.createdAt)
+        let timeLabel = MessageTimeText.menuTitle(entry.createdAt, now: now())
         entryMetaCache[entry.id] = (entry.revision, entry.contentSignature, plain, markdown, timeLabel)
         return (plain, markdown, timeLabel)
     }
@@ -3118,7 +3230,7 @@ import simd
             let row = cachedRows[i]
             let docY = rowTopY[i]
             let h = i < rowHeights.count ? rowHeights[i] : max(0, rowAnimById[row.id]?.animatedHeight ?? 40)
-            let alpha = i < rowAlphas.count ? rowAlphas[i] : (rowAnimById[row.id]?.alpha ?? 1.0)
+            let alpha = rowDrawAlpha(i)
             let screenY = Float(vpRect.minY) + docY - curScroll
             if screenY > botCull { break }
             if screenY + h < topCull { continue }

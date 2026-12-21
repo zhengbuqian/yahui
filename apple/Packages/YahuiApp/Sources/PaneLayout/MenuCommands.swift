@@ -132,13 +132,12 @@ extension AppModel {
             case .toggleMaximize: return CommandEntry(canMaximize(m, p)) { self.toggleMaximize(m, p) }
             case .toggleChatTerminal: return CommandEntry(canToggleChat(m, p)) { self.togglePaneMode(m, p) }
             case .toggleComposer:
-                // The pane's chat page shown: its composer hidden or shown again (per pane, kept with its page).
-                // Hidden where Show Chat is (no chat to show), disabled while the pane shows its terminal.
+                // The pane's chat shown: its composer hidden or shown again (per pane, kept in the chat store for
+                // whichever renderer draws it). Hidden where Show Chat is (no chat to show), disabled while the pane
+                // shows its terminal.
                 if canToggleChat(m, p).isHidden { return CommandEntry(.hidden) }
-                guard paneMode(m, p) == .chat, let chat = ChatViewRegistry.shared.existing(machineId: m, paneId: p, model: self) else {
-                    return CommandEntry(.disabled(L10n.t("menu.noChat")))
-                }
-                return CommandEntry(.enabled) { chat.toggleComposerHidden() }
+                guard paneMode(m, p) == .chat else { return CommandEntry(.disabled(L10n.t("menu.noChat"))) }
+                return CommandEntry(.enabled) { self.toggleChatComposer(m, p) }
             case .toggleMutePane:
                 // The terminal's own flag as it is when the command runs; a pane muted only by its tab gets its own.
                 return CommandEntry(canMutePane(m, p)) { let muted = !self.isPaneMuted(m, p); Task { await self.setPaneMuted(m, p, muted) } }

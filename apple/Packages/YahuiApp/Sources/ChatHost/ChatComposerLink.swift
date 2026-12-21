@@ -20,8 +20,8 @@ import UniformTypeIdentifiers
     public private(set) var files: [ComposerAttachment] = []
     /// The host asks the field to take the keyboard (the handoff from the pane's terminal); the box clears it.
     public var focusPending = false
-    /// Show or Hide Composer: the user hid this pane's box (the page's `composerHidden`).
-    public internal(set) var hidden = false
+    /// Show or Hide Composer: the user hid this pane's box (`ChatWebController.composerHidden`, kept in the chat store).
+    public var hidden: Bool { controller?.composerHidden ?? false }
     public internal(set) var automaticallyHidden = false
     public var isHidden: Bool { hidden || automaticallyHidden }
 

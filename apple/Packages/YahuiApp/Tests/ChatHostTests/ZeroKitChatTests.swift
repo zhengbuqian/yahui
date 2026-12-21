@@ -26,6 +26,7 @@ struct ZeroKitChatTests {
             #"{"id":"i45","position":"450","revision":"4","turn_id":"t1","kind":"hook","outcome":"passed","event":"PostToolUse","name":"format"}"#
         ]
 
+        tl.showHooks = true
         tl.apply(.apply(headerJSON: header, upserts: upserts, removed: []))
 
         #expect(tl.header.title == "Cache module")
@@ -3318,5 +3319,343 @@ private final class MockViewerFilesAndGitAPI: FilesAPI, GitAPI, @unchecked Senda
     func gitDiff(machineId: String, workspaceId: String, file: ChangedFile, mergeBase: String?) async throws -> GitPatch {
         GitPatch(patch: "@@ -1 +1 @@\n-old\n+new\n")
     }
+}
+#endif
+
+// The chat settings the ZeroKit renderer honours as the web renderer does (Settings › Appearance › Chat, Pane menu).
+#if os(macOS)
+extension ZeroKitChatTests {
+    private static let endedTurnHeader = #"{"turns":[{"id":"t1","position":"100","revision":"1","state":"ended"}]}"#
+
+    private static func foldCounts(_ row: ZeroKitChatTimeline.DisplayRow?) -> (tools: Int, reasoning: Int)? {
+        guard let row, case .workRun(_, let tools, let reasoning, _, _, _, _) = row.entry.kind else { return nil }
+        return (tools, reasoning)
+    }
+
+    @Test func unrenderableItemsAreLeftOutByDefaultAndNotCountedInFolds() {
+        let tl = ZeroKitChatTimeline()
+        let upserts = [
+            #"{"id":"u1","position":"100","revision":"1","turn_id":"t1","kind":"user_message","blocks":[{"type":"text","body":{"text":"Check the parser."}}]}"#,
+            #"{"id":"tc1","position":"200","revision":"1","turn_id":"t1","kind":"tool_call","call_id":"c1","name":"Read","tool_kind":"read","state":"succeeded","summary":"parser.swift"}"#,
+            #"{"id":"r1","position":"210","revision":"1","turn_id":"t1","kind":"reasoning","visibility":"encrypted"}"#,
+            #"{"id":"r2","position":"220","revision":"1","turn_id":"t1","kind":"reasoning","body":{"text":"The parser reads one line at a time."}}"#,
+            #"{"id":"x1","position":"230","revision":"1","turn_id":"t1","kind":"unsupported","label":"Unmapped record"}"#,
+            #"{"id":"g1","position":"240","revision":"1","turn_id":"t1","kind":"gap","reason":"Records missing"}"#,
+            #"{"id":"k1","position":"250","revision":"1","turn_id":"t1","kind":"later_kind","label":"New kind"}"#,
+            #"{"id":"a1","position":"300","revision":"1","turn_id":"t1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"The parser is fine."}}]}"#
+        ]
+        tl.apply(.apply(headerJSON: Self.endedTurnHeader, upserts: upserts, removed: []))
+
+        let rows = tl.visibleRows()
+        #expect(rows.map(\.id) == ["u1", "fold:tc1", "a1"])
+        let counts = Self.foldCounts(rows.first { $0.id == "fold:tc1" })
+        #expect(counts?.tools == 1 && counts?.reasoning == 1, "fold counts \(String(describing: counts))")
+    }
+
+    @Test func hookEventsAreLeftOutByDefault() {
+        let tl = ZeroKitChatTimeline()
+        let upserts = [
+            #"{"id":"u1","position":"100","revision":"1","turn_id":"t1","kind":"user_message","blocks":[{"type":"text","body":{"text":"Format the file."}}]}"#,
+            #"{"id":"tc1","position":"200","revision":"1","turn_id":"t1","kind":"tool_call","call_id":"c1","name":"Edit","tool_kind":"edit","state":"succeeded","summary":"main.swift"}"#,
+            #"{"id":"h1","position":"210","revision":"1","turn_id":"t1","kind":"hook","event":"PostToolUse","name":"format","outcome":"passed"}"#,
+            #"{"id":"tc2","position":"220","revision":"1","turn_id":"t1","kind":"tool_call","call_id":"c2","name":"Read","tool_kind":"read","state":"succeeded","summary":"main.swift"}"#,
+            #"{"id":"a1","position":"300","revision":"1","turn_id":"t1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Formatted."}}]}"#
+        ]
+        tl.apply(.apply(headerJSON: Self.endedTurnHeader, upserts: upserts, removed: []))
+
+        let rows = tl.visibleRows()
+        #expect(rows.map(\.id) == ["u1", "fold:tc1", "a1"])
+        #expect(Self.foldCounts(rows.first { $0.id == "fold:tc1" })?.tools == 2)
+    }
+
+    @Test func finishedTasksAreOnlyTheFiveFinishedStates() {
+        func task(_ state: String?) -> ZeroKitChatTimeline.LiveTaskItem {
+            ZeroKitChatTimeline.LiveTaskItem(id: "task", kind: "subagent", title: nil, state: state, childConversationId: nil,
+                                             launchedBy: nil, parentTaskId: nil, model: nil, lastEvent: nil, startedAt: nil,
+                                             durationMs: nil, toolCalls: nil, tokens: nil)
+        }
+        for state in ["completed", "failed", "stopped", "interrupted", "ended"] {
+            #expect(task(state).isDone, "\(state) is finished")
+        }
+        for state in ["unknown", "waiting_background", "running", "pending", "waiting", "a_later_state"] as [String?] + [nil] {
+            #expect(!task(state).isDone, "\(state ?? "no state") is not finished")
+        }
+    }
+
+    /// Twelve earlier messages, then one turn whose shell call has a long output, the call open.
+    @MainActor
+    private static func longOutputPane(model: AppModel?) throws -> (ZeroKitChatController, ZeroKitCanvasView, CGSize) {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: model)
+        let longOut = (1...60).map { "output line \($0) from the shell" }.joined(separator: "\n")
+        var upserts: [String] = []
+        for idx in 0..<12 {
+            upserts.append(#"{"id":"pre\#(idx)","position":"\#((idx + 1) * 20)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Earlier message \#(idx) giving the conversation some height."}}]}"#)
+        }
+        upserts.append(#"{"id":"tc2","position":"520","revision":"1","turn_id":"t1","kind":"tool_call","call_id":"call-2","name":"run_command","tool_kind":"execute","state":"succeeded","display":{"type":"shell","command":"cat notes.txt","exit_code":0},"output":{"text":\#(Self.jsonStringLiteral(longOut))}}"#)
+        controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Output"}}"#, upserts: upserts, removed: []))
+        let viewport = CGSize(width: 820, height: 900)
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: viewport))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        controller.handleAction(id: "tool:tc2", pointPt: .zero, modifiers: [], clickCount: 1)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        for i in 0..<120 {
+            _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 10.0 + Double(i) * (1.0 / 120.0))
+        }
+        controller.snapToLatest()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        return (controller, canvas, viewport)
+    }
+
+    /// Scrolls the output box to its end in one gesture, then up past its top in a second one; returns how far the
+    /// conversation moved in the second.
+    @MainActor
+    private static func scrollPastInnerTop(_ controller: ZeroKitChatController, viewport: CGSize) throws -> Float {
+        let zone = try #require(controller.nestedVerticalZones.first { $0.id == "tool-scroll:tc2:term" && $0.maxOffsetY > 100 })
+        controller.setPointerLocationForTesting(CGPoint(x: zone.rectPt.midX, y: zone.rectPt.midY))
+        controller.handleVerticalScroll(deltaY: zone.maxOffsetY, isPrecise: true, began: true, ended: false, viewportPt: viewport)
+        controller.handleVerticalScroll(deltaY: 0, isPrecise: true, began: false, ended: true, viewportPt: viewport)
+        #expect(abs((controller.nestedVerticalOffsets[zone.id] ?? 0) - zone.maxOffsetY) < 0.5)
+        let outerBefore = controller.scroll.offset
+        controller.handleVerticalScroll(deltaY: -(zone.maxOffsetY + 120), isPrecise: true, began: true, ended: false, viewportPt: viewport)
+        #expect((controller.nestedVerticalOffsets[zone.id] ?? -1) < 0.5)
+        return outerBefore - controller.scroll.offset
+    }
+
+    @MainActor
+    @Test func innerScrollPassesTheRestToTheConversationUnlessKeepInnerScrollIsOn() throws {
+        _ = NSApplication.shared  // the scroll handler reads `NSApp.currentEvent`
+        let model = AppModel(storage: MemoryStorage())
+        #expect(model.preferences.keepInnerScroll == false)
+        let (off, _, viewport) = try Self.longOutputPane(model: model)
+        let movedOff = try Self.scrollPastInnerTop(off, viewport: viewport)
+        // The scroll state eases the first sample of a gesture: part of the 120 pt arrives at once.
+        #expect(movedOff > 20, "setting off: the conversation moved \(movedOff) pt")
+
+        model.preferences.keepInnerScroll = true
+        let (on, _, viewportOn) = try Self.longOutputPane(model: model)
+        let movedOn = try Self.scrollPastInnerTop(on, viewport: viewportOn)
+        #expect(abs(movedOn) < 0.5, "setting on: the conversation moved \(movedOn) pt")
+    }
+
+    @MainActor
+    @Test func messageColumnScalesWithChatZoom() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Zoom"}}"#, upserts: [
+            #"{"id":"a1","position":"100","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"A short answer."}}]}"#
+        ], removed: []))
+        controller.messageWidth = .standard
+        let canvas = try ZeroKitCanvasView(frame: NSRect(x: 0, y: 0, width: 2000, height: 700))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        let gutter = DesignTokens.Spacing.chatContentGutter
+        let maxW = try #require(ChatColumn.maxWidth(.standard))
+        for zoom in [100, 150] {
+            controller.zoomPercent = zoom
+            controller.requestRender()
+            let snap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            let rect = try #require(snap.scene.hitRegions.first { $0.id == "msg:a1" }?.rectPt)
+            let expected = maxW * CGFloat(zoom) / 100 - 2 * gutter
+            #expect(abs(rect.width - expected) < 1, "zoom \(zoom): column \(rect.width) pt, expected \(expected) pt")
+        }
+    }
+
+    /// A drawn pane of `upserts`, 820 × `height` pt.
+    @MainActor
+    private static func drawnPane(_ upserts: [String], header: String = #"{"info":{"title":"Settings"}}"#, model: AppModel? = nil,
+                                  height: CGFloat = 900) throws -> (ZeroKitChatController, ZeroKitCanvasView) {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: model)
+        controller.applyPush(.apply(headerJSON: header, upserts: upserts, removed: []))
+        let canvas = try ZeroKitCanvasView(frame: NSRect(x: 0, y: 0, width: 820, height: height))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        controller.finishDeferredMeasurementForTesting()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        return (controller, canvas)
+    }
+
+    @MainActor
+    @Test func showingUnrenderableItemsAndHooksTakesEffectOnTheNextFrame() throws {
+        let upserts = [
+            #"{"id":"u1","position":"100","revision":"1","turn_id":"t1","kind":"user_message","blocks":[{"type":"text","body":{"text":"Check the parser."}}]}"#,
+            #"{"id":"x1","position":"230","revision":"1","turn_id":"t1","kind":"unsupported","label":"Unmapped record"}"#,
+            #"{"id":"h1","position":"240","revision":"1","turn_id":"t1","kind":"hook","event":"Stop","name":"lint","outcome":"passed"}"#,
+            #"{"id":"a1","position":"300","revision":"1","turn_id":"t1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"The parser is fine."}}]}"#
+        ]
+        let (controller, canvas) = try Self.drawnPane(upserts, header: Self.endedTurnHeader)
+        #expect(controller.rowsOnScreenForTesting().map(\.id) == ["u1", "a1"])
+
+        controller.showUnrenderable = true
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(controller.rowsOnScreenForTesting().map(\.id) == ["u1", "x1", "a1"])
+
+        controller.showHooks = true
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(controller.rowsOnScreenForTesting().map(\.id) == ["u1", "x1", "h1", "a1"])
+
+        controller.showUnrenderable = false
+        controller.showHooks = false
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(controller.rowsOnScreenForTesting().map(\.id) == ["u1", "a1"])
+    }
+
+    @MainActor
+    @Test func showingHiddenItemsKeepsTheReadingPosition() throws {
+        var upserts = Self.widthDragFixture()
+        for k in 1...5 {
+            upserts.append(#"{"id":"hook\#(k)","position":"\#(1000 + k)","revision":"1","kind":"hook","event":"Stop","name":"check \#(k)","outcome":"passed"}"#)
+        }
+        for k in 6...8 {
+            upserts.append(#"{"id":"odd\#(k)","position":"\#(1000 + k)","revision":"1","kind":"unsupported","label":"Record \#(k)"}"#)
+        }
+        let (controller, canvas) = try Self.drawnPane(upserts)
+        controller.isAutoFollow = false
+        controller.scroll.snapTo((controller.scroll.maxOffset * 0.5).rounded())
+        controller.captureScrollAnchor()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let before = try #require(controller.rowsOnScreenForTesting().first { $0.screenTop >= 0 })
+        #expect(!controller.timeline.visibleRows().contains { $0.id.hasPrefix("hook") || $0.id.hasPrefix("odd") })
+
+        controller.showHooks = true
+        controller.showUnrenderable = true
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(controller.timeline.visibleRows().filter { $0.id.hasPrefix("hook") || $0.id.hasPrefix("odd") }.count == 8)
+        let after = try #require(controller.rowsOnScreenForTesting().first { $0.id == before.id })
+        #expect(abs(after.screenTop - before.screenTop) < 0.5, "\(before.id) moved from \(before.screenTop) to \(after.screenTop)")
+    }
+
+    @MainActor
+    @Test func rowsBeforeTheNewestCompactionAreGreyedUnlessTheSettingIsOff() throws {
+        let upserts = [
+            #"{"id":"u1","position":"100","revision":"1","kind":"user_message","blocks":[{"type":"text","body":{"text":"First question."}}]}"#,
+            #"{"id":"a1","position":"200","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"First answer."}}]}"#,
+            #"{"id":"c1","position":"300","revision":"1","kind":"compaction","state":"completed"}"#,
+            #"{"id":"u2","position":"400","revision":"1","kind":"user_message","blocks":[{"type":"text","body":{"text":"Second question."}}]}"#,
+            #"{"id":"c2","position":"500","revision":"1","kind":"compaction","state":"completed"}"#,
+            #"{"id":"a2","position":"600","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Second answer."}}]}"#
+        ]
+        let (controller, canvas) = try Self.drawnPane(upserts)
+        #expect(controller.timeline.visibleRows().filter(\.dimmed).map(\.id) == ["u1", "a1", "c1", "u2"])
+        #expect(controller.dimCompacted)
+        let dim = Float(DesignTokens.Opacity.compactedContext)
+        func alphas() -> [String: Float] {
+            Dictionary(uniqueKeysWithValues: controller.rowsOnScreenForTesting().map { ($0.id, $0.alpha) })
+        }
+        let greyed = alphas()
+        #expect(greyed.count == 6)
+        for id in ["u1", "a1", "c1", "u2"] { #expect(abs((greyed[id] ?? 0) - dim) < 0.01, "\(id) at \(greyed[id] ?? -1)") }
+        for id in ["c2", "a2"] { #expect(abs((greyed[id] ?? 0) - 1) < 0.01, "\(id) at \(greyed[id] ?? -1)") }
+
+        controller.dimCompacted = false
+        controller.requestRender()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        for (id, a) in alphas() { #expect(abs(a - 1) < 0.01, "\(id) at \(a) with the setting off") }
+    }
+
+    @Test func dismissedTasksAreKeptByTheirRunAndOnlyFinishedOnesLeaveTheStrip() {
+        func task(_ id: String, _ state: String, startedAt: String? = nil) -> ZeroKitChatTimeline.LiveTaskItem {
+            ZeroKitChatTimeline.LiveTaskItem(id: id, kind: "subagent", title: nil, state: state, childConversationId: nil,
+                                             launchedBy: nil, parentTaskId: nil, model: nil, lastEvent: nil, startedAt: startedAt,
+                                             durationMs: nil, toolCalls: nil, tokens: nil)
+        }
+        #expect(task("s1", "completed", startedAt: "2026-01-01T10:00:00Z").dismissalKey == "s1@2026-01-01T10:00:00Z")
+        #expect(task("s2", "completed").dismissalKey == "s2")
+        let dismissed: Set<String> = ["s1@2026-01-01T10:00:00Z", "s2", "s3"]
+        let tasks = [
+            task("s1", "running", startedAt: "2026-01-01T11:00:00Z"),   // resumed: runs again under the same id
+            task("s2", "completed"),
+            task("s3", "waiting_background"),
+            task("s4", "failed")
+        ]
+        #expect(ZeroKitTaskDismissal.shown(tasks, dismissed: dismissed).map(\.id) == ["s1", "s3", "s4"])
+    }
+
+    @MainActor
+    @Test func finishedTasksAreDismissedAutomaticallyFiveSecondsAfterTheyAreFirstSeenFinished() {
+        let model = AppModel(storage: MemoryStorage())
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: model)
+        controller.conversationIdForTesting = "conv1"
+        var clock = Date(timeIntervalSince1970: 1_000_000)
+        controller.now = { clock }
+        func push(_ tasks: [String]) {
+            let header = #"{"live":{"activity":{"state":"working"},"tasks":[\#(tasks.joined(separator: ","))]}}"#
+            controller.applyPush(.apply(headerJSON: header, upserts: [], removed: []))
+        }
+        func dismissed() -> [String] { model.chats.dismissedTasks(machineId: "m1", conversationId: "conv1") }
+        let running = #"{"id":"s1","kind":"subagent","state":"running","started_at":"2026-01-01T10:00:00Z"}"#
+        let finished = #"{"id":"s1","kind":"subagent","state":"completed","started_at":"2026-01-01T10:00:00Z"}"#
+        let waiting = #"{"id":"b1","kind":"background_shell","state":"waiting_background"}"#
+        let unknown = #"{"id":"q1","kind":"subagent","state":"unknown"}"#
+
+        // Off by default: nothing is timed.
+        push([finished])
+        #expect(controller.nextAutoDismissAt == nil)
+        #expect(dismissed().isEmpty)
+
+        controller.autoDismissTasks = true
+        // Turning it on counts from now.
+        #expect(controller.nextAutoDismissAt == clock.addingTimeInterval(5))
+        controller.autoDismissTasks = false
+        #expect(controller.nextAutoDismissAt == nil)
+        clock += 10
+        controller.autoDismissTasks = true
+        // Off forgot when it was first seen: five seconds from now again, nothing dismissed yet.
+        #expect(dismissed().isEmpty)
+        #expect(controller.nextAutoDismissAt == clock.addingTimeInterval(5))
+
+        push([running, waiting, unknown])
+        #expect(controller.nextAutoDismissAt == nil)
+        clock += 1
+        push([finished, waiting, unknown])
+        let seen = clock
+        #expect(controller.nextAutoDismissAt == seen.addingTimeInterval(5))
+        clock += 4.9
+        push([finished, waiting, unknown])
+        #expect(dismissed().isEmpty)
+        // The timer fires.
+        clock += 0.2
+        controller.autoDismissFinishedTasks()
+        #expect(dismissed() == ["s1@2026-01-01T10:00:00Z"])
+        #expect(controller.nextAutoDismissAt == nil)
+
+        // A launch shown: nothing is timed.
+        let resumedDone = #"{"id":"s1","kind":"subagent","state":"failed","started_at":"2026-01-01T11:00:00Z"}"#
+        controller.attach(session: nil, launchJSON: #"{"agent":"agent"}"#)
+        controller.conversationIdForTesting = "conv1"
+        push([resumedDone])
+        #expect(controller.nextAutoDismissAt == nil)
+        controller.attach(session: nil, launchJSON: nil)
+        push([resumedDone])
+        #expect(controller.nextAutoDismissAt == clock.addingTimeInterval(5))
+    }
+
+    @MainActor
+    @Test func messageTimesAreLabelledAgainWhenTheLocalDateChanges() throws {
+        let created = "2026-03-10T10:15:00Z"
+        let (controller, canvas) = try Self.drawnPane([
+            #"{"id":"a1","position":"100","revision":"1","created_at":"\#(created)","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"An answer with a time."}}]}"#
+        ])
+        var clock = try #require(ISO8601DateFormatter().date(from: created))
+        controller.now = { clock }
+        controller.showMessageTimes = true
+        controller.localDayChanged()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let sameDay = MessageTimeText.menuTitle(created, now: clock)
+        #expect(controller.messageTimeLabelForTesting("a1") == sameDay)
+
+        clock += 2 * 86_400
+        let laterDay = MessageTimeText.menuTitle(created, now: clock)
+        #expect(laterDay != sameDay)
+        NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+        controller.localDayChanged()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(controller.messageTimeLabelForTesting("a1") == laterDay)
+    }
+
 }
 #endif

@@ -1217,6 +1217,25 @@ public enum ChatPush: Equatable, Sendable {
         positions[Self.key(machineId, paneId)] = (conversationId, json)
     }
 
+    // Show or Hide Composer (Pane menu): the panes (machine/pane) whose composer the user hid, whichever
+    // renderer draws the pane's chat. For this run of the app only.
+    public private(set) var hiddenComposers: Set<String> = []
+
+    public func composerHidden(machineId: String, paneId: String) -> Bool {
+        hiddenComposers.contains(Self.key(machineId, paneId))
+    }
+
+    public func toggleComposerHidden(machineId: String, paneId: String) {
+        let k = Self.key(machineId, paneId)
+        if hiddenComposers.contains(k) { hiddenComposers.remove(k) } else { hiddenComposers.insert(k) }
+    }
+
+    /// A pane's chat moved to the id its create returned (a pending pane): its composer stays as it was.
+    public func handOverComposerHidden(machineId: String, from oldPaneId: String, to newPaneId: String) {
+        guard oldPaneId != newPaneId, hiddenComposers.remove(Self.key(machineId, oldPaneId)) != nil else { return }
+        hiddenComposers.insert(Self.key(machineId, newPaneId))
+    }
+
     // Finished sub-agents and background tasks the user dismissed from the strip above the composer:
     // per conversation (machine/conversation), kept on this device so they do
     // not come back with the next update, in another pane on the same

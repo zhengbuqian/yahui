@@ -17,6 +17,10 @@ public struct ZeroKitChatCanvasRepresentable: NSViewRepresentable {
     let showMessageTimes: Bool
     let showCopyFinal: Bool
     let showFrameRate: Bool
+    let showUnrenderable: Bool
+    let showHooks: Bool
+    let dimCompacted: Bool
+    let autoDismissTasks: Bool
     let contextMenu: (@MainActor () -> [NSMenuItem])?
 
     public func makeNSView(context: Context) -> ZeroKitChatContainerView {
@@ -36,15 +40,22 @@ public struct ZeroKitChatCanvasRepresentable: NSViewRepresentable {
             || controller.showMessageTimes != showMessageTimes
             || controller.showCopyFinal != showCopyFinal
             || controller.showFrameRate != showFrameRate
+            || controller.showUnrenderable != showUnrenderable
+            || controller.showHooks != showHooks
+            || controller.dimCompacted != dimCompacted
         controller.theme = theme
         controller.messageWidth = messageWidth
         controller.zoomPercent = zoomPercent
         controller.showMessageTimes = showMessageTimes
         controller.showCopyFinal = showCopyFinal
         controller.showFrameRate = showFrameRate
+        controller.showUnrenderable = showUnrenderable
+        controller.showHooks = showHooks
+        controller.dimCompacted = dimCompacted
         controller.paneMenu = contextMenu
         container.canvasView.isLightMode = (theme.appearance == .light)
         controller.attach(session: session, launchJSON: launchJSON)
+        controller.autoDismissTasks = autoDismissTasks
         if appearanceChanged {
             controller.requestRender()
         }
@@ -146,6 +157,12 @@ public struct ZeroKitChatPaneContent: View {
         model.catalog.catalog(machineId)?.pane(paneId)?.workspaceId
     }
 
+    /// The composer is hidden: by the automatic rule ("Hide input of muted panes" and the like) or by the user
+    /// (Pane menu › Show or Hide Composer, kept per pane in the chat store).
+    private var composerHidden: Bool {
+        automaticallyHideComposer || model.chats.composerHidden(machineId: machineId, paneId: paneId)
+    }
+
     private var boxMaxWidth: CGFloat? {
         let zoom = CGFloat(max(70, min(200, model.preferences.chatZoomPercent))) / 100.0
         return ChatColumn.boxMaxWidth(model.preferences.messageWidth, zoom: zoom)
@@ -194,6 +211,10 @@ public struct ZeroKitChatPaneContent: View {
                     showMessageTimes: model.preferences.showMessageTimes,
                     showCopyFinal: model.preferences.showCopyFinal,
                     showFrameRate: model.preferences.showFrameRate,
+                    showUnrenderable: model.preferences.showUnrenderable,
+                    showHooks: model.preferences.showHooks,
+                    dimCompacted: model.preferences.dimCompacted,
+                    autoDismissTasks: model.preferences.autoDismissTasks,
                     contextMenu: contextMenu
                 )
                 .zeroKitPointerStyle(ctrl.pointer)
@@ -207,7 +228,7 @@ public struct ZeroKitChatPaneContent: View {
                     }
                 }
 
-                if !automaticallyHideComposer {
+                if !composerHidden {
                     composerStack(controller: ctrl)
                 }
             }
@@ -281,11 +302,17 @@ public struct ZeroKitChatPaneContent: View {
         .onChange(of: cursorUTF16Offset) { _, _ in
             updateMentionSuggestions()
         }
-        .onChange(of: automaticallyHideComposer) { _, hidden in
+        .onChange(of: composerHidden) { _, hidden in
             ctrl.showsRequestsInNativeDock = !hidden
             if hidden, let tv = ctrl.composerTextView, let w = tv.window,
                w.firstResponder === tv, let canvas = ctrl.canvasView {
                 w.makeFirstResponder(canvas)
+            }
+        }
+        .onChange(of: model.chats.composerHidden(machineId: machineId, paneId: paneId)) { _, userHidden in
+            // Shown again by the user: it takes the keyboard, as the web page's composer does.
+            if !userHidden && !automaticallyHideComposer && focused {
+                DispatchQueue.main.async { ctrl.focusComposer() }
             }
         }
     }
@@ -304,7 +331,7 @@ public struct ZeroKitChatPaneContent: View {
         headerState = ctrl.timeline.header
         outbox = ctrl.timeline.outbox
         composerState = ctrl.timeline.composer
-        ctrl.showsRequestsInNativeDock = !automaticallyHideComposer
+        ctrl.showsRequestsInNativeDock = !composerHidden
         ctrl.onComposerEvent = { h, o, c in
             headerState = h
             outbox = o
@@ -339,7 +366,7 @@ public struct ZeroKitChatPaneContent: View {
             findCurrent = current
             findTotal = total
         }
-        if !automaticallyHideComposer && focused && model.focusArea == .panes {
+        if !composerHidden && focused && model.focusArea == .panes {
             DispatchQueue.main.async { ctrl.focusComposer() }
         }
     }
@@ -374,7 +401,7 @@ public struct ZeroKitChatPaneContent: View {
     private var visibleTasks: [ZeroKitChatTimeline.LiveTaskItem] {
         guard let convId = session?.conversationId, !headerState.tasks.isEmpty else { return [] }
         let dismissed = Set(model.chats.dismissedTasks(machineId: machineId, conversationId: convId))
-        return headerState.tasks.filter { !dismissed.contains($0.id) }
+        return ZeroKitTaskDismissal.shown(headerState.tasks, dismissed: dismissed)
     }
 
     @ViewBuilder
@@ -451,7 +478,7 @@ public struct ZeroKitChatPaneContent: View {
 
     @ViewBuilder
     private func tasksPopoverView(tasks: [ZeroKitChatTimeline.LiveTaskItem]) -> some View {
-        let completedIds = tasks.filter { !$0.isRunning }.map(\.id)
+        let completedIds = tasks.filter(\.isDone).map(\.dismissalKey)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Tasks & Sub-agents")
@@ -585,6 +612,11 @@ public struct ZeroKitChatPaneContent: View {
                     showMessageTimes: model.preferences.showMessageTimes,
                     showCopyFinal: model.preferences.showCopyFinal,
                     showFrameRate: model.preferences.showFrameRate,
+                    showUnrenderable: model.preferences.showUnrenderable,
+                    showHooks: model.preferences.showHooks,
+                    dimCompacted: model.preferences.dimCompacted,
+                    // A sub-agent's conversation shows no task strip: nothing of it is dismissed.
+                    autoDismissTasks: false,
                     contextMenu: nil
                 )
                 .zeroKitPointerStyle(panel.controller.pointer)

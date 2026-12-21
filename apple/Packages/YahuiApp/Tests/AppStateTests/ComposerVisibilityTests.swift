@@ -18,6 +18,22 @@ struct ComposerVisibilityTests {
         #expect(restored.showHooks)
     }
 
+    /// Show or Hide Composer: one flag per pane in the chat store, whichever renderer draws the pane's chat.
+    @Test func composerHiddenByTheUserIsKeptPerPaneInTheChatStore() {
+        let store = ChatStore(storage: MemoryStorage())
+        #expect(!store.composerHidden(machineId: "m1", paneId: "p1"))
+        store.toggleComposerHidden(machineId: "m1", paneId: "p1")
+        #expect(store.composerHidden(machineId: "m1", paneId: "p1"))
+        #expect(!store.composerHidden(machineId: "m1", paneId: "p2"))
+        #expect(!store.composerHidden(machineId: "m2", paneId: "p1"))
+        // A pending pane's chat moves to the id its create returned: the choice goes with it.
+        store.handOverComposerHidden(machineId: "m1", from: "p1", to: "p9")
+        #expect(!store.composerHidden(machineId: "m1", paneId: "p1"))
+        #expect(store.composerHidden(machineId: "m1", paneId: "p9"))
+        store.toggleComposerHidden(machineId: "m1", paneId: "p9")
+        #expect(!store.composerHidden(machineId: "m1", paneId: "p9"))
+    }
+
     @Test func muteAndFocusRulesComposeIndependently() {
         let preferences = AppPreferences(storage: MemoryStorage())
         func hidden(pane: Bool = false, tab: Bool = false, touch: Bool = false, focused: Bool = true) -> Bool {

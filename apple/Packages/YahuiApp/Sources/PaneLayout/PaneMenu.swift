@@ -24,12 +24,23 @@ extension AppModel {
             },
             maximized: maximized,
             showsChat: paneMode(machineId, paneId) == .chat,
-            // Observed (`ChatComposerLink`): a menu drawn while open follows a toggle made elsewhere.
-            composerHidden: ChatViewRegistry.shared.existing(machineId: machineId, paneId: paneId, model: self)?.composerLink.hidden ?? false,
+            // Observed (the chat store): a menu drawn while open follows a toggle made elsewhere.
+            composerHidden: chats.composerHidden(machineId: machineId, paneId: paneId),
             muted: isPaneMuted(machineId, paneId),
             remedyCommand: chatRemedyCommand(machineId, paneId),
             herdrAddress: herdrAddress(machineId, paneId),
             hide: covered ?? canHidePane(machineId, paneId)))
+    }
+
+    /// Show or Hide Composer on `paneId`: the choice is the chat store's, read by whichever renderer draws the pane's
+    /// chat; the pane's web page, where there is one, takes it through its own toggle (it tells the page, and takes
+    /// the keyboard when the composer comes back).
+    func toggleChatComposer(_ machineId: String, _ paneId: String) {
+        if let page = ChatViewRegistry.shared.existing(machineId: machineId, paneId: paneId, model: self) {
+            page.toggleComposerHidden()
+        } else {
+            chats.toggleComposerHidden(machineId: machineId, paneId: paneId)
+        }
     }
 
     /// Does what a pane menu entry of `paneId` says. A registry command is read again as it runs

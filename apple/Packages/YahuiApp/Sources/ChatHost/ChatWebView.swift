@@ -233,6 +233,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     /// The pending pane this page showed has the id its create returned: the page is that pane's now.
     /// (The launch follow reads `paneId` when it next runs.)
     func handOver(to paneId: String) {
+        model?.chats.handOverComposerHidden(machineId: machineId, from: self.paneId, to: paneId)
         self.paneId = paneId
         #if os(macOS)
         (webView as? ChatWKWebView)?.paneKey = "\(machineId)/\(paneId)"
@@ -377,8 +378,9 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
 
     /// The composer is to take the keyboard once the page is ready (a handoff to a page still loading).
     var composerFocusPending = false
-    /// The user hid this pane's composer (Show or Hide Composer).
-    public internal(set) var composerHidden = false { didSet { composerLink.hidden = composerHidden } }
+    /// The user hid this pane's composer (Show or Hide Composer): kept per pane in the chat store, so the pane's
+    /// other renderer reads the same choice.
+    public var composerHidden: Bool { model?.chats.composerHidden(machineId: machineId, paneId: paneId) ?? false }
 
     private var composerIsHidden: Bool { composerLink.isHidden }
 
@@ -870,7 +872,7 @@ extension ChatWebController {
     /// (queued rows and the live-work bar stay), or shows it again with the keyboard in it. Per pane:
     /// the state is this page's, replayed when the page loads again.
     public func toggleComposerHidden() {
-        composerHidden.toggle()
+        model?.chats.toggleComposerHidden(machineId: machineId, paneId: paneId)
         #if os(macOS)
         // Shown from the menu bar with the keyboard elsewhere: the page takes it, then its composer.
         if !composerIsHidden, let w = webView.window, !ChatPaneContent.holds(w, webView) { w.makeFirstResponder(webView) }

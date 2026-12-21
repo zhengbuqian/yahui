@@ -199,6 +199,33 @@ public final class ZeroKitChatTimeline {
     public static let longCodeBlockLines = 32
     public static let collapsedCodePreviewLines = 18
 
+    /// What the chat display settings make of an item.
+    public enum DisplayClass: Equatable, Sendable {
+        case plain
+        /// Nothing Yahui can draw: an `unsupported` or `gap` item, a kind this renderer does not know, or
+        /// encrypted thinking. Drawn only with Settings › Appearance › Chat › "Show items Yahui can't display".
+        case unrenderable
+        /// A `hook` item: drawn only with "Show hook events".
+        case hook
+        /// A `compaction` item: the newest one greys what came before it ("Grey out compacted messages").
+        case compaction
+    }
+
+    /// The item kinds this renderer knows; any other kind is unrenderable.
+    static let knownKinds: Set<String> = [
+        "user_message", "assistant_message", "reasoning", "tool_call", "compaction", "command", "hook", "config_change",
+        "notice", "recap", "peer_message", "task_notice", "request_record", "boundary", "gap", "unsupported", "work"
+    ]
+
+    /// The display class of an item of protocol kind `kind` (`visibility`: a reasoning item's).
+    static func displayClass(kind: String, visibility: String?) -> DisplayClass {
+        if kind == "unsupported" || kind == "gap" || !knownKinds.contains(kind) { return .unrenderable }
+        if kind == "reasoning" && visibility == "encrypted" { return .unrenderable }
+        if kind == "hook" { return .hook }
+        if kind == "compaction" { return .compaction }
+        return .plain
+    }
+
     public enum EntryKind: Equatable, Sendable {
         case userMessage(
             blocks: [ZeroKitMarkdown.Block],
@@ -256,6 +283,8 @@ public final class ZeroKitChatTimeline {
         public let rawMarkdown: String?
         public let subagentTarget: SubagentTarget?
         public let contentSignature: Int
+        /// The item's class for the display settings (`visibleRows`), from its protocol kind.
+        public let displayClass: DisplayClass
 
         public init(
             id: String,
@@ -266,7 +295,8 @@ public final class ZeroKitChatTimeline {
             kind: EntryKind,
             rawMarkdown: String? = nil,
             subagentTarget: SubagentTarget? = nil,
-            contentSignature: Int? = nil
+            contentSignature: Int? = nil,
+            displayClass: DisplayClass = .plain
         ) {
             self.id = id
             self.position = position
@@ -278,6 +308,7 @@ public final class ZeroKitChatTimeline {
             self.rawMarkdown = rawMarkdown
             self.subagentTarget = subagentTarget
             self.contentSignature = contentSignature ?? Self.computeContentSignature(kind)
+            self.displayClass = displayClass
         }
 
         private static func computeContentSignature(_ kind: EntryKind) -> Int {
@@ -456,9 +487,14 @@ public final class ZeroKitChatTimeline {
             state == "waiting"
         }
 
+        /// Finished: completed, failed, stopped, interrupted or ended. `waiting_background`, `unknown` and words
+        /// this renderer does not know are not.
         public var isDone: Bool {
-            !isRunning && !isWaiting
+            state.map(ZeroKitTaskDismissal.doneStates.contains) ?? false
         }
+
+        /// The task's end as dismissed (`ZeroKitTaskDismissal.key`).
+        public var dismissalKey: String { ZeroKitTaskDismissal.key(self) }
     }
 
     public struct PendingRequestOption: Equatable, Sendable, Identifiable {
@@ -597,6 +633,8 @@ public final class ZeroKitChatTimeline {
         public let isLoading: Bool
         public let workRunIds: [String]
         public let workStatus: WorkFoldStatus?
+        /// Drawn before the newest compaction: greyed while "Grey out compacted messages" is on.
+        public var dimmed = false
 
         public var id: String { entry.id }
 
@@ -638,6 +676,29 @@ public final class ZeroKitChatTimeline {
     public private(set) var failedLoadIds: Set<String> = []
     public private(set) var mermaidShowSourceIds: Set<String> = []
     public private(set) var revisionCounter: UInt64 = 0
+
+    /// Settings › Appearance › Chat › "Show items Yahui can't display": unrenderable items get rows. Off: they are
+    /// left out before grouping (no row, not counted in a fold), the items themselves kept.
+    public var showUnrenderable = false {
+        didSet { if showUnrenderable != oldValue { displaySettingChanged() } }
+    }
+    /// Settings › Appearance › Chat › "Show hook events": `hook` items get rows. Off: left out like unrenderable ones.
+    public var showHooks = false {
+        didSet { if showHooks != oldValue { displaySettingChanged() } }
+    }
+
+    private func displaySettingChanged() {
+        invalidateVisibleRows()
+        revisionCounter &+= 1
+    }
+
+    private func isShown(_ entry: Entry) -> Bool {
+        switch entry.displayClass {
+        case .unrenderable: return showUnrenderable
+        case .hook: return showHooks
+        case .plain, .compaction: return true
+        }
+    }
 
     public init() {}
 
@@ -872,13 +933,15 @@ public final class ZeroKitChatTimeline {
             return cached
         }
 
-        let lastTurnId = orderedEntries.last(where: { $0.turnId != nil })?.turnId
+        // Items the display settings leave out go before grouping: no row, no fold of their own, not counted.
+        let entries = showUnrenderable && showHooks ? orderedEntries : orderedEntries.filter(isShown)
+        let lastTurnId = entries.last(where: { $0.turnId != nil })?.turnId
 
         // Precompute ended-turn changes summaries & anchor insertion item IDs.
         var entriesByTurn: [String: [Entry]] = [:]
         var answerIdByTurn: [String: String] = [:]
         var lastEntryIdByTurn: [String: String] = [:]
-        for e in orderedEntries {
+        for e in entries {
             guard let tid = e.turnId else { continue }
             entriesByTurn[tid, default: []].append(e)
             lastEntryIdByTurn[tid] = e.id
@@ -964,10 +1027,10 @@ public final class ZeroKitChatTimeline {
         }
 
         var rows: [DisplayRow] = []
-        rows.reserveCapacity(orderedEntries.count + turnChangesByTurn.count + 1)
+        rows.reserveCapacity(entries.count + turnChangesByTurn.count + 1)
         var i = 0
-        while i < orderedEntries.count {
-            let entry = orderedEntries[i]
+        while i < entries.count {
+            let entry = entries[i]
             if !entry.isWorkFoldElement {
                 rows.append(DisplayRow(
                     entry: entry,
@@ -982,15 +1045,15 @@ public final class ZeroKitChatTimeline {
 
             var end = i + 1
             var groupTurn = entry.turnId
-            while end < orderedEntries.count {
-                let candidate = orderedEntries[end]
+            while end < entries.count {
+                let candidate = entries[end]
                 guard candidate.isWorkFoldElement else { break }
                 if let gt = groupTurn, let ct = candidate.turnId, gt != ct { break }
                 if groupTurn == nil { groupTurn = candidate.turnId }
                 end += 1
             }
 
-            let slice = orderedEntries[i..<end]
+            let slice = entries[i..<end]
             var workEntries: [Entry] = []
             var memberEntries: [Entry] = []
             for item in slice {
@@ -1079,7 +1142,7 @@ public final class ZeroKitChatTimeline {
             }
 
             let liveCalls = memberEntries.filter { isLiveToolCall($0, lastTurnId: lastTurnId) }
-            let isLastGroupOfLastTurn = (end == orderedEntries.count) && (groupTurn == nil || groupTurn == lastTurnId)
+            let isLastGroupOfLastTurn = (end == entries.count) && (groupTurn == nil || groupTurn == lastTurnId)
             let turnRecordRunning = (turn?.state == "running")
             let thinkingTail = liveCalls.isEmpty && isLastGroupOfLastTurn && (turnRecordRunning || header.isWorking) && !turnEnded
             let foldRunning = !liveCalls.isEmpty || thinkingTail || (turnRecordRunning && isLastGroupOfLastTurn)
@@ -1225,7 +1288,7 @@ public final class ZeroKitChatTimeline {
             let lastRowIsRunningFold = rows.last?.workStatus?.isRunning == true
                 || rows.contains { $0.workStatus?.isRunning == true && ($0.entry.turnId == nil || $0.entry.turnId == lastTurnId) }
             let lastEntryIsStreamingOrRunning: Bool = {
-                guard let last = orderedEntries.last else { return false }
+                guard let last = entries.last else { return false }
                 if isLiveToolCall(last, lastTurnId: lastTurnId) { return true }
                 switch last.kind {
                 case .assistantMessage(_, _, let streaming, _): return streaming
@@ -1234,7 +1297,7 @@ public final class ZeroKitChatTimeline {
                 }
             }()
             if !lastRowIsRunningFold && !lastEntryIsStreamingOrRunning {
-                let lastTurnEntries = lastTurnId.flatMap { entriesByTurn[$0] } ?? orderedEntries
+                let lastTurnEntries = lastTurnId.flatMap { entriesByTurn[$0] } ?? entries
                 let onlyPrompt = !lastTurnEntries.isEmpty && lastTurnEntries.allSatisfy {
                     if case .userMessage = $0.kind { return true }
                     return false
@@ -1242,7 +1305,7 @@ public final class ZeroKitChatTimeline {
                 let hasActiveTurn = lastTurnId.flatMap { turnsById[$0]?.state == "active" } ?? false
                 let isCompacting = header.activityLabel == "compacting"
                 let lastIsCompletedAssistant: Bool = {
-                    if case .assistantMessage(_, _, let streaming, _) = orderedEntries.last?.kind {
+                    if case .assistantMessage(_, _, let streaming, _) = entries.last?.kind {
                         return !streaming
                     }
                     return false
@@ -1268,6 +1331,12 @@ public final class ZeroKitChatTimeline {
                     rows.append(DisplayRow(entry: workEntry, indented: false, isExpanded: false, isLoading: true))
                 }
             }
+        }
+
+        // The newest compaction marks every row drawn before it.
+        if let compactionId = entries.last(where: { $0.displayClass == .compaction })?.id,
+           let compactionRow = rows.firstIndex(where: { $0.entry.id == compactionId }) {
+            for k in 0..<compactionRow { rows[k].dimmed = true }
         }
 
         cachedVisibleRows = rows
@@ -1799,7 +1868,8 @@ public final class ZeroKitChatTimeline {
             createdAt: createdAt,
             kind: bodyKind,
             rawMarkdown: rawMarkdown,
-            subagentTarget: subagentTarget
+            subagentTarget: subagentTarget,
+            displayClass: displayClass(kind: kind, visibility: obj["visibility"] as? String)
         )
     }
 
@@ -2137,5 +2207,49 @@ public final class ZeroKitChatTimeline {
             }
         }
         return s.contains("$$") || s.contains("\\[") || s.contains("\\(")
+    }
+}
+
+/// Finished tasks (sub-agents, background tasks) and their dismissal, by the chat page's task rules: which tasks
+/// count as finished, the key a dismissal is kept under, and when "Dismiss finished tasks automatically" takes one.
+public enum ZeroKitTaskDismissal {
+    /// The states of a finished task.
+    public static let doneStates: Set<String> = ["completed", "failed", "stopped", "interrupted", "ended"]
+    /// How long after a task is first seen finished it is dismissed automatically.
+    public static let autoDismissDelay: TimeInterval = 5
+
+    /// A finished task as dismissed: its id, with the start of the run that ended (`started_at`) where the source
+    /// gives it, so a task that runs again under the same id is shown again when it ends again.
+    public static func key(_ task: ZeroKitChatTimeline.LiveTaskItem) -> String {
+        if let started = task.startedAt, !started.isEmpty { return "\(task.id)@\(started)" }
+        return task.id
+    }
+
+    /// The tasks the strip shows: all but the finished ones whose key is dismissed.
+    public static func shown(_ tasks: [ZeroKitChatTimeline.LiveTaskItem], dismissed: Set<String>) -> [ZeroKitChatTimeline.LiveTaskItem] {
+        tasks.filter { !($0.isDone && dismissed.contains(key($0))) }
+    }
+
+    /// Automatic dismissal at `now`: the keys of finished tasks not yet dismissed that were first seen finished
+    /// `autoDismissDelay` ago or earlier (`due`), and the next time one falls due (`next`, nil: none waiting).
+    /// `firstSeen` keeps when each finished task was first seen; keys no longer among them are forgotten.
+    public static func due(tasks: [ZeroKitChatTimeline.LiveTaskItem], dismissed: Set<String>,
+                           firstSeen: inout [String: Date], now: Date) -> (due: [String], next: Date?) {
+        var done: [String] = []
+        for t in tasks where t.isDone {
+            let k = key(t)
+            if !dismissed.contains(k) && !done.contains(k) { done.append(k) }
+        }
+        let current = Set(done)
+        firstSeen = firstSeen.filter { current.contains($0.key) }
+        var due: [String] = []
+        var next: Date?
+        for k in done {
+            let seen = firstSeen[k] ?? now
+            firstSeen[k] = seen
+            let at = seen.addingTimeInterval(autoDismissDelay)
+            if at <= now { due.append(k) } else { next = min(next ?? at, at) }
+        }
+        return (due, next)
     }
 }
