@@ -18,17 +18,25 @@ import ZeroKitIOS
     var isRenderingIdle: Bool { get }
     /// Frames drawn per second while it draws.
     var framesPerSecond: Double { get }
+    /// The canvas can be seen: in a window, not hidden, and (on the Mac) the window not covered or minimised. When it
+    /// cannot, animations ask for no frames; the canvas asks for one when it is shown again.
+    var isOnScreen: Bool { get }
 }
 
 #if os(macOS)
 extension ZeroKitCanvasView: ZeroKitCanvasHost {
     public var isRenderingIdle: Bool { isDisplayLinkPaused }
     public var framesPerSecond: Double { liveFPS }
+    public var isOnScreen: Bool {
+        guard let window, !isHiddenOrHasHiddenAncestor else { return false }
+        return window.occlusionState.contains(.visible)
+    }
 }
 #elseif os(iOS)
 extension ZeroKitIOSCanvasView: ZeroKitCanvasHost {
     public var isRenderingIdle: Bool { isIdleSuspended }
     public var framesPerSecond: Double { currentFPS }
+    public var isOnScreen: Bool { window != nil && !isHidden && !isSuspended }
 }
 #endif
 

@@ -261,7 +261,6 @@ import simd
         public var progress: Float
     }
     public private(set) var liveStepTransitions: [String: LiveStepTransition] = [:]
-    private var lastElapsedSecondBucket: Int = -1
     private var turnChangeOpenActions: [String: String] = [:]
 
     private struct RowAnim {
@@ -332,7 +331,6 @@ import simd
     private var rowTopY: [Float] = []
     private var rowHeights: [Float] = []
     private var rowAlphas: [Float] = []
-    private var cachedHasLiveStreamingRow: Bool = false
     private var cachedPaletteEntry: (themeId: String, isLight: Bool, colors: ResolvedColors)?
     private var totalContentH: Float = 0
     private var lastLayoutWidth: Float = -1
@@ -354,6 +352,10 @@ import simd
     private var lastSavedPositionJSON: String?
     private var positionSaveWorkItem: DispatchWorkItem?
     private var pulseTime: Float = 0
+    /// What the last frame drew that changes with time (`ZeroKitLiveMotion`).
+    private(set) var liveMotion = ZeroKitLiveMotion()
+    /// The frame an elapsed-time label asks for at the next second, when nothing else keeps frames coming.
+    private(set) var liveClockTick: DispatchWorkItem?
     public private(set) var lastSceneBuildMs: Double = 0
 
     // Selection & scrollbar
@@ -998,34 +1000,24 @@ import simd
             active = true
         }
 
-        if !timeline.header.isWorking && !timeline.isLoadingEarlier {
-            if cachedHasLiveStreamingRow {
-                pulseTime += dt
-                active = true
-            }
-        } else {
+        // Spinners, waiting dots and the streaming cursor move only while the last frame drew one where it can be seen.
+        let onScreen = canvasHost?.isOnScreen ?? true
+        if onScreen && liveMotion.shown.everyFrame {
             pulseTime += dt
             active = true
-        }
-
-        if timeline.header.isWorking || cachedHasLiveStreamingRow {
-            let secBucket = Int(Date().timeIntervalSince1970)
-            if secBucket != lastElapsedSecondBucket {
-                lastElapsedSecondBucket = secBucket
-                active = true
-            }
         }
 
         if !liveStepTransitions.isEmpty {
             let deltaProg = max(0.001, dt) / 0.26
             for key in Array(liveStepTransitions.keys) {
                 guard var tr = liveStepTransitions[key], tr.progress < 1.0 else { continue }
-                tr.progress = min(1.0, tr.progress + deltaProg)
+                let seen = onScreen && liveMotion.shown.liveStepRows.contains(key)
+                tr.progress = seen ? min(1.0, tr.progress + deltaProg) : 1.0
                 if tr.progress >= 1.0 {
                     tr.previous = nil
                 }
                 liveStepTransitions[key] = tr
-                active = true
+                if seen { active = true }
             }
         }
 
@@ -1065,6 +1057,7 @@ import simd
         lastViewportH = max(40, Float(viewportPt.height))
         lastRenderScale = max(1.0, scale)
         textSelection.beginFrame()
+        liveMotion.beginFrame()
         selectableTextZones.removeAll(keepingCapacity: true)
         selectableLineRectsByBlockID.removeAll(keepingCapacity: true)
         actionLinks.removeAll(keepingCapacity: true)
@@ -1131,6 +1124,9 @@ import simd
         }
         // Content that moved under a resting pointer changes what is under it.
         updatePointer(at: lastPointerPt, hoveredID: lastPointerPt.flatMap { ctx.currentHitID(at: $0) })
+        liveMotion.endFrame()
+        settleUndrawnRowAnimations(viewportPt: viewportPt)
+        scheduleLiveClockTickIfNeeded()
         lastSceneBuildMs = (CACurrentMediaTime() - buildStart) * 1000.0
     }
 
@@ -1148,6 +1144,43 @@ import simd
                         continuous: Bool = false, layer: RenderLayer = .cards) {
         registerHit(ctx, hit)
         ctx.drawPressedLook(hit, radiusPt: radiusPt, ink: ink, opacity: opacity, continuous: continuous, layer: layer)
+    }
+
+    /// Rows this frame did not draw end their grow and fade-in at once instead of asking for frames nobody sees. What
+    /// is on screen stays where it is (`updateAnimatedLayout` holds the bottom or the anchored row).
+    private func settleUndrawnRowAnimations(viewportPt: CGSize) {
+        guard !animatingRowIds.isEmpty, lastLayoutWidth > 60 else { return }
+        var drawnIds = Set<String>()
+        if let rows = liveMotion.shown.rows, !cachedRows.isEmpty {
+            for i in rows.clamped(to: 0...(cachedRows.count - 1)) { drawnIds.insert(cachedRows[i].id) }
+        }
+        var settled = false
+        for id in Array(animatingRowIds) where !drawnIds.contains(id) {
+            if var st = rowAnimById[id] {
+                st.animatedHeight = st.measuredHeight
+                st.alpha = 1.0
+                rowAnimById[id] = st
+            }
+            animatingRowIds.remove(id)
+            settled = true
+        }
+        if settled { updateAnimatedLayout(viewportPt: viewportPt) }
+    }
+
+    /// An elapsed-time label on screen with nothing else moving: one frame at the next second.
+    private func scheduleLiveClockTickIfNeeded() {
+        guard liveMotion.shown.everySecond, !liveMotion.shown.everyFrame, liveClockTick == nil else { return }
+        let t = now().timeIntervalSince1970
+        let delay = max(0.02, t.rounded(.up) - t + 0.005)
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.liveClockTick = nil
+            if self.liveMotion.shown.everySecond && (self.canvasHost?.isOnScreen ?? true) {
+                self.requestRender()
+            }
+        }
+        liveClockTick = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     func updatePointer(at pointPt: CGPoint?, hoveredID: String?) {
@@ -2158,21 +2191,6 @@ import simd
             let deferOffscreen = (snapExistingHeights || isBulkBatch) && nextRows.count > 22
 
             cachedRows = nextRows
-            cachedHasLiveStreamingRow = nextRows.contains { row in
-                if row.workStatus?.isRunning == true { return true }
-                switch row.entry.kind {
-                case .workingStatus:
-                    return true
-                case .toolCall(let tc):
-                    return tc.state == "running" || tc.state == "preparing"
-                case .assistantMessage(_, _, let streaming, _):
-                    return streaming
-                case .reasoning(_, _, _, _, let streaming, _):
-                    return streaming
-                default:
-                    return false
-                }
-            }
             var activeFoldIds: Set<String> = []
             for row in nextRows {
                 if let step = row.workStatus?.singleLiveStep {
@@ -3256,6 +3274,7 @@ import simd
             let screenY = Float(vpRect.minY) + docY - curScroll
             if screenY > botCull { break }
             if screenY + h < topCull { continue }
+            liveMotion.drewRow(at: i)
 
             let xInset: CGFloat = row.indented ? 16 : 0
             let rowRect = CGRect(x: colRect.minX + xInset, y: CGFloat(screenY), width: colRect.width - xInset, height: CGFloat(h))
@@ -3489,8 +3508,9 @@ import simd
             }
             if streaming {
                 let pulse = 0.45 + 0.55 * abs(sinf(pulseTime * 5.0))
-                ctx.addRect(CGRect(x: CGFloat(textX), y: CGFloat(y - 2), width: 7, height: 14), radiusPt: 3.5,
-                            fill: palette.link, opacity: pulse * alpha, clipPt: clip, layer: .cards)
+                let cursor = CGRect(x: CGFloat(textX), y: CGFloat(y - 2), width: 7, height: 14)
+                ctx.addRect(cursor, radiusPt: 3.5, fill: palette.link, opacity: pulse * alpha, clipPt: clip, layer: .cards)
+                liveMotion.drewEveryFrame(cursor, clip: clip, opacity: alpha)
             } else {
                 let hasTime = showMessageTimes && timeLabel != nil
                 if hasTime || showCopyFinal {
@@ -3547,6 +3567,7 @@ import simd
             if ws?.isRunning == true && ws?.turnEnded != true {
                 if let elapsed = Self.formatLiveElapsed(iso8601: ws?.startedAt) {
                     parts.append("Working for \(elapsed)")
+                    liveMotion.drewEverySecond(headerRect, clip: clip, opacity: alpha)
                 } else {
                     parts.append("Working")
                 }
@@ -3610,6 +3631,7 @@ import simd
                                     radius: 4.2, dotSize: 1.6, color: palette.link, alpha: alpha, clip: slotClip)
                 }
                 let tr = liveStepTransitions[row.id] ?? LiveStepTransition(current: liveStep, previous: nil, progress: 1.0)
+                liveMotion.drewLiveStep(row: row.id, slotRect, clip: clip, opacity: alpha)
                 let t = max(0, min(1, tr.progress))
                 let ease = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
                 let rollRect = CGRect(x: slotRect.minX + 18, y: slotRect.minY, width: max(20, slotRect.width - 18), height: slotRect.height)
@@ -3634,6 +3656,7 @@ import simd
                     ctx.addRect(CGRect(x: rect.minX + 4 + CGFloat(idx) * 5.5, y: rect.midY - 2, width: 3.5, height: 3.5),
                                 radiusPt: 1.75, fill: palette.link, opacity: alpha * phase, clipPt: clip, layer: .cards)
                 }
+                liveMotion.drewEveryFrame(CGRect(x: rect.minX + 4, y: rect.midY - 2, width: 14.5, height: 3.5), clip: clip, opacity: alpha)
             } else {
                 drawSpinnerRing(ctx: ctx, centerX: Float(rect.minX) + 8, centerY: Float(rect.midY),
                                 radius: 4.5, dotSize: 1.8, color: palette.link, alpha: alpha, clip: clip)
@@ -3644,6 +3667,7 @@ import simd
                 rightX -= ew
                 ctx.drawText(elapsed, xPt: rightX, yPt: Float(rect.midY) - 7, role: .mono, sizePt: 11,
                              color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
+                liveMotion.drewEverySecond(rect, clip: clip, opacity: alpha)
                 rightX -= 8
             }
             ctx.drawText(label, xPt: Float(rect.minX) + 24, yPt: Float(rect.midY) - 7.5, role: .medium,
@@ -4393,6 +4417,9 @@ import simd
         alpha: Float,
         clip: CGRect
     ) {
+        let extent = CGFloat(radius + dotSize)
+        liveMotion.drewEveryFrame(CGRect(x: CGFloat(centerX) - extent, y: CGFloat(centerY) - extent, width: extent * 2, height: extent * 2),
+                                  clip: clip, opacity: alpha)
         let dotCount = 6
         let baseAngle = pulseTime * 5.2
         for i in 0..<dotCount {
