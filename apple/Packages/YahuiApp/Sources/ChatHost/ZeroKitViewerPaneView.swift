@@ -167,10 +167,6 @@ import ZeroKitMac
         super.keyDown(with: event)
     }
 
-    @objc public func copy(_ sender: Any?) {
-        _ = viewer?.canvasController.copySelection()
-    }
-
     static func command(for e: NSEvent) -> String? {
         let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let k = e.charactersIgnoringModifiers?.lowercased() ?? ""

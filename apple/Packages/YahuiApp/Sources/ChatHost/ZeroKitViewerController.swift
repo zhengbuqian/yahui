@@ -1064,6 +1064,40 @@ private extension FileRef {
     var isDiff: Bool { diff != nil }
 }
 
+// MARK: - Selectable Text
+
+/// One selectable text of the viewer, exactly as copy returns it: the selectable lines of a view (the source
+/// lines, the diff lines of one column, or the Markdown text blocks) joined by a newline, each line whole however
+/// it wraps on screen, empty lines and every space kept. Each drawn piece of a line is registered at its offset
+/// here, so the selection's offsets index this text, and copy cuts it by the selected range.
+struct ZeroKitViewerSelectionText {
+    let text: NSString
+    /// Per row of the view: the range of its line in `text`; nil for a row without a selectable line (a fold, the
+    /// empty side of a split row, a Markdown block that is not selectable).
+    let rowRanges: [NSRange?]
+
+    init(rows: [String?]) {
+        var ranges: [NSRange?] = []
+        ranges.reserveCapacity(rows.count)
+        var lines: [String] = []
+        lines.reserveCapacity(rows.count)
+        var pos = 0
+        for row in rows {
+            guard let row else {
+                ranges.append(nil)
+                continue
+            }
+            if !lines.isEmpty { pos += 1 }
+            let len = (row as NSString).length
+            ranges.append(NSRange(location: pos, length: len))
+            lines.append(row)
+            pos += len
+        }
+        rowRanges = ranges
+        text = lines.joined(separator: "\n") as NSString
+    }
+}
+
 // MARK: - ZeroKitViewerCanvasController (120Hz Metal Renderer)
 
 @MainActor public final class ZeroKitViewerCanvasController: ZeroKitPageController {
@@ -1098,7 +1132,12 @@ private extension FileRef {
     private var gutterRects: [CGRect] = []
     /// The one sideways scroll area: the whole pane while its widest line is wider than the pane.
     static let horizontalScrollZoneID = "viewer-hscroll"
-    private var blockPlainTextByIndex: [Int: String] = [:]
+    /// The selectable texts of the view drawn last, by the selection's block index: one for a file or a unified
+    /// diff, one per column for a split diff.
+    private var selectionTexts: [ZeroKitViewerSelectionText] = []
+    private var selectionTextsKey: String = ""
+    /// The selectable text a drag started in; its moving end stays in it (a split diff's column).
+    private var dragBlock: Int?
     private var interactiveHitIds: Set<String> = []
     private var actionLinks: [String: String] = [:]
     private var actionCommands: [String: String] = [:]
@@ -1112,7 +1151,10 @@ private extension FileRef {
     private var cachedHighlightsTabKey: String = ""
     private var cachedHighlightedLines: [[ZeroKitCodeHighlighter.Span]] = []
     private var cachedSourceMaxLineW: Float = 0
-    private var cachedWrappedSource: (tabKey: String, widthInt: Int, wrap: Bool, lines: [(lineNumber: Int, text: String, spans: [ZeroKitCodeHighlighter.Span])])?
+    private var cachedWrappedSource: (tabKey: String, widthInt: Int, wrap: Bool, lines: [SourceRow])?
+    /// A drawn row of the source view: its line's number on the line's first row (0 on the rest of a wrapped
+    /// line), its text, its offset in the selectable text, and its syntax spans.
+    private typealias SourceRow = (lineNumber: Int, text: String, start: Int, spans: [ZeroKitCodeHighlighter.Span])
     private var cachedMarkdownLayout: (tabKey: String, widthInt: Int, height: Float, blocks: [MarkdownBlockLayout])?
 
     public var isScrollingInMotion: Bool {
@@ -1126,6 +1168,7 @@ private extension FileRef {
     public func invalidateLayout() {
         cachedWrappedSource = nil
         cachedMarkdownLayout = nil
+        selectionTextsKey = ""
         requestRender(immediateWake: true)
     }
 
@@ -1133,6 +1176,7 @@ private extension FileRef {
         textSelection.clear()
         cachedWrappedSource = nil
         cachedMarkdownLayout = nil
+        selectionTextsKey = ""
         horizontalOffset = viewer?.activeTab?.scrollX ?? 0
         if let line = jumpToLine ?? viewer?.activeTab?.line, line > 0 {
             highlightedLine = line
@@ -1239,7 +1283,6 @@ private extension FileRef {
         textSelection.beginFrame()
         selectableTextZones.removeAll(keepingCapacity: true)
         gutterRects.removeAll(keepingCapacity: true)
-        blockPlainTextByIndex.removeAll(keepingCapacity: true)
         interactiveHitIds.removeAll(keepingCapacity: true)
         actionLinks.removeAll(keepingCapacity: true)
         actionCommands.removeAll(keepingCapacity: true)
@@ -1404,7 +1447,7 @@ private extension FileRef {
             }
 
             if textSelection.hasSelection {
-                for selRect in textSelection.selectionRects(atlas: ctx.atlas) {
+                for selRect in selectionHighlightRects(atlas: ctx.atlas) {
                     let clipped = selRect.intersection(vpRect)
                     if !clipped.isEmpty {
                         ctx.addRect(clipped, radiusPt: 2, fill: palette.selection, clipPt: vpRect, layer: .cardOverlays)
@@ -1439,6 +1482,9 @@ private extension FileRef {
             // Measured once per content: per frame it would cost every resize and scroll frame its budget.
             cachedSourceMaxLineW = Float(lines.prefix(2000).map { ctx.atlas.measureWidth(text: $0, role: .mono, sizePt: monoSz) }.max() ?? 0)
         }
+        useSelectionTexts(key: "source|\(contentKey)") { [ZeroKitViewerSelectionText(rows: lines)] }
+        let lineRanges = selectionTexts[0].rowRanges
+        func lineStart(_ i: Int) -> Int { lineRanges[i]?.location ?? 0 }
 
         let lineH: Float = 20.0
         let digits = max(3, String(max(1, lines.count)).count)
@@ -1446,24 +1492,25 @@ private extension FileRef {
         let textX = Float(vpRect.minX) + gutterW + 10.0
         let availTextW = max(140.0, Float(vpRect.width) - gutterW - 22.0)
 
-        let visualRows: [(lineNumber: Int, text: String, spans: [ZeroKitCodeHighlighter.Span])]
+        let visualRows: [SourceRow]
         if wrapLines {
             let widthInt = Int(availTextW.rounded())
             if let cached = cachedWrappedSource, cached.tabKey == contentKey, cached.widthInt == widthInt, cached.wrap == true {
                 visualRows = cached.lines
             } else {
-                var built: [(Int, String, [ZeroKitCodeHighlighter.Span])] = []
+                var built: [SourceRow] = []
                 built.reserveCapacity(lines.count)
                 for i in 0..<lines.count {
                     let wrapped = wrapMonoLine(lines[i], sizePt: monoSz, maxWidthPt: availTextW, atlas: ctx.atlas)
                     let rowSpans = i < cachedHighlightedLines.count ? cachedHighlightedLines[i] : [ZeroKitCodeHighlighter.Span(role: .plain, text: lines[i])]
                     if wrapped.count <= 1 {
-                        built.append((i + 1, wrapped.first ?? lines[i], rowSpans))
+                        built.append((i + 1, wrapped.first ?? lines[i], lineStart(i), rowSpans))
                     } else {
                         var segStart = 0
                         for (wi, seg) in wrapped.enumerated() {
                             let segLen = (seg as NSString).length
-                            built.append((wi == 0 ? i + 1 : 0, seg, Self.sliceSpans(rowSpans, utf16Range: NSRange(location: segStart, length: segLen))))
+                            built.append((wi == 0 ? i + 1 : 0, seg, lineStart(i) + segStart,
+                                          Self.sliceSpans(rowSpans, utf16Range: NSRange(location: segStart, length: segLen))))
                             segStart += segLen
                         }
                     }
@@ -1475,7 +1522,7 @@ private extension FileRef {
             horizontalOffset = 0
         } else {
             visualRows = (0..<lines.count).map { i in
-                (i + 1, lines[i], i < cachedHighlightedLines.count ? cachedHighlightedLines[i] : [ZeroKitCodeHighlighter.Span(role: .plain, text: lines[i])])
+                (i + 1, lines[i], lineStart(i), i < cachedHighlightedLines.count ? cachedHighlightedLines[i] : [ZeroKitCodeHighlighter.Span(role: .plain, text: lines[i])])
             }
             maxHorizontalOffset = max(0, cachedSourceMaxLineW - availTextW + 32)
             horizontalOffset = max(0, min(horizontalOffset, maxHorizontalOffset))
@@ -1562,15 +1609,15 @@ private extension FileRef {
                 let measuredW = max(20.0, Float(ctx.atlas.measureWidth(text: vr.text, role: .mono, sizePt: monoSz)))
                 let selLine = SelectableLine(
                     blockID: "viewer-src",
-                    blockIndex: idx,
-                    lineOrdinal: 0,
+                    blockIndex: 0,
+                    lineOrdinal: idx,
+                    blockUTF16Start: vr.start,
                     text: vr.text,
                     rectPt: CGRect(x: CGFloat(drawX), y: CGFloat(y), width: CGFloat(measuredW), height: CGFloat(lineH)),
                     role: .mono,
                     sizePt: monoSz
                 )
                 textSelection.register(selLine)
-                blockPlainTextByIndex[idx] = vr.text
                 selectableTextZones.append(rowRect)
             }
         }
@@ -1601,6 +1648,13 @@ private extension FileRef {
         let contentH = Float(max(1, rows.count)) * rowH + 28.0
         scroll.updateExtents(content: contentH, viewport: max(40, Float(vpRect.height)))
         if scroll.offset > scroll.maxOffset { scroll.snapTo(scroll.maxOffset) }
+        useSelectionTexts(key: "unified|\(tabId)|\(rows.count)") {
+            [ZeroKitViewerSelectionText(rows: rows.map { row -> String? in
+                if case let .line(_, _, _, _, t, _) = row { return t }
+                return nil
+            })]
+        }
+        let lineRanges = selectionTexts[0].rowRanges
 
         let availW = max(120, Float(vpRect.width) - leftChromeW - 16)
         let maxW = Float(rows.prefix(1500).compactMap { row -> CGFloat? in
@@ -1726,10 +1780,10 @@ private extension FileRef {
                 }
 
                 let mw = max(20.0, Float(ctx.atlas.measureWidth(text: text, role: .mono, sizePt: monoSz)))
-                textSelection.register(SelectableLine(blockID: "viewer-udiff", blockIndex: idx, lineOrdinal: 0, text: text,
+                textSelection.register(SelectableLine(blockID: "viewer-udiff", blockIndex: 0, lineOrdinal: idx,
+                                                      blockUTF16Start: lineRanges[idx]?.location ?? 0, text: text,
                                                       rectPt: CGRect(x: CGFloat(textX), y: CGFloat(y), width: CGFloat(mw), height: CGFloat(rowH)),
                                                       role: .mono, sizePt: monoSz))
-                blockPlainTextByIndex[idx] = text
                 selectableTextZones.append(codeArea)
             }
         }
@@ -1759,6 +1813,16 @@ private extension FileRef {
         let contentH = Float(max(1, rows.count)) * rowH + 28.0
         scroll.updateExtents(content: contentH, viewport: max(40, Float(vpRect.height)))
         if scroll.offset > scroll.maxOffset { scroll.snapTo(scroll.maxOffset) }
+        // Each column is its own selectable text: block 0 the old side, block 1 the new side.
+        useSelectionTexts(key: "split|\(tabId)|\(rows.count)") {
+            [ZeroKitViewerSelectionText(rows: rows.map { row -> String? in
+                if case let .line(_, left, _, _, _) = row { return left?.text }
+                return nil
+            }), ZeroKitViewerSelectionText(rows: rows.map { row -> String? in
+                if case let .line(_, _, right, _, _) = row { return right?.text }
+                return nil
+            })]
+        }
 
         let paneAvail = max(90, halfW - gutterW - 14)
         let maxSideW = Float(rows.prefix(1500).compactMap { row -> CGFloat? in
@@ -1818,7 +1882,8 @@ private extension FileRef {
                     languageId: document.languageId,
                     matches: matchesBySideRow["L:\(idx)"] ?? [],
                     currentMatchIndex: currentMatchIndex,
-                    blockIdx: idx * 2,
+                    side: 0,
+                    rowIdx: idx,
                     y: y,
                     rowH: rowH,
                     monoSz: monoSz,
@@ -1834,7 +1899,8 @@ private extension FileRef {
                     languageId: document.languageId,
                     matches: matchesBySideRow["R:\(idx)"] ?? [],
                     currentMatchIndex: currentMatchIndex,
-                    blockIdx: idx * 2 + 1,
+                    side: 1,
+                    rowIdx: idx,
                     y: y,
                     rowH: rowH,
                     monoSz: monoSz,
@@ -1854,7 +1920,8 @@ private extension FileRef {
         languageId: String,
         matches: [(Int, NSRange)],
         currentMatchIndex: Int,
-        blockIdx: Int,
+        side: Int,
+        rowIdx: Int,
         y: Float,
         rowH: Float,
         monoSz: CGFloat,
@@ -1921,11 +1988,13 @@ private extension FileRef {
             curX += ctx.drawText(span.text, xPt: curX, yPt: y + 2.5, role: .mono, sizePt: monoSz,
                                  color: palette.syntaxColor(for: span.role), clipPt: codeClip, layer: .cards)
         }
-        let mw = max(20.0, Float(ctx.atlas.measureWidth(text: cell.text, role: .mono, sizePt: monoSz)))
-        textSelection.register(SelectableLine(blockID: "viewer-sdiff", blockIndex: blockIdx, lineOrdinal: 0, text: cell.text,
+        // The line ends at its column's edge, so a press in the other column never lands on it.
+        let mw = max(20.0, min(Float(ctx.atlas.measureWidth(text: cell.text, role: .mono, sizePt: monoSz)), Float(codeClip.maxX) - textX))
+        let start = side < selectionTexts.count ? selectionTexts[side].rowRanges[rowIdx]?.location ?? 0 : 0
+        textSelection.register(SelectableLine(blockID: "viewer-sdiff", blockIndex: side, lineOrdinal: rowIdx, blockUTF16Start: start,
+                                              text: cell.text,
                                               rectPt: CGRect(x: CGFloat(textX), y: CGFloat(y), width: CGFloat(mw), height: CGFloat(rowH)),
                                               role: .mono, sizePt: monoSz))
-        blockPlainTextByIndex[blockIdx] = cell.text
         selectableTextZones.append(CGRect(x: codeClip.minX, y: CGFloat(y), width: codeClip.width, height: CGFloat(rowH)))
     }
 
@@ -1972,6 +2041,18 @@ private extension FileRef {
         if scroll.offset > scroll.maxOffset { scroll.snapTo(scroll.maxOffset) }
         maxHorizontalOffset = 0
         horizontalOffset = 0
+        // The selectable blocks are the headings and paragraphs, one line each in the selectable text.
+        useSelectionTexts(key: "markdown|\(tab.id)|\(tab.revision ?? "-")|\(blocks.count)") {
+            [ZeroKitViewerSelectionText(rows: blocks.map { block -> String? in
+                switch block {
+                case .heading(_, let inlines), .paragraph(let inlines):
+                    let text = inlinesPlainText(inlines)
+                    return text.isEmpty ? nil : text
+                default:
+                    return nil
+                }
+            })]
+        }
 
         var y = Float(vpRect.minY) + 20 - scroll.offset
         var bIdx = 0
@@ -2087,24 +2168,25 @@ private extension FileRef {
             let sz: CGFloat = level == 1 ? 21 : (level == 2 ? 17.5 : 15)
             let lh = Float(sz) * 1.35
             var cy = y
+            var cursor = 0
             for (li, line) in item.lines.enumerated() {
                 ctx.drawText(line, xPt: x, yPt: cy, role: .semibold, sizePt: sz, color: palette.textPrimary, maxWidthPt: CGFloat(width), clipPt: vpRect, layer: .cards)
                 let mw = Float(ctx.atlas.measureWidth(text: line, role: .semibold, sizePt: sz))
-                textSelection.register(SelectableLine(blockID: "md-\(blockIdx)", blockIndex: blockIdx, lineOrdinal: li, text: line,
-                                                      rectPt: CGRect(x: CGFloat(x), y: CGFloat(cy), width: CGFloat(min(width, mw)), height: CGFloat(lh)),
-                                                      role: .semibold, sizePt: sz))
+                registerMarkdownLine(line, blockIdx: blockIdx, lineOrdinal: li, cursor: &cursor,
+                                     rectPt: CGRect(x: CGFloat(x), y: CGFloat(cy), width: CGFloat(min(width, mw)), height: CGFloat(lh)),
+                                     role: .semibold, sizePt: sz)
                 cy += lh
             }
-            blockPlainTextByIndex[blockIdx] = item.lines.joined(separator: "\n")
 
         case .paragraph(let inlines):
             var cy = y
+            var cursor = 0
             for (li, line) in item.lines.enumerated() {
                 ctx.drawText(line, xPt: x, yPt: cy, role: .regular, sizePt: 13.5, color: palette.textPrimary, maxWidthPt: CGFloat(width), clipPt: vpRect, layer: .cards)
                 let mw = Float(ctx.atlas.measureWidth(text: line, role: .regular, sizePt: 13.5))
-                textSelection.register(SelectableLine(blockID: "md-\(blockIdx)", blockIndex: blockIdx, lineOrdinal: li, text: line,
-                                                      rectPt: CGRect(x: CGFloat(x), y: CGFloat(cy), width: CGFloat(min(width, mw)), height: 20.5),
-                                                      role: .regular, sizePt: 13.5))
+                registerMarkdownLine(line, blockIdx: blockIdx, lineOrdinal: li, cursor: &cursor,
+                                     rectPt: CGRect(x: CGFloat(x), y: CGFloat(cy), width: CGFloat(min(width, mw)), height: 20.5),
+                                     role: .regular, sizePt: 13.5)
                 cy += 20.5
             }
             // Register first link hit region if paragraph carries an inline link
@@ -2115,7 +2197,6 @@ private extension FileRef {
                 interactiveHitIds.insert(hitId)
                 ctx.registerHit(HitRegion(id: hitId, rectPt: r, clipRectPt: vpRect, zOrder: 2, role: .link, label: href))
             }
-            blockPlainTextByIndex[blockIdx] = item.lines.joined(separator: "\n")
 
         case .codeBlock(let lang, let rawLines, _):
             let box = CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(width), height: CGFloat(item.height))
@@ -2223,6 +2304,23 @@ private extension FileRef {
                             opacity: 1, clipPt: vpRect, layer: .cards)
             }
         }
+    }
+
+    /// Registers drawn line `text` of Markdown block `blockIdx` where it continues the block in the selectable text
+    /// (at or after `cursor`, a position in the block that it advances), so a paragraph wrapped on screen copies as
+    /// one line, the spaces at its wrap points kept.
+    private func registerMarkdownLine(_ text: String, blockIdx: Int, lineOrdinal: Int, cursor: inout Int,
+                                      rectPt: CGRect, role: FontRole, sizePt: CGFloat) {
+        guard let doc = selectionTexts.first, blockIdx < doc.rowRanges.count, let block = doc.rowRanges[blockIdx] else { return }
+        let len = (text as NSString).length
+        var start = block.location + min(cursor, block.length)
+        if len > 0 {
+            let found = doc.text.range(of: text, options: .literal, range: NSRange(location: start, length: NSMaxRange(block) - start))
+            if found.location != NSNotFound { start = found.location }
+        }
+        cursor = min(block.length, start - block.location + len)
+        textSelection.register(SelectableLine(blockID: "md-\(blockIdx)", blockIndex: 0, lineOrdinal: lineOrdinal, blockUTF16Start: start,
+                                              text: text, rectPt: rectPt, role: role, sizePt: sizePt))
     }
 
     // MARK: - Image & Image Diff Views
@@ -2440,6 +2538,7 @@ private extension FileRef {
         let target = inGutter ? pointPt : (textSelection.nearestTextPoint(to: pointPt) ?? pointPt)
         if textSelection.beginDrag(at: target, atlas: atlas) {
             isSelectingText = true
+            dragBlock = textSelection.anchor?.blockIndex
             requestRender()
             return true
         }
@@ -2458,7 +2557,7 @@ private extension FileRef {
             requestRender(immediateWake: true)
             return
         }
-        if isSelectingText, let atlas = lastAtlas, let target = textSelection.nearestTextPoint(to: pointPt) {
+        if isSelectingText, let atlas = lastAtlas, let target = textSelection.nearestTextPoint(to: pointPt, inBlock: dragBlock) {
             textSelection.updateDrag(at: target, atlas: atlas)
             requestRender()
         }
@@ -2530,12 +2629,65 @@ private extension FileRef {
         return .arrow
     }
 
-    @discardableResult
-    public func copySelection() -> Bool {
-        guard textSelection.hasSelection else { return false }
-        let txt = textSelection.selectedText { [weak self] idx in
-            self?.blockPlainTextByIndex[idx] ?? ""
+    // MARK: - Selection & Copy
+
+    /// Makes the texts `build` gives the selectable texts of the view, building them only when `key` changes. A
+    /// selection made in other text is dropped: its offsets would point elsewhere.
+    private func useSelectionTexts(key: String, _ build: () -> [ZeroKitViewerSelectionText]) {
+        guard key != selectionTextsKey else { return }
+        let built = build()
+        if built.map(\.text) != selectionTexts.map(\.text) {
+            textSelection.clear()
         }
+        selectionTexts = built
+        selectionTextsKey = key
+    }
+
+    /// The selected part of the selectable text; a selection over both columns of a split diff joins its two
+    /// parts with a newline.
+    func selectedText() -> String {
+        guard let a = textSelection.anchor, let h = textSelection.head, a != h else { return "" }
+        let lo = min(a, h)
+        let hi = max(a, h)
+        var pieces: [String] = []
+        for b in lo.blockIndex...hi.blockIndex where b >= 0 && b < selectionTexts.count {
+            let text = selectionTexts[b].text
+            let s = b == lo.blockIndex ? max(0, min(text.length, lo.utf16Offset)) : 0
+            let e = b == hi.blockIndex ? max(0, min(text.length, hi.utf16Offset)) : text.length
+            if e > s { pieces.append(text.substring(with: NSRange(location: s, length: e - s))) }
+        }
+        return pieces.joined(separator: "\n")
+    }
+
+    /// What the selection highlights, exactly what copy gives: the selected characters of each drawn line, and a
+    /// narrow mark after a line whose line break is selected (at the start of an empty line), as editors draw a
+    /// selected line end.
+    func selectionHighlightRects(atlas: GlyphAtlas) -> [CGRect] {
+        var rects = textSelection.selectionRects(atlas: atlas)
+        guard let a = textSelection.anchor, let h = textSelection.head, a != h else { return rects }
+        let lo = min(a, h)
+        let hi = max(a, h)
+        for line in textSelection.lines {
+            guard let start = line.blockUTF16Start, line.blockIndex >= 0, line.blockIndex < selectionTexts.count else { continue }
+            let text = selectionTexts[line.blockIndex].text
+            let len = (line.text as NSString).length
+            let lineBreak = TextSelectionAnchor(blockIndex: line.blockIndex, utf16Offset: start + len)
+            guard start + len < text.length, text.character(at: start + len) == 10, lo <= lineBreak, lineBreak < hi else { continue }
+            let x = line.rectPt.minX + atlas.xOffset(in: line.text, utf16Index: len, role: line.role, sizePt: line.sizePt)
+            let w = max(4, atlas.measureWidth(text: " ", role: line.role, sizePt: line.sizePt))
+            rects.append(CGRect(x: x, y: line.rectPt.minY, width: w, height: line.rectPt.height))
+        }
+        return rects
+    }
+
+    /// Edit › Copy, ⌘C and the context menu's Copy reach the canvas view, which asks these two.
+    public func canCopyReadOnlySelection() -> Bool {
+        textSelection.hasSelection
+    }
+
+    @discardableResult
+    public func copyReadOnlySelection() -> Bool {
+        let txt = selectedText()
         guard !txt.isEmpty else { return false }
         NSPasteboard.yahui.clearContents()
         NSPasteboard.yahui.setString(txt, forType: .string)
@@ -2549,8 +2701,8 @@ private extension FileRef {
         guard let viewer, let tab = viewer.activeTab else { return nil }
         let menu = NSMenu(title: "Viewer")
         if textSelection.hasSelection {
-            let copyItem = NSMenuItem(title: "Copy", action: #selector(menuCopy(_:)), keyEquivalent: "c")
-            copyItem.target = self
+            let copyItem = NSMenuItem(title: "Copy", action: #selector(ZeroKitCanvasView.copy(_:)), keyEquivalent: "c")
+            copyItem.target = canvasView
             menu.addItem(copyItem)
             menu.addItem(.separator())
         }
@@ -2592,10 +2744,6 @@ private extension FileRef {
             menu.addItem(ext)
         }
         return menu
-    }
-
-    @objc private func menuCopy(_ sender: Any?) {
-        _ = copySelection()
     }
 
     @objc private func menuCommand(_ sender: NSMenuItem) {

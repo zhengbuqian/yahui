@@ -6338,10 +6338,10 @@ extension NativeTextSelection {
     /// Where a press or drag at `pt` lands in the text, as a document does it: `pt` itself on a line; on blank
     /// space, a point on the nearest line by vertical distance (by horizontal distance among lines that share
     /// the band, such as table cells side by side), its x clamped into the line, so left of the line gives its
-    /// start and right of it gives its end. Nil when no line is drawn.
-    func nearestTextPoint(to pt: CGPoint) -> CGPoint? {
+    /// start and right of it gives its end. Nil when no line is drawn. With `block`, only that block's lines count.
+    func nearestTextPoint(to pt: CGPoint, inBlock block: Int? = nil) -> CGPoint? {
         var best: (rect: CGRect, dy: CGFloat, dx: CGFloat)?
-        for line in lines {
+        for line in lines where block == nil || line.blockIndex == block {
             let r = line.rectPt
             // The slack the selection's own hit test gives a line.
             if r.insetBy(dx: -4, dy: -2).contains(pt) { return pt }

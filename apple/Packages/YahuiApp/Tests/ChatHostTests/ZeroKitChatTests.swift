@@ -2231,7 +2231,7 @@ struct ZeroKitChatTests {
             ctl.handlePointerUp(pointPt: path.last ?? start)
             _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
             let range = [ctl.textSelection.anchor, ctl.textSelection.head]
-            let copied = ctl.copySelection() ? NSPasteboard.yahui.string(forType: .string) : nil
+            let copied = ctl.copyReadOnlySelection() ? NSPasteboard.yahui.string(forType: .string) : nil
             return (pressed, range, copied)
         }
         let importLine = try line("import Foundation")
@@ -2329,6 +2329,238 @@ struct ZeroKitChatTests {
         _ = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
         #expect(ctl.textSelection.lines.contains { $0.text == wide })
         #expect(ctl.maxHorizontalOffset > 100, "the reloaded wide line can be scrolled to")
+    }
+
+    /// Presses at character `a.1` of drawn line `a.0`, drags to character `b.1` of drawn line `b.0`, releases, and
+    /// draws a frame.
+    @MainActor
+    private static func viewerDrag(_ ctl: ZeroKitViewerCanvasController, _ canvas: ZeroKitCanvasView,
+                                   from a: (SelectableLine, Int), to b: (SelectableLine, Int)) throws {
+        let atlas = canvas.compositor.atlas
+        let p1 = caretPoint(b.0, b.1, atlas: atlas)
+        _ = ctl.handlePointerDown(pointPt: caretPoint(a.0, a.1, atlas: atlas), clickCount: 1, modifiers: [])
+        ctl.handlePointerDrag(pointPt: p1)
+        ctl.handlePointerUp(pointPt: p1)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+    }
+
+    /// What copying the viewer's selection puts on the pasteboard named `pasteboard`; nil when it copies nothing.
+    @MainActor
+    private static func viewerCopy(_ ctl: ZeroKitViewerCanvasController, pasteboard: String) -> String? {
+        YahuiPasteboard.$scoped.withValue(pasteboard) {
+            NSPasteboard.yahui.clearContents()
+            return ctl.copyReadOnlySelection() ? NSPasteboard.yahui.string(forType: .string) : nil
+        }
+    }
+
+    @MainActor
+    @Test func viewerCopyKeepsEmptyLinesIndentationAndTrailingSpaces() async throws {
+        let fileLines = ["struct Sample {", "    let first = 1", "", "", "    let second = 2   ", "", "}"]
+        let path = "Sources/Sample.swift"
+        let (viewer, container, _, model) = try await Self.openViewerFile(path, files: [path: fileLines.joined(separator: "\n")])
+        defer { withExtendedLifetime(model) {} }
+        let pasteboard = "yahui-test-viewer-copy-\(UUID().uuidString)"
+        defer { NSPasteboard(name: NSPasteboard.Name(pasteboard)).releaseGlobally() }
+        let ctl = viewer.canvasController
+        let canvas = container.canvasView
+        let atlas = canvas.compositor.atlas
+        let rows = ctl.textSelection.lines
+        try #require(rows.map(\.text) == fileLines)
+        func copies(from a: (Int, Int), to b: (Int, Int)) throws -> String? {
+            try Self.viewerDrag(ctl, canvas, from: (rows[a.0], a.1), to: (rows[b.0], b.1))
+            return Self.viewerCopy(ctl, pasteboard: pasteboard)
+        }
+        // The rows that show selection: a highlight on the row's height; on an empty row it starts at the row's start.
+        func highlightedRows() -> [Int] {
+            let rects = ctl.selectionHighlightRects(atlas: atlas)
+            return rows.indices.filter { i in
+                rects.contains { r in
+                    r.minY <= rows[i].rectPt.midY && rows[i].rectPt.midY <= r.maxY
+                        && (!rows[i].text.isEmpty || abs(r.minX - rows[i].rectPt.minX) < 1)
+                }
+            }
+        }
+
+        // Across indented lines, two empty lines, a line ending in spaces and another empty line.
+        #expect(try copies(from: (0, 7), to: (6, 1)) == "Sample {\n    let first = 1\n\n\n    let second = 2   \n\n}")
+        #expect(highlightedRows() == [0, 1, 2, 3, 4, 5, 6])
+        // From a line's end: its line break and the empty lines after it.
+        #expect(try copies(from: (1, 17), to: (4, 8)) == "\n\n\n    let ")
+        #expect(highlightedRows() == [1, 2, 3, 4])
+        // Ending at the start of an empty line: up to and including the line break before it.
+        #expect(try copies(from: (4, 4), to: (5, 0)) == "let second = 2   \n")
+        #expect(highlightedRows() == [4])
+        // From the start of an empty line, dragged upwards.
+        #expect(try copies(from: (3, 0), to: (1, 8)) == "first = 1\n\n")
+        #expect(highlightedRows() == [1, 2])
+    }
+
+    @MainActor
+    @Test func viewerCopyKeepsASoftWrappedLineWhole() async throws {
+        let words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet",
+                     "kilo", "lima", "mike", "november", "oscar", "papa"]
+        let long = "    let note = \"" + words.joined(separator: " ") + "\""
+        let fileLines = ["func wrapped() {", long, "", "    return", "}"]
+        let paragraph = "This paragraph is long enough to wrap onto several lines in a narrow pane, and every wrap point is a space."
+        let path = "Sources/Wrapped.swift"
+        let (viewer, container, _, model) = try await Self.openViewerFile(
+            path,
+            files: [path: fileLines.joined(separator: "\n"), "Notes.md": "# Notes\n\n\(paragraph)\n\n## Next steps\n"],
+            size: CGSize(width: 420, height: 400)
+        )
+        defer { withExtendedLifetime(model) {} }
+        let pasteboard = "yahui-test-viewer-copy-\(UUID().uuidString)"
+        defer { NSPasteboard(name: NSPasteboard.Name(pasteboard)).releaseGlobally() }
+        let ctl = viewer.canvasController
+        let canvas = container.canvasView
+        viewer.command("toggleWrap")
+        #expect(viewer.wrapLines)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        var rows = ctl.textSelection.lines
+        func line(_ text: String) throws -> SelectableLine { try #require(rows.first { $0.text == text }) }
+        let segments = rows.filter { !$0.text.isEmpty && $0.text != long && long.contains($0.text) }
+        try #require(segments.count >= 2, "the long line wraps")
+        try #require(segments.map(\.text).joined() == long)
+        let first = segments[0], last = segments[segments.count - 1]
+        let longNS = long as NSString
+
+        // Across the wrapped line: no line break at its wrap points.
+        try Self.viewerDrag(ctl, canvas, from: (try line("func wrapped() {"), 5), to: (try line("    return"), 6))
+        #expect(Self.viewerCopy(ctl, pasteboard: pasteboard) == "wrapped() {\n\(long)\n\n    re")
+        // Inside the wrapped line, from its first row to its last.
+        try Self.viewerDrag(ctl, canvas, from: (first, 4), to: (last, 3))
+        let lastStart = longNS.length - (last.text as NSString).length
+        #expect(Self.viewerCopy(ctl, pasteboard: pasteboard) == longNS.substring(with: NSRange(location: 4, length: lastStart + 3 - 4)))
+
+        // A Markdown preview paragraph wrapped in the pane copies as one line.
+        model.filePanel.open(FileRef(machineId: "m1", scope: .workspace("ws1"), path: "Notes.md"), preview: false)
+        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        try await Task.sleep(for: .milliseconds(80))
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        rows = ctl.textSelection.lines
+        let paraRows = rows.filter { !$0.text.isEmpty && paragraph.contains($0.text) }
+        try #require(paraRows.count >= 2, "the paragraph wraps")
+        try Self.viewerDrag(ctl, canvas, from: (paraRows[0], 5), to: (try line("Next steps"), 4))
+        #expect(Self.viewerCopy(ctl, pasteboard: pasteboard) == String(paragraph.dropFirst(5)) + "\nNext")
+    }
+
+    @MainActor
+    @Test func viewerDiffCopyKeepsEmptyLinesInUnifiedAndSplitLayouts() async throws {
+        let path = "Sources/Pair.swift"
+        let (viewer, container, _, model) = try await Self.openViewerFile(
+            path,
+            files: [path: "let a = 1"],
+            oldSide: "let a = 1\n\nlet b = 2\n    let c = 3  \nlet d = 4",
+            newSide: "let a = 1\n\nlet b = 20\n\n    let c = 3  \nlet d = 4"
+        )
+        defer { withExtendedLifetime(model) {} }
+        let pasteboard = "yahui-test-viewer-copy-\(UUID().uuidString)"
+        defer { NSPasteboard(name: NSPasteboard.Name(pasteboard)).releaseGlobally() }
+        let ctl = viewer.canvasController
+        let canvas = container.canvasView
+        let cf = ChangedFile(path: path, section: "unstaged", status: "modified",
+                             old: GitSide(version: .head, path: path), new: GitSide(version: .worktree, path: path))
+        model.openChange(machineId: "m1", workspaceId: "ws1", file: cf, pinned: true)
+        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        try await Task.sleep(for: .milliseconds(80))
+
+        // Unified: a selection copies the text of each line, without the +/- marks or line numbers.
+        viewer.setDiffLayout("unified")
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let unified = ctl.textSelection.lines
+        try #require(unified.map(\.text) == ["let a = 1", "", "let b = 2", "let b = 20", "", "    let c = 3  ", "let d = 4"])
+        try Self.viewerDrag(ctl, canvas, from: (unified[0], 4), to: (unified[5], 15))
+        #expect(Self.viewerCopy(ctl, pasteboard: pasteboard) == "a = 1\n\nlet b = 2\nlet b = 20\n\n    let c = 3  ")
+
+        // Split: a selection stays on the side it starts on and copies that side's lines.
+        viewer.setDiffLayout("split")
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let mid = canvas.bounds.midX
+        let left = ctl.textSelection.lines.filter { $0.rectPt.minX < mid }
+        let right = ctl.textSelection.lines.filter { $0.rectPt.minX >= mid }
+        try #require(left.map(\.text) == ["let a = 1", "", "let b = 2", "    let c = 3  ", "let d = 4"])
+        try #require(right.map(\.text) == ["let a = 1", "", "let b = 20", "", "    let c = 3  ", "let d = 4"])
+        try Self.viewerDrag(ctl, canvas, from: (left[0], 4), to: (left[3], 15))
+        #expect(Self.viewerCopy(ctl, pasteboard: pasteboard) == "a = 1\n\nlet b = 2\n    let c = 3  ")
+        try Self.viewerDrag(ctl, canvas, from: (right[2], 4), to: (right[4], 4))
+        #expect(Self.viewerCopy(ctl, pasteboard: pasteboard) == "b = 20\n\n    ")
+        // Dragged across into the other side: the selection keeps to the side it started on.
+        _ = ctl.handlePointerDown(pointPt: Self.caretPoint(left[0], 4, atlas: canvas.compositor.atlas), clickCount: 1, modifiers: [])
+        let intoRight = CGPoint(x: right[2].rectPt.minX + 30, y: right[2].rectPt.midY)
+        ctl.handlePointerDrag(pointPt: intoRight)
+        ctl.handlePointerUp(pointPt: intoRight)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(Self.viewerCopy(ctl, pasteboard: pasteboard) == "a = 1\n\nlet b = 2")
+    }
+
+    @MainActor
+    @Test func viewerAnswersTheStandardCopyCommandAfterAClick() async throws {
+        let path = "Sources/Copy.swift"
+        let (viewer, container, _, model) = try await Self.openViewerFile(path, files: [path: "let first = 1\n\nlet third = 3"])
+        defer { withExtendedLifetime(model) {} }
+        let pasteboard = "yahui-test-viewer-copy-\(UUID().uuidString)"
+        defer { NSPasteboard(name: NSPasteboard.Name(pasteboard)).releaseGlobally() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 480), styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = container
+        container.layoutSubtreeIfNeeded()
+        let ctl = viewer.canvasController
+        let canvas = container.canvasView
+        let atlas = canvas.compositor.atlas
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let rows = ctl.textSelection.lines
+        try #require(rows.map(\.text) == ["let first = 1", "", "let third = 3"])
+
+        func mouse(_ type: NSEvent.EventType, _ pt: CGPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(pt, to: nil), modifierFlags: [], timestamp: 0,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        func click(_ a: CGPoint, dragTo b: CGPoint? = nil) throws {
+            canvas.mouseDown(with: try mouse(.leftMouseDown, a))
+            if let b { canvas.mouseDragged(with: try mouse(.leftMouseDragged, b)) }
+            canvas.mouseUp(with: try mouse(.leftMouseUp, b ?? a))
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        }
+        // Edit › Copy (⌘C) goes to the first responder, or the first responder after it that implements copy.
+        let copyItem = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        func copyTarget() -> NSResponder? {
+            var r = window.firstResponder
+            while let cur = r {
+                if cur.responds(to: #selector(NSText.copy(_:))) { return cur }
+                r = cur.nextResponder
+            }
+            return nil
+        }
+        func copyEnabled() -> Bool {
+            guard let t = copyTarget() else { return false }
+            return (t as? NSMenuItemValidation)?.validateMenuItem(copyItem) ?? true
+        }
+        func performCopy() -> String? {
+            YahuiPasteboard.$scoped.withValue(pasteboard) {
+                NSPasteboard.yahui.clearContents()
+                _ = window.firstResponder?.tryToPerform(#selector(NSText.copy(_:)), with: copyItem)
+                return NSPasteboard.yahui.string(forType: .string)
+            }
+        }
+
+        // A click on the text makes the viewer the first responder; with nothing selected Copy is off.
+        try click(Self.caretPoint(rows[0], 4, atlas: atlas))
+        #expect(window.firstResponder === canvas)
+        #expect(!ctl.textSelection.hasSelection)
+        #expect(!copyEnabled())
+        // A drag selects; Copy is on and copies the selection.
+        try click(Self.caretPoint(rows[0], 4, atlas: atlas), dragTo: Self.caretPoint(rows[2], 9, atlas: atlas))
+        #expect(window.firstResponder === canvas)
+        #expect(copyEnabled())
+        #expect(performCopy() == "first = 1\n\nlet third")
+        // The context menu's Copy is the same command.
+        let menu = try #require(ctl.contextMenu(at: Self.caretPoint(rows[0], 6, atlas: atlas), hit: nil, defaultMenu: nil))
+        let menuCopy = try #require(menu.items.first { $0.title == "Copy" })
+        #expect(menuCopy.action == #selector(NSText.copy(_:)))
+        #expect((menuCopy.target as? NSMenuItemValidation)?.validateMenuItem(menuCopy) == true)
+        // A click in the line-number gutter clears the selection, and Copy is off again.
+        try click(CGPoint(x: 8, y: rows[0].rectPt.midY))
+        #expect(!ctl.textSelection.hasSelection)
+        #expect(!copyEnabled())
     }
 
     private static func jsonStringLiteral(_ raw: String) -> String {
