@@ -11,17 +11,200 @@ public final class ZeroKitChatTimeline {
         public let added: Int?
         public let removed: Int?
         public let diffLines: [String]
+        public let moveTo: String?
+
+        public init(path: String, op: String, added: Int?, removed: Int?, diffLines: [String], moveTo: String? = nil) {
+            self.path = path
+            self.op = op
+            self.added = added
+            self.removed = removed
+            self.diffLines = diffLines
+            self.moveTo = moveTo
+        }
+    }
+
+    public struct TurnRecord: Equatable, Sendable {
+        public let id: String
+        public let position: String
+        public let revision: String
+        public let state: String
+        public let outcome: String?
+        public let startedAt: String?
+        public let durationMs: Int?
+        public let summaryToolCalls: Int?
+        public let summaryFilesChanged: Int?
+        public let summaryAddedLines: Int?
+        public let summaryRemovedLines: Int?
+    }
+
+    public struct TurnChangePart: Equatable, Sendable {
+        public let itemId: String
+        public let fileIndex: Int
+
+        public init(itemId: String, fileIndex: Int) {
+            self.itemId = itemId
+            self.fileIndex = fileIndex
+        }
+    }
+
+    public struct TurnChangesFile: Equatable, Sendable {
+        public let path: String
+        public var status: String
+        public var moveTo: String?
+        public var added: Int
+        public var removed: Int
+        public var parts: [TurnChangePart]
+
+        public init(path: String, status: String, moveTo: String? = nil, added: Int = 0, removed: Int = 0, parts: [TurnChangePart] = []) {
+            self.path = path
+            self.status = status
+            self.moveTo = moveTo
+            self.added = added
+            self.removed = removed
+            self.parts = parts
+        }
+    }
+
+    public struct TurnChangesData: Equatable, Sendable {
+        public let turnId: String
+        public let turnRevision: String
+        public let filesChanged: Int
+        public let addedLines: Int
+        public let removedLines: Int
+        public let files: [TurnChangesFile]
+        public let editWorkRunIds: [String]
+    }
+
+    public struct WorkFoldLiveStep: Equatable, Sendable {
+        public let stepKey: String
+        public let icon: String
+        public let title: String
+        public let detail: String?
+        public let isThinking: Bool
+        public let askingLabel: String?
+    }
+
+    public struct WorkFoldStatus: Equatable, Sendable {
+        public let isRunning: Bool
+        public let turnEnded: Bool
+        public let startedAt: String?
+        public let durationMs: Int?
+        public let liveCount: Int
+        public let moreLiveCount: Int
+        public let askingLabel: String?
+        public let singleLiveStep: WorkFoldLiveStep?
+    }
+
+    public struct UserAttachment: Equatable, Sendable {
+        public let name: String
+        public let path: String?
+
+        public init(name: String, path: String? = nil) {
+            self.name = name
+            self.path = path
+        }
+    }
+
+    public struct SubagentTarget: Equatable, Sendable {
+        public let taskId: String?
+        public let launchedBy: String?
+        public let childConversationId: String?
+        public let title: String?
+
+        public init(
+            taskId: String? = nil,
+            launchedBy: String? = nil,
+            childConversationId: String? = nil,
+            title: String? = nil
+        ) {
+            self.taskId = taskId
+            self.launchedBy = launchedBy
+            self.childConversationId = childConversationId
+            self.title = title
+        }
+    }
+
+    public struct TodoStepEntry: Equatable, Sendable {
+        public let status: String
+        public let text: String
+
+        public init(status: String, text: String) {
+            self.status = status
+            self.text = text
+        }
+    }
+
+    public struct ToolSection: Equatable, Sendable {
+        public enum Style: Equatable, Sendable {
+            case generic
+            case terminal
+        }
+
+        public let key: String
+        public let style: Style
+        public let title: String
+        public let headerCode: String?
+        public let statusBadge: String?
+        public let isStatusError: Bool
+        public let copyText: String?
+        public let bodyCopyText: String?
+        public let lines: [String]
+        public let isJSON: Bool
+
+        public init(
+            key: String,
+            style: Style = .generic,
+            title: String,
+            headerCode: String? = nil,
+            statusBadge: String? = nil,
+            isStatusError: Bool = false,
+            copyText: String? = nil,
+            bodyCopyText: String? = nil,
+            lines: [String],
+            isJSON: Bool = false
+        ) {
+            self.key = key
+            self.style = style
+            self.title = title
+            self.headerCode = headerCode
+            self.statusBadge = statusBadge
+            self.isStatusError = isStatusError
+            self.copyText = copyText
+            self.bodyCopyText = bodyCopyText
+            self.lines = lines
+            self.isJSON = isJSON
+        }
+    }
+
+    public struct ToolCallData: Equatable, Sendable {
+        public let name: String
+        public let toolKind: String
+        public let displayType: String?
+        public let state: String
+        public let summary: String
+        public let endFact: String?
+        public let command: String?
+        public let exitCode: Int?
+        public let sections: [ToolSection]
+        public let diffFiles: [DiffFileEntry]
+        public let todoSteps: [TodoStepEntry]
+        public let images: [ZeroKitMarkdown.ImageSource]
+        public let error: String?
+        public let durationMs: Int?
+        public let head: Bool
     }
 
     public static let userLongLines = 20
     public static let userPreviewLines = 8
+    public static let longCodeBlockLines = 32
+    public static let collapsedCodePreviewLines = 18
 
     public enum EntryKind: Equatable, Sendable {
         case userMessage(
             blocks: [ZeroKitMarkdown.Block],
             previewBlocks: [ZeroKitMarkdown.Block]?,
             totalLines: Int,
-            attachments: [String]
+            attachments: [UserAttachment]
         )
         case assistantMessage(blocks: [ZeroKitMarkdown.Block], phase: String?, streaming: Bool, authorName: String?)
         case workRun(
@@ -33,22 +216,11 @@ public final class ZeroKitChatTimeline {
             addedLines: Int,
             removedLines: Int
         )
-        case toolCall(
-            name: String,
-            toolKind: String,
-            state: String,
-            summary: String,
-            command: String?,
-            exitCode: Int?,
-            outputLines: [String],
-            diffFiles: [DiffFileEntry],
-            images: [ZeroKitMarkdown.ImageSource],
-            error: String?,
-            durationMs: Int?,
-            head: Bool
-        )
+        case toolCall(ToolCallData)
         case reasoning(subject: String?, visibility: String, lines: [String], durationMs: Int?, streaming: Bool, head: Bool)
         case statusEvent(badge: String, title: String, detail: String?, isError: Bool)
+        case turnChanges(TurnChangesData)
+        case workingStatus(label: String, isWaitingDots: Bool, startedAt: String?)
     }
 
     public struct PositionKey: Comparable, Equatable, Sendable {
@@ -81,8 +253,21 @@ public final class ZeroKitChatTimeline {
         public let turnId: String?
         public let createdAt: String?
         public let kind: EntryKind
+        public let rawMarkdown: String?
+        public let subagentTarget: SubagentTarget?
+        public let contentSignature: Int
 
-        public init(id: String, position: String, revision: String, turnId: String?, createdAt: String?, kind: EntryKind) {
+        public init(
+            id: String,
+            position: String,
+            revision: String,
+            turnId: String?,
+            createdAt: String?,
+            kind: EntryKind,
+            rawMarkdown: String? = nil,
+            subagentTarget: SubagentTarget? = nil,
+            contentSignature: Int? = nil
+        ) {
             self.id = id
             self.position = position
             self.positionKey = PositionKey(position)
@@ -90,6 +275,95 @@ public final class ZeroKitChatTimeline {
             self.turnId = turnId
             self.createdAt = createdAt
             self.kind = kind
+            self.rawMarkdown = rawMarkdown
+            self.subagentTarget = subagentTarget
+            self.contentSignature = contentSignature ?? Self.computeContentSignature(kind)
+        }
+
+        private static func computeContentSignature(_ kind: EntryKind) -> Int {
+            var h = Hasher()
+            switch kind {
+            case .userMessage(let blocks, _, let totalLines, let attachments):
+                h.combine(0)
+                h.combine(blocks.count)
+                h.combine(totalLines)
+                h.combine(attachments.count)
+            case .assistantMessage(let blocks, let phase, let streaming, let authorName):
+                h.combine(1)
+                h.combine(blocks.count)
+                h.combine(phase)
+                h.combine(streaming)
+                h.combine(authorName)
+            case .workRun(let lastPos, let tools, let reasoning, let messages, let files, let add, let rem):
+                h.combine(2)
+                h.combine(lastPos)
+                h.combine(tools)
+                h.combine(reasoning)
+                h.combine(messages)
+                h.combine(files)
+                h.combine(add)
+                h.combine(rem)
+            case .toolCall(let tc):
+                h.combine(3)
+                h.combine(tc.head)
+                h.combine(tc.state)
+                h.combine(tc.summary)
+                h.combine(tc.endFact)
+                h.combine(tc.sections.count)
+                for sec in tc.sections {
+                    h.combine(sec.key)
+                    h.combine(sec.lines.count)
+                    h.combine(sec.lines.first)
+                }
+                h.combine(tc.diffFiles.count)
+                for df in tc.diffFiles {
+                    h.combine(df.path)
+                    h.combine(df.diffLines.count)
+                }
+                h.combine(tc.todoSteps.count)
+                h.combine(tc.images.count)
+                h.combine(tc.error)
+            case .reasoning(let subject, let vis, let lines, let durMs, let streaming, let head):
+                h.combine(4)
+                h.combine(head)
+                h.combine(streaming)
+                h.combine(vis)
+                h.combine(subject)
+                h.combine(durMs)
+                h.combine(lines.count)
+                h.combine(lines.last)
+            case .statusEvent(let badge, let title, let detail, let isError):
+                h.combine(5)
+                h.combine(badge)
+                h.combine(title)
+                h.combine(detail)
+                h.combine(isError)
+            case .turnChanges(let chg):
+                h.combine(6)
+                h.combine(chg.turnId)
+                h.combine(chg.turnRevision)
+                h.combine(chg.filesChanged)
+                h.combine(chg.addedLines)
+                h.combine(chg.removedLines)
+                h.combine(chg.files.count)
+                for f in chg.files {
+                    h.combine(f.path)
+                    h.combine(f.status)
+                    h.combine(f.added)
+                    h.combine(f.removed)
+                }
+            case .workingStatus(let label, let dots, let startedAt):
+                h.combine(7)
+                h.combine(label)
+                h.combine(dots)
+                h.combine(startedAt)
+            }
+            return h.finalize()
+        }
+
+        public var isWorkRunItem: Bool {
+            if case .workRun = kind { return true }
+            return false
         }
 
         public var isWorkMember: Bool {
@@ -99,18 +373,139 @@ public final class ZeroKitChatTimeline {
             default: return false
             }
         }
+
+        public var isWorkFoldElement: Bool {
+            isWorkRunItem || isWorkMember
+        }
     }
 
     public struct SettingChip: Equatable, Sendable {
         public let category: String
+        public let value: String?
         public let label: String
+        public let fromLive: Bool
+
+        public init(category: String, value: String? = nil, label: String, fromLive: Bool = false) {
+            self.category = category
+            self.value = value
+            self.label = label
+            self.fromLive = fromLive
+        }
     }
 
-    public struct PendingRequestOption: Equatable, Sendable {
+    public struct CapabilitiesState: Equatable, Sendable {
+        public var available: Set<String> = []
+        public var unavailable: [String: String] = [:]
+        public var overridable: Set<String> = []
+        public var gateCommand: String?
+
+        public var canSubmitPrompt: Bool { available.contains("prompt.submit") }
+        public var canStop: Bool { available.contains("agent.interrupt") }
+        public var canSteer: Bool { available.contains("agent.steer") }
+        public var canEditQueued: Bool { available.contains("agent.edit_queued") }
+        public var editQueuedDraftBlocked: Bool { unavailable["agent.edit_queued"] == "draft_present" }
+        public var canSetSettings: Bool { available.contains("setting.set") }
+        public var canAnswerRequest: Bool { available.contains("request.answer") }
+        public var canVerifySession: Bool { available.contains("agent.verify_session") }
+        public var canReread: Bool { available.contains("agent.reread") }
+    }
+
+    public struct ContextBreakdownRef: Equatable, Sendable {
+        public let contentId: String
+        public let version: String
+        public let size: UInt64
+        public let observedAt: String?
+        public let atUsedTokens: Int?
+    }
+
+    public struct SessionLink: Equatable, Sendable, Identifiable {
+        public var id: String { url }
+        public let url: String
+        public let label: String
+        public let kind: String?
+    }
+
+    public struct UsageSummary: Equatable, Sendable {
+        public let inputTokens: Int?
+        public let outputTokens: Int?
+        public let cacheReadTokens: Int?
+        public let cacheWriteTokens: Int?
+        public let totalTokens: Int?
+    }
+
+    public struct LiveTaskItem: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let kind: String?
+        public let title: String?
+        public let state: String?
+        public let childConversationId: String?
+        public let launchedBy: String?
+        public let parentTaskId: String?
+        public let model: String?
+        public let lastEvent: String?
+        public let startedAt: String?
+        public let durationMs: Int?
+        public let toolCalls: Int?
+        public let tokens: Int?
+
+        public var isRunning: Bool {
+            state == "running" || state == "pending" || state == "in_progress"
+        }
+
+        public var isWaiting: Bool {
+            state == "waiting"
+        }
+
+        public var isDone: Bool {
+            !isRunning && !isWaiting
+        }
+    }
+
+    public struct PendingRequestOption: Equatable, Sendable, Identifiable {
         public let id: String
         public let label: String
         public let kind: String?
+        public let description: String?
+        public let scope: String?
+        public let rule: String?
         public let takesText: Bool
+        public let inTerminal: Bool
+
+        public init(
+            id: String,
+            label: String,
+            kind: String? = nil,
+            description: String? = nil,
+            scope: String? = nil,
+            rule: String? = nil,
+            takesText: Bool = false,
+            inTerminal: Bool = false
+        ) {
+            self.id = id
+            self.label = label
+            self.kind = kind
+            self.description = description
+            self.scope = scope
+            self.rule = rule
+            self.takesText = takesText
+            self.inTerminal = inTerminal
+        }
+    }
+
+    public struct PendingQuestionChoice: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let label: String
+        public let description: String?
+    }
+
+    public struct PendingRequestQuestion: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let header: String?
+        public let text: String
+        public let multiSelect: Bool
+        public let allowsText: Bool
+        public let secretUnknown: Bool
+        public let options: [PendingQuestionChoice]
     }
 
     public struct PendingRequest: Equatable, Sendable, Identifiable {
@@ -118,10 +513,61 @@ public final class ZeroKitChatTimeline {
         public let kind: String
         public let title: String
         public let summary: String?
+        public let command: String?
+        public let cwd: String?
+        public let paths: [String]
+        public let messageText: String?
+        public let diffLines: [String]
+        public let unavailable: String?
+        public let unavailableDetail: String?
+        public let typesText: Bool
+        public let answerBy: String?
+        public let blocking: Bool
+        public let toolCallId: String?
         public let options: [PendingRequestOption]
+        public let questions: [PendingRequestQuestion]
+
+        public init(
+            id: String,
+            kind: String,
+            title: String,
+            summary: String? = nil,
+            command: String? = nil,
+            cwd: String? = nil,
+            paths: [String] = [],
+            messageText: String? = nil,
+            diffLines: [String] = [],
+            unavailable: String? = nil,
+            unavailableDetail: String? = nil,
+            typesText: Bool = false,
+            answerBy: String? = nil,
+            blocking: Bool = true,
+            toolCallId: String? = nil,
+            options: [PendingRequestOption],
+            questions: [PendingRequestQuestion] = []
+        ) {
+            self.id = id
+            self.kind = kind
+            self.title = title
+            self.summary = summary
+            self.command = command
+            self.cwd = cwd
+            self.paths = paths
+            self.messageText = messageText
+            self.diffLines = diffLines
+            self.unavailable = unavailable
+            self.unavailableDetail = unavailableDetail
+            self.typesText = typesText
+            self.answerBy = answerBy
+            self.blocking = blocking
+            self.toolCallId = toolCallId
+            self.options = options
+            self.questions = questions
+        }
     }
 
     public struct HeaderState: Equatable, Sendable {
+        public var agentName: String?
         public var title: String?
         public var cwd: String?
         public var branch: String?
@@ -129,10 +575,18 @@ public final class ZeroKitChatTimeline {
         public var indexState: String = "ready"
         public var isWorking: Bool = false
         public var activityLabel: String?
+        public var activitySince: String?
+        public var infoSettings: [SettingChip] = []
+        public var liveSettings: [SettingChip] = []
         public var settings: [SettingChip] = []
+        public var capabilities = CapabilitiesState()
         public var usedTokens: Int?
         public var windowTokens: Int?
         public var windowEstimated: Bool = false
+        public var breakdown: ContextBreakdownRef?
+        public var usage: UsageSummary?
+        public var links: [SessionLink] = []
+        public var tasks: [LiveTaskItem] = []
         public var requests: [PendingRequest] = []
     }
 
@@ -141,11 +595,30 @@ public final class ZeroKitChatTimeline {
         public let indented: Bool
         public let isExpanded: Bool
         public let isLoading: Bool
+        public let workRunIds: [String]
+        public let workStatus: WorkFoldStatus?
 
         public var id: String { entry.id }
+
+        public init(
+            entry: Entry,
+            indented: Bool,
+            isExpanded: Bool,
+            isLoading: Bool,
+            workRunIds: [String] = [],
+            workStatus: WorkFoldStatus? = nil
+        ) {
+            self.entry = entry
+            self.indented = indented
+            self.isExpanded = isExpanded
+            self.isLoading = isLoading
+            self.workRunIds = workRunIds
+            self.workStatus = workStatus
+        }
     }
 
     public private(set) var header = HeaderState()
+    public private(set) var turnsById: [String: TurnRecord] = [:]
     public private(set) var itemsById: [String: Entry] = [:]
     public private(set) var orderedEntries: [Entry] = []
     private var entryIndexById: [String: Int] = [:]
@@ -158,7 +631,11 @@ public final class ZeroKitChatTimeline {
 
     public private(set) var expandedWorkIds: Set<String> = []
     public private(set) var expandedItemIds: Set<String> = []
+    public private(set) var expandedCodeBlockKeys: Set<String> = []
+    public private(set) var expandedTurnChangesIds: Set<String> = []
+    public private(set) var expandedTurnChangeFileKeys: Set<String> = []
     public private(set) var loadingItemIds: Set<String> = []
+    public private(set) var failedLoadIds: Set<String> = []
     public private(set) var mermaidShowSourceIds: Set<String> = []
     public private(set) var revisionCounter: UInt64 = 0
 
@@ -186,6 +663,7 @@ public final class ZeroKitChatTimeline {
         case .reset:
             revisionCounter &+= 1
             header = HeaderState()
+            turnsById.removeAll()
             itemsById.removeAll()
             orderedEntries.removeAll()
             entryIndexById.removeAll()
@@ -194,6 +672,7 @@ public final class ZeroKitChatTimeline {
             loadError = nil
             closedReason = nil
             loadingItemIds.removeAll()
+            failedLoadIds.removeAll()
 
         case let .apply(headerJSON, upserts, removed):
             revisionCounter &+= 1
@@ -203,12 +682,14 @@ public final class ZeroKitChatTimeline {
             for id in removed {
                 itemsById.removeValue(forKey: id)
                 loadingItemIds.remove(id)
+                failedLoadIds.remove(id)
             }
             for raw in upserts {
                 if let entry = Self.parseItem(raw) {
                     let old = itemsById[entry.id]
                     itemsById[entry.id] = entry
                     loadingItemIds.remove(entry.id)
+                    failedLoadIds.remove(entry.id)
                     if !needsFullSort,
                        let old,
                        old.position == entry.position,
@@ -254,12 +735,81 @@ public final class ZeroKitChatTimeline {
 
     public func setLoading(_ id: String, loading: Bool) {
         if loading {
+            failedLoadIds.remove(id)
             guard loadingItemIds.insert(id).inserted else { return }
         } else {
             guard loadingItemIds.remove(id) != nil else { return }
         }
         invalidateVisibleRows()
         revisionCounter &+= 1
+    }
+
+    public func setLoadFailed(_ id: String, failed: Bool) {
+        if failed {
+            guard failedLoadIds.insert(id).inserted else { return }
+        } else {
+            guard failedLoadIds.remove(id) != nil else { return }
+        }
+        invalidateVisibleRows()
+        revisionCounter &+= 1
+    }
+
+    public func toggleTurnChangesExpanded(_ turnId: String) -> Bool {
+        invalidateVisibleRows()
+        if expandedTurnChangesIds.contains(turnId) {
+            expandedTurnChangesIds.remove(turnId)
+            revisionCounter &+= 1
+            return false
+        } else {
+            expandedTurnChangesIds.insert(turnId)
+            revisionCounter &+= 1
+            return true
+        }
+    }
+
+    public func toggleTurnChangeFileExpanded(_ key: String) -> Bool {
+        invalidateVisibleRows()
+        if expandedTurnChangeFileKeys.contains(key) {
+            expandedTurnChangeFileKeys.remove(key)
+            revisionCounter &+= 1
+            return false
+        } else {
+            expandedTurnChangeFileKeys.insert(key)
+            revisionCounter &+= 1
+            return true
+        }
+    }
+
+    public func askingLabel(forToolId toolId: String) -> String? {
+        guard let req = header.requests.first(where: { $0.blocking && $0.toolCallId == toolId }) else { return nil }
+        return (req.kind == "permission" || req.kind == "auto_review") ? "Needs approval" : "Waiting for your answer"
+    }
+
+    private func isLiveToolCall(_ entry: Entry, lastTurnId: String?) -> Bool {
+        guard case .toolCall(let tc) = entry.kind else { return false }
+        if header.tasks.contains(where: { $0.launchedBy == entry.id && $0.isRunning }) {
+            return true
+        }
+        guard tc.state == "running" || tc.state == "preparing" else { return false }
+        if let tid = entry.turnId {
+            if tid == lastTurnId { return true }
+            return turnsById[tid]?.state == "running"
+        }
+        return true
+    }
+
+    private static func stepIcon(for tc: ToolCallData) -> String {
+        switch tc.displayType ?? tc.toolKind {
+        case "shell", "execute": return "terminal"
+        case "diff", "edit": return "pencil.line"
+        case "read": return "doc.text"
+        case "search": return "magnifyingglass"
+        case "web", "fetch": return "globe"
+        case "todo", "plan": return "checklist"
+        case "task", "agent": return "person.2"
+        case "delete": return "trash"
+        default: return "wrench.and.screwdriver"
+        }
     }
 
     public func toggleWorkExpanded(_ id: String) -> Bool {
@@ -288,76 +838,438 @@ public final class ZeroKitChatTimeline {
         }
     }
 
+    public func toggleCodeBlockExpanded(_ key: String) -> Bool {
+        if expandedCodeBlockKeys.contains(key) {
+            expandedCodeBlockKeys.remove(key)
+            revisionCounter &+= 1
+            return false
+        } else {
+            expandedCodeBlockKeys.insert(key)
+            revisionCounter &+= 1
+            return true
+        }
+    }
+
+    public func childConversation(for entry: Entry) -> (conversationId: String, title: String)? {
+        if let cid = entry.subagentTarget?.childConversationId, !cid.isEmpty {
+            return (cid, entry.subagentTarget?.title ?? "Subagent")
+        }
+        let tid = entry.subagentTarget?.taskId
+        let launched = entry.subagentTarget?.launchedBy ?? entry.id
+        if let task = header.tasks.first(where: { (tid != nil && $0.id == tid) || $0.launchedBy == launched }),
+           let cid = task.childConversationId, !cid.isEmpty {
+            return (cid, task.title ?? entry.subagentTarget?.title ?? "Subagent")
+        }
+        return nil
+    }
+
     /// Returns the flattened list of rows currently visible in the transcript:
-    /// `work` runs group their member work items (`[work.position, work.lastPosition]`),
-    /// hiding them while collapsed and showing them indented when expanded.
+    /// contiguous `work` runs, `tool_call`, `reasoning`, and `Peer` items fold into a single
+    /// Worked/Working group (`indented == true` children when expanded, and live-step carousel while collapsed),
+    /// plus `Edited N files` turn changes summary cards and tail `workingStatus` rows.
     public func visibleRows() -> [DisplayRow] {
         if let cached = cachedVisibleRows {
             return cached
         }
-        var workRanges: [(id: String, start: PositionKey, end: PositionKey, expanded: Bool)] = []
+
+        let lastTurnId = orderedEntries.last(where: { $0.turnId != nil })?.turnId
+
+        // Precompute ended-turn changes summaries & anchor insertion item IDs.
+        var entriesByTurn: [String: [Entry]] = [:]
+        var answerIdByTurn: [String: String] = [:]
+        var lastEntryIdByTurn: [String: String] = [:]
         for e in orderedEntries {
-            if case .workRun(let lastPos, _, _, _, _, _, _) = e.kind {
-                workRanges.append((e.id, e.positionKey, PositionKey(lastPos), expandedWorkIds.contains(e.id)))
+            guard let tid = e.turnId else { continue }
+            entriesByTurn[tid, default: []].append(e)
+            lastEntryIdByTurn[tid] = e.id
+            if case .assistantMessage = e.kind {
+                answerIdByTurn[tid] = e.id
             }
+        }
+
+        var turnChangesByTurn: [String: TurnChangesData] = [:]
+        for (tid, tEntries) in entriesByTurn {
+            guard let turn = turnsById[tid], turn.state == "ended" else { continue }
+            if tEntries.contains(where: { isLiveToolCall($0, lastTurnId: lastTurnId) }) { continue }
+
+            var byPath: [String: TurnChangesFile] = [:]
+            var pathOrder: [String] = []
+            var editRunIds: [String] = []
+            for item in tEntries {
+                if case .workRun(_, _, _, _, let filesChanged, _, _) = item.kind {
+                    if filesChanged > 0 { editRunIds.append(item.id) }
+                    continue
+                }
+                guard case .toolCall(let tc) = item.kind,
+                      tc.displayType == "diff" || !tc.diffFiles.isEmpty else { continue }
+                for (fIdx, df) in tc.diffFiles.enumerated() {
+                    var fileEntry = byPath[df.path] ?? {
+                        pathOrder.append(df.path)
+                        return TurnChangesFile(path: df.path, status: "M")
+                    }()
+                    if fileEntry.parts.isEmpty && df.op == "add" { fileEntry.status = "A" }
+                    if df.op == "delete" { fileEntry.status = "D" }
+                    if df.op == "move" {
+                        fileEntry.status = "R"
+                        if let mt = df.moveTo, !mt.isEmpty { fileEntry.moveTo = mt }
+                    }
+                    fileEntry.added += df.added ?? 0
+                    fileEntry.removed += df.removed ?? 0
+                    fileEntry.parts.append(TurnChangePart(itemId: item.id, fileIndex: fIdx))
+                    byPath[df.path] = fileEntry
+                }
+            }
+
+            let orderedFiles = pathOrder.compactMap { byPath[$0] }
+            let nFiles = turn.summaryFilesChanged ?? orderedFiles.count
+            guard nFiles > 0 else { continue }
+            let sumAdd = turn.summaryAddedLines ?? orderedFiles.reduce(0) { $0 + $1.added }
+            let sumDel = turn.summaryRemovedLines ?? orderedFiles.reduce(0) { $0 + $1.removed }
+            turnChangesByTurn[tid] = TurnChangesData(
+                turnId: tid,
+                turnRevision: turn.revision,
+                filesChanged: nFiles,
+                addedLines: sumAdd,
+                removedLines: sumDel,
+                files: orderedFiles,
+                editWorkRunIds: editRunIds
+            )
+        }
+
+        var emittedChangesTurns: Set<String> = []
+        func appendTurnChangesIfAnchored(forTurn tid: String?, matchingEntryIds ids: Set<String>, into rows: inout [DisplayRow]) {
+            guard let tid,
+                  !emittedChangesTurns.contains(tid),
+                  let chg = turnChangesByTurn[tid] else { return }
+            let anchorId = answerIdByTurn[tid] ?? lastEntryIdByTurn[tid]
+            guard let anchorId, ids.contains(anchorId) else { return }
+            emittedChangesTurns.insert(tid)
+            let isChgLoading = chg.editWorkRunIds.contains { loadingItemIds.contains($0) }
+                || chg.files.contains { f in f.parts.contains { loadingItemIds.contains($0.itemId) } }
+            let chgEntry = Entry(
+                id: "changes:\(tid)",
+                position: "zzzz\(chg.turnId)",
+                revision: chg.turnRevision,
+                turnId: tid,
+                createdAt: nil,
+                kind: .turnChanges(chg)
+            )
+            rows.append(DisplayRow(
+                entry: chgEntry,
+                indented: false,
+                isExpanded: expandedTurnChangesIds.contains(tid),
+                isLoading: isChgLoading,
+                workRunIds: chg.editWorkRunIds
+            ))
         }
 
         var rows: [DisplayRow] = []
-        rows.reserveCapacity(orderedEntries.count)
-        var wIdx = 0
-        for entry in orderedEntries {
-            if case .workRun = entry.kind {
+        rows.reserveCapacity(orderedEntries.count + turnChangesByTurn.count + 1)
+        var i = 0
+        while i < orderedEntries.count {
+            let entry = orderedEntries[i]
+            if !entry.isWorkFoldElement {
                 rows.append(DisplayRow(
                     entry: entry,
                     indented: false,
-                    isExpanded: expandedWorkIds.contains(entry.id),
+                    isExpanded: expandedItemIds.contains(entry.id),
                     isLoading: loadingItemIds.contains(entry.id)
                 ))
+                appendTurnChangesIfAnchored(forTurn: entry.turnId, matchingEntryIds: [entry.id], into: &rows)
+                i += 1
                 continue
             }
 
-            if entry.isWorkMember {
-                while wIdx < workRanges.count && workRanges[wIdx].end < entry.positionKey {
-                    wIdx += 1
-                }
-                var ownerExpanded: Bool? = nil
-                if wIdx < workRanges.count && workRanges[wIdx].start <= entry.positionKey {
-                    var scan = wIdx
-                    while scan < workRanges.count && workRanges[scan].start <= entry.positionKey {
-                        if entry.positionKey <= workRanges[scan].end {
-                            ownerExpanded = workRanges[scan].expanded
-                            break
-                        }
-                        scan += 1
-                    }
-                }
-                if let expanded = ownerExpanded {
-                    if !expanded {
-                        continue
-                    }
-                    rows.append(DisplayRow(
-                        entry: entry,
-                        indented: true,
-                        isExpanded: expandedItemIds.contains(entry.id),
-                        isLoading: loadingItemIds.contains(entry.id)
-                    ))
-                    continue
+            var end = i + 1
+            var groupTurn = entry.turnId
+            while end < orderedEntries.count {
+                let candidate = orderedEntries[end]
+                guard candidate.isWorkFoldElement else { break }
+                if let gt = groupTurn, let ct = candidate.turnId, gt != ct { break }
+                if groupTurn == nil { groupTurn = candidate.turnId }
+                end += 1
+            }
+
+            let slice = orderedEntries[i..<end]
+            var workEntries: [Entry] = []
+            var memberEntries: [Entry] = []
+            for item in slice {
+                if item.isWorkRunItem {
+                    workEntries.append(item)
+                } else {
+                    memberEntries.append(item)
                 }
             }
 
-            let defaultExpanded: Bool
-            if case .toolCall(_, _, let state, _, _, _, _, _, _, _, _, let head) = entry.kind {
-                defaultExpanded = !head && (state == "running" || state == "preparing" || expandedItemIds.contains(entry.id))
-            } else {
-                defaultExpanded = expandedItemIds.contains(entry.id)
+            if workEntries.isEmpty, memberEntries.count == 1 {
+                let lone = memberEntries[0]
+                let defaultExpanded: Bool
+                if case .toolCall(let tc) = lone.kind {
+                    defaultExpanded = (!tc.head && (tc.state == "running" || tc.state == "preparing")) || expandedItemIds.contains(lone.id)
+                } else {
+                    defaultExpanded = expandedItemIds.contains(lone.id)
+                }
+                rows.append(DisplayRow(
+                    entry: lone,
+                    indented: false,
+                    isExpanded: defaultExpanded,
+                    isLoading: loadingItemIds.contains(lone.id)
+                ))
+                appendTurnChangesIfAnchored(forTurn: lone.turnId, matchingEntryIds: [lone.id], into: &rows)
+                i = end
+                continue
             }
+
+            let foldId = workEntries.first?.id ?? "fold:\(slice.first!.id)"
+            let runIds = workEntries.map(\.id)
+            var totalTools = 0
+            var totalReasoning = 0
+            var totalMessages = 0
+            var totalFiles = 0
+            var totalAdd = 0
+            var totalRem = 0
+            var runSpans: [(PositionKey, PositionKey)] = []
+            runSpans.reserveCapacity(workEntries.count)
+            for w in workEntries {
+                if case .workRun(let lastPos, let tools, let reasoning, let msgs, let files, let add, let rem) = w.kind {
+                    totalTools += tools
+                    totalReasoning += reasoning
+                    totalMessages += msgs
+                    totalFiles += files
+                    totalAdd += add
+                    totalRem += rem
+                    runSpans.append((w.positionKey, PositionKey(lastPos)))
+                }
+            }
+
+            var looseCount = 0
+            for m in memberEntries {
+                let inCoveredRun = workEntries.contains { w in
+                    (w.turnId == nil || m.turnId == nil || w.turnId == m.turnId)
+                } && runSpans.contains { span in
+                    span.0 <= m.positionKey && m.positionKey <= span.1
+                }
+                guard !inCoveredRun else { continue }
+                looseCount += 1
+                switch m.kind {
+                case .toolCall(let tc):
+                    totalTools += 1
+                    if !tc.diffFiles.isEmpty {
+                        totalFiles += tc.diffFiles.count
+                        for df in tc.diffFiles {
+                            totalAdd += df.added ?? 0
+                            totalRem += df.removed ?? 0
+                        }
+                    }
+                case .reasoning:
+                    totalReasoning += 1
+                case .statusEvent(let badge, _, _, _) where badge == "Peer":
+                    totalMessages += 1
+                default:
+                    break
+                }
+            }
+
+            let turn = groupTurn.flatMap { turnsById[$0] }
+            let turnEnded = (turn?.state == "ended")
+            if turnEnded, let t = turn {
+                if let sf = t.summaryFilesChanged { totalFiles = sf }
+                if let sa = t.summaryAddedLines { totalAdd = sa }
+                if let sr = t.summaryRemovedLines { totalRem = sr }
+            }
+
+            let liveCalls = memberEntries.filter { isLiveToolCall($0, lastTurnId: lastTurnId) }
+            let isLastGroupOfLastTurn = (end == orderedEntries.count) && (groupTurn == nil || groupTurn == lastTurnId)
+            let turnRecordRunning = (turn?.state == "running")
+            let thinkingTail = liveCalls.isEmpty && isLastGroupOfLastTurn && (turnRecordRunning || header.isWorking) && !turnEnded
+            let foldRunning = !liveCalls.isEmpty || thinkingTail || (turnRecordRunning && isLastGroupOfLastTurn)
+            let isFoldExpanded = expandedWorkIds.contains(foldId)
+            let isFoldLoading = runIds.contains { loadingItemIds.contains($0) } || loadingItemIds.contains(foldId)
+
+            var foldAsking: String? = liveCalls.compactMap { askingLabel(forToolId: $0.id) }.first
+            if foldAsking == nil && foldRunning && isLastGroupOfLastTurn {
+                let memberIds = Set(memberEntries.map(\.id))
+                if let req = header.requests.first(where: { $0.blocking && ($0.toolCallId == nil || memberIds.contains($0.toolCallId!)) }) {
+                    foldAsking = (req.kind == "permission" || req.kind == "auto_review") ? "Needs approval" : "Waiting for your answer"
+                }
+            }
+
+            var singleLiveStep: WorkFoldLiveStep? = nil
+            if !isFoldExpanded && foldRunning {
+                if liveCalls.count == 1, case .toolCall(let tc) = liveCalls[0].kind {
+                    let callId = liveCalls[0].id
+                    let detail = !tc.summary.isEmpty ? tc.summary : tc.command
+                    singleLiveStep = WorkFoldLiveStep(
+                        stepKey: callId,
+                        icon: Self.stepIcon(for: tc),
+                        title: tc.name,
+                        detail: detail,
+                        isThinking: false,
+                        askingLabel: askingLabel(forToolId: callId) ?? foldAsking
+                    )
+                } else if liveCalls.isEmpty && thinkingTail {
+                    let latestThought = memberEntries.reversed().first { if case .reasoning = $0.kind { return true }; return false }
+                    var thoughtDetail: String? = nil
+                    var thoughtKey = "think:live"
+                    if let lt = latestThought, case .reasoning(let subj, let vis, let lines, _, _, _) = lt.kind {
+                        thoughtKey = "think:\(lt.id)"
+                        if let subj, !subj.isEmpty {
+                            thoughtDetail = subj
+                        } else if vis != "encrypted" && vis != "redacted",
+                                  let first = lines.first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                            thoughtDetail = first.replacingOccurrences(of: "**", with: "").trimmingCharacters(in: .whitespaces)
+                        }
+                    }
+                    singleLiveStep = WorkFoldLiveStep(
+                        stepKey: thoughtKey,
+                        icon: "sparkles",
+                        title: "Thinking",
+                        detail: thoughtDetail,
+                        isThinking: true,
+                        askingLabel: foldAsking
+                    )
+                }
+            }
+
+            let foldStatus = WorkFoldStatus(
+                isRunning: foldRunning,
+                turnEnded: turnEnded,
+                startedAt: turn?.startedAt ?? slice.first?.createdAt,
+                durationMs: (!foldRunning ? turn?.durationMs : nil),
+                liveCount: liveCalls.count,
+                moreLiveCount: (liveCalls.count > 3 ? liveCalls.count - 3 : 0),
+                askingLabel: foldAsking,
+                singleLiveStep: singleLiveStep
+            )
+
+            let foldEntry: Entry
+            if workEntries.count == 1 && looseCount == 0 && !foldRunning {
+                foldEntry = workEntries[0]
+            } else {
+                foldEntry = Entry(
+                    id: foldId,
+                    position: slice.first!.position,
+                    revision: slice.map(\.revision).joined(separator: ".") + (foldRunning ? ":run" : ""),
+                    turnId: groupTurn,
+                    createdAt: slice.first!.createdAt,
+                    kind: .workRun(
+                        lastPosition: slice.last!.position,
+                        toolCalls: totalTools,
+                        reasoning: totalReasoning,
+                        messages: totalMessages,
+                        filesChanged: totalFiles,
+                        addedLines: totalAdd,
+                        removedLines: totalRem
+                    )
+                )
+            }
+
             rows.append(DisplayRow(
-                entry: entry,
+                entry: foldEntry,
                 indented: false,
-                isExpanded: defaultExpanded,
-                isLoading: loadingItemIds.contains(entry.id)
+                isExpanded: isFoldExpanded,
+                isLoading: isFoldLoading,
+                workRunIds: runIds,
+                workStatus: foldStatus
             ))
+
+            if isFoldExpanded {
+                for m in memberEntries {
+                    rows.append(DisplayRow(
+                        entry: m,
+                        indented: true,
+                        isExpanded: expandedItemIds.contains(m.id),
+                        isLoading: loadingItemIds.contains(m.id)
+                    ))
+                }
+            } else if liveCalls.count > 1 {
+                for m in liveCalls.prefix(3) {
+                    rows.append(DisplayRow(
+                        entry: m,
+                        indented: true,
+                        isExpanded: expandedItemIds.contains(m.id),
+                        isLoading: loadingItemIds.contains(m.id)
+                    ))
+                }
+            }
+
+            let sliceIds = Set(slice.map(\.id))
+            appendTurnChangesIfAnchored(forTurn: groupTurn, matchingEntryIds: sliceIds, into: &rows)
+            i = end
         }
+
+        // Emit any remaining ended turn changes if not already anchored
+        for tid in turnChangesByTurn.keys where !emittedChangesTurns.contains(tid) {
+            if let chg = turnChangesByTurn[tid] {
+                emittedChangesTurns.insert(tid)
+                let chgEntry = Entry(
+                    id: "changes:\(tid)",
+                    position: "zzzz\(chg.turnId)",
+                    revision: chg.turnRevision,
+                    turnId: tid,
+                    createdAt: nil,
+                    kind: .turnChanges(chg)
+                )
+                rows.append(DisplayRow(
+                    entry: chgEntry,
+                    indented: false,
+                    isExpanded: expandedTurnChangesIds.contains(tid),
+                    isLoading: false,
+                    workRunIds: chg.editWorkRunIds
+                ))
+            }
+        }
+
+        // Standalone Working indicator when working with no running fold/tool/streaming message
+        if header.isWorking {
+            let lastRowIsRunningFold = rows.last?.workStatus?.isRunning == true
+                || rows.contains { $0.workStatus?.isRunning == true && ($0.entry.turnId == nil || $0.entry.turnId == lastTurnId) }
+            let lastEntryIsStreamingOrRunning: Bool = {
+                guard let last = orderedEntries.last else { return false }
+                if isLiveToolCall(last, lastTurnId: lastTurnId) { return true }
+                switch last.kind {
+                case .assistantMessage(_, _, let streaming, _): return streaming
+                case .reasoning(_, _, _, _, let streaming, _): return streaming
+                default: return false
+                }
+            }()
+            if !lastRowIsRunningFold && !lastEntryIsStreamingOrRunning {
+                let lastTurnEntries = lastTurnId.flatMap { entriesByTurn[$0] } ?? orderedEntries
+                let onlyPrompt = !lastTurnEntries.isEmpty && lastTurnEntries.allSatisfy {
+                    if case .userMessage = $0.kind { return true }
+                    return false
+                }
+                let hasActiveTurn = lastTurnId.flatMap { turnsById[$0]?.state == "active" } ?? false
+                let isCompacting = header.activityLabel == "compacting"
+                let lastIsCompletedAssistant: Bool = {
+                    if case .assistantMessage(_, _, let streaming, _) = orderedEntries.last?.kind {
+                        return !streaming
+                    }
+                    return false
+                }()
+                if hasActiveTurn || onlyPrompt || isCompacting || !lastIsCompletedAssistant {
+                    let label: String
+                    if isCompacting {
+                        label = "Compacting context…"
+                    } else if onlyPrompt {
+                        label = "Waiting for \(header.agentName ?? "the agent")…"
+                    } else {
+                        label = "Thinking…"
+                    }
+                    let since = header.activitySince ?? lastTurnId.flatMap { turnsById[$0]?.startedAt }
+                    let workEntry = Entry(
+                        id: "working:\(lastTurnId ?? "live")",
+                        position: "zzzzzz",
+                        revision: "\(revisionCounter)",
+                        turnId: lastTurnId,
+                        createdAt: since,
+                        kind: .workingStatus(label: label, isWaitingDots: onlyPrompt && !isCompacting, startedAt: since)
+                    )
+                    rows.append(DisplayRow(entry: workEntry, indented: false, isExpanded: false, isLoading: true))
+                }
+            }
+        }
+
         cachedVisibleRows = rows
         return rows
     }
@@ -373,21 +1285,32 @@ public final class ZeroKitChatTimeline {
             if reasoning > 0 { parts.append("\(reasoning) thinking") }
             if files > 0 { parts.append("\(files) files (+\(add) -\(rem))") }
             return parts.joined(separator: " · ")
-        case .toolCall(let name, _, let state, let summary, let cmd, _, let out, let diffs, _, let err, _, _):
-            var lines = ["\(name) [\(state)] \(summary)".trimmingCharacters(in: .whitespaces)]
-            if let cmd, !cmd.isEmpty { lines.append("$ \(cmd)") }
-            lines.append(contentsOf: out)
-            for f in diffs {
+        case .toolCall(let tc):
+            var lines = ["\(tc.name) [\(tc.state)] \(tc.summary)".trimmingCharacters(in: .whitespaces)]
+            if let cmd = tc.command, !cmd.isEmpty { lines.append("$ \(cmd)") }
+            for sec in tc.sections {
+                lines.append(sec.title)
+                lines.append(contentsOf: sec.lines)
+            }
+            for f in tc.diffFiles {
                 lines.append("\(f.op) \(f.path)")
                 lines.append(contentsOf: f.diffLines)
             }
-            if let err, !err.isEmpty { lines.append("error: \(err)") }
+            for st in tc.todoSteps {
+                lines.append("[\(st.status)] \(st.text)")
+            }
+            if let err = tc.error, !err.isEmpty { lines.append("error: \(err)") }
             return lines.joined(separator: "\n")
         case .reasoning(let subject, _, let lines, _, _, _):
             let head = subject.map { "Thinking: \($0)" } ?? "Thinking"
             return ([head] + lines).joined(separator: "\n")
         case .statusEvent(let badge, let title, let detail, _):
             return [badge, title, detail].compactMap { $0 }.joined(separator: " · ")
+        case .turnChanges(let chg):
+            let header = "Edited \(chg.filesChanged) \(chg.filesChanged == 1 ? "file" : "files") +\(chg.addedLines) −\(chg.removedLines)"
+            return ([header] + chg.files.map { "\($0.status) \($0.path) +\($0.added) −\($0.removed)" }).joined(separator: "\n")
+        case .workingStatus(let label, _, _):
+            return label
         }
     }
 
@@ -416,6 +1339,9 @@ public final class ZeroKitChatTimeline {
             if lhs.positionKey != rhs.positionKey {
                 return lhs.positionKey < rhs.positionKey
             }
+            if lhs.isWorkRunItem != rhs.isWorkRunItem {
+                return lhs.isWorkRunItem
+            }
             return lhs.id < rhs.id
         }
         entryIndexById.removeAll(keepingCapacity: true)
@@ -436,66 +1362,252 @@ public final class ZeroKitChatTimeline {
         if let hm = obj["has_more"] as? Bool { header.hasMore = hm }
         if let idx = obj["index_state"] as? String { header.indexState = idx }
 
+        if let conv = obj["conversation"] as? [String: Any] {
+            if let name = conv["agent_name"] as? String, !name.isEmpty {
+                header.agentName = name
+            } else if let kind = conv["agent_kind"] as? String, !kind.isEmpty {
+                header.agentName = ChatSession.displayName(kind)
+            }
+        }
+
+        if let caps = obj["capabilities"] as? [String: Any] {
+            header.capabilities = CapabilitiesState(
+                available: Set(caps["available"] as? [String] ?? []),
+                unavailable: caps["unavailable"] as? [String: String] ?? [:],
+                overridable: Set(caps["overridable"] as? [String] ?? []),
+                gateCommand: caps["gate_command"] as? String
+            )
+        }
+
         if let info = obj["info"] as? [String: Any] {
             if let t = info["title"] as? String { header.title = t }
             if let cwd = info["cwd"] as? String { header.cwd = cwd }
             if let branch = info["branch"] as? String { header.branch = branch }
             if let settings = info["settings"] as? [[String: Any]] {
-                header.settings = settings.compactMap { s in
-                    guard let cat = s["category"] as? String else { return nil }
-                    let label = (s["label"] as? String) ?? (s["value"] as? String) ?? ""
-                    return label.isEmpty ? nil : SettingChip(category: cat, label: label)
-                }
+                header.infoSettings = Self.parseSettingChips(settings, fromLive: false)
             }
             if let ctx = info["context"] as? [String: Any] {
                 header.usedTokens = ctx["used_tokens"] as? Int
                 header.windowTokens = ctx["window_tokens"] as? Int
                 header.windowEstimated = (ctx["window_estimated"] as? Bool) ?? false
+                if let bd = ctx["breakdown"] as? [String: Any],
+                   let content = bd["content"] as? [String: Any],
+                   let cid = content["id"] as? String,
+                   let ver = content["version"] as? String {
+                    let size = (content["size"] as? NSNumber)?.uint64Value ?? 0
+                    header.breakdown = ContextBreakdownRef(
+                        contentId: cid,
+                        version: ver,
+                        size: size,
+                        observedAt: bd["observed_at"] as? String,
+                        atUsedTokens: bd["at_used_tokens"] as? Int
+                    )
+                } else if ctx.keys.contains("breakdown") {
+                    header.breakdown = nil
+                }
+            }
+            if let u = info["usage"] as? [String: Any] {
+                header.usage = UsageSummary(
+                    inputTokens: u["input_tokens"] as? Int,
+                    outputTokens: u["output_tokens"] as? Int,
+                    cacheReadTokens: u["cache_read_tokens"] as? Int,
+                    cacheWriteTokens: u["cache_write_tokens"] as? Int,
+                    totalTokens: u["total_tokens"] as? Int
+                )
+            }
+            if let links = info["links"] as? [[String: Any]] {
+                header.links = links.compactMap { l in
+                    guard let url = l["url"] as? String, !url.isEmpty else { return nil }
+                    let kind = l["kind"] as? String
+                    let label = (l["label"] as? String) ?? (kind == "pull_request" ? "Pull request" : kind) ?? url
+                    return SessionLink(url: url, label: label, kind: kind)
+                }
+            }
+        }
+
+        if let rawTurns = obj["turns"] as? [[String: Any]] {
+            var nextTurns: [String: TurnRecord] = [:]
+            for t in rawTurns {
+                guard let id = t["id"] as? String else { continue }
+                let summary = t["summary"] as? [String: Any]
+                nextTurns[id] = TurnRecord(
+                    id: id,
+                    position: (t["position"] as? String) ?? "",
+                    revision: (t["revision"] as? String) ?? "0",
+                    state: (t["state"] as? String) ?? "ended",
+                    outcome: t["outcome"] as? String,
+                    startedAt: t["started_at"] as? String,
+                    durationMs: t["duration_ms"] as? Int,
+                    summaryToolCalls: summary?["tool_calls"] as? Int,
+                    summaryFilesChanged: summary?["files_changed"] as? Int,
+                    summaryAddedLines: summary?["added_lines"] as? Int,
+                    summaryRemovedLines: summary?["removed_lines"] as? Int
+                )
+            }
+            if turnsById != nextTurns {
+                turnsById = nextTurns
+                invalidateVisibleRows()
             }
         }
 
         if let live = obj["live"] as? [String: Any] {
+            let prevWorking = header.isWorking
+            let prevTasks = header.tasks
+            let prevReqs = header.requests
             if let act = live["activity"] as? [String: Any] {
                 let state = act["state"] as? String ?? "idle"
                 let fresh = act["freshness"] as? String ?? "live"
                 header.isWorking = (state == "working" && fresh != "stale")
                 header.activityLabel = (state == "idle") ? nil : state
+                header.activitySince = act["since"] as? String
             } else {
                 header.isWorking = false
                 header.activityLabel = nil
+                header.activitySince = nil
+            }
+            if let liveSettings = live["settings"] as? [[String: Any]] {
+                header.liveSettings = Self.parseSettingChips(liveSettings, fromLive: true)
+            } else {
+                header.liveSettings = []
+            }
+            if let tasks = live["tasks"] as? [[String: Any]] {
+                header.tasks = tasks.compactMap { t in
+                    guard let id = t["id"] as? String else { return nil }
+                    let prog = t["progress"] as? [String: Any]
+                    return LiveTaskItem(
+                        id: id,
+                        kind: t["kind"] as? String,
+                        title: t["title"] as? String,
+                        state: t["state"] as? String,
+                        childConversationId: (t["child_conversation"] as? String) ?? (t["child_conversation_id"] as? String),
+                        launchedBy: t["launched_by"] as? String,
+                        parentTaskId: t["parent_task_id"] as? String,
+                        model: t["model"] as? String,
+                        lastEvent: t["last_event"] as? String,
+                        startedAt: t["started_at"] as? String,
+                        durationMs: t["duration_ms"] as? Int,
+                        toolCalls: prog?["tool_calls"] as? Int,
+                        tokens: prog?["tokens"] as? Int
+                    )
+                }
+            } else {
+                header.tasks = []
             }
             if let reqs = live["requests"] as? [[String: Any]] {
-                header.requests = reqs.compactMap { r in
-                    guard let id = r["id"] as? String else { return nil }
-                    let kind = r["kind"] as? String ?? "permission"
-                    let title = (r["title"] as? String) ?? kind.capitalized
-                    var summary: String?
-                    if let subj = r["subject"] as? [String: Any] {
-                        if let paths = subj["paths"] as? [String], !paths.isEmpty {
-                            summary = paths.joined(separator: ", ")
-                        } else if let cmd = subj["command"] as? String {
-                            summary = cmd
-                        }
-                    }
-                    let opts = ((r["options"] as? [[String: Any]]) ?? []).compactMap { o -> PendingRequestOption? in
-                        guard let oid = o["id"] as? String, let label = o["label"] as? String else { return nil }
-                        return PendingRequestOption(
-                            id: oid,
-                            label: label,
-                            kind: o["kind"] as? String,
-                            takesText: o["takes_text"] as? Bool ?? false
-                        )
-                    }
-                    return PendingRequest(id: id, kind: kind, title: title, summary: summary, options: opts)
-                }
+                header.requests = reqs.compactMap { Self.parsePendingRequest($0) }
             } else {
                 header.requests = []
             }
+            if prevWorking != header.isWorking || prevTasks != header.tasks || prevReqs != header.requests {
+                invalidateVisibleRows()
+            }
         } else if obj.keys.contains("live") {
+            let hadLive = header.isWorking || !header.tasks.isEmpty || !header.requests.isEmpty
             header.isWorking = false
             header.activityLabel = nil
+            header.activitySince = nil
+            header.liveSettings = []
+            header.tasks = []
             header.requests = []
+            if hadLive { invalidateVisibleRows() }
         }
+
+        header.settings = Self.mergeSettings(info: header.infoSettings, live: header.liveSettings)
+    }
+
+    private static func parseSettingChips(_ raw: [[String: Any]], fromLive: Bool) -> [SettingChip] {
+        raw.compactMap { s in
+            guard let cat = s["category"] as? String else { return nil }
+            let value = s["value"] as? String
+            let label = (s["label"] as? String) ?? value ?? ""
+            return label.isEmpty ? nil : SettingChip(category: cat, value: value, label: label, fromLive: fromLive)
+        }
+    }
+
+    private static func mergeSettings(info: [SettingChip], live: [SettingChip]) -> [SettingChip] {
+        var out: [SettingChip] = []
+        var seen: Set<String> = []
+        for s in live {
+            if seen.insert(s.category).inserted {
+                out.append(s)
+            }
+        }
+        for s in info where !seen.contains(s.category) {
+            seen.insert(s.category)
+            out.append(s)
+        }
+        let rank: (String) -> Int = { $0 == "model" ? 0 : ($0 == "effort" ? 1 : 2) }
+        return out.sorted { rank($0.category) < rank($1.category) }
+    }
+
+    private static func parsePendingRequest(_ r: [String: Any]) -> PendingRequest? {
+        guard let id = r["id"] as? String else { return nil }
+        let kind = r["kind"] as? String ?? "permission"
+        let title = (r["title"] as? String) ?? kind.capitalized
+        let subj = r["subject"] as? [String: Any]
+        let paths = (subj?["paths"] as? [String]) ?? []
+        let command = subj?["command"] as? String
+        let cwd = subj?["cwd"] as? String
+        var summary: String?
+        if !paths.isEmpty {
+            summary = paths.joined(separator: ", ")
+        } else if let cmd = command {
+            summary = cmd
+        } else if let url = subj?["url"] as? String {
+            summary = url
+        }
+        let rawDiff = (subj?["diff"] as? String) ?? bodyText(subj?["diff"])
+        let diffLines = rawDiff.map { $0.isEmpty ? [] : $0.components(separatedBy: "\n") } ?? []
+        let messageText = (r["message"] as? [String: Any])?["text"] as? String
+
+        let opts = ((r["options"] as? [[String: Any]]) ?? []).compactMap { o -> PendingRequestOption? in
+            guard let oid = o["id"] as? String, let label = o["label"] as? String else { return nil }
+            return PendingRequestOption(
+                id: oid,
+                label: label,
+                kind: o["kind"] as? String,
+                description: o["description"] as? String,
+                scope: o["scope"] as? String,
+                rule: o["rule"] as? String,
+                takesText: o["takes_text"] as? Bool ?? false,
+                inTerminal: o["in_terminal"] as? Bool ?? false
+            )
+        }
+        let questions = ((r["questions"] as? [[String: Any]]) ?? []).compactMap { q -> PendingRequestQuestion? in
+            guard let qid = q["id"] as? String else { return nil }
+            let choices = ((q["options"] as? [[String: Any]]) ?? []).compactMap { c -> PendingQuestionChoice? in
+                guard let cid = c["id"] as? String, let label = c["label"] as? String else { return nil }
+                return PendingQuestionChoice(id: cid, label: label, description: c["description"] as? String)
+            }
+            return PendingRequestQuestion(
+                id: qid,
+                header: q["header"] as? String,
+                text: (q["text"] as? String) ?? "",
+                multiSelect: q["multi_select"] as? Bool ?? false,
+                allowsText: q["allows_text"] as? Bool ?? false,
+                secretUnknown: q["secret_unknown"] as? Bool ?? false,
+                options: choices
+            )
+        }
+        return PendingRequest(
+            id: id,
+            kind: kind,
+            title: title,
+            summary: summary,
+            command: command,
+            cwd: cwd,
+            paths: paths,
+            messageText: messageText,
+            diffLines: diffLines,
+            unavailable: r["unavailable"] as? String,
+            unavailableDetail: r["unavailable_detail"] as? String,
+            typesText: r["types_text"] as? Bool ?? false,
+            answerBy: r["answer_by"] as? String,
+            blocking: r["blocking"] as? Bool ?? true,
+            toolCallId: r["tool_call"] as? String,
+            options: opts,
+            questions: questions
+        )
     }
 
     // MARK: - Item Parsing
@@ -512,6 +1624,9 @@ public final class ZeroKitChatTimeline {
         let createdAt = obj["created_at"] as? String
         let isHead = (obj["head"] as? Bool) ?? false
 
+        var rawMarkdown: String? = nil
+        var subagentTarget: SubagentTarget? = nil
+
         let bodyKind: EntryKind
         switch kind {
         case "user_message":
@@ -520,6 +1635,7 @@ public final class ZeroKitChatTimeline {
                 .filter { ($0["type"] as? String) == "text" }
                 .compactMap { bodyText($0["body"]) }
                 .joined(separator: "\n\n")
+            if !joinedText.isEmpty { rawMarkdown = joinedText }
             let lines = joinedText.isEmpty ? [] : joinedText.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
             let totalLines = lines.count
             let isLong = totalLines > Self.userLongLines
@@ -544,7 +1660,13 @@ public final class ZeroKitChatTimeline {
             )
 
         case "assistant_message":
-            let parsed = parseMessageBlocks(obj["blocks"] as? [[String: Any]] ?? [], asMarkdown: true)
+            let rawBlocks = obj["blocks"] as? [[String: Any]] ?? []
+            let joinedMd = rawBlocks
+                .filter { ($0["type"] as? String) == "text" }
+                .compactMap { bodyText($0["body"]) }
+                .joined(separator: "\n\n")
+            if !joinedMd.isEmpty { rawMarkdown = joinedMd }
+            let parsed = parseMessageBlocks(rawBlocks, asMarkdown: true)
             let phase = obj["phase"] as? String
             let streaming = (obj["streaming"] as? Bool) ?? false
             let authorName = (obj["author"] as? [String: Any])?["name"] as? String
@@ -563,6 +1685,21 @@ public final class ZeroKitChatTimeline {
 
         case "tool_call":
             bodyKind = parseToolCall(obj, head: isHead)
+            let disp = obj["display"] as? [String: Any]
+            let cid = (obj["child_conversation"] as? String)
+                ?? (obj["child_conversation_id"] as? String)
+                ?? (disp?["child_conversation"] as? String)
+                ?? (disp?["child_conversation_id"] as? String)
+            let taskId = (obj["task_id"] as? String) ?? (disp?["task_id"] as? String)
+            let title = (disp?["description"] as? String) ?? (obj["summary"] as? String) ?? (obj["title"] as? String)
+            if cid != nil || taskId != nil || (disp?["type"] as? String) == "task" {
+                subagentTarget = SubagentTarget(
+                    taskId: taskId,
+                    launchedBy: id,
+                    childConversationId: cid,
+                    title: title
+                )
+            }
 
         case "reasoning":
             let subject = obj["subject"] as? String
@@ -606,13 +1743,35 @@ public final class ZeroKitChatTimeline {
             bodyKind = .statusEvent(badge: "Recap", title: text, detail: nil, isError: false)
 
         case "peer_message":
-            let from = ((obj["from"] as? [String: Any])?["name"] as? String) ?? "Agent"
+            let fromObj = obj["from"] as? [String: Any]
+            let from = (fromObj?["name"] as? String) ?? "Agent"
             let detail = bodyText(obj["body"]) ?? (obj["summary"] as? String)
+            let cid = (obj["child_conversation"] as? String)
+                ?? (obj["child_conversation_id"] as? String)
+                ?? (fromObj?["conversation_id"] as? String)
+            if cid != nil || (obj["task_id"] as? String) != nil {
+                subagentTarget = SubagentTarget(
+                    taskId: obj["task_id"] as? String,
+                    launchedBy: obj["launched_by"] as? String,
+                    childConversationId: cid,
+                    title: from
+                )
+            }
             bodyKind = .statusEvent(badge: "Peer", title: "From \(from)", detail: detail, isError: false)
 
         case "task_notice":
-            let title = (obj["summary"] as? String) ?? (obj["state"] as? String) ?? "Background task"
-            bodyKind = .statusEvent(badge: "Task", title: title, detail: nil, isError: false)
+            let sum = bodyText(obj["summary"]) ?? (obj["summary"] as? String)
+            let taskTitle = (obj["title"] as? String) ?? sum ?? (obj["state"] as? String) ?? "Background task"
+            let stateWord = obj["state"] as? String
+            let detail = (obj["title"] != nil && sum != nil && sum != taskTitle) ? sum : stateWord
+            let cid = (obj["child_conversation"] as? String) ?? (obj["child_conversation_id"] as? String)
+            subagentTarget = SubagentTarget(
+                taskId: obj["task_id"] as? String,
+                launchedBy: obj["launched_by"] as? String,
+                childConversationId: cid,
+                title: taskTitle
+            )
+            bodyKind = .statusEvent(badge: "Task", title: taskTitle, detail: detail, isError: stateWord == "failed")
 
         case "request_record":
             let title = (obj["title"] as? String) ?? "Request"
@@ -632,81 +1791,248 @@ public final class ZeroKitChatTimeline {
             bodyKind = .statusEvent(badge: "Item", title: title, detail: nil, isError: false)
         }
 
-        return Entry(id: id, position: position, revision: revision, turnId: turnId, createdAt: createdAt, kind: bodyKind)
+        return Entry(
+            id: id,
+            position: position,
+            revision: revision,
+            turnId: turnId,
+            createdAt: createdAt,
+            kind: bodyKind,
+            rawMarkdown: rawMarkdown,
+            subagentTarget: subagentTarget
+        )
+    }
+
+    private static func formatJSONIfValid(_ s: String) -> (text: String, isJSON: Bool) {
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.first == "{" || trimmed.first == "[",
+              let data = trimmed.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: []),
+              JSONSerialization.isValidJSONObject(parsed),
+              let pretty = try? JSONSerialization.data(withJSONObject: parsed, options: [.prettyPrinted, .withoutEscapingSlashes]),
+              let prettyStr = String(data: pretty, encoding: .utf8) else {
+            return (s, false)
+        }
+        return (prettyStr, true)
+    }
+
+    private static func cappedLines(_ s: String, limit: Int = 2000) -> [String] {
+        var split = s.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        if split.count > 1, split.last?.isEmpty == true {
+            split.removeLast()
+        }
+        if split.count > limit {
+            var out = Array(split.prefix(limit))
+            out.append("… (\(split.count - limit) more lines)")
+            return out
+        }
+        return split
     }
 
     private static func parseToolCall(_ obj: [String: Any], head: Bool) -> EntryKind {
         let name = (obj["name"] as? String) ?? "Tool"
         let toolKind = (obj["tool_kind"] as? String) ?? "other"
         let state = (obj["state"] as? String) ?? "unknown"
-        let summary = (obj["summary"] as? String) ?? (obj["title"] as? String) ?? ""
+        let rawSummary = (obj["summary"] as? String) ?? (obj["title"] as? String) ?? ""
         let error = obj["error"] as? String
         let dur = obj["duration_ms"] as? Int
+        let disp = obj["display"] as? [String: Any]
+        let dtype = disp?["type"] as? String
 
+        var summary = rawSummary
+        var endFact: String?
         var command: String?
         var exitCode: Int?
         var diffFiles: [DiffFileEntry] = []
-        var outputLines: [String] = []
+        var todoSteps: [TodoStepEntry] = []
+        var sections: [ToolSection] = []
         var images: [ZeroKitMarkdown.ImageSource] = []
 
         if let rawImages = obj["images"] as? [[String: Any]] {
             images = rawImages.compactMap { parseImageSource($0) }
         }
 
-        if let disp = obj["display"] as? [String: Any], let dtype = disp["type"] as? String {
-            switch dtype {
-            case "shell":
-                command = disp["command"] as? String
-                exitCode = disp["exit_code"] as? Int
-            case "diff":
-                if let files = disp["files"] as? [[String: Any]] {
-                    diffFiles = files.compactMap { f in
-                        guard let path = f["path"] as? String else { return nil }
-                        let op = (f["op"] as? String) ?? "modify"
-                        let added = f["added"] as? Int
-                        let removed = f["removed"] as? Int
-                        let dText = bodyText(f["diff"]) ?? ""
-                        let dLines = dText.isEmpty ? [] : dText.components(separatedBy: "\n")
-                        return DiffFileEntry(path: path, op: op, added: added, removed: removed, diffLines: dLines)
-                    }
+        let inRaw = bodyText(obj["input"])
+        let outRaw = bodyText(obj["output"])
+
+        switch dtype {
+        case "shell":
+            command = disp?["command"] as? String
+            exitCode = disp?["exit_code"] as? Int
+            let firstCmdLine = command?.components(separatedBy: "\n").first ?? ""
+            if summary.isEmpty { summary = firstCmdLine }
+            let outLines = outRaw.map { Self.cappedLines($0) } ?? []
+            let badge: String?
+            let isErr: Bool
+            if state == "succeeded" && (exitCode == nil || exitCode == 0) {
+                badge = "✓"
+                isErr = false
+            } else if let exitCode {
+                badge = "exit \(exitCode)"
+                isErr = state == "failed" || exitCode != 0
+            } else {
+                badge = nil
+                isErr = state == "failed"
+            }
+            sections.append(ToolSection(
+                key: "term",
+                style: .terminal,
+                title: "Tool terminal",
+                headerCode: firstCmdLine,
+                statusBadge: badge,
+                isStatusError: isErr,
+                copyText: command,
+                bodyCopyText: outRaw,
+                lines: outLines,
+                isJSON: false
+            ))
+
+        case "diff":
+            if let files = disp?["files"] as? [[String: Any]] {
+                diffFiles = files.compactMap { f in
+                    guard let path = f["path"] as? String else { return nil }
+                    let op = (f["op"] as? String) ?? "modify"
+                    let added = f["added"] as? Int
+                    let removed = f["removed"] as? Int
+                    let moveTo = f["move_to"] as? String
+                    let dText = bodyText(f["diff"]) ?? ""
+                    let dLines = dText.isEmpty ? [] : Self.cappedLines(dText, limit: 1000)
+                    return DiffFileEntry(path: path, op: op, added: added, removed: removed, diffLines: dLines, moveTo: moveTo)
                 }
-            case "read":
-                if let path = disp["path"] as? String, summary.isEmpty {
-                    outputLines.append(path)
+            }
+            if let first = diffFiles.first {
+                if summary.isEmpty {
+                    summary = diffFiles.count > 1 ? "\(first.path) +\(diffFiles.count - 1)" : first.path
                 }
-            case "search":
-                if let pat = disp["pattern"] as? String {
-                    outputLines.append("pattern: \(pat)")
+                let add = diffFiles.reduce(0) { $0 + ($1.added ?? 0) }
+                let rem = diffFiles.reduce(0) { $0 + ($1.removed ?? 0) }
+                if add > 0 || rem > 0 {
+                    endFact = "+\(add) −\(rem)"
                 }
-            default:
-                break
+            }
+
+        case "read":
+            let path = disp?["path"] as? String
+            if summary.isEmpty, let path { summary = path }
+            let startL = disp?["start_line"] as? Int
+            let endL = disp?["end_line"] as? Int
+            let totalL = disp?["total_lines"] as? Int
+            if let s = startL, let e = endL, let t = totalL {
+                endFact = "\(s)–\(e) / \(t)"
+            } else if let t = totalL {
+                endFact = "\(t) lines"
+            }
+            if let outRaw, !outRaw.isEmpty {
+                let fileTitle = (path as NSString?)?.lastPathComponent ?? "CONTENT"
+                sections.append(ToolSection(
+                    key: "out",
+                    style: .generic,
+                    title: fileTitle,
+                    copyText: path ?? outRaw,
+                    bodyCopyText: outRaw,
+                    lines: Self.cappedLines(outRaw),
+                    isJSON: false
+                ))
+            }
+
+        case "search":
+            let pat = disp?["pattern"] as? String
+            let mode = disp?["mode"] as? String
+            if summary.isEmpty, let pat { summary = "\"\(pat)\"" }
+            if let matches = disp?["matches"] as? Int {
+                endFact = matches == 0 ? "No matches" : "\(matches) matches"
+            } else if let files = disp?["files"] as? Int {
+                endFact = files == 0 ? "No matches" : "\(files) files"
+            }
+            if let outRaw, !outRaw.isEmpty {
+                let title = [pat, mode].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                sections.append(ToolSection(
+                    key: "out",
+                    style: .generic,
+                    title: title.isEmpty ? "RESULTS" : title,
+                    copyText: pat ?? outRaw,
+                    bodyCopyText: outRaw,
+                    lines: Self.cappedLines(outRaw),
+                    isJSON: false
+                ))
+            }
+
+        case "todo":
+            if let entries = disp?["entries"] as? [[String: Any]] {
+                todoSteps = entries.compactMap { e in
+                    guard let content = e["content"] as? String else { return nil }
+                    return TodoStepEntry(status: (e["status"] as? String) ?? "pending", text: content)
+                }
+                if !todoSteps.isEmpty {
+                    let done = todoSteps.filter { $0.status == "completed" || $0.status == "done" }.count
+                    endFact = "\(done) of \(todoSteps.count) done"
+                }
+            }
+
+        default:
+            break
+        }
+
+        if sections.isEmpty && diffFiles.isEmpty && todoSteps.isEmpty {
+            let argFallback = disp?["args"] as? String
+            if let rawIn = (inRaw?.isEmpty == false ? inRaw : argFallback), !rawIn.isEmpty {
+                let formatted = Self.formatJSONIfValid(rawIn)
+                let inTitle = (dtype == "mcp" || dtype == "skill") ? "ARGUMENTS" : "INPUT"
+                sections.append(ToolSection(
+                    key: "in",
+                    style: .generic,
+                    title: inTitle,
+                    copyText: formatted.text,
+                    bodyCopyText: formatted.text,
+                    lines: Self.cappedLines(formatted.text),
+                    isJSON: formatted.isJSON
+                ))
+            }
+            if let outRaw, !outRaw.isEmpty {
+                let formatted = Self.formatJSONIfValid(outRaw)
+                let outTitle = (dtype == "mcp" || dtype == "task" || dtype == "web") ? "RESULT" : "OUTPUT"
+                sections.append(ToolSection(
+                    key: "out",
+                    style: .generic,
+                    title: outTitle,
+                    copyText: outRaw,
+                    bodyCopyText: outRaw,
+                    lines: Self.cappedLines(formatted.text),
+                    isJSON: formatted.isJSON
+                ))
             }
         }
 
-        if let outText = bodyText(obj["output"]), !outText.isEmpty {
-            let split = outText.components(separatedBy: "\n")
-            outputLines.append(contentsOf: split.prefix(120))
-            if split.count > 120 {
-                outputLines.append("… (\(split.count - 120) more lines)")
-            }
-        } else if outputLines.isEmpty, diffFiles.isEmpty, images.isEmpty, let inText = bodyText(obj["input"]), !inText.isEmpty {
-            outputLines.append(contentsOf: inText.components(separatedBy: "\n").prefix(24))
+        if sections.isEmpty && diffFiles.isEmpty && todoSteps.isEmpty && images.isEmpty,
+           let error, !error.isEmpty {
+            sections.append(ToolSection(
+                key: "err",
+                style: .generic,
+                title: "ERROR",
+                copyText: error,
+                bodyCopyText: error,
+                lines: Self.cappedLines(error),
+                isJSON: false
+            ))
         }
 
-        return .toolCall(
+        return .toolCall(ToolCallData(
             name: name,
             toolKind: toolKind,
+            displayType: dtype,
             state: state,
             summary: summary,
+            endFact: endFact,
             command: command,
             exitCode: exitCode,
-            outputLines: outputLines,
+            sections: sections,
             diffFiles: diffFiles,
+            todoSteps: todoSteps,
             images: images,
             error: error,
             durationMs: dur,
             head: head
-        )
+        ))
     }
 
     private static func parseImageSource(_ obj: [String: Any]) -> ZeroKitMarkdown.ImageSource? {
@@ -734,9 +2060,9 @@ public final class ZeroKitChatTimeline {
         return nil
     }
 
-    private static func parseMessageBlocks(_ rawBlocks: [[String: Any]], asMarkdown: Bool) -> (blocks: [ZeroKitMarkdown.Block], attachments: [String]) {
+    private static func parseMessageBlocks(_ rawBlocks: [[String: Any]], asMarkdown: Bool) -> (blocks: [ZeroKitMarkdown.Block], attachments: [UserAttachment]) {
         var blocks: [ZeroKitMarkdown.Block] = []
-        var attachments: [String] = []
+        var attachments: [UserAttachment] = []
         for b in rawBlocks {
             let type = b["type"] as? String ?? ""
             switch type {
@@ -753,15 +2079,17 @@ public final class ZeroKitChatTimeline {
                     }
                 }
             case "image":
-                let name = (b["name"] as? String) ?? ((b["path"] as? String).map { ($0 as NSString).lastPathComponent }) ?? "Image"
+                let path = b["path"] as? String
+                let name = (b["name"] as? String) ?? (path.map { ($0 as NSString).lastPathComponent }) ?? "Image"
                 if let src = parseImageSource(b) {
                     blocks.append(.image(source: src, alt: name))
                 } else {
-                    attachments.append(name)
+                    attachments.append(UserAttachment(name: name, path: path))
                 }
             case "file":
-                let name = (b["name"] as? String) ?? ((b["path"] as? String).map { ($0 as NSString).lastPathComponent }) ?? type
-                attachments.append(name)
+                let path = b["path"] as? String
+                let name = (b["name"] as? String) ?? (path.map { ($0 as NSString).lastPathComponent }) ?? type
+                attachments.append(UserAttachment(name: name, path: path))
             case "mention":
                 if let path = b["path"] as? String {
                     blocks.append(.paragraph(inlines: [.text("@\(path)", ZeroKitMarkdown.InlineStyle(isCode: true))]))

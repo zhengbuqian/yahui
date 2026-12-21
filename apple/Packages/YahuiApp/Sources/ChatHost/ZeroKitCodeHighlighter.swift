@@ -302,32 +302,82 @@ public enum ZeroKitCodeHighlighter {
                 types: ["string", "int", "int64", "uint64", "float64", "bool", "byte", "rune", "error", "any", "Context"],
                 lineComments: ["//"], supportsBlockComment: true, isDiff: false, isShell: false, isMarkup: false
             )
-        case "c", "cpp", "c++", "cc", "h", "hpp", "objc", "metal", "msl":
+        case "c", "cpp", "c++", "cc", "h", "hpp", "objc", "objectivec", "m", "mm", "metal", "msl":
             return Profile(
-                keywords: ["include", "define", "struct", "class", "enum", "namespace", "using", "template", "typename",
+                keywords: ["include", "import", "define", "struct", "class", "enum", "namespace", "using", "template", "typename",
                            "const", "constexpr", "static", "inline", "virtual", "override", "if", "else", "switch",
-                           "case", "for", "while", "return", "break", "continue", "true", "false", "nullptr", "NULL",
+                           "case", "for", "while", "return", "break", "continue", "true", "false", "nullptr", "NULL", "nil",
+                           "YES", "NO", "interface", "implementation", "property", "synthesize",
                            "kernel", "vertex", "fragment", "device", "constant", "thread", "threadgroup"],
-                types: ["void", "int", "unsigned", "size_t", "uint32_t", "uint64_t", "float", "double", "bool", "half",
-                        "float2", "float3", "float4", "half4", "texture2d", "sampler"],
+                types: ["void", "int", "unsigned", "size_t", "uint32_t", "uint64_t", "float", "double", "bool", "BOOL", "NSString",
+                        "NSArray", "NSDictionary", "id", "half", "float2", "float3", "float4", "half4", "texture2d", "sampler"],
                 lineComments: ["//"], supportsBlockComment: true, isDiff: false, isShell: false, isMarkup: false
             )
-        case "sh", "bash", "zsh", "shell":
+        case "sh", "bash", "zsh", "shell", "dockerfile":
             return Profile(
                 keywords: ["if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "case", "esac",
-                           "function", "return", "exit", "export", "local", "set", "unset", "source", "true", "false"],
+                           "function", "return", "exit", "export", "local", "set", "unset", "source", "true", "false",
+                           "FROM", "RUN", "CMD", "LABEL", "ENV", "COPY", "ADD", "WORKDIR", "EXPOSE", "ENTRYPOINT", "ARG"],
                 types: ["echo", "cd", "git", "cargo", "swift", "python3", "node", "npm", "ssh", "rsync", "grep", "rg"],
                 lineComments: ["#"], supportsBlockComment: false, isDiff: false, isShell: true, isMarkup: false
             )
-        case "json", "jsonc":
+        case "ruby", "rb":
             return Profile(
-                keywords: ["true", "false", "null"], types: [],
-                lineComments: lang == "jsonc" ? ["//"] : [], supportsBlockComment: false, isDiff: false, isShell: false, isMarkup: false
-            )
-        case "yaml", "yml", "toml":
-            return Profile(
-                keywords: ["true", "false", "null", "yes", "no"], types: [],
+                keywords: ["def", "end", "class", "module", "if", "elsif", "else", "unless", "case", "when", "while",
+                           "until", "for", "in", "do", "begin", "rescue", "ensure", "return", "yield", "require",
+                           "include", "attr_reader", "attr_accessor", "true", "false", "nil", "self", "super"],
+                types: ["String", "Integer", "Array", "Hash", "Symbol", "File"],
                 lineComments: ["#"], supportsBlockComment: false, isDiff: false, isShell: false, isMarkup: false
+            )
+        case "kotlin", "kt", "kts", "java":
+            return Profile(
+                keywords: ["package", "import", "class", "interface", "object", "fun", "val", "var", "if", "else", "when",
+                           "for", "while", "return", "break", "continue", "throw", "try", "catch", "finally", "public",
+                           "private", "internal", "protected", "override", "suspend", "data", "sealed", "enum", "true", "false", "null"],
+                types: ["String", "Int", "Long", "Double", "Float", "Boolean", "List", "Map", "Set", "Unit", "Any"],
+                lineComments: ["//"], supportsBlockComment: true, isDiff: false, isShell: false, isMarkup: false
+            )
+        case "csharp", "cs":
+            return Profile(
+                keywords: ["using", "namespace", "class", "struct", "interface", "enum", "record", "public", "private",
+                           "internal", "protected", "static", "readonly", "async", "await", "if", "else", "switch",
+                           "case", "for", "foreach", "while", "return", "try", "catch", "finally", "var", "new",
+                           "true", "false", "null"],
+                types: ["string", "int", "long", "double", "float", "bool", "void", "Task", "List", "Dictionary"],
+                lineComments: ["//"], supportsBlockComment: true, isDiff: false, isShell: false, isMarkup: false
+            )
+        case "scala":
+            return Profile(
+                keywords: ["package", "import", "object", "class", "trait", "case", "def", "val", "var", "if", "else",
+                           "match", "for", "yield", "while", "return", "extends", "with", "sealed", "implicit",
+                           "true", "false", "null"],
+                types: ["String", "Int", "Long", "Double", "Boolean", "Option", "Either", "List", "Seq", "Map"],
+                lineComments: ["//"], supportsBlockComment: true, isDiff: false, isShell: false, isMarkup: false
+            )
+        case "lua":
+            return Profile(
+                keywords: ["local", "function", "end", "if", "then", "elseif", "else", "for", "in", "do", "while",
+                           "repeat", "until", "return", "break", "and", "or", "not", "true", "false", "nil"],
+                types: [],
+                lineComments: ["--"], supportsBlockComment: false, isDiff: false, isShell: false, isMarkup: false
+            )
+        case "protobuf", "proto":
+            return Profile(
+                keywords: ["syntax", "package", "import", "option", "message", "enum", "service", "rpc", "returns",
+                           "repeated", "optional", "required", "oneof", "map", "reserved"],
+                types: ["string", "bytes", "int32", "int64", "uint32", "uint64", "bool", "double", "float"],
+                lineComments: ["//"], supportsBlockComment: true, isDiff: false, isShell: false, isMarkup: false
+            )
+        case "css", "scss", "less":
+            return Profile(
+                keywords: ["important", "media", "import", "keyframes", "from", "to", "var", "calc", "rgb", "rgba"],
+                types: ["px", "rem", "em", "vh", "vw", "auto", "none", "block", "flex", "grid"],
+                lineComments: ["//"], supportsBlockComment: true, isDiff: false, isShell: false, isMarkup: false
+            )
+        case "yaml", "yml", "toml", "properties", "ini", "cmake":
+            return Profile(
+                keywords: ["true", "false", "null", "yes", "no", "on", "off"], types: [],
+                lineComments: ["#", ";"], supportsBlockComment: false, isDiff: false, isShell: false, isMarkup: false
             )
         case "sql":
             return Profile(

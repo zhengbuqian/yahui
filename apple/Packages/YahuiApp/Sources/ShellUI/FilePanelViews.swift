@@ -33,6 +33,35 @@ extension Shell {
         return v
     }
 
+    #if os(macOS)
+    /// The window's ZeroKit Metal file viewer (made when first shown).
+    public var zeroKitViewer: ZeroKitViewerController {
+        if let v = zeroKitViewerStorage { return v }
+        let v = ZeroKitViewerController(model: model)
+        let panel = model.filePanel
+        v.onToggleMaximize = { [weak self] in self?.toggleViewerMaximize() }
+        v.onCloseRequested = { [weak v] how in
+            if how == "escape" { panel.escape() } else { panel.closeViewer() }
+            v?.setMaximized(panel.showsOver)
+        }
+        zeroKitViewerStorage = v
+        if let ref = model.window.selectedWorkspace {
+            v.show(key: panel.ownerKey(machineId: ref.machineId, workspaceId: ref.workspaceId, tabId: model.displayedTab?.id))
+        }
+        return v
+    }
+    #endif
+
+    private func openPendingInActiveViewer(_ p: FilePanelStore.PendingOpen) {
+        #if os(macOS)
+        if model.filePanel.viewerRenderer == .zerokit {
+            zeroKitViewer.open(p)
+            return
+        }
+        #endif
+        viewer.open(p)
+    }
+
     /// The shown owner of the file tabs (a Herdr tab or the workspace) and
     /// the tree's root follow the selection; the right sidebar follows a
     /// row that was collapsed for that owner.
@@ -40,6 +69,9 @@ extension Shell {
         let p = model.filePanel
         // The viewer's reads and watches: the client's (it reads its waiting tabs once one is attached).
         viewerStorage?.followClient()
+        #if os(macOS)
+        zeroKitViewerStorage?.followClient()
+        #endif
         guard let ref = model.window.selectedWorkspace else {
             model.dropFileTree(); fileTree = nil
             changes = nil
@@ -52,9 +84,15 @@ extension Shell {
             if mode == .collapsed { model.window.inspectorVisible = false }
             else if mode == .narrow { model.window.inspectorVisible = true }
             viewerStorage?.setMaximized(p.showsOver)
+            #if os(macOS)
+            zeroKitViewerStorage?.setMaximized(p.showsOver)
+            #endif
         }
         // The viewer shows the shown owner's row (also after the ownership setting changed).
         viewerStorage?.show(key: p.key)
+        #if os(macOS)
+        zeroKitViewerStorage?.show(key: p.key)
+        #endif
         // The Changes of the selected workspace while the right sidebar shows (its tab's count), as the
         // tree below: the client's (none without a git API; another client's go).
         if let c = changes, c.api !== model.gitAPI { changes = nil }
@@ -81,6 +119,9 @@ extension Shell {
             model.commands.toasts.show(.info, L10n.t("viewer.noRoom"), key: "viewer.noRoom")
         }
         viewerStorage?.setMaximized(p.showsOver)
+        #if os(macOS)
+        zeroKitViewerStorage?.setMaximized(p.showsOver)
+        #endif
     }
 
     /// The pane area's width changed: whether the viewer fits beside the panes.
@@ -90,6 +131,9 @@ extension Shell {
         guard p.cramped != c else { return }
         p.cramped = c
         viewerStorage?.setMaximized(p.showsOver)
+        #if os(macOS)
+        zeroKitViewerStorage?.setMaximized(p.showsOver)
+        #endif
     }
 
     /// The right sidebar was shown or hidden (its button, the menu): the panel's width state follows.
@@ -107,7 +151,7 @@ extension Shell {
         c.selection = file.id
         model.openChange(machineId: c.machineId, workspaceId: c.workspaceId, file: file, pinned: pinned)
         model.window.inspectorVisible = true
-        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        if let p = model.filePanel.pendingOpen { openPendingInActiveViewer(p) }
     }
 
     /// Keep Open on a Changes row (its pin, its menu): a row action, not a file opened, so a slide-over
@@ -116,7 +160,7 @@ extension Shell {
         guard let c = changes else { return }
         c.selection = file.id
         model.keepOpenChange(machineId: c.machineId, workspaceId: c.workspaceId, file: file)
-        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        if let p = model.filePanel.pendingOpen { openPendingInActiveViewer(p) }
     }
 
     /// Opens a file of the selected workspace's tree.
@@ -124,7 +168,7 @@ extension Shell {
         guard let ref = pickInTree(path) else { return }
         model.filePanel.open(ref, preview: !pinned)
         model.window.inspectorVisible = true
-        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        if let p = model.filePanel.pendingOpen { openPendingInActiveViewer(p) }
     }
 
     /// Keep Open on a Files row (its pin, its menu): a row action, not a file opened, so a slide-over
@@ -132,7 +176,7 @@ extension Shell {
     public func keepOpenFromTree(_ path: String) {
         guard let ref = pickInTree(path) else { return }
         model.filePanel.keepOpen(ref)
-        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        if let p = model.filePanel.pendingOpen { openPendingInActiveViewer(p) }
     }
 
     /// The file `path` of the selected workspace's tree, picked there (`FileTreeModel.selection`), as
@@ -342,7 +386,7 @@ struct FileViewerPanel: View {
 
     var body: some View {
         let plate = RoundedRectangle(cornerRadius: DesignTokens.Radius.plate)
-        ViewerView(controller: shell.viewer)
+        viewerBody
             .clipShape(plate)
             .plateSurface(in: plate)
             // Over the panes, the plate (glass, or a translucent fill) let their text show
@@ -355,14 +399,75 @@ struct FileViewerPanel: View {
             // The plate itself (inside the overlay's inset): its frame lines up with the panes' plates.
             .debugFrame(overlay ? "file-viewer-max" : "file-viewer")
             .padding(overlay ? DesignTokens.Layout.macSidebarInset : 0)
-            .onAppear {
-                let v = shell.viewer
-                v.setTheme(theme.id)
-                if let p = shell.model.filePanel.pendingOpen { v.open(p) }
-                v.setMaximized(shell.model.filePanel.showsOver)
+            .onAppear { syncActiveViewerOnAppear() }
+            .onChange(of: theme.id) { _, id in
+                shell.viewerStorage?.setTheme(id)
+                #if os(macOS)
+                shell.zeroKitViewerStorage?.setTheme(id)
+                #endif
             }
-            .onChange(of: theme.id) { _, id in shell.viewer.setTheme(id) }
-            .onChange(of: shell.model.filePanel.pendingOpen) { _, p in if let p { shell.viewer.open(p) } }
+            .onChange(of: shell.model.filePanel.pendingOpen) { _, p in
+                guard let p else { return }
+                #if os(macOS)
+                if shell.model.filePanel.viewerRenderer == .zerokit {
+                    shell.zeroKitViewer.open(p)
+                    return
+                }
+                #endif
+                shell.viewer.open(p)
+            }
+            .onChange(of: shell.model.filePanel.viewerRenderer) { _, _ in
+                syncActiveViewerOnAppear()
+            }
+    }
+
+    @ViewBuilder
+    private var viewerBody: some View {
+        #if os(macOS)
+        if shell.model.filePanel.viewerRenderer == .zerokit {
+            ZeroKitViewerPaneView(controller: shell.zeroKitViewer) {
+                shell.model.filePanel.toggleViewerRenderer()
+            }
+        } else {
+            ZStack(alignment: .bottomTrailing) {
+                ViewerView(controller: shell.viewer)
+                if Bundle.main.bundleIdentifier == "local.yahui.mac" {
+                    Button {
+                        shell.model.filePanel.toggleViewerRenderer()
+                    } label: {
+                        Text("Web")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(theme.color(.code).opacity(0.92), in: RoundedRectangle(cornerRadius: 5))
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(theme.color(.line), lineWidth: 0.75))
+                            .foregroundStyle(theme.color(.secondary))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(10)
+                    .help("Switch File Viewer to ZeroKit Metal renderer")
+                }
+            }
+        }
+        #else
+        ViewerView(controller: shell.viewer)
+        #endif
+    }
+
+    private func syncActiveViewerOnAppear() {
+        #if os(macOS)
+        if shell.model.filePanel.viewerRenderer == .zerokit {
+            let v = shell.zeroKitViewer
+            v.setTheme(theme.id)
+            if let p = shell.model.filePanel.pendingOpen { v.open(p) }
+            v.setMaximized(shell.model.filePanel.showsOver)
+            return
+        }
+        #endif
+        let v = shell.viewer
+        v.setTheme(theme.id)
+        if let p = shell.model.filePanel.pendingOpen { v.open(p) }
+        v.setMaximized(shell.model.filePanel.showsOver)
     }
 }
 

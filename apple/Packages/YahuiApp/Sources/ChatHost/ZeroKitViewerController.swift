@@ -1,0 +1,2649 @@
+#if os(macOS)
+import AppKit
+import AppState
+import AVKit
+import CoreGraphics
+import DesignSystem
+import Foundation
+import ImageIO
+import Metal
+import QuartzCore
+import SwiftUI
+import ZeroKitCore
+import ZeroKitMac
+
+// MARK: - Palette
+
+struct ZeroKitViewerPalette {
+    let isLight: Bool
+    let textPrimary: SIMD4<Float>
+    let textPrimaryHex: String
+    let textSecondary: SIMD4<Float>
+    let line: SIMD4<Float>
+    let codeBg: SIMD4<Float>
+    let codeHover: SIMD4<Float>
+    let link: SIMD4<Float>
+    let selection: SIMD4<Float>
+    let success: SIMD4<Float>
+    let danger: SIMD4<Float>
+    let diffAddText: SIMD4<Float>
+    let diffRemoveText: SIMD4<Float>
+    let diffAddBg: SIMD4<Float>
+    let diffRemoveBg: SIMD4<Float>
+    let synKeyword: SIMD4<Float>
+    let synType: SIMD4<Float>
+    let synString: SIMD4<Float>
+    let synNumber: SIMD4<Float>
+    let synAttribute: SIMD4<Float>
+    let synFunction: SIMD4<Float>
+
+    init(theme: Theme, isLight: Bool) {
+        self.isLight = isLight
+        textPrimary = Self.rgba(theme.color(.text))
+        textPrimaryHex = Self.hex(textPrimary)
+        textSecondary = Self.rgba(theme.color(.secondary))
+        line = Self.rgba(theme.color(.line))
+        let baseCode = Self.rgba(theme.color(.code))
+        codeBg = baseCode
+        codeHover = ZeroKitPalette.shiftOKLabLightness(baseCode, deltaL: isLight ? -0.04 : 0.05)
+        link = Self.rgba(theme.color(.link))
+        selection = Self.rgba(theme.color(.selection))
+        success = Self.rgba(theme.color(.success))
+        danger = Self.rgba(theme.color(.danger))
+        diffAddText = Self.rgba(theme.color(.diffAddText))
+        diffRemoveText = Self.rgba(theme.color(.diffRemoveText))
+        diffAddBg = Self.rgba(theme.color(.diffAddBg))
+        diffRemoveBg = Self.rgba(theme.color(.diffRemoveBg))
+        synKeyword = Self.rgba(theme.color(.ansi05))
+        synType = Self.rgba(theme.color(.ansi06))
+        synString = Self.rgba(theme.color(.ansi02))
+        synNumber = Self.rgba(theme.color(.ansi03))
+        synAttribute = Self.rgba(theme.color(.ansi01))
+        synFunction = Self.rgba(theme.color(.ansi04))
+    }
+
+    static func rgba(_ color: Color) -> SIMD4<Float> {
+        let ns = NSColor(color).usingColorSpace(.sRGB) ?? NSColor.white
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ns.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return SIMD4<Float>(Float(r), Float(g), Float(b), Float(a))
+    }
+
+    static func hex(_ c: SIMD4<Float>) -> String {
+        let r = max(0, min(255, Int((c.x * 255).rounded())))
+        let g = max(0, min(255, Int((c.y * 255).rounded())))
+        let b = max(0, min(255, Int((c.z * 255).rounded())))
+        return String(format: "#%02x%02x%02x", r, g, b)
+    }
+
+    func syntaxColor(for role: ZeroKitCodeHighlighter.TokenRole) -> SIMD4<Float> {
+        switch role {
+        case .plain: return textPrimary
+        case .keyword: return synKeyword
+        case .type: return synType
+        case .string: return synString
+        case .number: return synNumber
+        case .comment: return textSecondary
+        case .attribute: return synAttribute
+        case .function: return synFunction
+        case .diffAdd: return diffAddText
+        case .diffRemove: return diffRemoveText
+        case .diffHunk: return link
+        }
+    }
+}
+
+private extension SIMD4 where Scalar == Float {
+    func withAlpha(_ a: Float) -> SIMD4<Float> { SIMD4<Float>(x, y, z, a) }
+}
+
+// MARK: - Tab Content & State
+
+public enum ZeroKitViewerContent {
+    case loading(detail: String)
+    case text(
+        lines: [String],
+        language: ZeroKitViewerLanguage.Result,
+        sizeBytes: UInt64,
+        revision: String?,
+        partial: Bool
+    )
+    case markdown(
+        source: String,
+        blocks: [ZeroKitMarkdown.Block],
+        sizeBytes: UInt64,
+        revision: String?
+    )
+    case diff(
+        document: ZeroKitDiffEngine.DiffDocument,
+        projection: ZeroKitDiffEngine.Projection,
+        expandedFolds: Set<String>,
+        status: String,
+        section: String,
+        language: ZeroKitViewerLanguage.Result
+    )
+    case image(asset: ZeroKitRasterAsset, sizeBytes: UInt64, mime: String, revision: String?)
+    case imageDiff(oldAsset: ZeroKitRasterAsset?, newAsset: ZeroKitRasterAsset?, status: String, oldDetail: String?, newDetail: String?)
+    case media(sizeBytes: UInt64, mime: String, state: String?)
+    case message(title: String, detail: String?, code: String?, canRetry: Bool, canOpenExternal: Bool, isClean: Bool)
+}
+
+public struct ZeroKitViewerTab: Identifiable {
+    public let id: String
+    public var file: FileRef
+    public var title: String
+    public var preview: Bool
+    public var isDiff: Bool { file.diff != nil }
+    public var diffStatus: String? { file.diff?.status }
+    public var line: Int?
+    public var column: Int?
+    public var scrollY: Float = 0
+    public var scrollX: Float = 0
+    public var showMarkdownSource: Bool = false
+    public var revision: String?
+    public var content: ZeroKitViewerContent
+}
+
+// MARK: - ZeroKitViewerController
+
+@MainActor @Observable
+public final class ZeroKitViewerController {
+    private static let maxTextBytes: UInt64 = 10 * 1024 * 1024
+    private static let maxImageBytes: UInt64 = 20 * 1024 * 1024
+    private static let chunkBytes: UInt64 = 262_144
+
+    public unowned let model: AppModel
+    public let canvasController = ZeroKitViewerCanvasController()
+    @ObservationIgnored private var _media: ViewerMedia?
+    public var media: ViewerMedia {
+        if let m = _media { return m }
+        let m = ViewerMedia(model: model) { [weak self] fn, payload in
+            self?.handleMediaMessage(fn, payload)
+        }
+        _media = m
+        return m
+    }
+
+    public var onToggleMaximize: (() -> Void)?
+    public var onCloseRequested: ((String) -> Void)?
+
+    public private(set) var tabs: [ZeroKitViewerTab] = []
+    public private(set) var activeTabId: String?
+    public private(set) var maximized: Bool = false
+    public private(set) var theme: Theme = Theme.system(for: .dark)
+    public private(set) var wrapLines: Bool = false
+    public private(set) var firstFileMs: Double?
+    public private(set) var firstDiffMs: Double?
+
+    public var findBarVisible: Bool = false
+    public var findQuery: String = ""
+    public var findMatches: [ZeroKitSearchMatch] = []
+    public var findMatchIndex: Int = -1
+    public var gotoBarVisible: Bool = false
+    public var gotoInput: String = ""
+    public var statusToast: String?
+
+    @ObservationIgnored private var currentOwnerKey: String?
+    @ObservationIgnored private var openedSerials: Set<Int> = []
+    @ObservationIgnored private var readTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var watchTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var watchHandles: [String: any FileWatchHandle] = [:]
+    @ObservationIgnored private var changesListeners: [String: UUID] = [:]
+    @ObservationIgnored private var readSerials: [String: Int] = [:]
+    @ObservationIgnored private var nextReadSeq: Int = 0
+    @ObservationIgnored private var firstFileStarted: Date?
+    @ObservationIgnored private var firstDiffStarted: Date?
+
+    public init(model: AppModel) {
+        self.model = model
+        canvasController.viewer = self
+    }
+
+    public var activeTab: ZeroKitViewerTab? {
+        guard let activeTabId else { return nil }
+        return tabs.first(where: { $0.id == activeTabId })
+    }
+
+    public var diffLayout: String {
+        model.filePanel.diffLayout == "split" ? "split" : "unified"
+    }
+
+    public func setTheme(_ id: String) {
+        theme = Theme.all.first(where: { $0.id == id }) ?? Theme.system(for: .dark)
+        canvasController.requestRender()
+    }
+
+    public func setMaximized(_ on: Bool) {
+        guard maximized != on else { return }
+        maximized = on
+        canvasController.requestRender()
+    }
+
+    public func setDiffLayout(_ layout: String) {
+        let normalized = layout == "split" ? "split" : "unified"
+        guard model.filePanel.diffLayout != normalized else { return }
+        model.filePanel.diffLayout = normalized
+        canvasController.invalidateLayout()
+        syncFindMatches(jumpToFirst: false)
+    }
+
+    // MARK: - Owner Snapshot Switching & Tab Synchronization
+
+    public func show(key: String?) {
+        guard key != currentOwnerKey else { return }
+        saveActiveTabScroll()
+        cancelAllLoaders()
+        currentOwnerKey = key
+        tabs = []
+        activeTabId = nil
+        findBarVisible = false
+        gotoBarVisible = false
+
+        guard let key, let snap = Optional(model.filePanel.current), model.filePanel.key == key else {
+            canvasController.syncFromActiveTab(jumpToLine: nil)
+            return
+        }
+        let (rawTabs, savedActive) = snap.pageTabs()
+        var restored: [ZeroKitViewerTab] = []
+        for t in rawTabs {
+            guard let id = t["tabId"] as? String, let file = snap.files[id] else { continue }
+            let preview = (t["preview"] as? Bool) ?? false
+            restored.append(ZeroKitViewerTab(
+                id: id,
+                file: file,
+                title: file.displayName,
+                preview: preview,
+                line: nil,
+                column: nil,
+                content: .loading(detail: file.path)
+            ))
+        }
+        // Fallback if snapshot had files map without JSON metadata
+        if restored.isEmpty && !snap.files.isEmpty {
+            for (id, file) in snap.files.sorted(by: { $0.key < $1.key }) {
+                restored.append(ZeroKitViewerTab(
+                    id: id,
+                    file: file,
+                    title: file.displayName,
+                    preview: false,
+                    line: nil,
+                    column: nil,
+                    content: .loading(detail: file.path)
+                ))
+            }
+        }
+        tabs = restored
+        activeTabId = savedActive ?? restored.first?.id
+        if activeTabId != nil {
+            media.restored()
+            if let active = activeTab {
+                beginLoad(for: active.id)
+            }
+        }
+        canvasController.syncFromActiveTab(jumpToLine: nil)
+    }
+
+    public func open(_ p: FilePanelStore.PendingOpen) {
+        if model.filePanel.pendingOpen?.serial == p.serial {
+            model.filePanel.pendingOpen = nil
+        }
+        guard openedSerials.insert(p.serial).inserted else { return }
+
+        saveActiveTabScroll()
+
+        if let idx = tabs.firstIndex(where: { $0.id == p.tabId }) {
+            if !p.preview { tabs[idx].preview = false }
+            tabs[idx].file = p.file
+            tabs[idx].line = p.line
+            tabs[idx].column = p.column
+            activeTabId = p.tabId
+            pushTabsSnapshot()
+            if !p.file.isDiff {
+                // Reload if never loaded or content empty
+                if case .loading = tabs[idx].content {
+                    beginLoad(for: p.tabId)
+                }
+            } else {
+                beginLoad(for: p.tabId)
+            }
+            canvasController.syncFromActiveTab(jumpToLine: p.line)
+            return
+        }
+
+        // Replace existing preview tab when opening a new preview tab
+        let newTab = ZeroKitViewerTab(
+            id: p.tabId,
+            file: p.file,
+            title: p.file.displayName,
+            preview: p.preview,
+            line: p.line,
+            column: p.column,
+            content: .loading(detail: p.file.path)
+        )
+        if p.preview, let prevIdx = tabs.firstIndex(where: \.preview) {
+            let oldId = tabs[prevIdx].id
+            cancelLoader(tabId: oldId)
+            tabs[prevIdx] = newTab
+        } else {
+            tabs.append(newTab)
+        }
+        activeTabId = newTab.id
+        pushTabsSnapshot()
+        beginLoad(for: newTab.id)
+        canvasController.syncFromActiveTab(jumpToLine: p.line)
+    }
+
+    public func followClient() {
+        for tab in tabs where !tab.isDiff {
+            beginLoad(for: tab.id)
+        }
+        if let active = activeTab, active.isDiff {
+            beginLoad(for: active.id)
+        }
+        media.follow(model.filesAPI)
+    }
+
+    public func closeAll() {
+        cancelAllLoaders()
+        tabs = []
+        activeTabId = nil
+        media.end()
+        pushTabsSnapshot()
+        canvasController.syncFromActiveTab(jumpToLine: nil)
+    }
+
+    // MARK: - Commands & Tab Actions
+
+    public func selectTab(_ id: String) {
+        guard id != activeTabId, let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        saveActiveTabScroll()
+        activeTabId = id
+        pushTabsSnapshot()
+        if case .loading = tabs[idx].content {
+            beginLoad(for: id)
+        } else if case .media = tabs[idx].content {
+            beginLoad(for: id)
+        } else {
+            media.closed(keeping: [])
+        }
+        canvasController.syncFromActiveTab(jumpToLine: tabs[idx].line)
+        syncFindMatches(jumpToFirst: false)
+    }
+
+    public func pinTab(_ id: String) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }), tabs[idx].preview else { return }
+        tabs[idx].preview = false
+        pushTabsSnapshot()
+    }
+
+    public func closeTab(_ id: String) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        cancelLoader(tabId: id)
+        let wasActive = (activeTabId == id)
+        tabs.remove(at: idx)
+        media.closed(keeping: Set(tabs.map(\.id)))
+        if tabs.isEmpty {
+            activeTabId = nil
+            pushTabsSnapshot()
+            onCloseRequested?("close")
+            canvasController.syncFromActiveTab(jumpToLine: nil)
+            return
+        }
+        if wasActive {
+            let nextIdx = min(idx, tabs.count - 1)
+            activeTabId = tabs[nextIdx].id
+            if let nid = activeTabId, let n = tabs.firstIndex(where: { $0.id == nid }), case .loading = tabs[n].content {
+                beginLoad(for: nid)
+            }
+        }
+        pushTabsSnapshot()
+        canvasController.syncFromActiveTab(jumpToLine: nil)
+    }
+
+    public func command(_ name: String, tabId: String? = nil) {
+        let targetId = tabId ?? activeTabId
+        switch name {
+        case "closeTab":
+            if let targetId { closeTab(targetId) } else { onCloseRequested?("close") }
+        case "closeOtherTabs":
+            guard let targetId, let keep = tabs.first(where: { $0.id == targetId }) else { return }
+            for t in tabs where t.id != targetId { cancelLoader(tabId: t.id) }
+            tabs = [keep]
+            activeTabId = keep.id
+            media.closed(keeping: [keep.id])
+            pushTabsSnapshot()
+            canvasController.syncFromActiveTab(jumpToLine: nil)
+        case "closeAllTabs":
+            closeAll()
+            onCloseRequested?("close")
+        case "keepOpen":
+            if let targetId { pinTab(targetId) }
+        case "nextTab":
+            guard tabs.count > 1, let id = activeTabId, let i = tabs.firstIndex(where: { $0.id == id }) else { return }
+            selectTab(tabs[(i + 1) % tabs.count].id)
+        case "previousTab":
+            guard tabs.count > 1, let id = activeTabId, let i = tabs.firstIndex(where: { $0.id == id }) else { return }
+            selectTab(tabs[(i - 1 + tabs.count) % tabs.count].id)
+        case "toggleWrap":
+            wrapLines.toggle()
+            canvasController.invalidateLayout()
+        case "togglePreview":
+            guard let id = targetId, let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+            guard case .markdown = tabs[idx].content else { return }
+            tabs[idx].showMarkdownSource.toggle()
+            canvasController.syncFromActiveTab(jumpToLine: nil)
+        case "find":
+            findBarVisible = true
+            gotoBarVisible = false
+            syncFindMatches(jumpToFirst: false)
+        case "findNext":
+            stepFindMatch(delta: 1)
+        case "findPrevious":
+            stepFindMatch(delta: -1)
+        case "gotoLine":
+            gotoBarVisible = true
+            findBarVisible = false
+        case "nextHunk":
+            stepDiffHunk(delta: 1)
+        case "prevHunk":
+            stepDiffHunk(delta: -1)
+        case "nextFile":
+            stepChangedFile(delta: 1)
+        case "prevFile":
+            stepChangedFile(delta: -1)
+        case "copyPath":
+            guard let tab = tabs.first(where: { $0.id == targetId }) ?? activeTab else { return }
+            NSPasteboard.yahui.clearContents()
+            NSPasteboard.yahui.setString(tab.file.path, forType: .string)
+        case "copyPatch":
+            copyPatch(for: targetId)
+        case "openFile":
+            openUnderlyingFile(for: targetId)
+        case "retry":
+            if let id = targetId { beginLoad(for: id) }
+        case "openExternal":
+            openExternalOrReveal(tabId: targetId, reveal: false)
+        case "revealInFinder":
+            openExternalOrReveal(tabId: targetId, reveal: true)
+        default:
+            break
+        }
+    }
+
+    public func toggleFold(id foldId: String) {
+        guard let aid = activeTabId, let idx = tabs.firstIndex(where: { $0.id == aid }) else { return }
+        guard case .diff(let doc, _, var expanded, let status, let section, let lang) = tabs[idx].content else { return }
+        if expanded.contains(foldId) { expanded.remove(foldId) } else { expanded.insert(foldId) }
+        let proj = doc.project(expandedFoldIds: expanded)
+        tabs[idx].content = .diff(document: doc, projection: proj, expandedFolds: expanded, status: status, section: section, language: lang)
+        canvasController.invalidateLayout()
+        syncFindMatches(jumpToFirst: false)
+    }
+
+    public func updateFindQuery(_ q: String, jumpToFirst: Bool = true) {
+        findQuery = q
+        syncFindMatches(jumpToFirst: jumpToFirst)
+    }
+
+    public func stepFindMatch(delta: Int) {
+        guard !findMatches.isEmpty else { return }
+        if findMatchIndex < 0 {
+            findMatchIndex = delta >= 0 ? 0 : findMatches.count - 1
+        } else {
+            findMatchIndex = (findMatchIndex + delta + findMatches.count) % findMatches.count
+        }
+        canvasController.revealSearchMatch(findMatches[findMatchIndex])
+    }
+
+    public func jumpToLine(_ raw: String) {
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
+        guard let first = parts.first, let line = Int(first), line > 0 else { return }
+        gotoBarVisible = false
+        canvasController.jumpToSourceLine(line)
+    }
+
+    // MARK: - Loading Files & Diffs
+
+    private func beginLoad(for tabId: String) {
+        guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        cancelLoader(tabId: tabId)
+        nextReadSeq += 1
+        let readSeq = nextReadSeq
+        readSerials[tabId] = readSeq
+        let file = tabs[idx].file
+
+        if file.isDiff {
+            if firstDiffStarted == nil { firstDiffStarted = Date() }
+            tabs[idx].content = .loading(detail: "Loading diff…")
+            loadDiff(tabId: tabId, file: file, readSeq: readSeq)
+        } else {
+            if firstFileStarted == nil { firstFileStarted = Date() }
+            tabs[idx].content = .loading(detail: "Loading \(file.displayName)…")
+            loadFile(tabId: tabId, file: file, readSeq: readSeq)
+            startWatch(tabId: tabId, file: file)
+        }
+        canvasController.syncFromActiveTab(jumpToLine: nil)
+    }
+
+    private func loadFile(tabId: String, file: FileRef, readSeq: Int) {
+        let readId = "r-\(readSeq)"
+        readTasks[tabId] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var offset: UInt64 = 0
+            var revision: String?
+            var textBuf = ""
+            var dataBuf = Data()
+            var mime: String?
+            var totalSize: UInt64 = 0
+
+            do {
+                while true {
+                    if Task.isCancelled || self.readSerials[tabId] != readSeq { return }
+                    let chunk = try await self.model.withFiles(machineId: file.machineId) { api in
+                        try await api.filesRead(
+                            machineId: file.machineId,
+                            scope: file.scope,
+                            path: file.path,
+                            offset: offset,
+                            maxBytes: Self.chunkBytes,
+                            revision: revision
+                        )
+                    }
+                    if Task.isCancelled || self.readSerials[tabId] != readSeq { return }
+
+                    if offset == 0 {
+                        mime = chunk.mime
+                        totalSize = chunk.size
+                        revision = chunk.revision
+                        if chunk.kind == "media" {
+                            if let idx = self.tabs.firstIndex(where: { $0.id == tabId }) {
+                                self.tabs[idx].revision = chunk.revision
+                                self.tabs[idx].content = .media(sizeBytes: chunk.size, mime: chunk.mime ?? "", state: nil)
+                            }
+                            self.media.meta(tab: tabId, readId: readId, file: file, chunk: chunk)
+                            self.media.opened(tabId)
+                            self.recordFirstFileTiming()
+                            self.canvasController.syncFromActiveTab(jumpToLine: nil)
+                            return
+                        }
+                        let cap = chunk.kind == "image" ? Self.maxImageBytes : Self.maxTextBytes
+                        if chunk.size > cap {
+                            self.setFileMessage(
+                                tabId: tabId,
+                                title: "File is too large",
+                                detail: "\(ByteCountFormatter.string(fromByteCount: Int64(chunk.size), countStyle: .file)) exceeds viewer limit",
+                                code: "too_large",
+                                canRetry: false,
+                                file: file
+                            )
+                            return
+                        }
+                    }
+
+                    if chunk.kind == "text" {
+                        if let t = chunk.text {
+                            textBuf += t
+                        } else if let d = chunk.data {
+                            textBuf += String(data: d, encoding: .utf8) ?? String(data: d, encoding: .isoLatin1) ?? ""
+                        }
+                        if chunk.eof {
+                            self.applyTextContent(tabId: tabId, file: file, text: textBuf, sizeBytes: totalSize, revision: revision, partial: false)
+                            self.recordFirstFileTiming()
+                            return
+                        }
+                        // Progressive first-paint on large files after initial chunk
+                        if offset == 0 {
+                            self.applyTextContent(tabId: tabId, file: file, text: textBuf, sizeBytes: totalSize, revision: revision, partial: true)
+                            self.recordFirstFileTiming()
+                        }
+                    } else if chunk.kind == "image" {
+                        if let d = chunk.data { dataBuf.append(d) }
+                        if chunk.eof {
+                            await self.applyImageContent(tabId: tabId, file: file, data: dataBuf, mime: mime ?? "image/png", sizeBytes: totalSize, revision: revision)
+                            self.recordFirstFileTiming()
+                            return
+                        }
+                    } else {
+                        self.setFileMessage(
+                            tabId: tabId,
+                            title: "Binary file",
+                            detail: "\(ByteCountFormatter.string(fromByteCount: Int64(chunk.size), countStyle: .file))",
+                            code: "binary",
+                            canRetry: false,
+                            file: file
+                        )
+                        return
+                    }
+
+                    if chunk.nextOffset <= offset { break }
+                    offset = chunk.nextOffset
+                }
+            } catch {
+                if Task.isCancelled || self.readSerials[tabId] != readSeq { return }
+                let fe = error as? FilesError ?? FilesError(code: "failed", message: error.localizedDescription)
+                self.applyFileError(tabId: tabId, file: file, error: fe)
+            }
+        }
+    }
+
+    private func applyTextContent(tabId: String, file: FileRef, text: String, sizeBytes: UInt64, revision: String?, partial: Bool) {
+        guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        let lang = ZeroKitViewerLanguage.detect(path: file.path)
+        tabs[idx].revision = revision
+        if lang.isMarkdown && !partial {
+            let blocks = ZeroKitMarkdown.parse(text)
+            tabs[idx].content = .markdown(source: text, blocks: blocks, sizeBytes: sizeBytes, revision: revision)
+        } else {
+            let lines = ZeroKitDiffEngine.splitLines(text)
+            tabs[idx].content = .text(lines: lines, language: lang, sizeBytes: sizeBytes, revision: revision, partial: partial)
+        }
+        if activeTabId == tabId {
+            canvasController.syncFromActiveTab(jumpToLine: tabs[idx].line)
+            syncFindMatches(jumpToFirst: false)
+        }
+    }
+
+    private func applyImageContent(tabId: String, file: FileRef, data: Data, mime: String, sizeBytes: UInt64, revision: String?) async {
+        guard let asset = await decodeImageAsset(data: data, mime: mime, path: file.path) else {
+            setFileMessage(tabId: tabId, title: "Cannot decode image", detail: mime, code: "decode_error", canRetry: true, file: file)
+            return
+        }
+        guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        tabs[idx].revision = revision
+        tabs[idx].content = .image(asset: asset, sizeBytes: sizeBytes, mime: mime, revision: revision)
+        if activeTabId == tabId {
+            canvasController.syncFromActiveTab(jumpToLine: nil)
+        }
+    }
+
+    private func startWatch(tabId: String, file: FileRef) {
+        guard let handle = model.filesAPI?.watchFile(machineId: file.machineId, scope: file.scope, path: file.path) else { return }
+        watchHandles[tabId] = handle
+        watchTasks[tabId] = Task { @MainActor [weak self] in
+            var isFirst = true
+            while let ev = await handle.next() {
+                guard let self, !Task.isCancelled else { return }
+                switch ev {
+                case .changed(let stat):
+                    if isFirst { isFirst = false; continue }
+                    guard let idx = self.tabs.firstIndex(where: { $0.id == tabId }) else { return }
+                    if stat == nil {
+                        self.setFileMessage(tabId: tabId, title: "File removed", detail: file.path, code: "not_found", canRetry: false, file: file)
+                    } else if let r = self.tabs[idx].revision, let nr = stat?.revision, r != nr {
+                        self.beginLoad(for: tabId)
+                    }
+                case .lagged:
+                    self.beginLoad(for: tabId)
+                case .closed:
+                    return
+                }
+            }
+        }
+    }
+
+    private func loadDiff(tabId: String, file: FileRef, readSeq: Int) {
+        guard let diffRef = file.diff, let ws = file.scope.workspaceId else {
+            setFileMessage(tabId: tabId, title: "Diff unavailable", detail: file.path, code: "unavailable", canRetry: true, file: file)
+            return
+        }
+
+        if let changes = model.changesModel(machineId: file.machineId, workspaceId: ws) {
+            let lid = changes.addListener { [weak self] ev in
+                guard let self, self.readSerials[tabId] == readSeq else { return }
+                switch ev {
+                case .loaded, .lagged, .reset:
+                    if changes.comparison == diffRef.comparison, let cf = changes.file(section: diffRef.section, path: file.path) {
+                        if case .loaded(let fd) = changes.open(cf) {
+                            Task { @MainActor [weak self] in
+                                await self?.applyFileDiff(tabId: tabId, file: file, diff: fd, readSeq: readSeq)
+                            }
+                        }
+                    }
+                case .fileLoaded(let sec, let p) where sec == diffRef.section && p == file.path:
+                    if let cf = changes.file(section: sec, path: p), case .loaded(let fd) = changes.fileLoad(cf) {
+                        Task { @MainActor [weak self] in
+                            await self?.applyFileDiff(tabId: tabId, file: file, diff: fd, readSeq: readSeq)
+                        }
+                    }
+                case .fileFailed(let sec, let p, let code, let msg) where sec == diffRef.section && p == file.path:
+                    self.setFileMessage(tabId: tabId, title: "Diff unavailable", detail: msg.isEmpty ? code : msg, code: code, canRetry: true, file: file)
+                default:
+                    break
+                }
+            }
+            changesListeners[tabId] = lid
+
+            if changes.comparison == diffRef.comparison, let cf = changes.file(section: diffRef.section, path: file.path) {
+                changes.prefetchNeighbours(of: cf, order: changes.files)
+                if let existing = changes.open(cf) {
+                    switch existing {
+                    case .loading:
+                        break
+                    case .loaded(let fd):
+                        Task { @MainActor [weak self] in
+                            await self?.applyFileDiff(tabId: tabId, file: file, diff: fd, readSeq: readSeq)
+                        }
+                        return
+                    case .failed(let code, let msg):
+                        setFileMessage(tabId: tabId, title: "Diff unavailable", detail: msg.isEmpty ? code : msg, code: code, canRetry: true, file: file)
+                        return
+                    }
+                }
+            }
+        }
+
+        // Fallback: direct `gitAPI.readSide` for both sides when tab belongs to non-active comparison or mock client
+        readTasks[tabId] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let (oldState, newState) = try await self.model.withGit(machineId: file.machineId) { git -> (SideState, SideState) in
+                    async let oldSide: SideState = {
+                        guard let old = diffRef.old else { return .absent }
+                        return .loaded(try await git.readSide(machineId: file.machineId, workspaceId: ws, side: old))
+                    }()
+                    async let newSide: SideState = {
+                        guard let new = diffRef.new else { return .absent }
+                        return .loaded(try await git.readSide(machineId: file.machineId, workspaceId: ws, side: new))
+                    }()
+                    return try await (oldSide, newSide)
+                }
+                if Task.isCancelled || self.readSerials[tabId] != readSeq { return }
+                let cf = ChangedFile(path: file.path, oldPath: diffRef.oldPath, section: diffRef.section, status: diffRef.status,
+                                     old: diffRef.old, new: diffRef.new)
+                await self.applyFileDiff(tabId: tabId, file: file, diff: FileDiff(file: cf, old: oldState, new: newState), readSeq: readSeq)
+            } catch {
+                if Task.isCancelled || self.readSerials[tabId] != readSeq { return }
+                let fe = error as? FilesError ?? FilesError(code: "failed", message: error.localizedDescription)
+                self.applyFileError(tabId: tabId, file: file, error: fe)
+            }
+        }
+    }
+
+    private func applyFileDiff(tabId: String, file: FileRef, diff: FileDiff, readSeq: Int) async {
+        guard readSerials[tabId] == readSeq, let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+
+        if diff.file.binary {
+            setFileMessage(tabId: tabId, title: "Binary file changed", detail: diff.file.status.uppercased(), code: "binary", canRetry: false, file: file)
+            recordFirstDiffTiming()
+            return
+        }
+        if diff.file.submodule {
+            setFileMessage(tabId: tabId, title: "Submodule changed", detail: file.path, code: "submodule", canRetry: false, file: file)
+            recordFirstDiffTiming()
+            return
+        }
+
+        // Check unavailable sides (e.g. too_large / binary)
+        if case .unavailable(let code, let msg) = diff.new {
+            setFileMessage(tabId: tabId, title: friendlyDiffErrorTitle(code), detail: msg.isEmpty ? file.path : msg, code: code, canRetry: code != "binary" && code != "too_large", file: file)
+            recordFirstDiffTiming()
+            return
+        }
+        if case .unavailable(let code, let msg) = diff.old, case .absent = diff.new {
+            setFileMessage(tabId: tabId, title: friendlyDiffErrorTitle(code), detail: msg.isEmpty ? file.path : msg, code: code, canRetry: code != "binary" && code != "too_large", file: file)
+            recordFirstDiffTiming()
+            return
+        }
+
+        // Check image diffs
+        let oldContent: SideContent? = { if case .loaded(let c) = diff.old { return c }; return nil }()
+        let newContent: SideContent? = { if case .loaded(let c) = diff.new { return c }; return nil }()
+        if (oldContent?.image == true) || (newContent?.image == true) {
+            let oldAsset: ZeroKitRasterAsset? = await {
+                guard let oc = oldContent, let d = oc.data else { return nil }
+                return await decodeImageAsset(data: d, mime: oc.mime ?? "image/png", path: file.path)
+            }()
+            let newAsset: ZeroKitRasterAsset? = await {
+                guard let nc = newContent, let d = nc.data else { return nil }
+                return await decodeImageAsset(data: d, mime: nc.mime ?? "image/png", path: file.path)
+            }()
+            guard readSerials[tabId] == readSeq, let i2 = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+            tabs[i2].content = .imageDiff(
+                oldAsset: oldAsset,
+                newAsset: newAsset,
+                status: diff.file.status,
+                oldDetail: oldContent.map { ByteCountFormatter.string(fromByteCount: Int64($0.size), countStyle: .file) },
+                newDetail: newContent.map { ByteCountFormatter.string(fromByteCount: Int64($0.size), countStyle: .file) }
+            )
+            recordFirstDiffTiming()
+            if activeTabId == tabId { canvasController.syncFromActiveTab(jumpToLine: nil) }
+            return
+        }
+
+        let oldText = oldContent?.text ?? ""
+        let newText = newContent?.text ?? ""
+        if oldText == newText && diff.old != .absent && diff.new != .absent {
+            setFileMessage(tabId: tabId, title: "Working tree matches base", detail: "No textual differences in \(file.displayName).", code: "clean", canRetry: false, file: file, isClean: true)
+            recordFirstDiffTiming()
+            return
+        }
+
+        let lang = ZeroKitViewerLanguage.detect(path: file.path)
+        let doc = ZeroKitDiffEngine.compute(oldText: oldText, newText: newText, languageId: lang.id)
+        let existingFolds: Set<String>
+        if case .diff(_, _, let f, _, _, _) = tabs[idx].content { existingFolds = f } else { existingFolds = [] }
+        let proj = doc.project(expandedFoldIds: existingFolds)
+        tabs[idx].content = .diff(
+            document: doc,
+            projection: proj,
+            expandedFolds: existingFolds,
+            status: diff.file.status,
+            section: diff.file.section,
+            language: lang
+        )
+        recordFirstDiffTiming()
+        if activeTabId == tabId {
+            canvasController.syncFromActiveTab(jumpToLine: nil)
+            syncFindMatches(jumpToFirst: false)
+        }
+    }
+
+    private func decodeImageAsset(data: Data, mime: String, path: String) async -> ZeroKitRasterAsset? {
+        if mime.lowercased().contains("svg") || path.lowercased().hasSuffix(".svg") {
+            return await ZeroKitRichBlockRasterizer.shared.rasterizeSvgData(data, maxWidthPt: 1400, scale: 2.0)
+        }
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        let name = (path as NSString).lastPathComponent
+        return ZeroKitRasterAsset(cgImage: cg, pointSize: CGSize(width: cg.width, height: cg.height), rawData: data, suggestedName: name, localPath: path)
+    }
+
+    private func applyFileError(tabId: String, file: FileRef, error: FilesError) {
+        let title: String
+        switch error.code {
+        case "not_found": title = "File not found"
+        case "is_directory": title = "Path is a directory"
+        case "binary": title = "Binary file"
+        case "too_large": title = "File is too large"
+        case "outside_root", "forbidden": title = "Access denied"
+        case "no_route", "unpaired": title = "Machine unavailable"
+        default: title = "Cannot open file"
+        }
+        setFileMessage(
+            tabId: tabId,
+            title: title,
+            detail: error.message.isEmpty ? file.path : error.message,
+            code: error.code,
+            canRetry: error.code != "not_found" && error.code != "binary" && error.code != "too_large",
+            file: file
+        )
+    }
+
+    private func friendlyDiffErrorTitle(_ code: String) -> String {
+        switch code {
+        case "binary": return "Binary file changed"
+        case "too_large": return "Diff too large to render"
+        default: return "Diff unavailable"
+        }
+    }
+
+    private func setFileMessage(tabId: String, title: String, detail: String?, code: String, canRetry: Bool, file: FileRef, isClean: Bool = false) {
+        guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        let isLocal = model.isThisMac(file.machineId)
+        tabs[idx].content = .message(title: title, detail: detail, code: code, canRetry: canRetry, canOpenExternal: isLocal, isClean: isClean)
+        if activeTabId == tabId {
+            canvasController.syncFromActiveTab(jumpToLine: nil)
+        }
+    }
+
+    private func recordFirstFileTiming() {
+        if firstFileMs == nil, let start = firstFileStarted {
+            firstFileMs = Date().timeIntervalSince(start) * 1000.0
+        }
+    }
+
+    private func recordFirstDiffTiming() {
+        if firstDiffMs == nil, let start = firstDiffStarted {
+            firstDiffMs = Date().timeIntervalSince(start) * 1000.0
+        }
+    }
+
+    // MARK: - Stepping, Patch, External Open
+
+    private func stepDiffHunk(delta: Int) {
+        guard let tab = activeTab, case .diff(_, let proj, _, _, _, _) = tab.content else { return }
+        let indices = diffLayout == "split" ? proj.splitHunkRowIndices : proj.unifiedHunkRowIndices
+        guard !indices.isEmpty else { return }
+        canvasController.stepDiffHunk(rowIndices: indices, delta: delta)
+    }
+
+    private func stepChangedFile(delta: Int) {
+        guard let tab = activeTab, let diffRef = tab.file.diff, let ws = tab.file.scope.workspaceId,
+              let changes = model.changesModel(machineId: tab.file.machineId, workspaceId: ws) else { return }
+        let files = changes.files
+        guard !files.isEmpty else { return }
+        let cur = files.firstIndex(where: { $0.section == diffRef.section && $0.path == tab.file.path }) ?? 0
+        let next = (cur + delta + files.count) % files.count
+        let target = files[next]
+        changes.selection = target.id
+        model.openChange(machineId: tab.file.machineId, workspaceId: ws, file: target, pinned: false)
+    }
+
+    private func copyPatch(for tabId: String?) {
+        guard let tab = tabs.first(where: { $0.id == tabId }) ?? activeTab,
+              let diffRef = tab.file.diff, let ws = tab.file.scope.workspaceId else { return }
+        let cf = ChangedFile(path: tab.file.path, oldPath: diffRef.oldPath, section: diffRef.section, status: diffRef.status,
+                             old: diffRef.old, new: diffRef.new)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let patch = try? await self.model.changesPatch(machineId: tab.file.machineId, workspaceId: ws, file: cf) {
+                NSPasteboard.yahui.clearContents()
+                NSPasteboard.yahui.setString(patch.patch, forType: .string)
+            }
+        }
+    }
+
+    private func openUnderlyingFile(for tabId: String?) {
+        guard let tab = tabs.first(where: { $0.id == tabId }) ?? activeTab else { return }
+        let plain = FileRef(machineId: tab.file.machineId, scope: tab.file.scope, path: tab.file.path, diff: nil)
+        model.filePanel.open(plain, line: nil, column: nil, preview: false)
+    }
+
+    private func openExternalOrReveal(tabId: String?, reveal: Bool) {
+        guard let tab = tabs.first(where: { $0.id == tabId }) ?? activeTab else { return }
+        guard model.isThisMac(tab.file.machineId) else { return }
+        let (termId, convId): (String?, String?) = {
+            if case .link(let t, let c) = tab.file.scope { return (t, c) }
+            return (nil, nil)
+        }()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let r = try? await self.model.withFiles(machineId: tab.file.machineId, {
+                try await $0.filesResolve(machineId: tab.file.machineId, link: tab.file.path,
+                                          workspaceId: tab.file.scope.workspaceId, terminalId: termId,
+                                          conversationId: convId)
+            }) {
+                let url = URL(fileURLWithPath: r.absolute)
+                if reveal {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else {
+                    NSWorkspace.shared.open(url)
+                }
+            } else if tab.file.path.hasPrefix("/") {
+                let url = URL(fileURLWithPath: tab.file.path)
+                if reveal {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func syncFindMatches(jumpToFirst: Bool) {
+        guard !findQuery.isEmpty, let tab = activeTab else {
+            findMatches = []
+            findMatchIndex = -1
+            canvasController.requestRender()
+            return
+        }
+        switch tab.content {
+        case .text(let lines, _, _, _, _):
+            findMatches = ZeroKitSearchEngine.findAll(query: findQuery, inLines: lines)
+        case .markdown(let source, _, _, _):
+            if tab.showMarkdownSource {
+                findMatches = ZeroKitSearchEngine.findAll(query: findQuery, inLines: ZeroKitDiffEngine.splitLines(source))
+            } else {
+                findMatches = []
+            }
+        case .diff(_, let proj, _, _, _, _):
+            findMatches = diffLayout == "split"
+                ? ZeroKitSearchEngine.findAll(query: findQuery, inSplit: proj.splitRows)
+                : ZeroKitSearchEngine.findAll(query: findQuery, inUnified: proj.unifiedRows)
+        default:
+            findMatches = []
+        }
+        if findMatches.isEmpty {
+            findMatchIndex = -1
+        } else if jumpToFirst || findMatchIndex >= findMatches.count || findMatchIndex < 0 {
+            findMatchIndex = 0
+            canvasController.revealSearchMatch(findMatches[0])
+        }
+        canvasController.requestRender()
+    }
+
+    private func handleMediaMessage(_ fn: String, _ payload: [String: Any]) {
+        guard fn == "fileState", let tid = payload["tabId"] as? String,
+              let idx = tabs.firstIndex(where: { $0.id == tid }),
+              case .media(let sizeBytes, let mime, _) = tabs[idx].content else { return }
+        let msg = payload["error"] as? String ?? payload["reason"] as? String
+        tabs[idx].content = .media(sizeBytes: sizeBytes, mime: mime, state: msg)
+        canvasController.requestRender()
+    }
+
+    private func saveActiveTabScroll() {
+        guard let aid = activeTabId, let idx = tabs.firstIndex(where: { $0.id == aid }) else { return }
+        tabs[idx].scrollY = canvasController.scroll.offset
+        tabs[idx].scrollX = canvasController.horizontalOffset
+    }
+
+    private func cancelLoader(tabId: String) {
+        readTasks[tabId]?.cancel()
+        readTasks[tabId] = nil
+        watchTasks[tabId]?.cancel()
+        watchTasks[tabId] = nil
+        watchHandles[tabId]?.close()
+        watchHandles[tabId] = nil
+        if let lid = changesListeners.removeValue(forKey: tabId),
+           let tab = tabs.first(where: { $0.id == tabId }),
+           let ws = tab.file.scope.workspaceId {
+            model.changesModel(machineId: tab.file.machineId, workspaceId: ws)?.removeListener(lid)
+        }
+    }
+
+    private func cancelAllLoaders() {
+        for t in readTasks.values { t.cancel() }
+        readTasks.removeAll()
+        for t in watchTasks.values { t.cancel() }
+        watchTasks.removeAll()
+        for h in watchHandles.values { h.close() }
+        watchHandles.removeAll()
+        for (tid, lid) in changesListeners {
+            if let tab = tabs.first(where: { $0.id == tid }), let ws = tab.file.scope.workspaceId {
+                model.changesModel(machineId: tab.file.machineId, workspaceId: ws)?.removeListener(lid)
+            }
+        }
+        changesListeners.removeAll()
+    }
+
+    private func pushTabsSnapshot() {
+        let encodedTabs: [[String: Any]] = tabs.map {
+            ["tabId": $0.id, "preview": $0.preview]
+        }
+        var obj: [String: Any] = ["tabs": encodedTabs]
+        if let activeTabId { obj["active"] = activeTabId }
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let json = String(data: data, encoding: .utf8) else { return }
+        model.filePanel.pageTabsChanged(json)
+    }
+}
+
+private extension FileRef {
+    var isDiff: Bool { diff != nil }
+}
+
+// MARK: - ZeroKitViewerCanvasController (120Hz Metal Renderer)
+
+@MainActor public final class ZeroKitViewerCanvasController: ZeroKitPageController {
+    public weak var viewer: ZeroKitViewerController?
+    public weak var canvasView: ZeroKitCanvasView?
+
+    public var scroll = ScrollAxisState()
+    public private(set) var horizontalOffset: Float = 0
+    public private(set) var maxHorizontalOffset: Float = 0
+    public private(set) var scrollbarAlpha: Float = 0
+
+    private var texturePool: TexturePool?
+    private var lastViewportPt: CGSize = CGSize(width: 600, height: 500)
+    private var lastPointerPt: CGPoint?
+    private var lastAtlas: GlyphAtlas?
+    private var lastPaletteEntry: (themeId: String, isLight: Bool, colors: ZeroKitViewerPalette)?
+
+    // Scrollbar & selection
+    private var isDraggingScrollbar: Bool = false
+    private var scrollbarGrabOffsetY: CGFloat = 0
+    private var scrollbarHoldRemaining: Float = 0
+    private var lastScrollbarTrack: CGRect = .zero
+    private var lastScrollbarThumb: CGRect = .zero
+    private var isDirectTouchGestureActive: Bool = false
+    private var isMomentumScrollActive: Bool = false
+    private var lastMomentumEventTime: CFTimeInterval = 0
+
+    public let textSelection = NativeTextSelection()
+    private var isSelectingText: Bool = false
+    private var selectableTextZones: [CGRect] = []
+    private var blockPlainTextByIndex: [Int: String] = [:]
+    private var interactiveHitIds: Set<String> = []
+    private var actionLinks: [String: String] = [:]
+    private var actionCommands: [String: String] = [:]
+    private var foldToggleIds: [String: String] = [:]
+
+    // Highlighted target line + decay animation
+    private var highlightedLine: Int?
+    private var highlightFlashAlpha: Float = 0
+
+    // Per-tab syntax highlight & line wrap caches
+    private var cachedHighlightsTabKey: String = ""
+    private var cachedHighlightedLines: [[ZeroKitCodeHighlighter.Span]] = []
+    private var cachedWrappedSource: (tabKey: String, widthInt: Int, wrap: Bool, lines: [(lineNumber: Int, text: String, spans: [ZeroKitCodeHighlighter.Span])])?
+    private var cachedMarkdownLayout: (tabKey: String, widthInt: Int, height: Float, blocks: [MarkdownBlockLayout])?
+
+    public var isScrollingInMotion: Bool {
+        isDirectTouchGestureActive || isMomentumScrollActive || isDraggingScrollbar || scroll.isInMotion || highlightFlashAlpha > 0.01
+    }
+
+    public func requestRender(immediateWake: Bool = false) {
+        canvasView?.requestRender(immediateWake: immediateWake)
+    }
+
+    public func invalidateLayout() {
+        cachedWrappedSource = nil
+        cachedMarkdownLayout = nil
+        requestRender(immediateWake: true)
+    }
+
+    func syncFromActiveTab(jumpToLine: Int?) {
+        textSelection.clear()
+        cachedWrappedSource = nil
+        cachedMarkdownLayout = nil
+        horizontalOffset = viewer?.activeTab?.scrollX ?? 0
+        if let line = jumpToLine ?? viewer?.activeTab?.line, line > 0 {
+            highlightedLine = line
+            highlightFlashAlpha = 1.0
+            jumpToSourceLine(line)
+        } else {
+            highlightedLine = nil
+            highlightFlashAlpha = 0
+            scroll.snapTo(viewer?.activeTab?.scrollY ?? 0)
+        }
+        requestRender(immediateWake: true)
+    }
+
+    public func jumpToSourceLine(_ line: Int) {
+        highlightedLine = line
+        highlightFlashAlpha = 1.0
+        let lineH: Float = 20.0
+        let targetY = max(0, Float(line - 1) * lineH - Float(lastViewportPt.height) * 0.32)
+        scroll.animateTo(min(scroll.maxOffset > 0 ? scroll.maxOffset : targetY, targetY))
+        requestRender(immediateWake: true)
+    }
+
+    public func stepDiffHunk(rowIndices: [Int], delta: Int) {
+        let rowH: Float = 21.0
+        let curRow = Int((scroll.offset + 24.0) / rowH)
+        let targetRow: Int
+        if delta >= 0 {
+            targetRow = rowIndices.first(where: { $0 > curRow }) ?? rowIndices[0]
+        } else {
+            targetRow = rowIndices.last(where: { $0 < curRow }) ?? rowIndices[rowIndices.count - 1]
+        }
+        let targetY = max(0, min(scroll.maxOffset, Float(targetRow) * rowH - Float(lastViewportPt.height) * 0.22))
+        scroll.animateTo(targetY)
+        requestRender(immediateWake: true)
+    }
+
+    public func revealSearchMatch(_ match: ZeroKitSearchMatch) {
+        let rowH: Float = 20.5
+        let targetY = max(0, min(scroll.maxOffset, Float(match.rowIndex) * rowH - Float(lastViewportPt.height) * 0.35))
+        scroll.animateTo(targetY)
+        requestRender(immediateWake: true)
+    }
+
+    // MARK: - ZeroKitPageController
+
+    public func step(dt: Float, viewportPt: CGSize, now: CFTimeInterval) -> Bool {
+        var active = false
+        if isMomentumScrollActive && (now - lastMomentumEventTime) > 0.10 {
+            isMomentumScrollActive = false
+        }
+        if scroll.step(dt: dt) {
+            active = true
+        }
+        if scroll.offset < 0 {
+            scroll.snapTo(0)
+            scroll.velocity = 0
+        } else if scroll.offset > scroll.maxOffset {
+            scroll.snapTo(scroll.maxOffset)
+            scroll.velocity = 0
+        }
+
+        if highlightFlashAlpha > 0.005 {
+            highlightFlashAlpha = max(0, highlightFlashAlpha - dt * 0.85)
+            active = true
+        } else {
+            highlightFlashAlpha = 0
+        }
+
+        if scrollbarHoldRemaining > 0 {
+            scrollbarHoldRemaining = max(0, scrollbarHoldRemaining - max(0, dt))
+            active = true
+        }
+        let wantScrollbar: Float = (isDraggingScrollbar || scrollbarHoldRemaining > 0) && scroll.maxOffset > 2 ? 1.0 : 0.0
+        if abs(scrollbarAlpha - wantScrollbar) > 0.008 {
+            let rate: Float = wantScrollbar > scrollbarAlpha ? 24.0 : 6.5
+            let k = 1.0 - expf(-max(0.001, dt) * rate)
+            scrollbarAlpha += (wantScrollbar - scrollbarAlpha) * k
+            if abs(scrollbarAlpha - wantScrollbar) <= 0.008 {
+                scrollbarAlpha = wantScrollbar
+            } else {
+                active = true
+            }
+        } else {
+            scrollbarAlpha = wantScrollbar
+        }
+        return active
+    }
+
+    public func buildScene(
+        ctx: RenderContext,
+        viewportPt: CGSize,
+        scale: Float,
+        isLightMode: Bool,
+        hoveredID: String?,
+        focusedID: String?,
+        pointerPt: CGPoint?
+    ) {
+        _ = scale
+        _ = isLightMode
+        _ = focusedID
+        lastAtlas = ctx.atlas
+        lastViewportPt = viewportPt
+        if let pointerPt { lastPointerPt = pointerPt }
+        textSelection.beginFrame()
+        selectableTextZones.removeAll(keepingCapacity: true)
+        blockPlainTextByIndex.removeAll(keepingCapacity: true)
+        interactiveHitIds.removeAll(keepingCapacity: true)
+        actionLinks.removeAll(keepingCapacity: true)
+        actionCommands.removeAll(keepingCapacity: true)
+        foldToggleIds.removeAll(keepingCapacity: true)
+
+        guard let viewer else { return }
+        let theme = viewer.theme
+        let isLight = theme.appearance == .light
+        let palette: ZeroKitViewerPalette
+        if let cached = lastPaletteEntry, cached.themeId == theme.id, cached.isLight == isLight {
+            palette = cached.colors
+        } else {
+            let resolved = ZeroKitViewerPalette(theme: theme, isLight: isLight)
+            lastPaletteEntry = (theme.id, isLight, resolved)
+            palette = resolved
+        }
+
+        ctx.withLockedModernChrome {
+            ctx.setBackdropAlpha(0.0)
+            ctx.subpixelVerticalPositioning = isScrollingInMotion
+            let vpRect = CGRect(origin: .zero, size: viewportPt)
+
+            guard let tab = viewer.activeTab else {
+                scroll.updateExtents(content: max(40, Float(vpRect.height)), viewport: max(40, Float(vpRect.height)))
+                maxHorizontalOffset = 0
+                viewer.media.frame([:])
+                drawMessageScreen(
+                    ctx: ctx,
+                    vpRect: vpRect,
+                    palette: palette,
+                    title: "No file selected",
+                    detail: "Select a file in the Files tree or Changes list to preview.",
+                    canRetry: false,
+                    canOpenExternal: false,
+                    isClean: false
+                )
+                return
+            }
+
+            if case .media = tab.content {
+                let stage = vpRect.insetBy(dx: 12, dy: 12)
+                viewer.media.frame([
+                    "tabId": tab.id,
+                    "x": Double(stage.minX),
+                    "y": Double(stage.minY),
+                    "width": Double(stage.width),
+                    "height": Double(stage.height),
+                ])
+            } else {
+                viewer.media.frame([:])
+            }
+
+            switch tab.content {
+            case .loading(let detail):
+                scroll.updateExtents(content: max(40, Float(vpRect.height)), viewport: max(40, Float(vpRect.height)))
+                maxHorizontalOffset = 0
+                drawLoadingScreen(ctx: ctx, vpRect: vpRect, palette: palette, detail: detail)
+
+            case .text(let lines, let lang, _, _, _):
+                drawSourceView(
+                    ctx: ctx,
+                    vpRect: vpRect,
+                    palette: palette,
+                    tabId: tab.id,
+                    lines: lines,
+                    languageId: lang.id,
+                    wrapLines: viewer.wrapLines,
+                    findMatches: viewer.findMatches,
+                    currentMatchIndex: viewer.findMatchIndex
+                )
+
+            case .markdown(let source, let blocks, _, _):
+                if tab.showMarkdownSource {
+                    let lines = ZeroKitDiffEngine.splitLines(source)
+                    drawSourceView(
+                        ctx: ctx,
+                        vpRect: vpRect,
+                        palette: palette,
+                        tabId: tab.id + "#src",
+                        lines: lines,
+                        languageId: "markdown",
+                        wrapLines: true,
+                        findMatches: viewer.findMatches,
+                        currentMatchIndex: viewer.findMatchIndex
+                    )
+                } else {
+                    drawMarkdownPreview(
+                        ctx: ctx,
+                        vpRect: vpRect,
+                        palette: palette,
+                        tab: tab,
+                        blocks: blocks
+                    )
+                }
+
+            case .diff(let doc, let proj, _, _, _, _):
+                if viewer.diffLayout == "split" {
+                    drawSplitDiffView(
+                        ctx: ctx,
+                        vpRect: vpRect,
+                        palette: palette,
+                        tabId: tab.id,
+                        document: doc,
+                        projection: proj,
+                        wrapLines: viewer.wrapLines,
+                        findMatches: viewer.findMatches,
+                        currentMatchIndex: viewer.findMatchIndex,
+                        hoveredID: hoveredID
+                    )
+                } else {
+                    drawUnifiedDiffView(
+                        ctx: ctx,
+                        vpRect: vpRect,
+                        palette: palette,
+                        tabId: tab.id,
+                        document: doc,
+                        projection: proj,
+                        wrapLines: viewer.wrapLines,
+                        findMatches: viewer.findMatches,
+                        currentMatchIndex: viewer.findMatchIndex,
+                        hoveredID: hoveredID
+                    )
+                }
+
+            case .image(let asset, let sizeBytes, let mime, _):
+                scroll.updateExtents(content: max(40, Float(vpRect.height)), viewport: max(40, Float(vpRect.height)))
+                maxHorizontalOffset = 0
+                drawImageView(ctx: ctx, vpRect: vpRect, palette: palette, tabId: tab.id, asset: asset, sizeBytes: sizeBytes, mime: mime)
+
+            case .imageDiff(let oldAsset, let newAsset, let status, let oldDetail, let newDetail):
+                scroll.updateExtents(content: max(40, Float(vpRect.height)), viewport: max(40, Float(vpRect.height)))
+                maxHorizontalOffset = 0
+                drawImageDiffView(ctx: ctx, vpRect: vpRect, palette: palette, tabId: tab.id, oldAsset: oldAsset, newAsset: newAsset, status: status, oldDetail: oldDetail, newDetail: newDetail)
+
+            case .media(_, let mime, let state):
+                scroll.updateExtents(content: max(40, Float(vpRect.height)), viewport: max(40, Float(vpRect.height)))
+                maxHorizontalOffset = 0
+                if let state {
+                    drawMessageScreen(ctx: ctx, vpRect: vpRect, palette: palette, title: mime.isEmpty ? "Media" : mime, detail: state, canRetry: true, canOpenExternal: false, isClean: false)
+                }
+
+            case .message(let title, let detail, _, let canRetry, let canOpenExternal, let isClean):
+                scroll.updateExtents(content: max(40, Float(vpRect.height)), viewport: max(40, Float(vpRect.height)))
+                maxHorizontalOffset = 0
+                drawMessageScreen(
+                    ctx: ctx,
+                    vpRect: vpRect,
+                    palette: palette,
+                    title: title,
+                    detail: detail,
+                    canRetry: canRetry,
+                    canOpenExternal: canOpenExternal,
+                    isClean: isClean
+                )
+            }
+
+            if textSelection.hasSelection {
+                for selRect in textSelection.selectionRects(atlas: ctx.atlas) {
+                    let clipped = selRect.intersection(vpRect)
+                    if !clipped.isEmpty {
+                        ctx.addRect(clipped, radiusPt: 2, fill: palette.selection, clipPt: vpRect, layer: .cardOverlays)
+                    }
+                }
+            }
+            drawScrollbarIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette)
+        }
+    }
+
+    // MARK: - Source View
+
+    private func drawSourceView(
+        ctx: RenderContext,
+        vpRect: CGRect,
+        palette: ZeroKitViewerPalette,
+        tabId: String,
+        lines: [String],
+        languageId: String,
+        wrapLines: Bool,
+        findMatches: [ZeroKitSearchMatch],
+        currentMatchIndex: Int
+    ) {
+        let contentKey = "\(tabId)|\(languageId)|\(lines.count)|\(lines.first ?? "")|\(lines.last ?? "")"
+        if cachedHighlightsTabKey != contentKey {
+            cachedHighlightsTabKey = contentKey
+            cachedHighlightedLines = ZeroKitCodeHighlighter.highlight(lines: lines, language: languageId)
+            cachedWrappedSource = nil
+        }
+
+        let monoSz: CGFloat = 12.5
+        let lineH: Float = 20.0
+        let digits = max(3, String(max(1, lines.count)).count)
+        let gutterW = Float(digits) * 8.0 + 22.0
+        let textX = Float(vpRect.minX) + gutterW + 10.0
+        let availTextW = max(140.0, Float(vpRect.width) - gutterW - 22.0)
+
+        let visualRows: [(lineNumber: Int, text: String, spans: [ZeroKitCodeHighlighter.Span])]
+        if wrapLines {
+            let widthInt = Int(availTextW.rounded())
+            if let cached = cachedWrappedSource, cached.tabKey == contentKey, cached.widthInt == widthInt, cached.wrap == true {
+                visualRows = cached.lines
+            } else {
+                var built: [(Int, String, [ZeroKitCodeHighlighter.Span])] = []
+                built.reserveCapacity(lines.count)
+                for i in 0..<lines.count {
+                    let wrapped = wrapMonoLine(lines[i], sizePt: monoSz, maxWidthPt: availTextW, atlas: ctx.atlas)
+                    let rowSpans = i < cachedHighlightedLines.count ? cachedHighlightedLines[i] : [ZeroKitCodeHighlighter.Span(role: .plain, text: lines[i])]
+                    if wrapped.count <= 1 {
+                        built.append((i + 1, wrapped.first ?? lines[i], rowSpans))
+                    } else {
+                        for (wi, seg) in wrapped.enumerated() {
+                            built.append((wi == 0 ? i + 1 : 0, seg, sliceSpans(rowSpans, matching: seg, occurrenceStart: wi == 0 ? 0 : nil)))
+                        }
+                    }
+                }
+                cachedWrappedSource = (contentKey, widthInt, true, built)
+                visualRows = built
+            }
+            maxHorizontalOffset = 0
+            horizontalOffset = 0
+        } else {
+            visualRows = (0..<lines.count).map { i in
+                (i + 1, lines[i], i < cachedHighlightedLines.count ? cachedHighlightedLines[i] : [ZeroKitCodeHighlighter.Span(role: .plain, text: lines[i])])
+            }
+            // Compute horizontal extent over sampled visible neighborhood + long lines cleanly
+            let maxLineW = Float(lines.prefix(2000).map { ctx.atlas.measureWidth(text: $0, role: .mono, sizePt: monoSz) }.max() ?? 0)
+            maxHorizontalOffset = max(0, maxLineW - availTextW + 32)
+            horizontalOffset = max(0, min(horizontalOffset, maxHorizontalOffset))
+        }
+
+        let contentH = Float(max(1, visualRows.count)) * lineH + 28.0
+        scroll.updateExtents(content: contentH, viewport: max(40, Float(vpRect.height)))
+        if scroll.offset > scroll.maxOffset { scroll.snapTo(scroll.maxOffset) }
+
+        // Gutter background & divider
+        let gutterRect = CGRect(x: vpRect.minX, y: vpRect.minY, width: CGFloat(gutterW), height: vpRect.height)
+        ctx.addRect(gutterRect, radiusPt: 0, fill: palette.codeBg.withAlpha(0.32), clipPt: vpRect, layer: .baseChrome)
+        ctx.addRect(CGRect(x: CGFloat(vpRect.minX) + CGFloat(gutterW), y: vpRect.minY, width: 0.75, height: vpRect.height),
+                    fill: palette.line.withAlpha(0.55), clipPt: vpRect, layer: .baseChrome)
+
+        let codeClip = CGRect(x: vpRect.minX + CGFloat(gutterW) + 1, y: vpRect.minY, width: max(1, vpRect.width - CGFloat(gutterW) - 1), height: vpRect.height)
+        let firstIdx = max(0, Int(floor((scroll.offset - 12.0) / lineH)))
+        let visibleCount = Int(ceil(Float(vpRect.height) / lineH)) + 3
+        let lastIdx = min(visualRows.count - 1, firstIdx + visibleCount)
+
+        if firstIdx <= lastIdx {
+            var matchesByRow: [Int: [(matchIdx: Int, range: NSRange)]] = [:]
+            if !findMatches.isEmpty {
+                for (mi, m) in findMatches.enumerated() where !m.isRightSide {
+                    matchesByRow[m.rowIndex, default: []].append((mi, m.utf16Range))
+                }
+            }
+
+            let scrollX = wrapLines ? Float(0) : horizontalOffset
+            for idx in firstIdx...lastIdx {
+                let vr = visualRows[idx]
+                let y = Float(vpRect.minY) + 10.0 + Float(idx) * lineH - scroll.offset
+                let rowRect = CGRect(x: vpRect.minX + CGFloat(gutterW) + 1, y: CGFloat(y), width: codeClip.width, height: CGFloat(lineH))
+
+                if let hl = highlightedLine, vr.lineNumber == hl {
+                    let baseAlpha: Float = 0.08 + highlightFlashAlpha * 0.22
+                    ctx.addRect(rowRect, fill: palette.link.withAlpha(baseAlpha), clipPt: codeClip, layer: .baseChrome)
+                }
+
+                // Line number in gutter
+                if vr.lineNumber > 0 {
+                    let numStr = String(vr.lineNumber)
+                    let numW = Float(ctx.atlas.measureWidth(text: numStr, role: .mono, sizePt: 11.0))
+                    let isTarget = (highlightedLine == vr.lineNumber)
+                    ctx.drawText(
+                        numStr,
+                        xPt: Float(vpRect.minX) + gutterW - numW - 8.0,
+                        yPt: y + 3.0,
+                        role: .mono,
+                        sizePt: 11.0,
+                        color: isTarget ? palette.link : palette.textSecondary.withAlpha(0.75),
+                        clipPt: gutterRect,
+                        layer: .baseChrome
+                    )
+                }
+
+                // Search match highlights
+                let lineIdx = vr.lineNumber > 0 ? vr.lineNumber - 1 : idx
+                if let rowMatches = matchesByRow[lineIdx] {
+                    let nsText = vr.text as NSString
+                    for (mi, r) in rowMatches where r.location + r.length <= nsText.length {
+                        let pre = nsText.substring(to: r.location)
+                        let sub = nsText.substring(with: r)
+                        let x0 = textX - scrollX + Float(ctx.atlas.measureWidth(text: pre, role: .mono, sizePt: monoSz))
+                        let w0 = max(4, Float(ctx.atlas.measureWidth(text: sub, role: .mono, sizePt: monoSz)))
+                        let isCur = (mi == currentMatchIndex)
+                        let fill = isCur ? palette.synNumber.withAlpha(0.45) : palette.synNumber.withAlpha(0.20)
+                        ctx.addRect(CGRect(x: CGFloat(x0), y: CGFloat(y + 1), width: CGFloat(w0), height: CGFloat(lineH - 2)),
+                                    radiusPt: 2, fill: fill, clipPt: codeClip, layer: .cardOverlays)
+                    }
+                }
+
+                // Syntax tokens
+                let drawX = textX - scrollX
+                var curX = drawX
+                for span in vr.spans {
+                    let col = palette.syntaxColor(for: span.role)
+                    let adv = ctx.drawText(span.text, xPt: curX, yPt: y + 2.5, role: .mono, sizePt: monoSz, color: col, clipPt: codeClip, layer: .cards)
+                    curX += adv
+                }
+
+                // Selectable line registration
+                let measuredW = max(20.0, Float(ctx.atlas.measureWidth(text: vr.text, role: .mono, sizePt: monoSz)))
+                let selLine = SelectableLine(
+                    blockID: "viewer-src",
+                    blockIndex: idx,
+                    lineOrdinal: 0,
+                    text: vr.text,
+                    rectPt: CGRect(x: CGFloat(drawX), y: CGFloat(y), width: CGFloat(measuredW), height: CGFloat(lineH)),
+                    role: .mono,
+                    sizePt: monoSz
+                )
+                textSelection.register(selLine)
+                blockPlainTextByIndex[idx] = vr.text
+                selectableTextZones.append(rowRect)
+            }
+        }
+    }
+
+    // MARK: - Unified & Split Diff Views
+
+    private func drawUnifiedDiffView(
+        ctx: RenderContext,
+        vpRect: CGRect,
+        palette: ZeroKitViewerPalette,
+        tabId: String,
+        document: ZeroKitDiffEngine.DiffDocument,
+        projection: ZeroKitDiffEngine.Projection,
+        wrapLines: Bool,
+        findMatches: [ZeroKitSearchMatch],
+        currentMatchIndex: Int,
+        hoveredID: String?
+    ) {
+        _ = wrapLines
+        let rows = projection.unifiedRows
+        let rowH: Float = 21.0
+        let monoSz: CGFloat = 12.2
+        let oldGutterW: Float = 44.0
+        let newGutterW: Float = 44.0
+        let markerW: Float = 18.0
+        let leftChromeW = oldGutterW + newGutterW + markerW
+        let contentH = Float(max(1, rows.count)) * rowH + 28.0
+        scroll.updateExtents(content: contentH, viewport: max(40, Float(vpRect.height)))
+        if scroll.offset > scroll.maxOffset { scroll.snapTo(scroll.maxOffset) }
+
+        let availW = max(120, Float(vpRect.width) - leftChromeW - 16)
+        let maxW = Float(rows.prefix(1500).compactMap { row -> CGFloat? in
+            if case let .line(_, _, _, _, t, _) = row { return ctx.atlas.measureWidth(text: t, role: .mono, sizePt: monoSz) }
+            return nil
+        }.max() ?? 0)
+        maxHorizontalOffset = max(0, maxW - availW + 24)
+        horizontalOffset = max(0, min(horizontalOffset, maxHorizontalOffset))
+
+        let gutterArea = CGRect(x: vpRect.minX, y: vpRect.minY, width: CGFloat(oldGutterW + newGutterW), height: vpRect.height)
+        ctx.addRect(gutterArea, fill: palette.codeBg.withAlpha(0.32), clipPt: vpRect, layer: .baseChrome)
+        ctx.addRect(CGRect(x: vpRect.minX + CGFloat(oldGutterW + newGutterW), y: vpRect.minY, width: 0.75, height: vpRect.height),
+                    fill: palette.line.withAlpha(0.55), clipPt: vpRect, layer: .baseChrome)
+
+        let codeClip = CGRect(x: vpRect.minX + CGFloat(oldGutterW + newGutterW) + 1, y: vpRect.minY,
+                              width: max(1, vpRect.width - CGFloat(oldGutterW + newGutterW) - 1), height: vpRect.height)
+
+        var matchesByRow: [Int: [(Int, NSRange)]] = [:]
+        for (mi, m) in findMatches.enumerated() where !m.isRightSide {
+            matchesByRow[m.rowIndex, default: []].append((mi, m.utf16Range))
+        }
+
+        let firstIdx = max(0, Int(floor((scroll.offset - 8) / rowH)))
+        let lastIdx = min(rows.count - 1, firstIdx + Int(ceil(Float(vpRect.height) / rowH)) + 3)
+        guard firstIdx <= lastIdx else { return }
+
+        for idx in firstIdx...lastIdx {
+            let y = Float(vpRect.minY) + 8.0 + Float(idx) * rowH - scroll.offset
+            let fullRow = CGRect(x: vpRect.minX, y: CGFloat(y), width: vpRect.width, height: CGFloat(rowH))
+            switch rows[idx] {
+            case let .fold(fid, hiddenCount, _, _):
+                let hitId = "fold:\(tabId):\(fid)"
+                let hovered = (hoveredID == hitId)
+                let fill = hovered ? palette.codeHover : palette.codeBg.withAlpha(0.55)
+                ctx.addRect(fullRow, fill: fill, clipPt: vpRect, layer: .cards)
+                ctx.addRect(CGRect(x: fullRow.minX, y: fullRow.maxY - 0.5, width: fullRow.width, height: 0.5), fill: palette.line.withAlpha(0.45), clipPt: vpRect, layer: .cards)
+                let label = "⋯  Show \(hiddenCount) unchanged lines"
+                let lw = Float(ctx.atlas.measureWidth(text: label, role: .medium, sizePt: 11.5))
+                ctx.drawText(label, xPt: Float(vpRect.midX) - lw * 0.5, yPt: y + 3.5, role: .medium, sizePt: 11.5, color: palette.link, clipPt: vpRect, layer: .cards)
+                foldToggleIds[hitId] = fid
+                interactiveHitIds.insert(hitId)
+                ctx.registerHit(HitRegion(id: hitId, rectPt: fullRow, clipRectPt: vpRect, zOrder: 5, role: .button, label: label))
+
+            case let .line(_, kind, oldNum, newNum, text, changedRanges):
+                let codeArea = CGRect(x: vpRect.minX + CGFloat(oldGutterW + newGutterW) + 1, y: CGFloat(y), width: codeClip.width, height: CGFloat(rowH))
+                let bgColor: SIMD4<Float>?
+                let inlineTint: SIMD4<Float>?
+                let marker: String
+                let markerColor: SIMD4<Float>
+                switch kind {
+                case .added:
+                    bgColor = palette.diffAddBg.withAlpha(0.42)
+                    inlineTint = palette.diffAddBg.withAlpha(0.88)
+                    marker = "+"
+                    markerColor = palette.diffAddText
+                case .removed:
+                    bgColor = palette.diffRemoveBg.withAlpha(0.42)
+                    inlineTint = palette.diffRemoveBg.withAlpha(0.88)
+                    marker = "-"
+                    markerColor = palette.diffRemoveText
+                case .conflictStart, .conflictMid, .conflictEnd:
+                    bgColor = palette.synNumber.withAlpha(0.20)
+                    inlineTint = nil
+                    marker = "!"
+                    markerColor = palette.synNumber
+                case .context:
+                    bgColor = nil
+                    inlineTint = nil
+                    marker = " "
+                    markerColor = palette.textSecondary
+                }
+                if let bgColor {
+                    ctx.addRect(fullRow, fill: bgColor, clipPt: vpRect, layer: .baseChrome)
+                }
+                if let oldNum {
+                    let s = String(oldNum)
+                    let w = Float(ctx.atlas.measureWidth(text: s, role: .mono, sizePt: 10.5))
+                    ctx.drawText(s, xPt: Float(vpRect.minX) + oldGutterW - w - 6, yPt: y + 4, role: .mono, sizePt: 10.5,
+                                 color: palette.textSecondary.withAlpha(0.75), clipPt: gutterArea, layer: .baseChrome)
+                }
+                if let newNum {
+                    let s = String(newNum)
+                    let w = Float(ctx.atlas.measureWidth(text: s, role: .mono, sizePt: 10.5))
+                    ctx.drawText(s, xPt: Float(vpRect.minX) + oldGutterW + newGutterW - w - 6, yPt: y + 4, role: .mono, sizePt: 10.5,
+                                 color: palette.textSecondary.withAlpha(0.75), clipPt: gutterArea, layer: .baseChrome)
+                }
+                if marker != " " {
+                    ctx.drawText(marker, xPt: Float(vpRect.minX) + oldGutterW + newGutterW + 5, yPt: y + 2.5,
+                                 role: .mono, sizePt: monoSz, color: markerColor, clipPt: codeClip, layer: .cards)
+                }
+
+                let textX = Float(vpRect.minX) + leftChromeW + 4 - horizontalOffset
+                if let inlineTint, !changedRanges.isEmpty {
+                    let ns = text as NSString
+                    for r in changedRanges where r.location + r.length <= ns.length && r.length > 0 {
+                        let pre = ns.substring(to: r.location)
+                        let sub = ns.substring(with: r)
+                        let x0 = textX + Float(ctx.atlas.measureWidth(text: pre, role: .mono, sizePt: monoSz))
+                        let w0 = max(3, Float(ctx.atlas.measureWidth(text: sub, role: .mono, sizePt: monoSz)))
+                        ctx.addRect(CGRect(x: CGFloat(x0), y: CGFloat(y + 1), width: CGFloat(w0), height: CGFloat(rowH - 2)),
+                                    radiusPt: 2, fill: inlineTint, clipPt: codeClip, layer: .cards)
+                    }
+                }
+                if let rowMatches = matchesByRow[idx] {
+                    let ns = text as NSString
+                    for (mi, r) in rowMatches where r.location + r.length <= ns.length {
+                        let pre = ns.substring(to: r.location)
+                        let sub = ns.substring(with: r)
+                        let x0 = textX + Float(ctx.atlas.measureWidth(text: pre, role: .mono, sizePt: monoSz))
+                        let w0 = max(4, Float(ctx.atlas.measureWidth(text: sub, role: .mono, sizePt: monoSz)))
+                        let fill = (mi == currentMatchIndex) ? palette.synNumber.withAlpha(0.45) : palette.synNumber.withAlpha(0.22)
+                        ctx.addRect(CGRect(x: CGFloat(x0), y: CGFloat(y + 1), width: CGFloat(w0), height: CGFloat(rowH - 2)),
+                                    radiusPt: 2, fill: fill, clipPt: codeClip, layer: .cardOverlays)
+                    }
+                }
+
+                let spans = ZeroKitCodeHighlighter.highlight(lines: [text], language: document.languageId).first ?? [ZeroKitCodeHighlighter.Span(role: .plain, text: text)]
+                var curX = textX
+                for span in spans {
+                    curX += ctx.drawText(span.text, xPt: curX, yPt: y + 2.5, role: .mono, sizePt: monoSz,
+                                         color: palette.syntaxColor(for: span.role), clipPt: codeClip, layer: .cards)
+                }
+
+                let mw = max(20.0, Float(ctx.atlas.measureWidth(text: text, role: .mono, sizePt: monoSz)))
+                textSelection.register(SelectableLine(blockID: "viewer-udiff", blockIndex: idx, lineOrdinal: 0, text: text,
+                                                      rectPt: CGRect(x: CGFloat(textX), y: CGFloat(y), width: CGFloat(mw), height: CGFloat(rowH)),
+                                                      role: .mono, sizePt: monoSz))
+                blockPlainTextByIndex[idx] = text
+                selectableTextZones.append(codeArea)
+            }
+        }
+    }
+
+    private func drawSplitDiffView(
+        ctx: RenderContext,
+        vpRect: CGRect,
+        palette: ZeroKitViewerPalette,
+        tabId: String,
+        document: ZeroKitDiffEngine.DiffDocument,
+        projection: ZeroKitDiffEngine.Projection,
+        wrapLines: Bool,
+        findMatches: [ZeroKitSearchMatch],
+        currentMatchIndex: Int,
+        hoveredID: String?
+    ) {
+        _ = wrapLines
+        let rows = projection.splitRows
+        let rowH: Float = 21.0
+        let monoSz: CGFloat = 12.0
+        let gutterW: Float = 42.0
+        let halfW = Float(vpRect.width) * 0.5
+        let leftPane = CGRect(x: vpRect.minX, y: vpRect.minY, width: CGFloat(halfW), height: vpRect.height)
+        let rightPane = CGRect(x: vpRect.minX + CGFloat(halfW), y: vpRect.minY, width: vpRect.width - CGFloat(halfW), height: vpRect.height)
+
+        let contentH = Float(max(1, rows.count)) * rowH + 28.0
+        scroll.updateExtents(content: contentH, viewport: max(40, Float(vpRect.height)))
+        if scroll.offset > scroll.maxOffset { scroll.snapTo(scroll.maxOffset) }
+
+        let paneAvail = max(90, halfW - gutterW - 14)
+        let maxSideW = Float(rows.prefix(1500).compactMap { row -> CGFloat? in
+            if case let .line(_, left, right, _, _) = row {
+                let lw = left.map { ctx.atlas.measureWidth(text: $0.text, role: .mono, sizePt: monoSz) } ?? 0
+                let rw = right.map { ctx.atlas.measureWidth(text: $0.text, role: .mono, sizePt: monoSz) } ?? 0
+                return max(lw, rw)
+            }
+            return nil
+        }.max() ?? 0)
+        maxHorizontalOffset = max(0, maxSideW - paneAvail + 20)
+        horizontalOffset = max(0, min(horizontalOffset, maxHorizontalOffset))
+
+        // Gutters + center divider
+        ctx.addRect(CGRect(x: leftPane.minX, y: leftPane.minY, width: CGFloat(gutterW), height: vpRect.height),
+                    fill: palette.codeBg.withAlpha(0.32), clipPt: leftPane, layer: .baseChrome)
+        ctx.addRect(CGRect(x: rightPane.minX, y: rightPane.minY, width: CGFloat(gutterW), height: vpRect.height),
+                    fill: palette.codeBg.withAlpha(0.32), clipPt: rightPane, layer: .baseChrome)
+        ctx.addRect(CGRect(x: rightPane.minX, y: vpRect.minY, width: 1, height: vpRect.height),
+                    fill: palette.line.withAlpha(0.8), clipPt: vpRect, layer: .cards)
+
+        var matchesBySideRow: [String: [(Int, NSRange)]] = [:]
+        for (mi, m) in findMatches.enumerated() {
+            matchesBySideRow["\(m.isRightSide ? "R" : "L"):\(m.rowIndex)", default: []].append((mi, m.utf16Range))
+        }
+
+        let firstIdx = max(0, Int(floor((scroll.offset - 8) / rowH)))
+        let lastIdx = min(rows.count - 1, firstIdx + Int(ceil(Float(vpRect.height) / rowH)) + 3)
+        guard firstIdx <= lastIdx else { return }
+
+        let leftCodeClip = CGRect(x: leftPane.minX + CGFloat(gutterW) + 1, y: vpRect.minY, width: max(1, leftPane.width - CGFloat(gutterW) - 1), height: vpRect.height)
+        let rightCodeClip = CGRect(x: rightPane.minX + CGFloat(gutterW) + 1, y: vpRect.minY, width: max(1, rightPane.width - CGFloat(gutterW) - 1), height: vpRect.height)
+
+        for idx in firstIdx...lastIdx {
+            let y = Float(vpRect.minY) + 8.0 + Float(idx) * rowH - scroll.offset
+            let fullRow = CGRect(x: vpRect.minX, y: CGFloat(y), width: vpRect.width, height: CGFloat(rowH))
+            switch rows[idx] {
+            case let .fold(fid, hiddenCount, _, _):
+                let hitId = "fold:\(tabId):\(fid)"
+                let hovered = (hoveredID == hitId)
+                ctx.addRect(fullRow, fill: hovered ? palette.codeHover : palette.codeBg.withAlpha(0.55), clipPt: vpRect, layer: .cards)
+                let label = "⋯  Show \(hiddenCount) unchanged lines"
+                let lw = Float(ctx.atlas.measureWidth(text: label, role: .medium, sizePt: 11.5))
+                ctx.drawText(label, xPt: Float(vpRect.midX) - lw * 0.5, yPt: y + 3.5, role: .medium, sizePt: 11.5, color: palette.link, clipPt: vpRect, layer: .cards)
+                foldToggleIds[hitId] = fid
+                interactiveHitIds.insert(hitId)
+                ctx.registerHit(HitRegion(id: hitId, rectPt: fullRow, clipRectPt: vpRect, zOrder: 5, role: .button, label: label))
+
+            case let .line(_, left, right, leftKind, rightKind):
+                drawSplitSide(
+                    cell: left,
+                    kind: leftKind,
+                    paneRect: CGRect(x: leftPane.minX, y: CGFloat(y), width: leftPane.width, height: CGFloat(rowH)),
+                    codeClip: leftCodeClip,
+                    gutterW: gutterW,
+                    languageId: document.languageId,
+                    matches: matchesBySideRow["L:\(idx)"] ?? [],
+                    currentMatchIndex: currentMatchIndex,
+                    blockIdx: idx * 2,
+                    y: y,
+                    rowH: rowH,
+                    monoSz: monoSz,
+                    ctx: ctx,
+                    palette: palette
+                )
+                drawSplitSide(
+                    cell: right,
+                    kind: rightKind,
+                    paneRect: CGRect(x: rightPane.minX, y: CGFloat(y), width: rightPane.width, height: CGFloat(rowH)),
+                    codeClip: rightCodeClip,
+                    gutterW: gutterW,
+                    languageId: document.languageId,
+                    matches: matchesBySideRow["R:\(idx)"] ?? [],
+                    currentMatchIndex: currentMatchIndex,
+                    blockIdx: idx * 2 + 1,
+                    y: y,
+                    rowH: rowH,
+                    monoSz: monoSz,
+                    ctx: ctx,
+                    palette: palette
+                )
+            }
+        }
+    }
+
+    private func drawSplitSide(
+        cell: ZeroKitDiffEngine.DiffSideCell?,
+        kind: ZeroKitDiffEngine.DiffLineKind?,
+        paneRect: CGRect,
+        codeClip: CGRect,
+        gutterW: Float,
+        languageId: String,
+        matches: [(Int, NSRange)],
+        currentMatchIndex: Int,
+        blockIdx: Int,
+        y: Float,
+        rowH: Float,
+        monoSz: CGFloat,
+        ctx: RenderContext,
+        palette: ZeroKitViewerPalette
+    ) {
+        guard let cell else {
+            ctx.addRect(paneRect, fill: palette.codeBg.withAlpha(0.18), clipPt: paneRect, layer: .baseChrome)
+            return
+        }
+        let bg: SIMD4<Float>?
+        let inlineTint: SIMD4<Float>?
+        switch kind {
+        case .added:
+            bg = palette.diffAddBg.withAlpha(0.42)
+            inlineTint = palette.diffAddBg.withAlpha(0.88)
+        case .removed:
+            bg = palette.diffRemoveBg.withAlpha(0.42)
+            inlineTint = palette.diffRemoveBg.withAlpha(0.88)
+        case .conflictStart, .conflictMid, .conflictEnd:
+            bg = palette.synNumber.withAlpha(0.20)
+            inlineTint = nil
+        default:
+            bg = nil
+            inlineTint = nil
+        }
+        if let bg {
+            ctx.addRect(paneRect, fill: bg, clipPt: paneRect, layer: .baseChrome)
+        }
+        if let ln = cell.lineNumber {
+            let s = String(ln)
+            let w = Float(ctx.atlas.measureWidth(text: s, role: .mono, sizePt: 10.5))
+            ctx.drawText(s, xPt: Float(paneRect.minX) + gutterW - w - 6, yPt: y + 4, role: .mono, sizePt: 10.5,
+                         color: palette.textSecondary.withAlpha(0.75), clipPt: paneRect, layer: .baseChrome)
+        }
+        let textX = Float(paneRect.minX) + gutterW + 8 - horizontalOffset
+        if let inlineTint, !cell.changedRanges.isEmpty {
+            let ns = cell.text as NSString
+            for r in cell.changedRanges where r.location + r.length <= ns.length && r.length > 0 {
+                let pre = ns.substring(to: r.location)
+                let sub = ns.substring(with: r)
+                let x0 = textX + Float(ctx.atlas.measureWidth(text: pre, role: .mono, sizePt: monoSz))
+                let w0 = max(3, Float(ctx.atlas.measureWidth(text: sub, role: .mono, sizePt: monoSz)))
+                ctx.addRect(CGRect(x: CGFloat(x0), y: CGFloat(y + 1), width: CGFloat(w0), height: CGFloat(rowH - 2)),
+                            radiusPt: 2, fill: inlineTint, clipPt: codeClip, layer: .cards)
+            }
+        }
+        if !matches.isEmpty {
+            let ns = cell.text as NSString
+            for (mi, r) in matches where r.location + r.length <= ns.length {
+                let pre = ns.substring(to: r.location)
+                let sub = ns.substring(with: r)
+                let x0 = textX + Float(ctx.atlas.measureWidth(text: pre, role: .mono, sizePt: monoSz))
+                let w0 = max(4, Float(ctx.atlas.measureWidth(text: sub, role: .mono, sizePt: monoSz)))
+                let fill = (mi == currentMatchIndex) ? palette.synNumber.withAlpha(0.45) : palette.synNumber.withAlpha(0.22)
+                ctx.addRect(CGRect(x: CGFloat(x0), y: CGFloat(y + 1), width: CGFloat(w0), height: CGFloat(rowH - 2)),
+                            radiusPt: 2, fill: fill, clipPt: codeClip, layer: .cardOverlays)
+            }
+        }
+
+        let spans = ZeroKitCodeHighlighter.highlight(lines: [cell.text], language: languageId).first ?? [ZeroKitCodeHighlighter.Span(role: .plain, text: cell.text)]
+        var curX = textX
+        for span in spans {
+            curX += ctx.drawText(span.text, xPt: curX, yPt: y + 2.5, role: .mono, sizePt: monoSz,
+                                 color: palette.syntaxColor(for: span.role), clipPt: codeClip, layer: .cards)
+        }
+        let mw = max(20.0, Float(ctx.atlas.measureWidth(text: cell.text, role: .mono, sizePt: monoSz)))
+        textSelection.register(SelectableLine(blockID: "viewer-sdiff", blockIndex: blockIdx, lineOrdinal: 0, text: cell.text,
+                                              rectPt: CGRect(x: CGFloat(textX), y: CGFloat(y), width: CGFloat(mw), height: CGFloat(rowH)),
+                                              role: .mono, sizePt: monoSz))
+        blockPlainTextByIndex[blockIdx] = cell.text
+        selectableTextZones.append(CGRect(x: codeClip.minX, y: CGFloat(y), width: codeClip.width, height: CGFloat(rowH)))
+    }
+
+    // MARK: - Markdown Preview
+
+    private struct MarkdownBlockLayout {
+        let block: ZeroKitMarkdown.Block
+        let lines: [String]
+        let height: Float
+    }
+
+    private func drawMarkdownPreview(
+        ctx: RenderContext,
+        vpRect: CGRect,
+        palette: ZeroKitViewerPalette,
+        tab: ZeroKitViewerTab,
+        blocks: [ZeroKitMarkdown.Block]
+    ) {
+        let maxColW = min(Float(vpRect.width) - 48, 860)
+        let colX = Float(vpRect.minX) + max(24, (Float(vpRect.width) - maxColW) * 0.5)
+        let widthInt = Int(maxColW.rounded())
+        let tabKey = "\(tab.id)|\(tab.revision ?? "-")|\(blocks.count)|\(palette.isLight)"
+
+        let laidOut: [MarkdownBlockLayout]
+        let totalH: Float
+        if let cached = cachedMarkdownLayout, cached.tabKey == tabKey, cached.widthInt == widthInt {
+            laidOut = cached.blocks
+            totalH = cached.height
+        } else {
+            var built: [MarkdownBlockLayout] = []
+            var ySum: Float = 20
+            for block in blocks {
+                let (lines, h) = measureMarkdownBlock(block, maxWidth: maxColW, atlas: ctx.atlas, isDark: !palette.isLight, colorHex: palette.textPrimaryHex)
+                built.append(MarkdownBlockLayout(block: block, lines: lines, height: h))
+                ySum += h + 12
+            }
+            let finalH = ySum + 24
+            cachedMarkdownLayout = (tabKey, widthInt, finalH, built)
+            laidOut = built
+            totalH = finalH
+        }
+
+        scroll.updateExtents(content: totalH, viewport: max(40, Float(vpRect.height)))
+        if scroll.offset > scroll.maxOffset { scroll.snapTo(scroll.maxOffset) }
+        maxHorizontalOffset = 0
+        horizontalOffset = 0
+
+        var y = Float(vpRect.minY) + 20 - scroll.offset
+        var bIdx = 0
+        for item in laidOut {
+            let h = item.height
+            defer {
+                y += h + 12
+                bIdx += 1
+            }
+            if y + h < Float(vpRect.minY) || y > Float(vpRect.maxY) { continue }
+            drawMarkdownBlock(
+                item,
+                x: colX,
+                y: y,
+                width: maxColW,
+                blockIdx: bIdx,
+                ctx: ctx,
+                vpRect: vpRect,
+                palette: palette,
+                tab: tab
+            )
+        }
+    }
+
+    private func measureMarkdownBlock(
+        _ block: ZeroKitMarkdown.Block,
+        maxWidth: Float,
+        atlas: GlyphAtlas,
+        isDark: Bool,
+        colorHex: String
+    ) -> ([String], Float) {
+        switch block {
+        case .heading(let level, let inlines):
+            let text = inlinesPlainText(inlines)
+            let sz: CGFloat = level == 1 ? 21 : (level == 2 ? 17.5 : 15)
+            let lines = wrapProseLine(text, role: .semibold, sizePt: sz, maxWidthPt: maxWidth, atlas: atlas)
+            let lh = Float(sz) * 1.35
+            return (lines, Float(lines.count) * lh + 4)
+
+        case .paragraph(let inlines):
+            let text = inlinesPlainText(inlines)
+            let lines = wrapProseLine(text, role: .regular, sizePt: 13.5, maxWidthPt: maxWidth, atlas: atlas)
+            return (lines, Float(lines.count) * 20.5)
+
+        case .codeBlock(_, let rawLines, _):
+            return (rawLines, Float(max(1, rawLines.count)) * 18.5 + 22)
+
+        case .quote(_, let inner):
+            let text = inlinesPlainText(inner)
+            let lines = wrapProseLine(text, role: .regular, sizePt: 13.0, maxWidthPt: maxWidth - 20, atlas: atlas)
+            return (lines, Float(max(1, lines.count)) * 19.5 + 10)
+
+        case .listItem(let indent, _, _, let inlines):
+            let text = inlinesPlainText(inlines)
+            let indentPt = Float(min(4, indent)) * 16.0
+            let lines = wrapProseLine(text, role: .regular, sizePt: 13.5, maxWidthPt: max(80, maxWidth - 22 - indentPt), atlas: atlas)
+            return (lines, Float(max(1, lines.count)) * 20.0)
+
+        case .thematicBreak:
+            return ([], 10)
+
+        case .table(let headers, _, let rows):
+            let rowCount = 1 + rows.count
+            return ([headers.map { inlinesPlainText($0) }.joined(separator: " | ")], Float(rowCount) * 26.0 + 8)
+
+        case .mathBlock(let tex):
+            let st = ZeroKitRichBlockRasterizer.shared.mathState(tex: tex, display: true, colorHex: colorHex, fontSizePt: 14) { [weak self] in
+                self?.cachedMarkdownLayout = nil
+                self?.requestRender()
+            }
+            if case .ready(let asset) = st {
+                return ([tex], Float(min(280, max(36, asset.pointSize.height + 16))))
+            }
+            return ([tex], 38)
+
+        case .mermaid(let source):
+            let st = ZeroKitRichBlockRasterizer.shared.mermaidState(source: source, isDark: isDark, maxWidthPt: maxWidth) { [weak self] in
+                self?.cachedMarkdownLayout = nil
+                self?.requestRender()
+            }
+            if case .ready(let asset) = st {
+                let scale = min(1.0, maxWidth / max(1, Float(asset.pointSize.width)))
+                return ([source], Float(asset.pointSize.height) * scale + 16)
+            }
+            return ([source], 54)
+
+        case .image(let source, _):
+            let st = ZeroKitImageStore.shared.state(for: source, machineId: viewer?.activeTab?.file.machineId ?? "", paneId: "", session: nil, model: viewer?.model) { [weak self] in
+                self?.cachedMarkdownLayout = nil
+                self?.requestRender()
+            }
+            if case .ready(let asset) = st {
+                let scale = min(1.0, maxWidth / max(1, Float(asset.pointSize.width)))
+                return ([""], min(420, Float(asset.pointSize.height) * scale) + 10)
+            }
+            return ([""], 48)
+        }
+    }
+
+    private func drawMarkdownBlock(
+        _ item: MarkdownBlockLayout,
+        x: Float,
+        y: Float,
+        width: Float,
+        blockIdx: Int,
+        ctx: RenderContext,
+        vpRect: CGRect,
+        palette: ZeroKitViewerPalette,
+        tab: ZeroKitViewerTab
+    ) {
+        switch item.block {
+        case .heading(let level, _):
+            let sz: CGFloat = level == 1 ? 21 : (level == 2 ? 17.5 : 15)
+            let lh = Float(sz) * 1.35
+            var cy = y
+            for (li, line) in item.lines.enumerated() {
+                ctx.drawText(line, xPt: x, yPt: cy, role: .semibold, sizePt: sz, color: palette.textPrimary, maxWidthPt: CGFloat(width), clipPt: vpRect, layer: .cards)
+                let mw = Float(ctx.atlas.measureWidth(text: line, role: .semibold, sizePt: sz))
+                textSelection.register(SelectableLine(blockID: "md-\(blockIdx)", blockIndex: blockIdx, lineOrdinal: li, text: line,
+                                                      rectPt: CGRect(x: CGFloat(x), y: CGFloat(cy), width: CGFloat(min(width, mw)), height: CGFloat(lh)),
+                                                      role: .semibold, sizePt: sz))
+                cy += lh
+            }
+            blockPlainTextByIndex[blockIdx] = item.lines.joined(separator: "\n")
+
+        case .paragraph(let inlines):
+            var cy = y
+            for (li, line) in item.lines.enumerated() {
+                ctx.drawText(line, xPt: x, yPt: cy, role: .regular, sizePt: 13.5, color: palette.textPrimary, maxWidthPt: CGFloat(width), clipPt: vpRect, layer: .cards)
+                let mw = Float(ctx.atlas.measureWidth(text: line, role: .regular, sizePt: 13.5))
+                textSelection.register(SelectableLine(blockID: "md-\(blockIdx)", blockIndex: blockIdx, lineOrdinal: li, text: line,
+                                                      rectPt: CGRect(x: CGFloat(x), y: CGFloat(cy), width: CGFloat(min(width, mw)), height: 20.5),
+                                                      role: .regular, sizePt: 13.5))
+                cy += 20.5
+            }
+            // Register first link hit region if paragraph carries an inline link
+            if let href = firstLinkHref(in: inlines) {
+                let hitId = "md-link:\(blockIdx)"
+                let r = CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(width), height: CGFloat(item.height))
+                actionLinks[hitId] = href
+                interactiveHitIds.insert(hitId)
+                ctx.registerHit(HitRegion(id: hitId, rectPt: r, clipRectPt: vpRect, zOrder: 2, role: .link, label: href))
+            }
+            blockPlainTextByIndex[blockIdx] = item.lines.joined(separator: "\n")
+
+        case .codeBlock(let lang, let rawLines, _):
+            let box = CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(width), height: CGFloat(item.height))
+            ctx.addRect(box, radiusPt: Float(DesignTokens.Radius.codeBlock), fill: palette.codeBg, border: palette.line.withAlpha(0.75), borderWidthPt: 0.75, clipPt: vpRect, layer: .cards)
+            let hl = ZeroKitCodeHighlighter.highlight(lines: item.lines, language: lang ?? "text")
+            var cy = y + 10
+            for (li, line) in item.lines.enumerated() {
+                let spans = li < hl.count ? hl[li] : [ZeroKitCodeHighlighter.Span(role: .plain, text: line)]
+                var cx = x + 12
+                for sp in spans {
+                    cx += ctx.drawText(sp.text, xPt: cx, yPt: cy, role: .mono, sizePt: 12.0, color: palette.syntaxColor(for: sp.role), clipPt: box.intersection(vpRect), layer: .cards)
+                }
+                cy += 18.5
+            }
+            let copyId = "md-copy-code:\(blockIdx)"
+            let copyBtn = CGRect(x: box.maxX - 30, y: box.minY + 6, width: 22, height: 20)
+            ctx.addRect(copyBtn, radiusPt: 5, fill: palette.codeHover.withAlpha(0.75), clipPt: vpRect, layer: .cards)
+            _ = ctx.drawSymbol("doc.on.doc", centerXPt: Float(copyBtn.midX), centerYPt: Float(copyBtn.midY), pointSize: 10.5, role: .medium, color: palette.textSecondary, opacity: 1.0, clipPt: vpRect, layer: .cards)
+            actionCommands[copyId] = "copy-snippet:\(rawLines.joined(separator: "\n"))"
+            interactiveHitIds.insert(copyId)
+            ctx.registerHit(HitRegion(id: copyId, rectPt: copyBtn, clipRectPt: vpRect, zOrder: 8, role: .button, label: "Copy code"))
+
+        case .quote(let depth, _):
+            let indentPt = Float(max(0, min(3, depth - 1))) * 10.0
+            let bar = CGRect(x: CGFloat(x + indentPt), y: CGFloat(y + 2), width: 3, height: CGFloat(item.height - 4))
+            ctx.addRect(bar, radiusPt: 1.5, fill: palette.link.withAlpha(0.7), clipPt: vpRect, layer: .cards)
+            var cy = y + 4
+            for line in item.lines {
+                ctx.drawText(line, xPt: x + indentPt + 14, yPt: cy, role: .regular, sizePt: 13.0, color: palette.textSecondary, maxWidthPt: CGFloat(width - 20), clipPt: vpRect, layer: .cards)
+                cy += 19.5
+            }
+
+        case .listItem(let indent, let marker, let task, _):
+            let indentPt = Float(min(4, indent)) * 16.0
+            let bullet: String
+            if let task {
+                bullet = (task == .checked) ? "☑" : "☐"
+            } else {
+                bullet = marker.isEmpty ? "•" : marker
+            }
+            ctx.drawText(bullet, xPt: x + indentPt + 4, yPt: y, role: .medium, sizePt: 13.5, color: palette.textSecondary, clipPt: vpRect, layer: .cards)
+            var cy = y
+            for line in item.lines {
+                ctx.drawText(line, xPt: x + indentPt + 22, yPt: cy, role: .regular, sizePt: 13.5, color: palette.textPrimary, maxWidthPt: CGFloat(max(80, width - 22 - indentPt)), clipPt: vpRect, layer: .cards)
+                cy += 20.0
+            }
+
+        case .thematicBreak:
+            ctx.addRect(CGRect(x: CGFloat(x), y: CGFloat(y + 4), width: CGFloat(width), height: 0.75), fill: palette.line, clipPt: vpRect, layer: .cards)
+
+        case .table(let headers, _, let rows):
+            let colCount = max(1, headers.count)
+            let colW = width / Float(colCount)
+            let tRect = CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(width), height: CGFloat(item.height))
+            ctx.addRect(tRect, radiusPt: Float(DesignTokens.Radius.codeBlock), fill: palette.codeBg.withAlpha(0.28), border: palette.line, borderWidthPt: 0.6, clipPt: vpRect, layer: .cards)
+            for (ci, h) in headers.enumerated() {
+                ctx.drawText(inlinesPlainText(h), xPt: x + Float(ci) * colW + 8, yPt: y + 6, role: .semibold, sizePt: 12.0,
+                             color: palette.textPrimary, maxWidthPt: CGFloat(colW - 14), clipPt: tRect.intersection(vpRect), layer: .cards)
+            }
+            for (ri, r) in rows.enumerated() {
+                let ry = y + Float(ri + 1) * 26.0
+                ctx.addRect(CGRect(x: CGFloat(x), y: CGFloat(ry), width: CGFloat(width), height: 0.5), fill: palette.line.withAlpha(0.5), clipPt: tRect.intersection(vpRect), layer: .cards)
+                for (ci, cell) in r.prefix(colCount).enumerated() {
+                    ctx.drawText(inlinesPlainText(cell), xPt: x + Float(ci) * colW + 8, yPt: ry + 5, role: .regular, sizePt: 12.0,
+                                 color: palette.textPrimary, maxWidthPt: CGFloat(colW - 14), clipPt: tRect.intersection(vpRect), layer: .cards)
+                }
+            }
+
+        case .mathBlock(let tex):
+            let box = CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(width), height: CGFloat(item.height))
+            ctx.addRect(box, radiusPt: 8, fill: palette.codeBg.withAlpha(0.45), border: palette.line.withAlpha(0.55), borderWidthPt: 0.5, clipPt: vpRect, layer: .cards)
+            if case .ready(let asset) = ZeroKitRichBlockRasterizer.shared.mathState(tex: tex, display: true, colorHex: palette.textPrimaryHex, fontSizePt: 14, onReady: {}),
+               let t = texture(forKey: "vmath:\(palette.isLight):\(tex.hashValue)", asset: asset) {
+                let w = min(width - 20, Float(asset.pointSize.width))
+                let h = min(item.height - 8, Float(asset.pointSize.height))
+                let dest = CGRect(x: CGFloat(x) + (CGFloat(width) - CGFloat(w)) * 0.5, y: box.midY - CGFloat(h) * 0.5, width: CGFloat(w), height: CGFloat(h))
+                ctx.addIconSprite(dest, texture: t, opacity: 1.0, clipPt: box.intersection(vpRect), layer: .cards)
+            } else {
+                ctx.drawText(tex, xPt: x + 10, yPt: y + 10, role: .mono, sizePt: 12.5, color: palette.textPrimary, maxWidthPt: CGFloat(width - 20), clipPt: vpRect, layer: .cards)
+            }
+
+        case .mermaid(let source):
+            let box = CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(width), height: CGFloat(item.height))
+            ctx.addRect(box, radiusPt: Float(DesignTokens.Radius.codeBlock), fill: palette.codeBg, border: palette.line, borderWidthPt: 0.75, clipPt: vpRect, layer: .cards)
+            if case .ready(let asset) = ZeroKitRichBlockRasterizer.shared.mermaidState(source: source, isDark: !palette.isLight, maxWidthPt: width, onReady: {}),
+               let t = texture(forKey: "vmmd:\(palette.isLight):\(source.hashValue)", asset: asset) {
+                let scale = min(1.0, (width - 16) / max(1, Float(asset.pointSize.width)))
+                let dw = Float(asset.pointSize.width) * scale
+                let dh = Float(asset.pointSize.height) * scale
+                let dest = CGRect(x: CGFloat(x) + (CGFloat(width) - CGFloat(dw)) * 0.5, y: CGFloat(y + 8), width: CGFloat(dw), height: CGFloat(dh))
+                ctx.addIconSprite(dest, texture: t, opacity: 1.0, clipPt: box.intersection(vpRect), layer: .cards)
+            } else {
+                ctx.drawText("Rendering diagram…", xPt: x + 12, yPt: y + 16, role: .regular, sizePt: 12.5, color: palette.textSecondary, clipPt: vpRect, layer: .cards)
+            }
+
+        case .image(let source, _):
+            if case .ready(let asset) = ZeroKitImageStore.shared.state(for: source, machineId: tab.file.machineId, paneId: "", session: nil, model: viewer?.model, onReady: {}),
+               let t = texture(forKey: "vimg:\(asset.suggestedName):\(asset.cgImage.width)x\(asset.cgImage.height)", asset: asset) {
+                let scale = min(1.0, min(width / max(1, Float(asset.pointSize.width)), 400.0 / max(1, Float(asset.pointSize.height))))
+                let dw = Float(asset.pointSize.width) * scale
+                let dh = Float(asset.pointSize.height) * scale
+                let dest = CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(dw), height: CGFloat(dh))
+                ctx.addCard(dest, radiusPt: Float(DesignTokens.Radius.image), border: palette.line, borderWidthPt: 0.75,
+                            tint: .zero, shadowStrength: 0.12, rgbaTexture: t, uvRectOverride: SIMD4<Float>(0, 0, 1, 1),
+                            opacity: 1, clipPt: vpRect, layer: .cards)
+            }
+        }
+    }
+
+    // MARK: - Image & Image Diff Views
+
+    private func drawImageView(
+        ctx: RenderContext,
+        vpRect: CGRect,
+        palette: ZeroKitViewerPalette,
+        tabId: String,
+        asset: ZeroKitRasterAsset,
+        sizeBytes: UInt64,
+        mime: String
+    ) {
+        let pad: Float = 24
+        let availW = max(60, Float(vpRect.width) - pad * 2)
+        let availH = max(60, Float(vpRect.height) - pad * 2 - 28)
+        let scale = min(1.0, min(availW / max(1, Float(asset.pointSize.width)), availH / max(1, Float(asset.pointSize.height))))
+        let dw = Float(asset.pointSize.width) * scale
+        let dh = Float(asset.pointSize.height) * scale
+        let dest = CGRect(x: vpRect.midX - CGFloat(dw) * 0.5, y: vpRect.midY - CGFloat(dh) * 0.5 - 10, width: CGFloat(dw), height: CGFloat(dh))
+        if let tex = texture(forKey: "viewer-img:\(tabId):\(asset.cgImage.width)x\(asset.cgImage.height)", asset: asset) {
+            ctx.addCard(dest, radiusPt: Float(DesignTokens.Radius.image), border: palette.line, borderWidthPt: 0.75,
+                        tint: .zero, shadowStrength: 0.18, rgbaTexture: tex, uvRectOverride: SIMD4<Float>(0, 0, 1, 1),
+                        opacity: 1, clipPt: vpRect, layer: .cards)
+        }
+        let meta = "\(asset.cgImage.width) × \(asset.cgImage.height) · \(ByteCountFormatter.string(fromByteCount: Int64(sizeBytes), countStyle: .file)) · \(mime)"
+        let mw = Float(ctx.atlas.measureWidth(text: meta, role: .regular, sizePt: 11.5))
+        ctx.drawText(meta, xPt: Float(vpRect.midX) - mw * 0.5, yPt: Float(dest.maxY) + 10, role: .regular, sizePt: 11.5,
+                     color: palette.textSecondary, clipPt: vpRect, layer: .baseChrome)
+    }
+
+    private func drawImageDiffView(
+        ctx: RenderContext,
+        vpRect: CGRect,
+        palette: ZeroKitViewerPalette,
+        tabId: String,
+        oldAsset: ZeroKitRasterAsset?,
+        newAsset: ZeroKitRasterAsset?,
+        status: String,
+        oldDetail: String?,
+        newDetail: String?
+    ) {
+        let halfW = Float(vpRect.width) * 0.5
+        let panels: [(title: String, asset: ZeroKitRasterAsset?, detail: String?, rect: CGRect)] = [
+            ("Before", oldAsset, oldDetail ?? (status == "added" || status == "untracked" ? "Absent" : nil),
+             CGRect(x: vpRect.minX + 12, y: vpRect.minY + 12, width: CGFloat(halfW - 18), height: vpRect.height - 24)),
+            ("After", newAsset, newDetail ?? (status == "deleted" ? "Deleted" : nil),
+             CGRect(x: vpRect.minX + CGFloat(halfW) + 6, y: vpRect.minY + 12, width: CGFloat(halfW - 18), height: vpRect.height - 24)),
+        ]
+        for (idx, p) in panels.enumerated() {
+            ctx.addRect(p.rect, radiusPt: 8, fill: palette.codeBg.withAlpha(0.35), border: palette.line.withAlpha(0.7), borderWidthPt: 0.75, clipPt: vpRect, layer: .cards)
+            ctx.drawText(p.title, xPt: Float(p.rect.minX) + 12, yPt: Float(p.rect.minY) + 10, role: .semibold, sizePt: 12, color: palette.textSecondary, clipPt: vpRect, layer: .cards)
+            if let asset = p.asset, let tex = texture(forKey: "vdiffimg:\(tabId):\(idx):\(asset.cgImage.width)x\(asset.cgImage.height)", asset: asset) {
+                let availW = max(40, Float(p.rect.width) - 24)
+                let availH = max(40, Float(p.rect.height) - 62)
+                let sc = min(1.0, min(availW / max(1, Float(asset.pointSize.width)), availH / max(1, Float(asset.pointSize.height))))
+                let dw = Float(asset.pointSize.width) * sc
+                let dh = Float(asset.pointSize.height) * sc
+                let dest = CGRect(x: p.rect.midX - CGFloat(dw) * 0.5, y: p.rect.midY - CGFloat(dh) * 0.5 + 4, width: CGFloat(dw), height: CGFloat(dh))
+                ctx.addCard(dest, radiusPt: 6, border: palette.line, borderWidthPt: 0.6, tint: .zero, shadowStrength: 0.14,
+                            rgbaTexture: tex, uvRectOverride: SIMD4<Float>(0, 0, 1, 1), opacity: 1, clipPt: p.rect, layer: .cards)
+            } else if let d = p.detail {
+                let dw = Float(ctx.atlas.measureWidth(text: d, role: .regular, sizePt: 12))
+                ctx.drawText(d, xPt: Float(p.rect.midX) - dw * 0.5, yPt: Float(p.rect.midY) - 7, role: .regular, sizePt: 12, color: palette.textSecondary, clipPt: p.rect, layer: .cards)
+            }
+        }
+    }
+
+    // MARK: - Loading / Error / Empty Screens
+
+    private func drawLoadingScreen(ctx: RenderContext, vpRect: CGRect, palette: ZeroKitViewerPalette, detail: String) {
+        let midY = Float(vpRect.midY) - 10
+        let tw = Float(ctx.atlas.measureWidth(text: detail, role: .medium, sizePt: 13))
+        ctx.drawText(detail, xPt: Float(vpRect.midX) - min(tw, Float(vpRect.width - 40)) * 0.5, yPt: midY,
+                     role: .medium, sizePt: 13, color: palette.textSecondary, maxWidthPt: vpRect.width - 40, clipPt: vpRect, layer: .baseChrome)
+    }
+
+    private func drawMessageScreen(
+        ctx: RenderContext,
+        vpRect: CGRect,
+        palette: ZeroKitViewerPalette,
+        title: String,
+        detail: String?,
+        canRetry: Bool,
+        canOpenExternal: Bool,
+        isClean: Bool
+    ) {
+        let midX = Float(vpRect.midX)
+        let midY = Float(vpRect.midY) - 18
+        let tw = Float(ctx.atlas.measureWidth(text: title, role: .semibold, sizePt: 15))
+        ctx.drawText(title, xPt: midX - min(tw, Float(vpRect.width - 40)) * 0.5, yPt: midY, role: .semibold, sizePt: 15,
+                     color: isClean ? palette.success : palette.textPrimary, maxWidthPt: vpRect.width - 40, clipPt: vpRect, layer: .baseChrome)
+        var btnY = midY + 26
+        if let detail, !detail.isEmpty {
+            let sw = Float(ctx.atlas.measureWidth(text: detail, role: .regular, sizePt: 12.5))
+            ctx.drawText(detail, xPt: midX - min(sw, Float(vpRect.width - 48)) * 0.5, yPt: btnY, role: .regular, sizePt: 12.5,
+                         color: palette.textSecondary, maxWidthPt: vpRect.width - 48, clipPt: vpRect, layer: .baseChrome)
+            btnY += 28
+        }
+        var btns: [(id: String, label: String, cmd: String)] = []
+        if canRetry { btns.append(("viewer-msg-retry", "Retry", "retry")) }
+        if canOpenExternal {
+            btns.append(("viewer-msg-ext", "Open Externally", "openExternal"))
+            btns.append(("viewer-msg-reveal", "Reveal in Finder", "revealInFinder"))
+        }
+        if !btns.isEmpty {
+            let widths = btns.map { Float(ctx.atlas.measureWidth(text: $0.label, role: .medium, sizePt: 11.5)) + 20 }
+            let totalW = widths.reduce(0, +) + Float(max(0, btns.count - 1)) * 8
+            var bx = midX - totalW * 0.5
+            for (b, bw) in zip(btns, widths) {
+                let pill = CGRect(x: CGFloat(bx), y: CGFloat(btnY), width: CGFloat(bw), height: 26)
+                ctx.addRect(pill, radiusPt: 6, fill: palette.codeBg, border: palette.line, borderWidthPt: 0.75, clipPt: vpRect, layer: .cards)
+                ctx.drawText(b.label, xPt: bx + 10, yPt: btnY + 6, role: .medium, sizePt: 11.5, color: palette.textPrimary, clipPt: vpRect, layer: .cards)
+                actionCommands[b.id] = b.cmd
+                interactiveHitIds.insert(b.id)
+                ctx.registerHit(HitRegion(id: b.id, rectPt: pill, clipRectPt: vpRect, zOrder: 10, role: .button, label: b.label))
+                bx += bw + 8
+            }
+        }
+    }
+
+    // MARK: - Scrollbar
+
+    private func drawScrollbarIfNeeded(ctx: RenderContext, vpRect: CGRect, palette: ZeroKitViewerPalette) {
+        guard scroll.maxOffset > 2, scrollbarAlpha > 0.01 else {
+            lastScrollbarTrack = .zero
+            lastScrollbarThumb = .zero
+            return
+        }
+        let vpH = max(1, Float(vpRect.height))
+        let totalH = vpH + scroll.maxOffset
+        let thumbH = max(26, min(vpH - 8, (vpH / totalH) * (vpH - 8)))
+        let travel = max(1, vpH - 8 - thumbH)
+        let frac = max(0, min(1, scroll.offset / scroll.maxOffset))
+        let thumbY = Float(vpRect.minY) + 4 + frac * travel
+        let track = CGRect(x: vpRect.maxX - 9, y: vpRect.minY + 4, width: 6, height: vpRect.height - 8)
+        let thumb = CGRect(x: vpRect.maxX - 8, y: CGFloat(thumbY), width: 4.5, height: CGFloat(thumbH))
+        lastScrollbarTrack = track
+        lastScrollbarThumb = thumb
+        ctx.addRect(thumb, radiusPt: 2.25, fill: palette.textSecondary.withAlpha(0.55 * scrollbarAlpha), clipPt: vpRect, layer: .cardOverlays)
+    }
+
+    // MARK: - Pointer, Scroll, Keyboard & Context Menu
+
+    public func handleAction(id: String, pointPt: CGPoint, modifiers: KeyModifiers, clickCount: Int) {
+        _ = pointPt
+        _ = modifiers
+        _ = clickCount
+        if let fid = foldToggleIds[id] {
+            viewer?.toggleFold(id: fid)
+            return
+        }
+        if let cmd = actionCommands[id] {
+            if cmd.hasPrefix("copy-snippet:") {
+                let code = String(cmd.dropFirst("copy-snippet:".count))
+                NSPasteboard.yahui.clearContents()
+                NSPasteboard.yahui.setString(code, forType: .string)
+            } else {
+                viewer?.command(cmd)
+            }
+            return
+        }
+        if let href = actionLinks[id] {
+            if href.hasPrefix("http://") || href.hasPrefix("https://"), let url = URL(string: href) {
+                NSWorkspace.shared.open(url)
+            } else if let tab = viewer?.activeTab, let viewer {
+                let (termId, convId): (String?, String?) = {
+                    if case .link(let t, let c) = tab.file.scope { return (t, c) }
+                    return (nil, nil)
+                }()
+                Task { @MainActor in
+                    await viewer.model.openFileLink(
+                        machineId: tab.file.machineId,
+                        link: href,
+                        workspaceId: tab.file.scope.workspaceId,
+                        terminalId: termId,
+                        conversationId: convId,
+                        line: nil
+                    )
+                }
+            }
+        }
+    }
+
+    public func handlePointerDown(pointPt: CGPoint, clickCount: Int, modifiers: KeyModifiers) -> Bool {
+        _ = modifiers
+        if lastScrollbarThumb.height > 1 && lastScrollbarThumb.insetBy(dx: -5, dy: -4).contains(pointPt) {
+            isDraggingScrollbar = true
+            scrollbarGrabOffsetY = pointPt.y - lastScrollbarThumb.minY
+            scrollbarHoldRemaining = 0.7
+            return true
+        }
+        if lastScrollbarTrack.height > 1 && lastScrollbarTrack.insetBy(dx: -4, dy: 0).contains(pointPt) {
+            let ratio = max(0, min(1, Float((pointPt.y - lastScrollbarTrack.minY) / max(1, lastScrollbarTrack.height))))
+            scrollbarHoldRemaining = 0.7
+            scroll.animateTo(ratio * scroll.maxOffset)
+            requestRender(immediateWake: true)
+            return true
+        }
+        if let hit = canvasView?.lastScene?.hitTest(pointPt: pointPt), interactiveHitIds.contains(hit.id) {
+            return false
+        }
+        guard let atlas = lastAtlas else {
+            textSelection.clear()
+            return false
+        }
+        if clickCount >= 2, textSelection.selectWord(at: pointPt, atlas: atlas) != nil {
+            isSelectingText = false
+            requestRender()
+            return true
+        }
+        if textSelection.beginDrag(at: pointPt, atlas: atlas) {
+            isSelectingText = true
+            requestRender()
+            return true
+        }
+        textSelection.clear()
+        requestRender()
+        return false
+    }
+
+    public func handlePointerDrag(pointPt: CGPoint) {
+        if isDraggingScrollbar {
+            let travel = max(1, Float(lastScrollbarTrack.height - lastScrollbarThumb.height))
+            let newThumbY = Float(pointPt.y - scrollbarGrabOffsetY - lastScrollbarTrack.minY)
+            let frac = max(0, min(1, newThumbY / travel))
+            scrollbarHoldRemaining = 0.7
+            scroll.snapTo(frac * scroll.maxOffset)
+            requestRender(immediateWake: true)
+            return
+        }
+        if isSelectingText, let atlas = lastAtlas {
+            textSelection.updateDrag(at: pointPt, atlas: atlas)
+            requestRender()
+        }
+    }
+
+    public func handlePointerUp(pointPt: CGPoint) {
+        _ = pointPt
+        isDraggingScrollbar = false
+        if isSelectingText {
+            isSelectingText = false
+            textSelection.endDrag()
+            requestRender()
+        }
+    }
+
+    public func handleHover(id: String?, pointerPt: CGPoint?) {
+        _ = id
+        lastPointerPt = pointerPt
+        requestRender()
+    }
+
+    public func handleVerticalScroll(deltaY: Float, isPrecise: Bool, began: Bool, ended: Bool, viewportPt: CGSize) {
+        let curEvent = NSApp.currentEvent
+        let isMomentum = isPrecise && (curEvent?.type == .scrollWheel) && (curEvent?.momentumPhase != [])
+        _ = viewportPt
+        if began {
+            isDirectTouchGestureActive = isPrecise && !isMomentum
+            isMomentumScrollActive = false
+        }
+        if isPrecise && isMomentum {
+            isMomentumScrollActive = !ended
+            lastMomentumEventTime = CACurrentMediaTime()
+        } else if !isPrecise {
+            isMomentumScrollActive = false
+        }
+        if isPrecise {
+            let next = max(0, min(scroll.maxOffset, scroll.offset + deltaY))
+            scroll.snapTo(next)
+        } else {
+            let target = max(0, min(scroll.maxOffset, scroll.offset + deltaY))
+            scroll.animateTo(target)
+        }
+        if ended && isPrecise {
+            isDirectTouchGestureActive = false
+            isMomentumScrollActive = false
+        }
+        scrollbarHoldRemaining = 0.7
+        requestRender(immediateWake: true)
+    }
+
+    public func handleHorizontalScroll(deltaX: Float, isPrecise: Bool, viewportPt: CGSize) {
+        _ = isPrecise
+        _ = viewportPt
+        guard maxHorizontalOffset > 0.5 else { return }
+        let next = max(0, min(maxHorizontalOffset, horizontalOffset + deltaX))
+        if abs(next - horizontalOffset) > 0.01 {
+            horizontalOffset = next
+            requestRender(immediateWake: true)
+        }
+    }
+
+    public func preferredCursor(for hoveredID: String?, pointPt: CGPoint) -> NSCursor? {
+        if isDraggingScrollbar { return .arrow }
+        if isSelectingText { return .iBeam }
+        if let hoveredID, interactiveHitIds.contains(hoveredID) { return .pointingHand }
+        if selectableTextZones.contains(where: { $0.contains(pointPt) }) { return .iBeam }
+        return .arrow
+    }
+
+    @discardableResult
+    public func copySelection() -> Bool {
+        guard textSelection.hasSelection else { return false }
+        let txt = textSelection.selectedText { [weak self] idx in
+            self?.blockPlainTextByIndex[idx] ?? ""
+        }
+        guard !txt.isEmpty else { return false }
+        NSPasteboard.yahui.clearContents()
+        NSPasteboard.yahui.setString(txt, forType: .string)
+        return true
+    }
+
+    public func contextMenu(at pointPt: CGPoint, hit: HitRegion?, defaultMenu: NSMenu?) -> NSMenu? {
+        _ = pointPt
+        _ = hit
+        _ = defaultMenu
+        guard let viewer, let tab = viewer.activeTab else { return nil }
+        let menu = NSMenu(title: "Viewer")
+        if textSelection.hasSelection {
+            let copyItem = NSMenuItem(title: "Copy", action: #selector(menuCopy(_:)), keyEquivalent: "c")
+            copyItem.target = self
+            menu.addItem(copyItem)
+            menu.addItem(.separator())
+        }
+        let copyPath = NSMenuItem(title: "Copy Path", action: #selector(menuCommand(_:)), keyEquivalent: "")
+        copyPath.representedObject = "copyPath"
+        copyPath.target = self
+        menu.addItem(copyPath)
+
+        if tab.preview {
+            let pin = NSMenuItem(title: "Keep Open", action: #selector(menuCommand(_:)), keyEquivalent: "")
+            pin.representedObject = "keepOpen"
+            pin.target = self
+            menu.addItem(pin)
+        }
+        if tab.isDiff {
+            let patch = NSMenuItem(title: "Copy Patch", action: #selector(menuCommand(_:)), keyEquivalent: "")
+            patch.representedObject = "copyPatch"
+            patch.target = self
+            menu.addItem(patch)
+            let openF = NSMenuItem(title: "Open File", action: #selector(menuCommand(_:)), keyEquivalent: "")
+            openF.representedObject = "openFile"
+            openF.target = self
+            menu.addItem(openF)
+        } else {
+            let wrap = NSMenuItem(title: viewer.wrapLines ? "Disable Word Wrap" : "Enable Word Wrap", action: #selector(menuCommand(_:)), keyEquivalent: "")
+            wrap.representedObject = "toggleWrap"
+            wrap.target = self
+            menu.addItem(wrap)
+        }
+        if viewer.model.isThisMac(tab.file.machineId) {
+            menu.addItem(.separator())
+            let rev = NSMenuItem(title: "Reveal in Finder", action: #selector(menuCommand(_:)), keyEquivalent: "")
+            rev.representedObject = "revealInFinder"
+            rev.target = self
+            menu.addItem(rev)
+            let ext = NSMenuItem(title: "Open Externally", action: #selector(menuCommand(_:)), keyEquivalent: "")
+            ext.representedObject = "openExternal"
+            ext.target = self
+            menu.addItem(ext)
+        }
+        return menu
+    }
+
+    @objc private func menuCopy(_ sender: Any?) {
+        _ = copySelection()
+    }
+
+    @objc private func menuCommand(_ sender: NSMenuItem) {
+        if let cmd = sender.representedObject as? String {
+            viewer?.command(cmd)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func resolveTexturePool() -> TexturePool? {
+        if let existing = texturePool { return existing }
+        guard let comp = canvasView?.compositor else { return nil }
+        let pool = TexturePool(device: comp.device, commandQueue: comp.commandQueue, maxBudgetMB: 128)
+        texturePool = pool
+        return pool
+    }
+
+    private func texture(forKey key: String, asset: ZeroKitRasterAsset) -> MTLTexture? {
+        guard let pool = resolveTexturePool() else { return nil }
+        if let existing = pool.texture(forKey: key) { return existing }
+        return pool.uploadCGImage(asset.cgImage, forKey: key, generateMipmaps: true)
+    }
+
+    private func wrapMonoLine(_ line: String, sizePt: CGFloat, maxWidthPt: Float, atlas: GlyphAtlas) -> [String] {
+        guard !line.isEmpty else { return [""] }
+        let fullW = Float(atlas.measureWidth(text: line, role: .mono, sizePt: sizePt))
+        if fullW <= maxWidthPt { return [line] }
+        var result: [String] = []
+        var cur = ""
+        for ch in line {
+            let candidate = cur + String(ch)
+            if !cur.isEmpty && Float(atlas.measureWidth(text: candidate, role: .mono, sizePt: sizePt)) > maxWidthPt {
+                result.append(cur)
+                cur = String(ch)
+            } else {
+                cur = candidate
+            }
+        }
+        if !cur.isEmpty { result.append(cur) }
+        return result.isEmpty ? [""] : result
+    }
+
+    private func wrapProseLine(_ line: String, role: FontRole, sizePt: CGFloat, maxWidthPt: Float, atlas: GlyphAtlas) -> [String] {
+        guard !line.isEmpty else { return [""] }
+        let words = line.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        var out: [String] = []
+        var cur = ""
+        for w in words {
+            let cand = cur.isEmpty ? w : (cur + " " + w)
+            if !cur.isEmpty && Float(atlas.measureWidth(text: cand, role: role, sizePt: sizePt)) > maxWidthPt {
+                out.append(cur)
+                cur = w
+            } else {
+                cur = cand
+            }
+        }
+        if !cur.isEmpty { out.append(cur) }
+        return out.isEmpty ? [""] : out
+    }
+
+    private func sliceSpans(_ spans: [ZeroKitCodeHighlighter.Span], matching seg: String, occurrenceStart: Int?) -> [ZeroKitCodeHighlighter.Span] {
+        _ = occurrenceStart
+        return [ZeroKitCodeHighlighter.Span(role: spans.first?.role ?? .plain, text: seg)]
+    }
+
+    private func inlinesPlainText(_ inlines: [ZeroKitMarkdown.InlineNode]) -> String {
+        inlines.map(\.plainText).joined()
+    }
+
+    private func firstLinkHref(in inlines: [ZeroKitMarkdown.InlineNode]) -> String? {
+        for n in inlines {
+            if case .text(_, let style) = n, case .link(let url)? = style.target { return url }
+        }
+        return nil
+    }
+}
+#endif

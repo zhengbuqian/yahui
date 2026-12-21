@@ -1,0 +1,507 @@
+diff --git a/Sources/ZeroKitCore/Compositor/RenderContext.swift b/Sources/ZeroKitCore/Compositor/RenderContext.swift
+index da79dd0..480086d 100644
+--- a/Sources/ZeroKitCore/Compositor/RenderContext.swift
++++ b/Sources/ZeroKitCore/Compositor/RenderContext.swift
+@@ -1021,6 +1021,7 @@ public final class RenderContext {
+     public var stage3D: StagePerspective3D = .flat
+     public var liquidField: LiquidFieldUniformsGPU = .empty
+     public var isAnimating: Bool = false
++    public var subpixelVerticalPositioning: Bool = false
+ 
+     private var layerUI: [[UIInstanceGPU]] = Array(repeating: [], count: RenderLayer.allCases.count)
+     private var layerCards: [[CardDrawCommand]] = Array(repeating: [], count: RenderLayer.allCases.count)
+@@ -1161,6 +1162,7 @@ public final class RenderContext {
+             : SIMD4<Float>(0.16, 0.17, 0.20, 1.0)
+         clearColor = palette.canvasBg
+         isAnimating = false
++        subpixelVerticalPositioning = false
+     }
+ 
+     /// Dynamically updates the active 40-year Apple UI era (`0.0 = 1984 System 1` ... `5.0 = 2026 Liquid Glass`)
+@@ -2058,7 +2060,8 @@ public final class RenderContext {
+         let retroSharp: Float = (!lockModernChrome && eraProgress < 1.0)
+             ? AppleUIEra.weights(for: eraProgress).w0
+             : -Float(sizePt)
+-        let baselineYPx = floorf((yPt + shaped.ascentPt) * scale + 0.502)
++        let rawBaselineYPx = (yPt + shaped.ascentPt) * scale
++        let baselineYPx = subpixelVerticalPositioning ? rawBaselineYPx : floorf(rawBaselineYPx + 0.502)
+         let originXPx = floorf(xPt * scale + 0.502)
+         let effVib = morphed.vibrancy
+         let vMode = Float(effVib.rawValue)
+@@ -2156,7 +2159,8 @@ public final class RenderContext {
+             gw = (e.widthPt * scale).rounded()
+             gh = (e.heightPt * scale).rounded()
+             gx = (centerXPt * scale - gw * 0.5).rounded()
+-            gy = (centerYPt * scale - gh * 0.5).rounded()
++            let rawGy = centerYPt * scale - gh * 0.5
++            gy = subpixelVerticalPositioning ? rawGy : rawGy.rounded()
+         }
+ 
+         let layerIdx = layer.rawValue
+diff --git a/Sources/ZeroKitCore/Physics/SpringPhysics.swift b/Sources/ZeroKitCore/Physics/SpringPhysics.swift
+index 8e47aa5..70a3398 100644
+--- a/Sources/ZeroKitCore/Physics/SpringPhysics.swift
++++ b/Sources/ZeroKitCore/Physics/SpringPhysics.swift
+@@ -141,10 +141,18 @@ public struct ScrollAxisState: Sendable {
+     public var contentExtent: Float = 0
+     public var viewportExtent: Float = 0
+     public private(set) var isGestureActive: Bool = false
++    public private(set) var pendingSmoothDelta: Float = 0
++    public private(set) var wheelTarget: Float? = nil
+     private var animatedTarget: Float?
+ 
+     public var maxOffset: Float { max(0, contentExtent - viewportExtent) }
+ 
++    public var isInMotion: Bool {
++        isGestureActive || animatedTarget != nil || wheelTarget != nil
++            || abs(velocity) > 0.25 || abs(pendingSmoothDelta) > 0.05
++            || offset < -0.05 || offset > maxOffset + 0.05
++    }
++
+     public init() {}
+ 
+     public mutating func updateExtents(content: Float, viewport: Float) {
+@@ -158,32 +166,77 @@ public struct ScrollAxisState: Sendable {
+             if let t = animatedTarget {
+                 animatedTarget = max(0, min(maxOffset, t))
+             }
++            if let wt = wheelTarget {
++                wheelTarget = max(0, min(maxOffset, wt))
++            }
+         }
+     }
+ 
+-    public mutating func applyDelta(_ delta: Float, isPreciseTrackpad: Bool, isGestureBegan: Bool, isGestureEnded: Bool) {
++    public mutating func applyDelta(
++        _ delta: Float,
++        isPreciseTrackpad: Bool,
++        isGestureBegan: Bool,
++        isGestureEnded: Bool,
++        isMomentum: Bool = false,
++        smoothStatelessPrecise: Bool = false
++    ) {
+         animatedTarget = nil
+         if isPreciseTrackpad {
+-            if isGestureBegan { isGestureActive = true }
+-            if isGestureEnded {
++            wheelTarget = nil
++            if smoothStatelessPrecise {
+                 isGestureActive = false
++                velocity = 0
++                let desired = max(0, min(maxOffset, offset + pendingSmoothDelta + delta))
++                pendingSmoothDelta = desired - offset
+             } else {
+-                isGestureActive = true
+-                // Apply smooth progressive resistance ONLY to outward delta (never re-compress existing offset,
+-                // which would push backwards and stutter during edge rubber-banding!).
+-                if (offset <= 0 && delta < 0) || (offset >= maxOffset && delta > 0) {
+-                    let over = offset < 0 ? -offset : max(0, offset - maxOffset)
+-                    let limit = max(140, viewportExtent * 0.36)
+-                    let resistance = 1.0 / (1.0 + (over / limit) * 2.4)
+-                    offset += delta * max(0.06, resistance)
++                if abs(pendingSmoothDelta) > 0.0001 {
++                    offset += pendingSmoothDelta
++                    pendingSmoothDelta = 0
++                }
++                velocity = 0
++                if isGestureBegan && !isMomentum { isGestureActive = true }
++                if isGestureEnded || isMomentum {
++                    isGestureActive = false
+                 } else {
+-                    offset += delta
++                    isGestureActive = true
++                }
++                if abs(delta) > 0.0001 {
++                    // Apply smooth progressive resistance ONLY to outward delta (never re-compress existing offset,
++                    // which would push backwards and stutter during edge rubber-banding!).
++                    if (offset <= 0 && delta < 0) || (offset >= maxOffset && delta > 0) {
++                        let over = offset < 0 ? -offset : max(0, offset - maxOffset)
++                        let limit = max(140, viewportExtent * 0.36)
++                        let resistance = 1.0 / (1.0 + (over / limit) * 2.4)
++                        offset += delta * max(0.06, resistance)
++                    } else {
++                        offset += delta
++                    }
+                 }
+             }
+         } else {
+-            // Discrete mouse wheel impulse (clamped so rapid wheel clicks stay controllable)
++            // Smooth critically-damped wheel targeting (clamped so rapid wheel clicks stay controllable)
+             isGestureActive = false
+-            velocity = max(-4800, min(4800, velocity + delta * 14.0))
++            pendingSmoothDelta = 0
++            var base = wheelTarget ?? offset
++            if (delta > 0 && (base < offset - 0.5 || velocity < -10))
++                || (delta < 0 && (base > offset + 0.5 || velocity > 10)) {
++                base = offset
++                velocity *= 0.2
++            }
++            let rawTarget = base + delta * 1.4
++            wheelTarget = max(0, min(maxOffset, max(offset - 1600, min(offset + 1600, rawTarget))))
++        }
++    }
++
++    public mutating func shiftPreservingMotion(to desired: Float) {
++        let clamped = max(0, min(maxOffset, desired))
++        let shift = clamped - offset
++        offset = clamped
++        if let wt = wheelTarget {
++            wheelTarget = max(0, min(maxOffset, wt + shift))
++        }
++        if let at = animatedTarget {
++            animatedTarget = max(0, min(maxOffset, at + shift))
+         }
+     }
+ 
+@@ -194,12 +247,16 @@ public struct ScrollAxisState: Sendable {
+     public mutating func animateTo(_ target: Float) {
+         isGestureActive = false
+         velocity = 0
++        pendingSmoothDelta = 0
++        wheelTarget = nil
+         animatedTarget = max(0, min(maxOffset, target))
+     }
+ 
+     public mutating func snapTo(_ value: Float) {
+         isGestureActive = false
+         velocity = 0
++        pendingSmoothDelta = 0
++        wheelTarget = nil
+         animatedTarget = nil
+         offset = max(0, min(maxOffset, value))
+     }
+@@ -220,11 +277,41 @@ public struct ScrollAxisState: Sendable {
+             return true
+         }
+ 
++        var active = false
++        if abs(pendingSmoothDelta) > 0.05 {
++            let stepMove = pendingSmoothDelta * (1.0 - expf(-62.0 * dt))
++            offset += stepMove
++            pendingSmoothDelta -= stepMove
++            active = true
++        } else if abs(pendingSmoothDelta) > 0 {
++            offset += pendingSmoothDelta
++            pendingSmoothDelta = 0
++            active = true
++        }
++
++        if let target = wheelTarget {
++            let omega: Float = 22.0
++            let err = offset - target
++            if abs(err) < 0.2 && abs(velocity) < 4.0 {
++                if abs(err) > 0.001 { active = true }
++                offset = target
++                velocity = 0
++                wheelTarget = nil
++            } else {
++                let e = expf(-omega * dt)
++                let c1 = velocity + omega * err
++                let newErr = (err + c1 * dt) * e
++                velocity = (velocity - c1 * omega * dt) * e
++                offset = target + newErr
++                active = true
++            }
++            return active
++        }
++
+         if isGestureActive {
+-            return false
++            return active
+         }
+ 
+-        var active = false
+         if abs(velocity) > 0.5 {
+             offset += velocity * dt
+             velocity *= expf(-7.5 * dt)
+diff --git a/Sources/ZeroKitMac/ZeroKitCanvasView.swift b/Sources/ZeroKitMac/ZeroKitCanvasView.swift
+index c08af76..7e2a380 100644
+--- a/Sources/ZeroKitMac/ZeroKitCanvasView.swift
++++ b/Sources/ZeroKitMac/ZeroKitCanvasView.swift
+@@ -119,7 +119,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+             } else {
+                 if !inLiveResize {
+                     metalLayer.presentsWithTransaction = false
+-                    metalLayer.maximumDrawableCount = 2
++                    metalLayer.maximumDrawableCount = 3
+                     let scale = currentBackingScale()
+                     let pxW = max(4, Int((bounds.width * CGFloat(scale)).rounded()))
+                     let pxH = max(4, Int((bounds.height * CGFloat(scale)).rounded()))
+@@ -140,15 +140,13 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+     /// Metal sees 0 render passes/s and Apple's GPU driver releases its ~193 MB idle driver heap.
+     public var caretBlinkSettleSeconds: CFTimeInterval = 10.6
+     private var idleReclaimWorkItem: DispatchWorkItem?
+-    /// Skip one display-link tick when `nextDrawable()` blocks > 0.5*vsync while CPU/GPU work was fast,
+-    /// draining a full 2-drawable queue immediately instead of riding a 1-frame latency penalty.
+-    private var pendingDrawableDrainSkip: Bool = false
+     private var appNapActivityToken: NSObjectProtocol?
+     public private(set) var isCaretBlinkVisible: Bool = true
+     private var isDirty: Bool = true
+     private var isRenderingFrame: Bool = false
+     private var syncPresentRestoreGen: UInt64 = 0
+     private var lastTickTime: CFTimeInterval = 0
++    private var lastTargetTimestamp: CFTimeInterval = 0
+     private var lastPhysicsStepTime: CFTimeInterval = 0
+     private var lastActivityTime: CFTimeInterval = CACurrentMediaTime()
+     private var lastSyncResizeSizePx: (Int, Int) = (0, 0)
+@@ -193,9 +191,8 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+         layer.pixelFormat = .bgra8Unorm
+         layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
+         layer.framebufferOnly = true
+-        // Double-buffered (2 drawables) at rest/normal scrolling saves 15–45 MB of Retina IOSurface memory;
+-        // dynamically bumped to 3 drawables during live resize so `presentsWithTransaction = true` never starves `nextDrawable()`!
+-        layer.maximumDrawableCount = 2
++        // Triple-buffered (3 drawables) avoids nextDrawable() vsync blocking during 120Hz scrolling and live resize.
++        layer.maximumDrawableCount = 3
+         layer.isOpaque = true
+         layer.zPosition = 10
+         layer.actions = Self.disabledLayerActions
+@@ -449,7 +446,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+     public override func viewDidEndLiveResize() {
+         super.viewDidEndLiveResize()
+         metalLayer.presentsWithTransaction = false
+-        metalLayer.maximumDrawableCount = 2
++        metalLayer.maximumDrawableCount = 3
+         let scale = currentBackingScale()
+         let pxW = max(4, Int((bounds.width * CGFloat(scale)).rounded()))
+         let pxH = max(4, Int((bounds.height * CGFloat(scale)).rounded()))
+@@ -597,7 +594,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+             DispatchQueue.main.async { [weak self] in
+                 guard let self, self.syncPresentRestoreGen == gen, !self.effectiveLiveResize else { return }
+                 self.metalLayer.presentsWithTransaction = false
+-                self.metalLayer.maximumDrawableCount = 2
++                self.metalLayer.maximumDrawableCount = 3
+             }
+         }
+         return submitted
+@@ -617,6 +614,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+         if let dl = displayLink, dl.isPaused {
+             let wakeNow = CACurrentMediaTime()
+             lastTickTime = wakeNow
++            lastTargetTimestamp = 0
+             lastPhysicsStepTime = wakeNow
+             compositor.timingRing.resetPresentedBaseline()
+             dl.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+@@ -751,6 +749,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+                 idleSuspensionCount += 1
+             }
+             liveFPS = 0
++            lastTargetTimestamp = 0
+             recentFrameTimestamps.removeAll(keepingCapacity: true)
+             let item = DispatchWorkItem { [weak self] in
+                 guard let self, self.isIdleSuspended else { return }
+@@ -786,6 +785,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+             idleSuspensionCount += 1
+         }
+         liveFPS = 0
++        lastTargetTimestamp = 0
+         recentFrameTimestamps.removeAll(keepingCapacity: true)
+         // Encode one final quiescent frame so on-screen telemetry visibly reflects "Idle · 0 Hz"
+         // before the display link stays completely asleep.
+@@ -806,17 +806,17 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+ 
+     @objc fileprivate func handleDisplayLinkTick(_ link: CADisplayLink) {
+         let now = CACurrentMediaTime()
+-        let dt = lastTickTime > 0 ? Float(max(1.0 / 240.0, min(1.0 / 20.0, now - lastTickTime))) : (1.0 / 120.0)
+-        lastTickTime = now
+-
+-        if pendingDrawableDrainSkip {
+-            pendingDrawableDrainSkip = false
+-            return
+-        }
++        let targetNow = link.targetTimestamp > 0 ? link.targetTimestamp : now
++        let nominalDt = (link.targetTimestamp > link.timestamp && link.timestamp > 0)
++            ? (link.targetTimestamp - link.timestamp)
++            : (1.0 / 120.0)
++        let vblankDt = Float(max(1.0 / 240.0, min(1.0 / 20.0, lastTargetTimestamp > 0 ? (targetNow - lastTargetTimestamp) : nominalDt)))
++        lastTargetTimestamp = targetNow
++        lastTickTime = targetNow
+ 
+         // Allow vblank-synced programmatic window resize sweeps to present cleanly once per vblank
+         // (zero unaligned Timer drift, zero re-entrancy, zero double-render).
+-        if controller?.prepareVBlankWindowFrame(now: now) == true {
++        if controller?.prepareVBlankWindowFrame(now: targetNow) == true {
+             link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+             isDirty = false
+             return
+@@ -829,10 +829,10 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+             return
+         }
+ 
+-        let physDt = lastPhysicsStepTime > 0 ? Float(max(1.0 / 240.0, min(1.0 / 20.0, now - lastPhysicsStepTime))) : dt
+-        lastPhysicsStepTime = now
++        let physDt = vblankDt
++        lastPhysicsStepTime = targetNow
+         let tStep0 = CACurrentMediaTime()
+-        let ctrlAnimating = controller?.step(dt: physDt, viewportPt: bounds.size, now: now) ?? false
++        let ctrlAnimating = controller?.step(dt: physDt, viewportPt: bounds.size, now: targetNow) ?? false
+         lastStepMs = (CACurrentMediaTime() - tStep0) * 1000.0
+         let hasVideo = controller?.hasActiveVideo ?? false
+         let needsFrame = isDirty || ctrlAnimating || (lastScene?.isAnimating ?? false)
+@@ -843,7 +843,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+                 link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
+                 if (now - lastVideoDrawTime) < (1.0 / 32.0) { return }
+                 lastVideoDrawTime = now
+-                renderSingleFrame(dt: dt, scale: geom.scale, presentsWithTransaction: false)
++                renderSingleFrame(dt: vblankDt, scale: geom.scale, presentsWithTransaction: false)
+                 return
+             }
+             if (now - lastActivityTime) >= 1.2 {
+@@ -854,7 +854,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+ 
+         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+         isDirty = false
+-        renderSingleFrame(dt: dt, scale: geom.scale, presentsWithTransaction: false)
++        renderSingleFrame(dt: vblankDt, scale: geom.scale, presentsWithTransaction: false)
+     }
+ 
+     @discardableResult
+@@ -912,12 +912,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+         guard m.wasSubmitted else { return false }
+         let totalAppWorkMs = lastStepMs + lastSceneBuildMs + m.cpuEncodeMs
+         ctrl.didCommitFrame(totalAppWorkMs: totalAppWorkMs, cpuEncodeMs: m.cpuEncodeMs, gpuExecMs: m.gpuTimingValid ? m.gpuExecMs : nil)
+-        // Drawable-queue drain recovery: if nextDrawable() stalled > 0.5*vsync while frame work
+-        // was fast (< 0.7*vsync), skip 1 display-link tick to drain the 2-drawable queue immediately.
+-        let frameWorkMs = m.cpuEncodeMs + (m.gpuTimingValid ? m.gpuExecMs : 0.0)
+-        if !presentsWithTransaction && !isFinalIdleFrame && drawableWaitMs > (0.5 * vsyncMs) && frameWorkMs < (0.7 * vsyncMs) {
+-            pendingDrawableDrainSkip = true
+-        }
++
+         renderedFrameCount += 1
+ 
+         if isFinalIdleFrame {
+@@ -1153,8 +1148,8 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+     public override func scrollWheel(with event: NSEvent) {
+         let pt = convert(event.locationInWindow, from: nil)
+         let isPrecise = event.hasPreciseScrollingDeltas
+-        let dx = Float(-event.scrollingDeltaX) * (isPrecise ? 1.0 : 10.0)
+-        let dy = Float(-event.scrollingDeltaY) * (isPrecise ? 1.0 : 10.0)
++        let dx = Float(-event.scrollingDeltaX) * (isPrecise ? 1.0 : 18.0)
++        let dy = Float(-event.scrollingDeltaY) * (isPrecise ? 1.0 : 18.0)
+         processScrollEvent(
+             deltaX: dx,
+             deltaY: dy,
+@@ -1217,20 +1212,24 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+ 
+             var justLocked = false
+             if scrollAxisLock == .undecided {
+-                scrollAccumDX += abs(dx)
+-                scrollAccumDY += abs(dy)
+-                scrollSignedDX += dx
+-                scrollSignedDY += dy
+-                if scrollAccumDX + scrollAccumDY >= 4.0 {
+-                    if let hZone = lastScene?.horizontalScrollZone(at: pt),
+-                       scrollAccumDX > scrollAccumDY * 1.15 {
+-                        scrollAxisLock = .horizontal(zoneID: hZone.id)
+-                    } else {
++                if let hZone = lastScene?.horizontalScrollZone(at: pt) {
++                    scrollAccumDX += abs(dx)
++                    scrollAccumDY += abs(dy)
++                    scrollSignedDX += dx
++                    scrollSignedDY += dy
++                    if scrollAccumDY >= 0.5 && scrollAccumDY > scrollAccumDX * 1.25 {
+                         scrollAxisLock = .vertical
++                        justLocked = true
++                    } else if scrollAccumDX + scrollAccumDY >= 1.5 {
++                        scrollAxisLock = (scrollAccumDX > scrollAccumDY * 1.15)
++                            ? .horizontal(zoneID: hZone.id)
++                            : .vertical
++                        justLocked = true
++                    } else if !gestureEnded && !momentumEnded {
++                        return
+                     }
+-                    justLocked = true
+-                } else if !gestureEnded && !momentumEnded {
+-                    return
++                } else {
++                    scrollAxisLock = .vertical
+                 }
+             }
+ 
+@@ -1271,15 +1270,23 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+                     }
+                 }
+             case .vertical, .undecided:
+-                let effectiveEnded = gestureEnded || momentumEnded || isMomentum
+-                if (!isMomentum && !cancelled && abs(effDY) > 0.05) || (isMomentum && !cancelled && abs(effDY) > 0.05) {
+-                    let sendBegan = !isMomentum && !scrollGestureDispatchedBegan
+-                    if sendBegan { scrollGestureDispatchedBegan = true }
+-                    controller?.handleVerticalScroll(deltaY: effDY, isPrecise: true, began: sendBegan, ended: false, viewportPt: bounds.size)
++                let sendDelta = cancelled ? 0 : (abs(effDY) > 0.0005 ? effDY : 0)
++                let sendEnded = gestureEnded || momentumEnded || cancelled
++                let sendBegan = !isMomentum && !sendEnded && !scrollGestureDispatchedBegan && abs(sendDelta) > 0.0005
++                if sendBegan { scrollGestureDispatchedBegan = true }
++                if abs(sendDelta) > 0.0005 || sendBegan || sendEnded {
++                    controller?.handleVerticalScroll(
++                        deltaY: sendDelta,
++                        isPrecise: true,
++                        began: sendBegan,
++                        ended: sendEnded,
++                        isMomentum: isMomentum,
++                        isStatelessPrecise: statelessPrecise,
++                        viewportPt: bounds.size
++                    )
+                 }
+-                if effectiveEnded {
+-                    controller?.handleVerticalScroll(deltaY: 0, isPrecise: true, began: false, ended: true, viewportPt: bounds.size)
+-                    if gestureEnded { scrollGestureDispatchedBegan = false }
++                if sendEnded {
++                    scrollGestureDispatchedBegan = false
+                 }
+                 if momentumEnded || cancelled {
+                     scrollAxisLock = .undecided
+@@ -1287,10 +1294,20 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+                 }
+             }
+         } else {
+-            controller?.handleVerticalScroll(deltaY: dy, isPrecise: false, began: false, ended: false, viewportPt: bounds.size)
++            controller?.handleVerticalScroll(
++                deltaY: dy,
++                isPrecise: false,
++                began: false,
++                ended: false,
++                isMomentum: false,
++                isStatelessPrecise: false,
++                viewportPt: bounds.size
++            )
+         }
+-        inputContext?.invalidateCharacterCoordinates()
+-        requestRender(immediateWake: true)
++        if hasMarkedText() || controller?.activeTextInputContext != nil {
++            inputContext?.invalidateCharacterCoordinates()
++        }
++        requestRender()
+     }
+ 
+     private func scheduleStatelessScrollEnd() {
+@@ -1316,7 +1333,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+             }
+         case .vertical, .undecided:
+             if scrollGestureDispatchedBegan {
+-                controller?.handleVerticalScroll(deltaY: 0, isPrecise: true, began: false, ended: true, viewportPt: bounds.size)
++                controller?.handleVerticalScroll(deltaY: 0, isPrecise: true, began: false, ended: true, isMomentum: false, isStatelessPrecise: true, viewportPt: bounds.size)
+             }
+         }
+         scrollAxisLock = .undecided
+diff --git a/Sources/ZeroKitMac/ZeroKitPageController.swift b/Sources/ZeroKitMac/ZeroKitPageController.swift
+index a63dff4..d5be253 100644
+--- a/Sources/ZeroKitMac/ZeroKitPageController.swift
++++ b/Sources/ZeroKitMac/ZeroKitPageController.swift
+@@ -52,6 +52,7 @@ public protocol ZeroKitPageController: AnyObject {
+ 
+     /// Vertical & horizontal scroll events (after unified H/V axis disambiguation).
+     func handleVerticalScroll(deltaY: Float, isPrecise: Bool, began: Bool, ended: Bool, viewportPt: CGSize)
++    func handleVerticalScroll(deltaY: Float, isPrecise: Bool, began: Bool, ended: Bool, isMomentum: Bool, isStatelessPrecise: Bool, viewportPt: CGSize)
+     func handleHorizontalScroll(zoneID: String, deltaX: Float, isPrecise: Bool, began: Bool, ended: Bool, viewportPt: CGSize)
+     func handleHorizontalScroll(zoneID: String, deltaX: Float, isPrecise: Bool, began: Bool, ended: Bool, isMomentum: Bool, cancelled: Bool, viewportPt: CGSize)
+ 
+@@ -117,6 +118,9 @@ public extension ZeroKitPageController {
+     func handlePointerUp(pointPt: CGPoint) {}
+     func handleHover(id: String?, pointerPt: CGPoint?) {}
+     func handleVerticalScroll(deltaY: Float, isPrecise: Bool, began: Bool, ended: Bool, viewportPt: CGSize) {}
++    func handleVerticalScroll(deltaY: Float, isPrecise: Bool, began: Bool, ended: Bool, isMomentum: Bool, isStatelessPrecise: Bool, viewportPt: CGSize) {
++        handleVerticalScroll(deltaY: deltaY, isPrecise: isPrecise, began: began, ended: ended || isMomentum, viewportPt: viewportPt)
++    }
+     func handleHorizontalScroll(zoneID: String, deltaX: Float, isPrecise: Bool, began: Bool, ended: Bool, viewportPt: CGSize) {}
+     func handleHorizontalScroll(zoneID: String, deltaX: Float, isPrecise: Bool, began: Bool, ended: Bool, isMomentum: Bool, cancelled: Bool, viewportPt: CGSize) {
+         handleHorizontalScroll(zoneID: zoneID, deltaX: deltaX, isPrecise: isPrecise, began: began, ended: ended || cancelled, viewportPt: viewportPt)

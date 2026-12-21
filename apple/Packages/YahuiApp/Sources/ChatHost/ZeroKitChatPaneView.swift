@@ -3,6 +3,7 @@ import AppKit
 import AppState
 import DesignSystem
 import SwiftUI
+import UniformTypeIdentifiers
 import ZeroKitMac
 
 /// SwiftUI bridge mounting `ZeroKitChatContainerView` inside a Yahui pane plate.
@@ -13,6 +14,8 @@ public struct ZeroKitChatCanvasRepresentable: NSViewRepresentable {
     let theme: Theme
     let messageWidth: MessageWidth
     let zoomPercent: Int
+    let showMessageTimes: Bool
+    let showCopyFinal: Bool
     let contextMenu: (@MainActor () -> [NSMenuItem])?
 
     public func makeNSView(context: Context) -> ZeroKitChatContainerView {
@@ -29,9 +32,13 @@ public struct ZeroKitChatCanvasRepresentable: NSViewRepresentable {
         let appearanceChanged = controller.theme.id != theme.id
             || controller.messageWidth != messageWidth
             || controller.zoomPercent != zoomPercent
+            || controller.showMessageTimes != showMessageTimes
+            || controller.showCopyFinal != showCopyFinal
         controller.theme = theme
         controller.messageWidth = messageWidth
         controller.zoomPercent = zoomPercent
+        controller.showMessageTimes = showMessageTimes
+        controller.showCopyFinal = showCopyFinal
         controller.paneMenu = contextMenu
         container.canvasView.isLightMode = (theme.appearance == .light)
         controller.attach(session: session, launchJSON: launchJSON)
@@ -48,8 +55,8 @@ public struct ZeroKitChatCanvasRepresentable: NSViewRepresentable {
     }
 }
 
-/// Experimental ZeroKit Metal chat pane: ZeroKit Metal transcript above + lightweight native
-/// SwiftUI composer below. Preserves Yahui's translucent plate glass underneath.
+/// Experimental ZeroKit Metal chat pane: ZeroKit Metal transcript above + native
+/// SwiftUI composer below with full attachment, command, setting, and context parity.
 public struct ZeroKitChatPaneContent: View {
     let model: AppModel
     let machineId: String
@@ -66,9 +73,37 @@ public struct ZeroKitChatPaneContent: View {
     @State private var composerState = ComposerState(mode: "send", canSend: false)
     @State private var draftText = ""
     @State private var composerHeight: CGFloat = 22
+    @State private var cursorUTF16Offset: Int = 0
     @State private var sendError: String?
     @State private var sending = false
     @State private var mediaModal: (items: [ZeroKitMediaModalItem], index: Int)?
+
+    @State private var attachmentManager = ZeroKitAttachmentManager()
+    @State private var mentionCompleter = ZeroKitMentionCompleter()
+    @State private var breakdownModel = ZeroKitContextBreakdownModel()
+    @State private var commandCatalog: ZeroKitCommandCatalog?
+    @State private var commandsLoading = false
+    @State private var slashClosedFor: String?
+    @State private var mentionClosedFor: String?
+    @State private var popupSelectionIndex: Int = 0
+    @State private var activeChipPopover: String?
+    @State private var chipFilterQuery: String = ""
+    @State private var settingBusyCategory: String?
+    @State private var showContextPopover = false
+    @State private var showLinksPopover = false
+    @State private var queuedSendAfterUpload = false
+    @State private var pendingSendAnyway = false
+    @State private var verifyingSession = false
+    @State private var verifyNote: String?
+    @State private var isDropTargeted = false
+    @State private var subagentPanel: ZeroKitSubagentPanelState?
+    @State private var showTasksPopover = false
+    @State private var isFindBarVisible = false
+    @State private var findQuery = ""
+    @State private var findCurrent = 0
+    @State private var findTotal = 0
+    @FocusState private var isFindFieldFocused: Bool
+
     @Environment(\.theme) private var theme
 
     public init(
@@ -104,27 +139,81 @@ public struct ZeroKitChatPaneContent: View {
         return "\(machineId)/\(paneId)"
     }
 
+    private var workspaceId: String? {
+        model.catalog.catalog(machineId)?.pane(paneId)?.workspaceId
+    }
+
     private var boxMaxWidth: CGFloat? {
         let zoom = CGFloat(max(70, min(200, model.preferences.chatZoomPercent))) / 100.0
         return ChatColumn.boxMaxWidth(model.preferences.messageWidth, zoom: zoom)
     }
 
+    private var agentDisplayName: String {
+        headerState.agentName ?? "The agent"
+    }
+
+    private var activeSlashQuery: (sigil: Character, word: String)? {
+        ZeroKitCommandCatalog.slashQuery(draftText)
+    }
+
+    private var slashMatches: [ZeroKitCommandCatalog.CommandMatch]? {
+        guard activeSlashQuery != nil, !sending, composerState.mode == "send" else { return nil }
+        return commandCatalog?.slashMatches(for: draftText, closedFor: slashClosedFor)
+    }
+
+    private var isSlashPopupShowing: Bool {
+        guard activeSlashQuery != nil, !sending, composerState.mode == "send" else { return false }
+        if slashClosedFor == draftText { return false }
+        if let m = slashMatches { return !m.isEmpty || commandsLoading }
+        return commandsLoading
+    }
+
+    private var activeMentionPopup: Bool {
+        !isSlashPopupShowing && !mentionCompleter.candidates.isEmpty && !sending && composerState.mode == "send"
+    }
+
+    private var hasSelectablePopupRows: Bool {
+        if let m = slashMatches, !m.isEmpty { return true }
+        return !mentionCompleter.candidates.isEmpty
+    }
+
     public var body: some View {
         let ctrl = controller
-        VStack(spacing: 0) {
-            ZeroKitChatCanvasRepresentable(
-                controller: ctrl,
-                session: session,
-                launchJSON: launchJSON,
-                theme: theme,
-                messageWidth: model.preferences.messageWidth,
-                zoomPercent: model.preferences.chatZoomPercent,
-                contextMenu: contextMenu
-            )
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                ZeroKitChatCanvasRepresentable(
+                    controller: ctrl,
+                    session: session,
+                    launchJSON: launchJSON,
+                    theme: theme,
+                    messageWidth: model.preferences.messageWidth,
+                    zoomPercent: model.preferences.chatZoomPercent,
+                    showMessageTimes: model.preferences.showMessageTimes,
+                    showCopyFinal: model.preferences.showCopyFinal,
+                    contextMenu: contextMenu
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .topTrailing) {
+                    if isFindBarVisible {
+                        findBarView(controller: ctrl)
+                            .padding(.top, 10)
+                            .padding(.trailing, 14)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+
+                if !automaticallyHideComposer {
+                    composerStack(controller: ctrl)
+                }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if !automaticallyHideComposer {
-                composerMount(controller: ctrl)
+            if let panel = subagentPanel {
+                Divider()
+                subagentSidePanelView(panel)
+                    .frame(minWidth: 280, idealWidth: 360, maxWidth: 460)
+                    .frame(maxHeight: .infinity)
+                    .transition(.move(edge: .trailing))
             }
         }
         .overlay {
@@ -150,16 +239,45 @@ public struct ZeroKitChatPaneContent: View {
         .onAppear {
             syncInitial(controller: ctrl)
         }
-        .onChange(of: draftKey) { _, _ in
-            draftText = model.chats.draft(key: draftKey)
+        .onDisappear {
+            if subagentPanel != nil {
+                closeSubagentPanel()
+            }
+        }
+        .task(id: session?.conversationId) {
+            await loadCommandsIfNeeded(force: true)
+        }
+        .onChange(of: session?.conversationId) { _, _ in
+            if subagentPanel != nil {
+                closeSubagentPanel()
+            }
+            if isFindBarVisible || !findQuery.isEmpty {
+                dismissFindBar(controller: ctrl)
+            }
+        }
+        .onChange(of: draftKey) { _, newKey in
+            draftText = model.chats.draft(key: newKey)
+            attachmentManager.sync(draftKey: newKey)
+            queuedSendAfterUpload = false
+            pendingSendAnyway = false
+            verifyNote = nil
+            slashClosedFor = nil
+            mentionClosedFor = nil
+            mentionCompleter.clear()
         }
         .onChange(of: mediaModal?.items.count ?? -1) { _, _ in
             ctrl.isMediaModalOpen = (mediaModal != nil)
         }
         .onChange(of: draftText) { _, newValue in
             model.chats.setDraft(newValue, key: draftKey)
+            popupSelectionIndex = 0
+            updateMentionSuggestions()
+        }
+        .onChange(of: cursorUTF16Offset) { _, _ in
+            updateMentionSuggestions()
         }
         .onChange(of: automaticallyHideComposer) { _, hidden in
+            ctrl.showsRequestsInNativeDock = !hidden
             if hidden, let tv = ctrl.composerTextView, let w = tv.window,
                w.firstResponder === tv, let canvas = ctrl.canvasView {
                 w.makeFirstResponder(canvas)
@@ -169,21 +287,487 @@ public struct ZeroKitChatPaneContent: View {
 
     private func syncInitial(controller ctrl: ZeroKitChatController) {
         draftText = model.chats.draft(key: draftKey)
+        attachmentManager.sync(draftKey: draftKey)
+        attachmentManager.onUploadsSettled = {
+            if queuedSendAfterUpload {
+                queuedSendAfterUpload = false
+                if !attachmentManager.hasFailed {
+                    submitPrompt(controller: ctrl, force: false)
+                }
+            }
+        }
         headerState = ctrl.timeline.header
         outbox = ctrl.timeline.outbox
         composerState = ctrl.timeline.composer
+        ctrl.showsRequestsInNativeDock = !automaticallyHideComposer
         ctrl.onComposerEvent = { h, o, c in
             headerState = h
             outbox = o
             composerState = c
+            if !h.capabilities.canVerifySession {
+                verifyNote = nil
+            }
+        }
+        ctrl.onTakeBackToComposer = { texts, attIds in
+            let joined = texts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
+            if !joined.isEmpty {
+                draftText = draftText.isEmpty ? joined : "\(joined)\n\(draftText)"
+            }
+            attachmentManager.restoreTakenBack(attIds)
+            ctrl.focusComposer()
         }
         ctrl.onPresentMediaModal = { items, index in
             guard !items.isEmpty else { return }
             mediaModal = (items, max(0, min(items.count - 1, index)))
             ctrl.isMediaModalOpen = true
         }
+        ctrl.onOpenSubagent = { convId, title in
+            openSubagentPanel(conversationId: convId, title: title)
+        }
+        ctrl.onRequestFindBar = {
+            openFindBar(controller: ctrl)
+        }
+        ctrl.onDismissFindBar = {
+            dismissFindBar(controller: ctrl)
+        }
+        ctrl.onSearchStateChanged = { current, total in
+            findCurrent = current
+            findTotal = total
+        }
         if !automaticallyHideComposer && focused && model.focusArea == .panes {
             DispatchQueue.main.async { ctrl.focusComposer() }
+        }
+    }
+
+    private func loadCommandsIfNeeded(force: Bool = false) async {
+        guard let session else {
+            commandCatalog = nil
+            return
+        }
+        if !force && commandCatalog != nil { return }
+        commandsLoading = true
+        let raw = await session.commandsJSON()
+        commandsLoading = false
+        if let parsed = ZeroKitCommandCatalog.parse(raw) {
+            commandCatalog = parsed
+        } else if force {
+            commandCatalog = nil
+        }
+    }
+
+    private func updateMentionSuggestions() {
+        mentionCompleter.update(
+            text: draftText,
+            cursorUTF16: cursorUTF16Offset,
+            closedForToken: mentionClosedFor,
+            machineId: machineId,
+            workspaceId: workspaceId,
+            filesAPI: model.filesAPI
+        )
+    }
+
+    private var visibleTasks: [ZeroKitChatTimeline.LiveTaskItem] {
+        guard let convId = session?.conversationId, !headerState.tasks.isEmpty else { return [] }
+        let dismissed = Set(model.chats.dismissedTasks(machineId: machineId, conversationId: convId))
+        return headerState.tasks.filter { !dismissed.contains($0.id) }
+    }
+
+    @ViewBuilder
+    private func composerStack(controller ctrl: ZeroKitChatController) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !headerState.requests.isEmpty {
+                ZeroKitRequestDockView(
+                    requests: headerState.requests,
+                    capabilities: headerState.capabilities,
+                    agentName: agentDisplayName,
+                    session: session,
+                    theme: theme,
+                    onOpenTerminal: { model.showTerminal(machineId, paneId) }
+                )
+            }
+            if !visibleTasks.isEmpty {
+                tasksStripBar(tasks: visibleTasks)
+            }
+            if isSlashPopupShowing || activeMentionPopup {
+                autocompletePopup(controller: ctrl)
+            }
+            composerMount(controller: ctrl)
+        }
+        .frame(maxWidth: boxMaxWidth ?? .infinity)
+        .padding(.horizontal, DesignTokens.Spacing.chatContentGutter)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private func tasksStripBar(tasks: [ZeroKitChatTimeline.LiveTaskItem]) -> some View {
+        let runningCount = tasks.filter(\.isRunning).count
+        let summaryText = runningCount > 0
+            ? (runningCount == 1 ? "1 sub-agent running" : "\(runningCount) sub-agents running")
+            : (tasks.count == 1 ? "1 task" : "\(tasks.count) tasks")
+        HStack(spacing: 8) {
+            Button {
+                showTasksPopover.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: runningCount > 0 ? "bolt.horizontal.circle.fill" : "checklist")
+                        .font(.caption)
+                        .foregroundStyle(runningCount > 0 ? theme.color(.link) : theme.color(.secondary))
+                    Text(summaryText)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(theme.color(.text))
+                    if runningCount < tasks.count && runningCount > 0 {
+                        Text("· \(tasks.count) total")
+                            .font(.caption2)
+                            .foregroundStyle(theme.color(.secondary))
+                    }
+                    Image(systemName: showTasksPopover ? "chevron.down" : "chevron.up")
+                        .font(.caption2)
+                        .foregroundStyle(theme.color(.secondary))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    theme.color(.code).opacity(0.65),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(theme.color(.line), lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showTasksPopover, arrowEdge: .top) {
+                tasksPopoverView(tasks: tasks)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private func tasksPopoverView(tasks: [ZeroKitChatTimeline.LiveTaskItem]) -> some View {
+        let completedIds = tasks.filter { !$0.isRunning }.map(\.id)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Tasks & Sub-agents")
+                    .font(.headline)
+                    .foregroundStyle(theme.color(.text))
+                Spacer(minLength: 0)
+                if !completedIds.isEmpty, let convId = session?.conversationId {
+                    Button("Dismiss Completed") {
+                        model.chats.dismissTasks(completedIds, machineId: machineId, conversationId: convId)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(theme.color(.link))
+                }
+            }
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(tasks) { task in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: task.isRunning ? "circle.dotted" : "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(task.isRunning ? theme.color(.link) : theme.color(.secondary))
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(task.title ?? task.id)
+                                    .font(.callout.weight(.medium))
+                                    .foregroundStyle(theme.color(.text))
+                                    .lineLimit(2)
+                                HStack(spacing: 6) {
+                                    if let st = task.state, !st.isEmpty {
+                                        Text(st)
+                                    }
+                                    if let calls = task.toolCalls, calls > 0 {
+                                        Text("· \(calls) tools")
+                                    }
+                                    if let ev = task.lastEvent, !ev.isEmpty {
+                                        Text("· \(ev)")
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(theme.color(.secondary))
+                            }
+                            Spacer(minLength: 0)
+                            if let childId = task.childConversationId, !childId.isEmpty {
+                                Button("Open ↗") {
+                                    showTasksPopover = false
+                                    openSubagentPanel(conversationId: childId, title: task.title ?? "Sub-agent")
+                                }
+                                .buttonStyle(.plain)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(theme.color(.link))
+                            }
+                        }
+                        .padding(8)
+                        .background(
+                            theme.color(.code).opacity(0.45),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                    }
+                }
+            }
+            .frame(maxHeight: 280)
+        }
+        .padding(14)
+        .frame(width: 340)
+        .background(theme.color(.code).opacity(0.45))
+    }
+
+    @ViewBuilder
+    private func subagentSidePanelView(_ panel: ZeroKitSubagentPanelState) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(panel.title)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(theme.color(.text))
+                    .lineLimit(1)
+                Text("Read-only")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(theme.color(.secondary))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        theme.color(.code).opacity(0.7),
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+                Spacer(minLength: 0)
+                Button {
+                    closeSubagentPanel()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.color(.secondary))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Close sub-agent panel")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(theme.color(.code).opacity(0.5))
+
+            Divider()
+
+            if let err = panel.error {
+                VStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.title3)
+                        .foregroundStyle(theme.color(.secondary))
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(theme.color(.secondary))
+                        .multilineTextAlignment(.center)
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ZeroKitChatCanvasRepresentable(
+                    controller: panel.controller,
+                    session: panel.session,
+                    launchJSON: nil,
+                    theme: theme,
+                    messageWidth: model.preferences.messageWidth,
+                    zoomPercent: model.preferences.chatZoomPercent,
+                    showMessageTimes: model.preferences.showMessageTimes,
+                    showCopyFinal: model.preferences.showCopyFinal,
+                    contextMenu: nil
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(Color.clear)
+    }
+
+    @ViewBuilder
+    private func findBarView(controller ctrl: ZeroKitChatController) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption)
+                .foregroundStyle(theme.color(.secondary))
+            TextField("Find…", text: $findQuery)
+                .textFieldStyle(.plain)
+                .font(.callout)
+                .foregroundStyle(theme.color(.text))
+                .frame(width: 170)
+                .focused($isFindFieldFocused)
+                .onChange(of: findQuery) { _, newValue in
+                    ctrl.updateSearchQuery(newValue, jumpToFirst: true)
+                }
+                .onSubmit {
+                    if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+                        ctrl.stepSearchMatch(delta: -1)
+                    } else {
+                        ctrl.stepSearchMatch(delta: 1)
+                    }
+                }
+                .onExitCommand {
+                    dismissFindBar(controller: ctrl)
+                }
+
+            if !findQuery.isEmpty {
+                Text(findTotal > 0 ? "\(findCurrent) / \(findTotal)" : "0 / 0")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(findTotal > 0 ? theme.color(.secondary) : theme.color(.danger))
+            }
+
+            Button {
+                ctrl.stepSearchMatch(delta: -1)
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.plain)
+            .disabled(findTotal == 0)
+            .help("Previous match (⇧⌘G)")
+
+            Button {
+                ctrl.stepSearchMatch(delta: 1)
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.plain)
+            .disabled(findTotal == 0)
+            .help("Next match (⌘G)")
+
+            Button {
+                dismissFindBar(controller: ctrl)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.plain)
+            .help("Close Find (Esc)")
+        }
+        .foregroundStyle(theme.color(.text))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            .regularMaterial,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(theme.color(.line), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.18), radius: 10, y: 4)
+    }
+
+    @ViewBuilder
+    private func autocompletePopup(controller ctrl: ZeroKitChatController) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if isSlashPopupShowing {
+                if commandsLoading && (slashMatches?.isEmpty ?? true) {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading commands from \(agentDisplayName)…")
+                            .font(.caption)
+                            .foregroundStyle(theme.color(.secondary))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                } else if let matches = slashMatches, !matches.isEmpty {
+                    let visible = Array(matches.prefix(8))
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(visible.enumerated()), id: \.element.id) { idx, match in
+                                let selected = idx == min(popupSelectionIndex, visible.count - 1)
+                                Button {
+                                    applySlashMatch(match, controller: ctrl)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: match.item.origin == "skill" ? "sparkles" : "command")
+                                            .font(.caption)
+                                            .foregroundStyle(theme.color(.link))
+                                            .frame(width: 14)
+                                        Text(match.item.text)
+                                            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(theme.color(.text))
+                                        if let hint = match.item.argumentHint, !hint.isEmpty {
+                                            Text(hint)
+                                                .font(.caption2)
+                                                .foregroundStyle(theme.color(.secondary))
+                                        }
+                                        if let desc = match.item.description, !desc.isEmpty {
+                                            Text(desc)
+                                                .font(.caption)
+                                                .foregroundStyle(theme.color(.secondary))
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 4)
+                                        if let tag = slashBehaviorTag(match.item.behavior) {
+                                            Text(tag)
+                                                .font(.caption2)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(theme.color(.code), in: Capsule())
+                                                .foregroundStyle(theme.color(.secondary))
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(selected ? theme.color(.link).opacity(0.18) : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(6)
+                    }
+                    .frame(maxHeight: 230)
+                }
+            } else if activeMentionPopup {
+                let visible = Array(mentionCompleter.candidates.prefix(8))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(visible.enumerated()), id: \.element.id) { idx, cand in
+                            let selected = idx == min(popupSelectionIndex, visible.count - 1)
+                            Button {
+                                applyMentionCandidate(cand, controller: ctrl)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: cand.isDirectory ? "folder.fill" : "doc.text")
+                                        .font(.caption)
+                                        .foregroundStyle(cand.isDirectory ? theme.color(.link) : theme.color(.secondary))
+                                        .frame(width: 14)
+                                    Text(cand.insertPath + (cand.isDirectory ? "/" : ""))
+                                        .font(.system(size: 12.5, design: .monospaced))
+                                        .foregroundStyle(theme.color(.text))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(selected ? theme.color(.link).opacity(0.18) : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(maxHeight: 230)
+            }
+        }
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func slashBehaviorTag(_ behavior: String?) -> String? {
+        switch behavior {
+        case "session_change": return "new session"
+        case "picker", "terminal_answer": return "terminal"
+        default: return nil
         }
     }
 
@@ -199,10 +783,115 @@ public struct ZeroKitChatPaneContent: View {
                         .foregroundStyle(theme.color(.danger))
                         .lineLimit(2)
                     Spacer(minLength: 0)
+                    if composerState.sendReason != nil, headerState.capabilities.overridable.contains("prompt.submit") {
+                        Button("Send anyway") {
+                            pendingSendAnyway = true
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(theme.color(.link))
+                    }
                     Button("Dismiss") { self.sendError = nil }
                         .buttonStyle(.plain)
                         .font(.caption)
                         .foregroundStyle(theme.color(.secondary))
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+            }
+
+            if pendingSendAnyway {
+                HStack(spacing: 8) {
+                    Text("Send this message anyway? It bypasses the terminal readiness check.")
+                        .font(.caption)
+                        .foregroundStyle(theme.color(.text))
+                    Spacer(minLength: 0)
+                    Button("Cancel") {
+                        pendingSendAnyway = false
+                        ctrl.focusComposer()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(theme.color(.secondary))
+                    Button("Send anyway") {
+                        pendingSendAnyway = false
+                        submitPrompt(controller: ctrl, force: true)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+            }
+
+            if let warn = commandCatalog?.warning(for: draftText, agentName: agentDisplayName) {
+                HStack(spacing: 6) {
+                    Image(systemName: warn.needsTerminal ? "terminal" : "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(theme.color(.link))
+                    Text(warn.text)
+                        .font(.caption)
+                        .foregroundStyle(theme.color(.secondary))
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    if warn.needsTerminal {
+                        Button("Open Terminal") {
+                            model.showTerminal(machineId, paneId)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(theme.color(.link))
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+            }
+
+            if composerState.mode == "send", !composerState.canSend,
+               let reason = composerState.sendReason, reason != "request_pending" {
+                let desc = ZeroKitCommandCatalog.reasonDescription(reason, agentName: agentDisplayName)
+                HStack(spacing: 8) {
+                    Image(systemName: desc.helpsInTerminal ? "terminal" : "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(theme.color(.secondary))
+                    Text(verifyNote ?? desc.text)
+                        .font(.caption)
+                        .foregroundStyle(theme.color(.secondary))
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    if headerState.capabilities.canVerifySession {
+                        Button(verifyingSession ? "Checking…" : "Check session") {
+                            verifyCurrentSession()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(theme.color(.link))
+                        .disabled(verifyingSession)
+                    }
+                    if reason == "outcome_unknown", let gateCmd = headerState.capabilities.gateCommand {
+                        Button("Unblock") {
+                            Task { @MainActor in _ = await session?.resolve(gateCmd) }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(theme.color(.link))
+                    }
+                    if desc.helpsInTerminal {
+                        Button("Open Terminal") {
+                            model.showTerminal(machineId, paneId)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(theme.color(.link))
+                    }
+                    if headerState.capabilities.overridable.contains("prompt.submit") {
+                        Button("Send anyway") {
+                            pendingSendAnyway = true
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(theme.color(.link))
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
@@ -226,70 +915,45 @@ public struct ZeroKitChatPaneContent: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
             } else {
+                if !attachmentManager.chips.isEmpty || queuedSendAfterUpload {
+                    attachmentChipsRow
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                }
+
                 ZeroKitComposerTextView(
                     text: $draftText,
                     measuredHeight: $composerHeight,
+                    cursorUTF16Offset: $cursorUTF16Offset,
                     textColor: NSColor(theme.color(.text)),
                     placeholderColor: NSColor(theme.color(.secondary)),
                     accentColor: NSColor(theme.color(.link)),
                     isDisabled: sending,
+                    canAttach: session?.attachmentPolicy != nil,
+                    hasPopup: hasSelectablePopupRows,
+                    hasActiveFind: isFindBarVisible && findTotal > 0,
                     controller: ctrl,
                     onActivatePane: { onActivatePane?() },
-                    onSubmit: { submitPrompt(controller: ctrl) }
+                    onMovePopupSelection: { delta in movePopupSelection(delta: delta) },
+                    onAcceptPopup: { acceptPopupSelection(controller: ctrl) },
+                    onCancelPopup: { cancelPopupOrQueuedSend() },
+                    onAttachFileURLs: { urls in
+                        for u in urls { attachmentManager.addFile(path: u.path, session: session) }
+                    },
+                    onAttachImageData: { data, name, mime in
+                        attachmentManager.addBytes(name: name, mime: mime, data: data, session: session)
+                    },
+                    onRequestFindBar: { openFindBar(controller: ctrl) },
+                    onStepFindMatch: { delta in ctrl.stepSearchMatch(delta: delta) },
+                    onSubmit: { submitPrompt(controller: ctrl, force: false) }
                 )
                 .frame(height: composerHeight)
                 .padding(.horizontal, 10)
-                .padding(.top, 10)
+                .padding(.top, attachmentManager.chips.isEmpty ? 10 : 4)
 
-                HStack(spacing: 8) {
-                    if !headerState.settings.isEmpty {
-                        Text(headerState.settings.map(\.label).joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(theme.color(.secondary))
-                            .lineLimit(1)
-                    }
-                    if let used = headerState.usedTokens, let win = headerState.windowTokens, win > 0 {
-                        let pct = Int((Double(used) / Double(win) * 100.0).rounded())
-                        Text("\(pct)% ctx")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(theme.color(.secondary))
-                    }
-                    if let reason = composerState.sendReason, !composerState.canSend {
-                        Text(reason)
-                            .font(.caption)
-                            .foregroundStyle(theme.color(.secondary))
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 0)
-
-                    if headerState.isWorking || session?.liveWorking == true {
-                        Button {
-                            stopAgent()
-                        } label: {
-                            Image(systemName: "stop.circle.fill")
-                                .font(.system(size: 20))
-                                .foregroundStyle(theme.color(.danger))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Stop agent")
-                    }
-
-                    let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let canClickSend = !trimmed.isEmpty && !sending && session != nil && composerState.canSend
-                    Button {
-                        submitPrompt(controller: ctrl)
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 22))
-                            .foregroundStyle(canClickSend ? theme.color(.link) : theme.color(.nativeTertiary))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canClickSend)
-                    .help("Send message (Return · Shift+Return for newline)")
-                }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
+                bottomControlsBar(controller: ctrl)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
             }
         }
         .contentShape(Rectangle())
@@ -297,31 +961,722 @@ public struct ZeroKitChatPaneContent: View {
             onActivatePane?()
             ctrl.focusComposer()
         }
+        .onDrop(of: [.fileURL, .png, .tiff, .image], isTargeted: $isDropTargeted) { providers in
+            handleDroppedProviders(providers)
+        }
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.bubble, style: .continuous)
+                    .stroke(session?.attachmentPolicy != nil ? theme.color(.link) : theme.color(.danger), lineWidth: 2)
+            }
+        }
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.bubble, style: .continuous))
-        .frame(maxWidth: boxMaxWidth ?? .infinity)
-        .padding(.horizontal, DesignTokens.Spacing.chatContentGutter)
-        .padding(.top, 4)
-        .padding(.bottom, 10)
     }
 
-    private func submitPrompt(controller ctrl: ZeroKitChatController) {
+    @ViewBuilder
+    private var attachmentChipsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(attachmentManager.chips, id: \.id) { chip in
+                    let isBusy = chip.state == "preparing" || chip.state == "uploading"
+                    let isFailed = chip.state == "failed"
+                    HStack(spacing: 6) {
+                        if let thumb = chip.thumb, !isFailed, let nsImg = decodeDataURLImage(thumb) {
+                            Image(nsImage: nsImg)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: 24, height: 24)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        } else {
+                            let ext = (chip.name as NSString).pathExtension.uppercased()
+                            Text(ext.isEmpty ? "FILE" : String(ext.prefix(4)))
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 3)
+                                .background(theme.color(.code), in: RoundedRectangle(cornerRadius: 4))
+                                .foregroundStyle(theme.color(.secondary))
+                        }
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(chip.name)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(theme.color(.text))
+                                .lineLimit(1)
+                                .frame(maxWidth: 160, alignment: .leading)
+                            if isFailed {
+                                Text(chip.error ?? "Failed")
+                                    .font(.caption2)
+                                    .foregroundStyle(theme.color(.danger))
+                                    .lineLimit(1)
+                            } else if isBusy {
+                                let pct = chip.size > 0 ? Int((Double(chip.sent) / Double(chip.size) * 100).rounded()) : 0
+                                Text(chip.state == "preparing" ? "Preparing…" : "\(pct)% · \(formatBytes(chip.size))")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(theme.color(.secondary))
+                            } else {
+                                Text(formatBytes(chip.size))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(theme.color(.secondary))
+                            }
+                        }
+
+                        if isFailed && (chip.path != nil || chip.data != nil) {
+                            Button("Retry") {
+                                attachmentManager.retry(chip.id, session: session)
+                            }
+                            .buttonStyle(.plain)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(theme.color(.link))
+                        }
+
+                        Button {
+                            attachmentManager.remove(chip.id)
+                            if !attachmentManager.hasUploading {
+                                queuedSendAfterUpload = false
+                            }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(theme.color(.secondary))
+                        }
+                        .buttonStyle(.plain)
+                        .help(isBusy ? "Cancel upload" : "Remove")
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        theme.color(.code).opacity(0.6),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(isFailed ? theme.color(.danger) : theme.color(.line), lineWidth: 0.75)
+                    )
+                }
+
+                if queuedSendAfterUpload {
+                    Text("Sends when upload finishes · Esc cancels")
+                        .font(.caption2)
+                        .foregroundStyle(theme.color(.secondary))
+                        .padding(.leading, 4)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bottomControlsBar(controller ctrl: ZeroKitChatController) -> some View {
+        HStack(spacing: 8) {
+            if session?.attachmentPolicy != nil {
+                Button {
+                    if let err = attachmentManager.pickFiles(window: ctrl.composerTextView?.window, session: session) {
+                        sendError = err
+                    }
+                } label: {
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: 16))
+                        .foregroundStyle(theme.color(.secondary))
+                }
+                .buttonStyle(.plain)
+                .help("Attach Files…")
+            }
+
+            if !headerState.links.isEmpty {
+                sessionLinksControl
+            }
+
+            settingChipsRow
+
+            if let used = headerState.usedTokens, let win = headerState.windowTokens, win > 0 {
+                let pct = Int((Double(used) / Double(win) * 100.0).rounded())
+                let est = headerState.windowEstimated ? "~" : ""
+                Button {
+                    showContextPopover.toggle()
+                    if showContextPopover {
+                        breakdownModel.loadIfNeeded(ref: headerState.breakdown, windowTokens: win, session: session)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        ZStack {
+                            Circle()
+                                .stroke(theme.color(.line), lineWidth: 1.5)
+                            Circle()
+                                .trim(from: 0, to: min(1.0, max(0.0, Double(used) / Double(win))))
+                                .stroke(pct >= 85 ? theme.color(.danger) : theme.color(.link),
+                                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
+                        .frame(width: 11, height: 11)
+                        Text("\(est)\(pct)%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(theme.color(.secondary))
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Context \(ZeroKitContextBreakdownModel.formatTokens(used)) / \(est)\(ZeroKitContextBreakdownModel.formatTokens(win))")
+                .popover(isPresented: $showContextPopover, arrowEdge: .top) {
+                    contextPopoverView(used: used, window: win, est: est)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if headerState.capabilities.canStop || headerState.isWorking || session?.liveWorking == true {
+                Button {
+                    stopAgent()
+                } label: {
+                    Image(systemName: "stop.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(theme.color(.danger))
+                }
+                .buttonStyle(.plain)
+                .help("Stop agent")
+            }
+
+            let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasContent = !trimmed.isEmpty || !attachmentManager.chips.isEmpty
+            let canClickSend = hasContent && !sending && !attachmentManager.hasFailed && session != nil && composerState.canSend
+            Button {
+                submitPrompt(controller: ctrl, force: false)
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(canClickSend ? theme.color(.link) : theme.color(.nativeTertiary))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canClickSend)
+            .help("Send message (Return · Shift+Return for newline)")
+        }
+    }
+
+    @ViewBuilder
+    private var sessionLinksControl: some View {
+        if headerState.links.count == 1, let first = headerState.links.first {
+            Button {
+                openSessionLink(first.url)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "globe")
+                        .font(.caption2)
+                    Text(first.label)
+                        .font(.caption)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(theme.color(.link))
+            }
+            .buttonStyle(.plain)
+            .help(first.url)
+        } else {
+            Button {
+                showLinksPopover.toggle()
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "globe")
+                        .font(.caption2)
+                    Text("\(headerState.links.count) links")
+                        .font(.caption)
+                }
+                .foregroundStyle(theme.color(.link))
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showLinksPopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(headerState.links) { link in
+                        Button {
+                            showLinksPopover = false
+                            openSessionLink(link.url)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "globe")
+                                    .foregroundStyle(theme.color(.link))
+                                Text(link.label)
+                                    .foregroundStyle(theme.color(.text))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(10)
+                .frame(minWidth: 200)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var settingChipsRow: some View {
+        let modelValue = commandCatalog?.resolvedChip(category: "model", header: headerState)?.value
+        let categories = settingCategoriesToDisplay()
+        HStack(spacing: 6) {
+            ForEach(categories, id: \.self) { cat in
+                settingChipButton(category: cat, activeModelValue: modelValue)
+            }
+        }
+    }
+
+    private func settingCategoriesToDisplay() -> [String] {
+        var cats: [String] = []
+        var seen: Set<String> = []
+        for s in headerState.settings where seen.insert(s.category).inserted {
+            cats.append(s.category)
+        }
+        if let catalog = commandCatalog {
+            for def in catalog.settings where !seen.contains(def.category) {
+                if def.switchKind == "command" && !def.options.isEmpty {
+                    seen.insert(def.category)
+                    cats.append(def.category)
+                }
+            }
+        }
+        let rank: (String) -> Int = { $0 == "model" ? 0 : ($0 == "effort" ? 1 : 2) }
+        return cats.sorted { rank($0) < rank($1) }
+    }
+
+    @ViewBuilder
+    private func settingChipButton(category: String, activeModelValue: String?) -> some View {
+        let chip = commandCatalog?.resolvedChip(category: category, header: headerState)
+            ?? headerState.settings.first { $0.category == category }.map {
+                ZeroKitCommandCatalog.ResolvedSettingChip(category: category, value: $0.value, label: $0.label, fromLive: $0.fromLive, definition: nil)
+            }
+        if let chip {
+            let canType = composerState.mode == "send" && composerState.canSend
+            let action = commandCatalog?.chipAction(
+                category: category,
+                header: headerState,
+                canSet: headerState.capabilities.canSetSettings && composerState.mode == "send",
+                canType: canType,
+                activeModelValue: activeModelValue
+            ) ?? .none(fixed: false)
+            let isBusy = settingBusyCategory == category
+            let isOpen = Binding<Bool>(
+                get: { activeChipPopover == category },
+                set: { val in
+                    if val {
+                        chipFilterQuery = ""
+                        activeChipPopover = category
+                    } else if activeChipPopover == category {
+                        activeChipPopover = nil
+                    }
+                }
+            )
+            let interactive: Bool = switch action {
+            case .none: false
+            case .menu, .terminal: true
+            }
+
+            Button {
+                switch action {
+                case .menu:
+                    chipFilterQuery = ""
+                    activeChipPopover = (activeChipPopover == category) ? nil : category
+                case .terminal(let cmd):
+                    runPickerInTerminal(cmd)
+                case .none:
+                    break
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    if isBusy {
+                        ProgressView().controlSize(.mini)
+                    }
+                    Text(chip.label)
+                        .font(.caption)
+                        .lineLimit(1)
+                    if interactive && !isBusy {
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(interactive ? theme.color(.text) : theme.color(.secondary))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    interactive ? theme.color(.code).opacity(0.65) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!interactive || isBusy)
+            .popover(isPresented: isOpen, arrowEdge: .top) {
+                if case .menu(let options, let current, let note, let needsFilter) = action {
+                    settingMenuPopover(category: category, options: options, current: current, note: note, needsFilter: needsFilter, activeModelValue: activeModelValue)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func settingMenuPopover(
+        category: String,
+        options: [ZeroKitCommandCatalog.SettingOption],
+        current: String?,
+        note: String?,
+        needsFilter: Bool,
+        activeModelValue: String?
+    ) -> some View {
+        let filtered = needsFilter ? ZeroKitCommandCatalog.filterOptions(options, query: chipFilterQuery) : options
+        VStack(alignment: .leading, spacing: 6) {
+            if needsFilter {
+                TextField("Filter…", text: $chipFilterQuery)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(filtered) { opt in
+                        let selected = (opt.value == current)
+                        Button {
+                            activeChipPopover = nil
+                            applySetting(category: category, value: opt.value, activeModelValue: activeModelValue)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark")
+                                    .font(.caption2.weight(.semibold))
+                                    .opacity(selected ? 1 : 0)
+                                    .foregroundStyle(theme.color(.link))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(opt.label)
+                                        .font(.callout.weight(selected ? .semibold : .regular))
+                                        .foregroundStyle(theme.color(.text))
+                                    if let desc = opt.description, !desc.isEmpty {
+                                        Text(desc)
+                                            .font(.caption2)
+                                            .foregroundStyle(theme.color(.secondary))
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(selected ? theme.color(.link).opacity(0.14) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if filtered.isEmpty {
+                        Text("No matching options")
+                            .font(.caption)
+                            .foregroundStyle(theme.color(.secondary))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                    }
+                }
+            }
+            .frame(maxHeight: 280)
+
+            if let note {
+                Divider()
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(theme.color(.secondary))
+            }
+        }
+        .padding(10)
+        .frame(width: 260)
+    }
+
+    @ViewBuilder
+    private func contextPopoverView(used: Int, window: Int, est: String) -> some View {
+        let pct = Int((Double(used) / Double(window) * 100.0).rounded())
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("\(est)\(pct)% used")
+                    .font(.headline.monospacedDigit())
+                Spacer()
+                Text("\(ZeroKitContextBreakdownModel.formatTokens(used)) / \(est)\(ZeroKitContextBreakdownModel.formatTokens(window))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(theme.color(.secondary))
+            }
+            ProgressView(value: min(1.0, max(0.0, Double(used) / Double(window))))
+                .progressViewStyle(.linear)
+
+            if let u = headerState.usage {
+                let parts: [(String, Int?)] = [
+                    ("Input", u.inputTokens),
+                    ("Output", u.outputTokens),
+                    ("Cache read", u.cacheReadTokens),
+                    ("Cache write", u.cacheWriteTokens)
+                ]
+                let nonNil = parts.compactMap { k, v in v.map { (k, $0) } }
+                if !nonNil.isEmpty {
+                    Divider()
+                    ForEach(nonNil, id: \.0) { label, count in
+                        HStack {
+                            Text(label).font(.caption).foregroundStyle(theme.color(.secondary))
+                            Spacer()
+                            Text(ZeroKitContextBreakdownModel.formatTokens(count))
+                                .font(.caption.monospacedDigit())
+                        }
+                    }
+                }
+            }
+
+            if headerState.breakdown != nil {
+                Divider()
+                if breakdownModel.isLoading {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading breakdown…").font(.caption).foregroundStyle(theme.color(.secondary))
+                    }
+                } else if let err = breakdownModel.errorText {
+                    Text(err).font(.caption).foregroundStyle(theme.color(.danger))
+                } else if !breakdownModel.categories.isEmpty {
+                    ForEach(breakdownModel.categories) { row in
+                        HStack {
+                            Text(row.label)
+                                .font(.caption)
+                                .foregroundStyle(row.part == "deferred" ? theme.color(.secondary) : theme.color(.text))
+                            Spacer()
+                            Text(ZeroKitContextBreakdownModel.formatTokens(row.tokens))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(theme.color(.secondary))
+                            if !row.percentText.isEmpty {
+                                Text(row.percentText)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(theme.color(.secondary))
+                                    .frame(width: 42, alignment: .trailing)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 280)
+    }
+
+    // MARK: - Actions
+
+    private func applySlashMatch(_ match: ZeroKitCommandCatalog.CommandMatch, controller ctrl: ZeroKitChatController) {
+        draftText = ZeroKitCommandCatalog.insertion(for: match.item)
+        if match.item.argumentHint == nil || match.item.argumentHint?.isEmpty == true {
+            slashClosedFor = draftText
+        } else {
+            slashClosedFor = nil
+        }
+        popupSelectionIndex = 0
+        ctrl.focusComposer()
+        if let tv = ctrl.composerTextView {
+            let len = (tv.string as NSString).length
+            tv.setSelectedRange(NSRange(location: len, length: 0))
+            cursorUTF16Offset = len
+        }
+    }
+
+    private func applyMentionCandidate(_ cand: ZeroKitMentionCompleter.Candidate, controller ctrl: ZeroKitChatController) {
+        guard let range = mentionCompleter.activeRange else { return }
+        let replacement = "@" + cand.insertPath + (cand.isDirectory ? "/" : " ")
+        let ns = draftText as NSString
+        guard range.location + range.length <= ns.length else { return }
+        draftText = ns.replacingCharacters(in: range, with: replacement)
+        let newCursor = range.location + (replacement as NSString).length
+        cursorUTF16Offset = newCursor
+        if !cand.isDirectory {
+            mentionCompleter.clear()
+        }
+        popupSelectionIndex = 0
+        ctrl.focusComposer()
+        DispatchQueue.main.async {
+            ctrl.composerTextView?.setSelectedRange(NSRange(location: newCursor, length: 0))
+        }
+    }
+
+    private func movePopupSelection(delta: Int) {
+        let count: Int
+        if isSlashPopupShowing, let m = slashMatches {
+            count = min(8, m.count)
+        } else if activeMentionPopup {
+            count = min(8, mentionCompleter.candidates.count)
+        } else {
+            count = 0
+        }
+        guard count > 0 else { return }
+        popupSelectionIndex = (popupSelectionIndex + delta + count) % count
+    }
+
+    private func acceptPopupSelection(controller ctrl: ZeroKitChatController) {
+        if isSlashPopupShowing, let m = slashMatches, !m.isEmpty {
+            let visible = Array(m.prefix(8))
+            applySlashMatch(visible[min(popupSelectionIndex, visible.count - 1)], controller: ctrl)
+        } else if activeMentionPopup {
+            let visible = Array(mentionCompleter.candidates.prefix(8))
+            if !visible.isEmpty {
+                applyMentionCandidate(visible[min(popupSelectionIndex, visible.count - 1)], controller: ctrl)
+            }
+        }
+    }
+
+    private func cancelPopupOrQueuedSend() {
+        if isSlashPopupShowing {
+            slashClosedFor = draftText
+        } else if activeMentionPopup, let tok = mentionCompleter.activeToken {
+            mentionClosedFor = tok
+            mentionCompleter.clear()
+        } else if queuedSendAfterUpload {
+            queuedSendAfterUpload = false
+        }
+    }
+
+    private func applySetting(category: String, value: String, activeModelValue: String?) {
+        guard let session else { return }
+        settingBusyCategory = category
+        sendError = nil
+        let followEffort: String? = (category == "model")
+            ? commandCatalog?.effortAfter(newModel: value, currentEffort: commandCatalog?.resolvedChip(category: "effort", header: headerState)?.value)
+            : nil
+        Task { @MainActor in
+            let r = await session.setSetting(category: category, value: value)
+            if r.receipt == "refused" {
+                settingBusyCategory = nil
+                sendError = ZeroKitCommandCatalog.reasonDescription(r.reason, agentName: agentDisplayName, fallback: r.message).text
+                return
+            }
+            if let followEffort {
+                _ = await session.setSetting(category: "effort", value: followEffort)
+            }
+            settingBusyCategory = nil
+        }
+    }
+
+    private func runPickerInTerminal(_ cmd: String) {
+        guard let session else { return }
+        Task { @MainActor in
+            let r = await session.send(cmd)
+            if r.receipt == "refused" {
+                sendError = ZeroKitCommandCatalog.reasonDescription(r.reason, agentName: agentDisplayName, fallback: r.message).text
+            } else {
+                model.showTerminal(machineId, paneId)
+            }
+        }
+    }
+
+    private func verifyCurrentSession() {
+        guard let session, !verifyingSession else { return }
+        verifyingSession = true
+        verifyNote = nil
+        Task { @MainActor in
+            let r = await session.verifySession()
+            verifyingSession = false
+            if r.receipt == "refused" {
+                verifyNote = ZeroKitCommandCatalog.reasonDescription(r.reason, agentName: agentDisplayName, fallback: r.message).text
+            } else if let res = r.resultJSON,
+                      let data = res.data(using: .utf8),
+                      let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      obj["outcome"] as? String == "not_verified" {
+                verifyNote = ZeroKitCommandCatalog.reasonDescription(obj["reason"] as? String, agentName: agentDisplayName).text
+            }
+        }
+    }
+
+    private func openSessionLink(_ raw: String) {
+        let pane = model.catalog.catalog(machineId)?.pane(paneId)
+        let source = LinkSource(
+            machineId: machineId,
+            workspaceId: pane?.workspaceId,
+            terminalId: pane?.terminalId,
+            conversationId: session?.conversationId
+        )
+        Task { @MainActor in
+            await model.openLink(raw, from: source)
+        }
+    }
+
+    private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        guard session?.attachmentPolicy != nil else {
+            sendError = "This agent takes no attachments"
+            return false
+        }
+        var accepted = false
+        for p in providers {
+            if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                accepted = true
+                p.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let url: URL?
+                    if let u = item as? URL {
+                        url = u
+                    } else if let d = item as? Data {
+                        url = URL(dataRepresentation: d, relativeTo: nil)
+                    } else {
+                        url = nil
+                    }
+                    guard let fileURL = url, fileURL.isFileURL else { return }
+                    Task { @MainActor in
+                        attachmentManager.addFile(path: fileURL.path, session: session)
+                    }
+                }
+            } else if let imgType = [UTType.png, UTType.jpeg, UTType.tiff, UTType.image].first(where: { p.hasItemConformingToTypeIdentifier($0.identifier) }) {
+                accepted = true
+                let suggested = (p.suggestedName ?? "Dropped image") + "." + (imgType.preferredFilenameExtension ?? "png")
+                let mime = imgType.preferredMIMEType
+                p.loadDataRepresentation(forTypeIdentifier: imgType.identifier) { data, _ in
+                    guard let data else { return }
+                    Task { @MainActor in
+                        attachmentManager.addBytes(name: suggested, mime: mime, data: data, session: session)
+                    }
+                }
+            }
+        }
+        return accepted
+    }
+
+    private func submitPrompt(controller ctrl: ZeroKitChatController, force: Bool) {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending, let session else { return }
+        let hasChips = !attachmentManager.chips.isEmpty
+        guard ( !text.isEmpty || hasChips ), !sending, let session else { return }
+        if !force && !composerState.canSend {
+            sendError = ZeroKitCommandCatalog.reasonDescription(composerState.sendReason, agentName: agentDisplayName).text
+            return
+        }
+        if attachmentManager.hasFailed {
+            sendError = "Remove or retry the attachment that failed"
+            return
+        }
+        if attachmentManager.hasUploading {
+            if force {
+                sendError = "Wait for the upload to finish"
+                return
+            }
+            queuedSendAfterUpload = true
+            return
+        }
+        queuedSendAfterUpload = false
+        let payload = attachmentManager.prepareSentPayload()
+        if hasChips && payload == nil {
+            sendError = "An attachment is not ready yet"
+            return
+        }
+
         sending = true
         sendError = nil
         let original = draftText
+        let keyUsed = draftKey
         draftText = ""
+        slashClosedFor = nil
+        mentionClosedFor = nil
+        mentionCompleter.clear()
         if model.preferences.scrollToBottomOnSend {
             ctrl.snapToLatest()
         }
         Task { @MainActor in
-            let receipt = await session.send(text)
+            let receipt = await session.send(text, attachments: payload?.attachmentIds ?? [], force: force)
             sending = false
+            if let payload {
+                attachmentManager.completeSend(
+                    chipIds: payload.chipIds,
+                    sentPairs: payload.sentPairs,
+                    machineId: machineId,
+                    commandId: receipt.commandId,
+                    receipt: receipt.receipt,
+                    reason: receipt.reason,
+                    draftKey: keyUsed
+                )
+            }
             if receipt.receipt == "refused" {
-                draftText = original
-                sendError = receipt.message ?? receipt.reason ?? "Send refused"
+                if draftText.isEmpty { draftText = original }
+                sendError = ZeroKitCommandCatalog.reasonDescription(receipt.reason, agentName: agentDisplayName, fallback: receipt.message).text
             } else {
-                model.chats.setDraft("", key: draftKey)
+                model.chats.setDraft("", key: keyUsed)
             }
         }
     }
@@ -331,23 +1686,114 @@ public struct ZeroKitChatPaneContent: View {
         Task { @MainActor in
             let r = await session.stop()
             if r.receipt == "refused" {
-                sendError = r.message ?? r.reason ?? "Stop refused"
+                sendError = ZeroKitCommandCatalog.reasonDescription(r.reason, agentName: agentDisplayName, fallback: r.message).text
             }
         }
+    }
+
+    private func openSubagentPanel(conversationId: String, title: String) {
+        let trimmedId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else { return }
+        let childSession = model.chats.session(machineId: machineId, conversationId: trimmedId)
+        let subCtrl: ZeroKitChatController
+        if let existing = subagentPanel, existing.conversationId == trimmedId {
+            subCtrl = existing.controller
+        } else {
+            subCtrl = ZeroKitChatController(machineId: machineId, paneId: paneId, model: model)
+        }
+        subCtrl.showsRequestsInNativeDock = false
+        subCtrl.onPresentMediaModal = { items, index in
+            guard !items.isEmpty else { return }
+            mediaModal = (items, max(0, min(items.count - 1, index)))
+            subCtrl.isMediaModalOpen = true
+        }
+        subCtrl.onOpenSubagent = { nextId, nextTitle in
+            openSubagentPanel(conversationId: nextId, title: nextTitle)
+        }
+        subagentPanel = ZeroKitSubagentPanelState(
+            conversationId: trimmedId,
+            title: title.isEmpty ? "Sub-agent" : title,
+            controller: subCtrl,
+            session: childSession,
+            error: childSession == nil ? "Unable to load sub-agent conversation." : nil
+        )
+        model.showSubagent(trimmedId, machineId: machineId, paneId: paneId)
+    }
+
+    private func closeSubagentPanel() {
+        subagentPanel = nil
+        model.showSubagent(nil, machineId: machineId, paneId: paneId)
+    }
+
+    private func openFindBar(controller ctrl: ZeroKitChatController) {
+        isFindBarVisible = true
+        isFindFieldFocused = true
+        if !findQuery.isEmpty {
+            ctrl.updateSearchQuery(findQuery, jumpToFirst: true)
+        }
+    }
+
+    private func dismissFindBar(controller ctrl: ZeroKitChatController) {
+        isFindBarVisible = false
+        findQuery = ""
+        findCurrent = 0
+        findTotal = 0
+        ctrl.updateSearchQuery("", jumpToFirst: false)
+        if !automaticallyHideComposer {
+            ctrl.focusComposer()
+        } else if let canvas = ctrl.canvasView, let w = canvas.window {
+            w.makeFirstResponder(canvas)
+        }
+    }
+
+    private func decodeDataURLImage(_ url: String) -> NSImage? {
+        guard let comma = url.firstIndex(of: ","),
+              let data = Data(base64Encoded: String(url[url.index(after: comma)...])) else { return nil }
+        return NSImage(data: data)
+    }
+
+    private func formatBytes(_ n: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
+    }
+}
+
+private struct ZeroKitSubagentPanelState: Equatable {
+    let conversationId: String
+    var title: String
+    var controller: ZeroKitChatController
+    var session: ChatSession?
+    var error: String?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.conversationId == rhs.conversationId
+            && lhs.title == rhs.title
+            && lhs.error == rhs.error
+            && lhs.session === rhs.session
     }
 }
 
 /// AppKit NSTextView composer supporting Return to submit (when IME is idle),
-/// Shift+Return / Option+Return to insert newlines, and auto-growing 1..8 lines.
+/// Shift+Return / Option+Return to insert newlines, file/image paste & drop, popup key handling, and auto-growing 1..8 lines.
 private struct ZeroKitComposerTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var measuredHeight: CGFloat
+    @Binding var cursorUTF16Offset: Int
     let textColor: NSColor
     let placeholderColor: NSColor
     let accentColor: NSColor
     let isDisabled: Bool
+    let canAttach: Bool
+    let hasPopup: Bool
+    let hasActiveFind: Bool
     weak var controller: ZeroKitChatController?
     let onActivatePane: () -> Void
+    let onMovePopupSelection: (Int) -> Void
+    let onAcceptPopup: () -> Void
+    let onCancelPopup: () -> Void
+    let onAttachFileURLs: ([URL]) -> Void
+    let onAttachImageData: (Data, String, String?) -> Void
+    let onRequestFindBar: () -> Void
+    let onStepFindMatch: (Int) -> Void
     let onSubmit: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -371,6 +1817,7 @@ private struct ZeroKitComposerTextView: NSViewRepresentable {
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.isAutomaticTextReplacementEnabled = false
         tv.allowsUndo = true
+        tv.registerForDraggedTypes([.fileURL, .png, .tiff])
         tv.font = .systemFont(ofSize: 13.5)
         tv.textColor = textColor
         tv.placeholderColor = placeholderColor
@@ -383,8 +1830,7 @@ private struct ZeroKitComposerTextView: NSViewRepresentable {
         tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.minSize = NSSize(width: 0, height: 20)
         tv.delegate = context.coordinator
-        tv.onSubmit = { [weak coord = context.coordinator] in coord?.parent.onSubmit() }
-        tv.onActivatePane = { [weak coord = context.coordinator] in coord?.parent.onActivatePane() }
+        wireCallbacks(on: tv, coordinator: context.coordinator)
         tv.string = text
 
         scroll.documentView = tv
@@ -420,11 +1866,25 @@ private struct ZeroKitComposerTextView: NSViewRepresentable {
             context.coordinator.recomputeHeight()
         }
         tv.isEditable = !isDisabled
+        tv.canAttach = canAttach
+        tv.hasPopup = hasPopup
+        tv.hasActiveFind = hasActiveFind
         tv.textColor = textColor
         tv.placeholderColor = placeholderColor
         tv.insertionPointColor = accentColor
-        tv.onSubmit = { [weak coord = context.coordinator] in coord?.parent.onSubmit() }
-        tv.onActivatePane = { [weak coord = context.coordinator] in coord?.parent.onActivatePane() }
+        wireCallbacks(on: tv, coordinator: context.coordinator)
+    }
+
+    private func wireCallbacks(on tv: ZeroKitInputTextView, coordinator: Coordinator) {
+        tv.onSubmit = { [weak coordinator] in coordinator?.parent.onSubmit() }
+        tv.onActivatePane = { [weak coordinator] in coordinator?.parent.onActivatePane() }
+        tv.onMovePopupSelection = { [weak coordinator] d in coordinator?.parent.onMovePopupSelection(d) }
+        tv.onAcceptPopup = { [weak coordinator] in coordinator?.parent.onAcceptPopup() }
+        tv.onCancelPopup = { [weak coordinator] in coordinator?.parent.onCancelPopup() }
+        tv.onAttachFileURLs = { [weak coordinator] urls in coordinator?.parent.onAttachFileURLs(urls) }
+        tv.onAttachImageData = { [weak coordinator] data, name, mime in coordinator?.parent.onAttachImageData(data, name, mime) }
+        tv.onRequestFindBar = { [weak coordinator] in coordinator?.parent.onRequestFindBar() }
+        tv.onStepFindMatch = { [weak coordinator] d in coordinator?.parent.onStepFindMatch(d) }
     }
 
     static func dismantleNSView(_ scroll: ComposerScrollView, coordinator: Coordinator) {
@@ -442,7 +1902,19 @@ private struct ZeroKitComposerTextView: NSViewRepresentable {
             if parent.text != tv.string {
                 parent.text = tv.string
             }
+            let loc = tv.selectedRange().location
+            if parent.cursorUTF16Offset != loc {
+                parent.cursorUTF16Offset = loc
+            }
             recomputeHeight()
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            let loc = tv.selectedRange().location
+            if parent.cursorUTF16Offset != loc {
+                parent.cursorUTF16Offset = loc
+            }
         }
 
         func recomputeHeight() {
@@ -498,10 +1970,59 @@ private struct ZeroKitComposerTextView: NSViewRepresentable {
 
     final class ZeroKitInputTextView: NSTextView {
         var placeholderColor: NSColor = .secondaryLabelColor
+        var canAttach: Bool = false
+        var hasPopup: Bool = false
+        var hasActiveFind: Bool = false
         var onSubmit: (() -> Void)?
         var onActivatePane: (() -> Void)?
+        var onMovePopupSelection: ((Int) -> Void)?
+        var onAcceptPopup: (() -> Void)?
+        var onCancelPopup: (() -> Void)?
+        var onAttachFileURLs: (([URL]) -> Void)?
+        var onAttachImageData: ((Data, String, String?) -> Void)?
+        var onRequestFindBar: (() -> Void)?
+        var onStepFindMatch: ((Int) -> Void)?
 
         override var acceptsFirstResponder: Bool { isEditable }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if event.type == .keyDown {
+                let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                let chars = event.charactersIgnoringModifiers?.lowercased()
+                if mods == .command, chars == "f" {
+                    onRequestFindBar?()
+                    return true
+                }
+                if hasActiveFind, mods == .command, chars == "g" {
+                    onStepFindMatch?(1)
+                    return true
+                }
+                if hasActiveFind, mods == [.command, .shift], chars == "g" {
+                    onStepFindMatch?(-1)
+                    return true
+                }
+            }
+            return super.performKeyEquivalent(with: event)
+        }
+
+        @objc override func performFindPanelAction(_ sender: Any?) {
+            dispatchFindTag(sender)
+        }
+
+        @objc override func performTextFinderAction(_ sender: Any?) {
+            dispatchFindTag(sender)
+        }
+
+        private func dispatchFindTag(_ sender: Any?) {
+            let tag = (sender as? NSControl)?.tag ?? (sender as? NSMenuItem)?.tag ?? 1
+            if hasActiveFind && tag == 2 {
+                onStepFindMatch?(1)
+            } else if hasActiveFind && tag == 3 {
+                onStepFindMatch?(-1)
+            } else {
+                onRequestFindBar?()
+            }
+        }
 
         override func mouseDown(with event: NSEvent) {
             if let w = window, w.firstResponder !== self {
@@ -511,13 +2032,83 @@ private struct ZeroKitComposerTextView: NSViewRepresentable {
             super.mouseDown(with: event)
         }
 
+        override func paste(_ sender: Any?) {
+            if canAttach && handlePasteboardAttachments(NSPasteboard.general) {
+                return
+            }
+            super.paste(sender)
+        }
+
+        override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+            if canAttach && hasFileOrImageDrag(sender.draggingPasteboard) {
+                return .copy
+            }
+            return super.draggingEntered(sender)
+        }
+
+        override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+            if canAttach && handlePasteboardAttachments(sender.draggingPasteboard) {
+                return true
+            }
+            return super.performDragOperation(sender)
+        }
+
+        private func hasFileOrImageDrag(_ pb: NSPasteboard) -> Bool {
+            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+                return true
+            }
+            return pb.data(forType: .png) != nil || pb.data(forType: .tiff) != nil
+        }
+
+        private func handlePasteboardAttachments(_ pb: NSPasteboard) -> Bool {
+            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+                onAttachFileURLs?(urls)
+                return true
+            }
+            if let png = pb.data(forType: .png), !png.isEmpty {
+                onAttachImageData?(png, "Pasted image.png", "image/png")
+                return true
+            }
+            if let tiff = pb.data(forType: .tiff),
+               let rep = NSBitmapImageRep(data: tiff),
+               let png = rep.representation(using: .png, properties: [:]) {
+                onAttachImageData?(png, "Pasted image.png", "image/png")
+                return true
+            }
+            return false
+        }
+
         override func keyDown(with event: NSEvent) {
             if hasMarkedText() {
                 super.keyDown(with: event)
                 return
             }
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if hasPopup && mods.isEmpty {
+                switch event.keyCode {
+                case 125: // Down
+                    onMovePopupSelection?(1)
+                    return
+                case 126: // Up
+                    onMovePopupSelection?(-1)
+                    return
+                case 48: // Tab
+                    onAcceptPopup?()
+                    return
+                case 53: // Esc
+                    onCancelPopup?()
+                    return
+                case 36, 76: // Return
+                    onAcceptPopup?()
+                    return
+                default:
+                    break
+                }
+            }
+            if event.keyCode == 53 && mods.isEmpty { // Esc for queued upload send cancellation
+                onCancelPopup?()
+            }
             if event.keyCode == 36 || event.keyCode == 76 {
-                let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 if mods.contains(.shift) || mods.contains(.option) {
                     insertNewlineIgnoringFieldEditor(nil)
                     return

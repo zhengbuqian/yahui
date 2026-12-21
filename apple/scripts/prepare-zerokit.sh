@@ -6,7 +6,6 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 source "$ROOT/third_party/zerokit.pin"
 
 DEST="$ROOT/apple/build/ZeroKit"
-PATCH="$ROOT/apple/zerokit/patches/0001-swift62-simd-split.patch"
 
 mkdir -p "$DEST"
 if [ ! -d "$DEST/.git" ]; then
@@ -20,4 +19,6 @@ fi
 
 git -C "$DEST" checkout -f "$ZEROKIT_COMMIT"
 git -C "$DEST" clean -fd
-git -C "$DEST" apply "$PATCH"
+for PATCH in "$ROOT/apple/zerokit/patches"/*.patch; do
+  [ -f "$PATCH" ] && git -C "$DEST" apply "$PATCH"
+done

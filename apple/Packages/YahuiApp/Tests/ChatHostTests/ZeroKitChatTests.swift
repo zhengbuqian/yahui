@@ -5,6 +5,7 @@ import Foundation
 import Testing
 @testable import ChatHost
 #if os(macOS)
+import AppKit
 import QuartzCore
 import ZeroKitCore
 import ZeroKitMac
@@ -667,5 +668,923 @@ struct ZeroKitChatTests {
             }
         }
     }
+
+    @Test func commandCatalogRanksSlashCommandsWarnsBehaviorsAndResolvesModelEfforts() {
+        let json = """
+        {
+          "commands": [
+            {"text": "/context", "description": "Inspect token breakdown", "origin": "builtin"},
+            {"text": "/compact", "description": "Summarize history", "argument_hint": "[focus]", "origin": "builtin"},
+            {"text": "/new", "description": "Start a new session", "origin": "builtin", "behavior": "session_change"},
+            {"text": "/review", "description": "Run code review skill", "origin": "user", "behavior": "terminal_answer"},
+            {"text": "/model", "description": "Pick a model", "argument_hint": "<id>", "origin": "builtin", "behavior": "picker"}
+          ],
+          "settings": [
+            {
+              "category": "model",
+              "switch": "command",
+              "scope": "default",
+              "options": [
+                {"value": "model-fast", "label": "Fast Model", "efforts": ["low", "medium"]},
+                {"value": "router/pro", "label": "Pro Model", "efforts": ["medium", "high"]}
+              ]
+            },
+            {
+              "category": "effort",
+              "switch": "command",
+              "options": [
+                {"value": "low", "label": "Low"},
+                {"value": "medium", "label": "Medium"},
+                {"value": "high", "label": "High"}
+              ]
+            }
+          ]
+        }
+        """
+
+        let catalog = ZeroKitCommandCatalog.parse(json)
+        #expect(catalog != nil)
+        guard let catalog else { return }
+
+        let matches = catalog.slashMatches(for: "/co", closedFor: nil) ?? []
+        #expect(matches.map(\.item.text) == ["/context", "/compact"])
+        #expect(ZeroKitCommandCatalog.insertion(for: matches[0].item) == "/context")
+        #expect(ZeroKitCommandCatalog.insertion(for: matches[1].item) == "/compact ")
+        #expect(catalog.slashMatches(for: "/co", closedFor: "/co") == nil)
+
+        let wSession = catalog.warning(for: "/new", agentName: "Codex")
+        #expect(wSession?.kind == "session" && wSession?.needsTerminal == false)
+        let wPickerNoArg = catalog.warning(for: "/model", agentName: "Codex")
+        #expect(wPickerNoArg?.kind == "picker" && wPickerNoArg?.needsTerminal == true)
+        #expect(catalog.warning(for: "/model model-fast", agentName: "Codex") == nil)
+
+        var header = ZeroKitChatTimeline.HeaderState()
+        header.infoSettings = [
+            .init(category: "model", value: "model-fast", label: "Fast", fromLive: false),
+            .init(category: "effort", value: "low", label: "Low", fromLive: false)
+        ]
+        header.liveSettings = [
+            .init(category: "model", value: "pro", label: "Pro", fromLive: true)
+        ]
+        let modelChip = catalog.resolvedChip(category: "model", header: header)
+        #expect(modelChip?.value == "router/pro")
+        #expect(modelChip?.label == "Pro Model")
+        #expect(modelChip?.fromLive == true)
+
+        #expect(catalog.effortAfter(newModel: "router/pro", currentEffort: "low") == "medium")
+        #expect(catalog.effortAfter(newModel: "router/pro", currentEffort: "high") == nil)
+        #expect(ZeroKitCommandCatalog.filterOptions(catalog.settingDefinition(for: "model")?.options ?? [], query: "pro").count == 1)
+
+        let mention = ZeroKitMentionCompleter.activeMentionRange(in: "Check @src/Cha", cursorUTF16: 14)
+        #expect(mention?.token == "src/Cha")
+        #expect(ZeroKitMentionCompleter.activeMentionRange(in: "user@example.com", cursorUTF16: 16) == nil)
+    }
+
+    @MainActor
+    @Test func interactiveOutboxUserAttachmentsAndReadingPositionRoundTrip() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        var upserts: [String] = []
+        for idx in 0..<18 {
+            let pos = (idx + 1) * 100
+            if idx == 17 {
+                upserts.append(#"{"id":"u17","position":"\#(pos)","revision":"1","kind":"user_message","blocks":[{"type":"text","body":{"text":"Inspect this spec"}},{"type":"file","name":"design.md","path":"docs/design.md"}]}"#)
+            } else {
+                upserts.append(#"{"id":"a\#(idx)","position":"\#(pos)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Message line \#(idx) with enough height for scroll anchor testing."}}]}"#)
+            }
+        }
+        let header = #"{"capabilities":{"available":["prompt.submit","agent.steer","agent.edit_queued"],"unavailable":{}},"info":{"title":"Parity"}}"#
+        controller.applyPush(.apply(headerJSON: header, upserts: upserts, removed: []))
+        controller.applyPush(.outbox([
+            OutboxEntryValue(commandId: "cmd-q", kind: "prompt.submit", text: "queued follow-up", receipt: "delivered", queue: "queued"),
+            OutboxEntryValue(commandId: "cmd-r", kind: "prompt.submit", text: "refused prompt", receipt: "refused", reason: "draft_present", overridable: true),
+            OutboxEntryValue(commandId: "cmd-u", kind: "prompt.submit", text: "lost delivery", receipt: "delivered", unconfirmed: "source_lost")
+        ]))
+
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: CGSize(width: 720, height: 480)))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        controller.snapToLatest()
+        let snap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+
+        let ids = Set(snap.scene.hitRegions.map(\.id))
+        #expect(ids.contains("user-att:u17:0"))
+        #expect(ids.contains("outbox-steer:cmd-q"))
+        #expect(ids.contains("outbox-edit:cmd-q"))
+        #expect(ids.contains("outbox-edit:cmd-r"))
+        #expect(ids.contains("outbox-anyway:cmd-r"))
+        #expect(ids.contains("outbox-dismiss:cmd-r"))
+        #expect(ids.contains("outbox-retry:cmd-u"))
+        #expect(ids.contains("outbox-dismiss:cmd-u"))
+
+        let encoded = ZeroKitChatController.SavedReadingPosition.encode(following: false, anchorKey: "a6", anchorOff: 18)
+        let decoded = ZeroKitChatController.SavedReadingPosition.decode(encoded)
+        #expect(decoded?.following == false)
+        #expect(decoded?.anchorKey == "a6")
+        #expect(decoded?.anchorOff == 18)
+        #expect(ZeroKitChatController.SavedReadingPosition.decode("{\"following\":true}")?.following == true)
+    }
+
+    @MainActor
+    @Test func subagentTargetResolutionAndOpenHitRegion() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        let header = """
+        {"info":{"title":"Subagents"},"live":{"tasks":[{"id":"task-1","title":"Audit index","state":"running","child_conversation":"conv-child-1","launched_by":"tc-sub"}]}}
+        """
+        let upserts = [
+            #"{"id":"tc-sub","position":"100","revision":"1","kind":"tool_call","head":true,"call_id":"call-sub","name":"Agent","state":"running","summary":"Audit index","display":{"type":"task","task_id":"task-1","description":"Audit index"}}"#,
+            #"{"id":"tn-2","position":"200","revision":"1","kind":"task_notice","title":"Verify build","state":"completed","child_conversation":"conv-child-2"}"#
+        ]
+        controller.applyPush(.apply(headerJSON: header, upserts: upserts, removed: []))
+
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: CGSize(width: 760, height: 480)))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        controller.snapToLatest()
+        let snap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+
+        let ids = Set(snap.scene.hitRegions.map(\.id))
+        #expect(ids.contains("subagent:tc-sub"))
+        #expect(ids.contains("subagent:tn-2"))
+
+        var openedId: String?
+        var openedTitle: String?
+        controller.onOpenSubagent = { cid, title in
+            openedId = cid
+            openedTitle = title
+        }
+        controller.handleAction(id: "subagent:tc-sub", pointPt: .zero, modifiers: [], clickCount: 1)
+        #expect(openedId == "conv-child-1")
+        #expect(openedTitle?.contains("Audit index") == true)
+    }
+
+    @MainActor
+    @Test func richPendingRequestParsesTakesTextAndMultiQuestionAnswers() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        let header = """
+        {"capabilities":{"available":["request.answer"],"unavailable":{}},"live":{"requests":[{"id":"req-text","kind":"permission","title":"Run migration","subject":{"command":"alembic upgrade head","cwd":"/srv","diff":"--- a/db.py\\n+++ b/db.py\\n@@ -1 +1 @@\\n-v1\\n+v2"},"types_text":true,"options":[{"id":"allow","label":"Allow","kind":"allow_once"},{"id":"feedback","label":"Tell agent instead","takes_text":true}]},{"id":"req-multi","kind":"question","title":"Clarify rollout","answer_by":"questions","options":[{"id":"submit","label":"Submit"}],"questions":[{"id":"q1","header":"Region","text":"Which regions?","multi_select":true,"allows_text":true,"options":[{"id":"us","label":"US-East"},{"id":"eu","label":"EU-West"}]},{"id":"q2","header":"Secret","text":"Token mode","multi_select":false,"allows_text":false,"secret_unknown":true,"options":[{"id":"env","label":"From env"}]}]}]}}
+        """
+        let upserts = [
+            #"{"id":"a0","position":"100","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Preparing migration."}}]}"#
+        ]
+        controller.applyPush(.apply(headerJSON: header, upserts: upserts, removed: []))
+
+        #expect(controller.timeline.header.capabilities.canAnswerRequest == true)
+        #expect(controller.timeline.header.requests.count == 2)
+
+        let req1 = controller.timeline.header.requests[0]
+        #expect(req1.command == "alembic upgrade head")
+        #expect(req1.cwd == "/srv")
+        #expect(req1.diffLines.count == 5)
+        #expect(req1.typesText == true)
+        #expect(req1.options.count == 2)
+        #expect(req1.options[1].takesText == true)
+
+        let req2 = controller.timeline.header.requests[1]
+        #expect(req2.answerBy == "questions")
+        #expect(req2.questions.count == 2)
+        #expect(req2.questions[0].multiSelect == true)
+        #expect(req2.questions[0].allowsText == true)
+        #expect(req2.questions[1].secretUnknown == true)
+
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: CGSize(width: 720, height: 480)))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+
+        controller.showsRequestsInNativeDock = false
+        let canvasDockSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(canvasDockSnap.scene.hitRegions.contains { $0.id == "req-opt:req-text:allow" })
+
+        controller.showsRequestsInNativeDock = true
+        let nativeDockSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(!nativeDockSnap.scene.hitRegions.contains { $0.id == "req-opt:req-text:allow" })
+    }
+
+    @MainActor
+    @Test func findInConversationCountsStepsScrollsAndHighlightsMatches() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        var upserts: [String] = []
+        for idx in 0..<24 {
+            let pos = (idx + 1) * 100
+            let body: String
+            if idx == 2 {
+                body = "First match needleToken and second match needleToken in early message \(idx)."
+            } else if idx == 12 || idx == 21 {
+                body = "Middle or late match needleToken inside message \(idx)."
+            } else {
+                body = "Filler message \(idx) with multiple lines of text to create scrollable height across the transcript viewport.\nSecond line for spacing \(idx)."
+            }
+            upserts.append(#"{"id":"a\#(idx)","position":"\#(pos)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":\#(Self.jsonStringLiteral(body))}}]}"#)
+        }
+        controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Search"}}"#, upserts: upserts, removed: []))
+
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: CGSize(width: 720, height: 360)))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        controller.snapToLatest()
+        let bottomOffset = controller.scroll.offset
+        #expect(bottomOffset > 50)
+
+        var lastCount: (current: Int, total: Int) = (-1, -1)
+        var findOpened = 0
+        var findDismissed = 0
+        controller.onSearchStateChanged = { cur, total in lastCount = (cur, total) }
+        controller.onRequestFindBar = { findOpened += 1 }
+        controller.onDismissFindBar = { findDismissed += 1 }
+
+        controller.updateSearchQuery("needleToken", jumpToFirst: true)
+        #expect(lastCount.current == 1)
+        #expect(lastCount.total == 4)
+
+        controller.stepSearchMatch(delta: 1)
+        #expect(lastCount.current == 2)
+        #expect(lastCount.total == 4)
+
+        controller.stepSearchMatch(delta: 1)
+        #expect(lastCount.current == 3)
+        #expect(lastCount.total == 4)
+        let midOffset = controller.scroll.offset
+        #expect(midOffset < bottomOffset)
+
+        controller.stepSearchMatch(delta: -1)
+        #expect(lastCount.current == 2)
+
+        #expect(controller.handleKeyDown(KeyEvent(keyCode: 3, characters: "f", charactersIgnoringModifiers: "f", modifiers: .command)))
+        #expect(findOpened == 1)
+
+        #expect(controller.handleKeyDown(KeyEvent(keyCode: 5, characters: "g", charactersIgnoringModifiers: "g", modifiers: .command)))
+        #expect(lastCount.current == 3)
+
+        #expect(controller.handleKeyDown(KeyEvent(keyCode: 53, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", modifiers: [])))
+        #expect(findDismissed == 1)
+    }
+
+    @MainActor
+    @Test func markdownCopyReconstructionAndLongCodeBlockCollapse() throws {
+        let blocks = ZeroKitMarkdown.parse("## Heading\n\nUse **bold** and [docs](https://example.com).\n\n- [x] shipped")
+        let md = blocks.map(\.markdownText).joined(separator: "\n\n")
+        #expect(md.contains("## Heading"))
+        #expect(md.contains("**bold**"))
+        #expect(md.contains("[docs](https://example.com)"))
+        #expect(md.contains("- [x] shipped"))
+
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        let codeLines = (1...40).map { "let line\($0) = \($0)" }.joined(separator: "\n")
+        let upserts = [
+            #"{"id":"a0","position":"100","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":\#(Self.jsonStringLiteral("## Heading\n\nUse **bold** text."))}}]}"#,
+            #"{"id":"a1","position":"200","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":\#(Self.jsonStringLiteral("```swift\n\(codeLines)\n```"))}}]}"#
+        ]
+        controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Code & Copy"}}"#, upserts: upserts, removed: []))
+
+        let viewport = CGSize(width: 760, height: 600)
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: viewport))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        controller.scroll.snapTo(0)
+
+        let collapsedSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let toggleHit = collapsedSnap.scene.hitRegions.first { $0.id.hasPrefix("code-more:") }
+        #expect(toggleHit != nil)
+        #expect(toggleHit?.label == "Show all 40 lines")
+        let collapsedHeight = collapsedSnap.scene.hitRegions.first { $0.id == "msg:a1" }?.rectPt.height ?? 0
+
+        // Copy Code button still copies all 40 lines while collapsed
+        let copyHit = collapsedSnap.scene.hitRegions.first { $0.label == "Copy code" }
+        #expect(copyHit != nil)
+        if let copyId = copyHit?.id {
+            controller.handleAction(id: copyId, pointPt: .zero, modifiers: [], clickCount: 1)
+            let copiedCode = NSPasteboard.yahui.string(forType: .string) ?? ""
+            #expect(copiedCode.contains("let line1 = 1"))
+            #expect(copiedCode.contains("let line40 = 40"))
+        }
+
+        // Toggle expand reveals full code block height
+        if let toggleId = toggleHit?.id {
+            controller.handleAction(id: toggleId, pointPt: .zero, modifiers: [], clickCount: 1)
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            for i in 0..<120 {
+                _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 200.0 + Double(i) * (1.0 / 120.0))
+            }
+            let expandedSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            let expandedHeight = expandedSnap.scene.hitRegions.first { $0.id == "msg:a1" }?.rectPt.height ?? 0
+            #expect(expandedHeight > collapsedHeight + 120)
+            #expect(expandedSnap.scene.hitRegions.first { $0.id == toggleId }?.label == "Show less")
+        }
+
+        // Selecting message a0 copies Markdown by default and Plain Text on explicit plain copy
+        controller.scroll.snapTo(0)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let linesA0 = controller.selectableLineRectsByBlockID["a0"] ?? []
+        #expect(!linesA0.isEmpty)
+        if let first = linesA0.first, let last = linesA0.last {
+            let startPt = CGPoint(x: first.minX + 1, y: first.midY)
+            let endPt = CGPoint(x: last.maxX - 1, y: last.midY)
+            #expect(controller.handlePointerDown(pointPt: startPt, clickCount: 1, modifiers: []))
+            controller.handlePointerDrag(pointPt: endPt)
+            controller.handlePointerUp(pointPt: endPt)
+            #expect(controller.textSelection.hasSelection)
+
+            controller.textSelection.anchor = TextSelectionAnchor(blockIndex: 0, utf16Offset: 0)
+            controller.textSelection.head = TextSelectionAnchor(blockIndex: 0, utf16Offset: 999)
+            #expect(controller.copyReadOnlySelection())
+            let mdCopied = NSPasteboard.yahui.string(forType: .string) ?? ""
+            #expect(mdCopied.contains("## Heading"))
+            #expect(mdCopied.contains("**bold**"))
+
+            #expect(controller.copySelectionAsPlainText())
+            let plainCopied = NSPasteboard.yahui.string(forType: .string) ?? ""
+            #expect(!plainCopied.contains("## "))
+            #expect(!plainCopied.contains("**"))
+            #expect(plainCopied.contains("Heading"))
+        }
+    }
+
+    @MainActor
+    @Test func workFoldGroupsThinkingPreservesToolInputCopyAndScrollsLongToolOutput() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        let longOut = (1...60).map { "output line \($0) from shell tool" }.joined(separator: "\n")
+        var upserts: [String] = []
+        for idx in 0..<12 {
+            let pos = (idx + 1) * 20
+            upserts.append(#"{"id":"pre\#(idx)","position":"\#(pos)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Prior assistant message \#(idx) creating outer scroll height."}}]}"#)
+        }
+        upserts.append(contentsOf: [
+            #"{"id":"w:r1","position":"500","revision":"1","turn_id":"t1","kind":"work","last_position":"530","tool_calls":2,"reasoning":1}"#,
+            #"{"id":"r1","position":"500","revision":"1","turn_id":"t1","kind":"reasoning","subject":"Planning rollout","body":{"text":"Inspecting steps before calling tools."}}"#,
+            #"{"id":"tc1","position":"510","revision":"1","turn_id":"t1","kind":"tool_call","call_id":"call-1","name":"update_steps","state":"succeeded","summary":"update steps","input":{"text":"{\"steps\":[{\"status\":\"done\",\"title\":\"Stage bundle\"}]}"},"output":{"text":"OK"}}"#,
+            #"{"id":"tc2","position":"520","revision":"1","turn_id":"t1","kind":"tool_call","call_id":"call-2","name":"run_command","tool_kind":"execute","state":"succeeded","display":{"type":"shell","command":"echo hello && ls -la","exit_code":0},"output":{"text":\#(Self.jsonStringLiteral(longOut))}}"#
+        ])
+        controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Tools"}}"#, upserts: upserts, removed: []))
+
+        // Equal-position reasoning stays inside w:r1 when collapsed (never floats above tools).
+        let collapsedIds = controller.timeline.visibleRows().map(\.id)
+        #expect(collapsedIds.contains("w:r1"))
+        #expect(!collapsedIds.contains("r1"))
+        #expect(!collapsedIds.contains("tc1"))
+
+        let viewport = CGSize(width: 820, height: 900)
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: viewport))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+
+        // Expand work fold -> verifies smooth unroll + r1 placed INSIDE w:r1 before tc1, tc2.
+        controller.handleAction(id: "work:w:r1", pointPt: .zero, modifiers: [], clickCount: 1)
+        let expandedRows = controller.timeline.visibleRows()
+        let suffixIds = Array(expandedRows.suffix(4).map(\.id))
+        #expect(suffixIds == ["w:r1", "r1", "tc1", "tc2"])
+        #expect(expandedRows.suffix(3).map(\.indented) == [true, true, true])
+
+        let snapAnimating = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let tc1InitialH = snapAnimating.scene.hitRegions.first { $0.id == "tool:tc1" }?.rectPt.height ?? 0
+        #expect(tc1InitialH <= 26.5)
+
+        // Expand both tool calls and settle animations
+        controller.handleAction(id: "tool:tc1", pointPt: .zero, modifiers: [], clickCount: 1)
+        controller.handleAction(id: "tool:tc2", pointPt: .zero, modifiers: [], clickCount: 1)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        for i in 0..<120 {
+            _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 10.0 + Double(i) * (1.0 / 120.0))
+        }
+        controller.snapToLatest()
+        let outerBefore = controller.scroll.offset
+        #expect(outerBefore > 50)
+
+        let snap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let hitIDs = Set(snap.scene.hitRegions.map(\.id))
+        #expect(hitIDs.contains("copy:tool:tc1:in"))
+        #expect(hitIDs.contains("copy:tool:tc1:out"))
+        #expect(hitIDs.contains("copy:tool:tc2:cmd"))
+
+        controller.handleAction(id: "copy:tool:tc1:in", pointPt: .zero, modifiers: [], clickCount: 1)
+        let copiedIn = NSPasteboard.yahui.string(forType: .string) ?? ""
+        #expect(copiedIn.contains("\"steps\""))
+        #expect(copiedIn.contains("\"Stage bundle\""))
+
+        controller.handleAction(id: "copy:tool:tc2:cmd", pointPt: .zero, modifiers: [], clickCount: 1)
+        #expect(NSPasteboard.yahui.string(forType: .string) == "echo hello && ls -la")
+
+        // Nested vertical scroll inside tc2's long terminal output scrolls box without scrolling outer timeline.
+        let termZone = controller.nestedVerticalZones.first { $0.id == "tool-scroll:tc2:term" }
+        #expect(termZone != nil)
+        #expect((termZone?.maxOffsetY ?? 0) > 50)
+        if let tz = termZone {
+            controller.setPointerLocationForTesting(CGPoint(x: tz.rectPt.midX, y: tz.rectPt.midY))
+            controller.handleVerticalScroll(deltaY: 60, isPrecise: true, began: true, ended: false, viewportPt: viewport)
+            controller.handleVerticalScroll(deltaY: 0, isPrecise: true, began: false, ended: true, viewportPt: viewport)
+            #expect((controller.nestedVerticalOffsets["tool-scroll:tc2:term"] ?? 0) > 40)
+            #expect(controller.scroll.offset == outerBefore)
+        }
+    }
+
+    @MainActor
+    @Test func topMomentumOverscrollSettlesWithoutBouncingAndMessageFooterSettingsRender() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        var upserts: [String] = []
+        for idx in 0..<18 {
+            let pos = (idx + 1) * 100
+            upserts.append(#"{"id":"u\#(idx)","position":"\#(pos)","revision":"1","created_at":"2026-12-21T15:30:00Z","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Message \#(idx) with enough height for top edge momentum testing."}}]}"#)
+        }
+        controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Edge & Footer"}}"#, upserts: upserts, removed: []))
+
+        let viewport = CGSize(width: 720, height: 420)
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: viewport))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+
+        // 1. Direct pull at top followed by momentum tail settles quickly without re-bouncing into negative offsets.
+        controller.isAutoFollow = false
+        controller.scroll.snapTo(0)
+        canvas.processScrollEvent(deltaX: 0, deltaY: -40, locationPt: CGPoint(x: 360, y: 210), isPrecise: true, phase: .began, momentumPhase: [])
+        canvas.processScrollEvent(deltaX: 0, deltaY: 0, locationPt: CGPoint(x: 360, y: 210), isPrecise: true, phase: .ended, momentumPhase: [])
+        let minAfterRelease = controller.scroll.offset
+        #expect(minAfterRelease < 0)
+
+        for i in 0..<25 {
+            canvas.processScrollEvent(deltaX: 0, deltaY: -35, locationPt: CGPoint(x: 360, y: 210), isPrecise: true, phase: [], momentumPhase: .changed)
+            _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 20.0 + Double(i) * (1.0 / 120.0))
+            // Momentum tail must NEVER push offset further negative past minAfterRelease
+            #expect(controller.scroll.offset >= minAfterRelease - 0.5)
+        }
+        for i in 25..<80 {
+            _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 20.0 + Double(i) * (1.0 / 120.0))
+        }
+        #expect(abs(controller.scroll.offset) < 0.25)
+
+        // 2. Enabling showMessageTimes & showCopyFinal increases row height and renders working copy button.
+        let baseSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let baseH = baseSnap.scene.hitRegions.first { $0.id == "msg:u0" }?.rectPt.height ?? 0
+        #expect(!baseSnap.scene.hitRegions.contains { $0.id == "copy:ans:u0" })
+
+        controller.showMessageTimes = true
+        controller.showCopyFinal = true
+        let footerSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let footerH = footerSnap.scene.hitRegions.first { $0.id == "msg:u0" }?.rectPt.height ?? 0
+        #expect(footerH > baseH + 10)
+        #expect(footerSnap.scene.hitRegions.contains { $0.id == "copy:ans:u0" })
+
+        controller.handleAction(id: "copy:ans:u0", pointPt: .zero, modifiers: [], clickCount: 1)
+        #expect((NSPasteboard.yahui.string(forType: .string) ?? "").contains("Message 0"))
+    }
+
+    @MainActor
+    @Test func headToWholeUpgradeUpdatesExpandedHeightAndExpandStaysPinnedUnderCursorAtBottom() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        var upserts: [String] = []
+        for idx in 0..<16 {
+            let pos = (idx + 1) * 100
+            upserts.append(#"{"id":"m\#(idx)","position":"\#(pos)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Message \#(idx) padding to make transcript scrollable before read_file."}}]}"#)
+        }
+        upserts.append(#"{"id":"rf1","position":"2000","revision":"1","head":true,"kind":"tool_call","call_id":"call-rf1","name":"read_file","tool_kind":"read","state":"succeeded","summary":"src/main.swift","display":{"type":"read","path":"src/main.swift"},"duration_ms":120}"#)
+        controller.applyPush(.apply(headerJSON: #"{"info":{"title":"HeadToWhole"}}"#, upserts: upserts, removed: []))
+
+        let viewport = CGSize(width: 780, height: 480)
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: viewport))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        controller.snapToLatest()
+        #expect(controller.isAutoFollow == true)
+
+        let snapBefore = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let headerBefore = snapBefore.scene.hitRegions.first { $0.id == "tool:rf1" }
+        #expect(headerBefore != nil)
+        let beforeMinY = headerBefore?.rectPt.minY ?? 0
+
+        // Expand while at bottom (head: true) -> must pin header under cursor & expand downward
+        controller.handleAction(id: "tool:rf1", pointPt: .zero, modifiers: [], clickCount: 1)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        for i in 0..<60 {
+            _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 30.0 + Double(i) * (1.0 / 120.0))
+        }
+        let snapHeadOpen = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let headerHeadOpen = snapHeadOpen.scene.hitRegions.first { $0.id == "tool:rf1" }
+        #expect(abs((headerHeadOpen?.rectPt.minY ?? 0) - beforeMinY) < 1.0)
+
+        // Upgrade rf1 from head:true -> head:false with the SAME revision "1" and full 25-line output (no resize!)
+        let fileBody = (1...25).map { "  \($0)\tlet line_\($0) = \($0)" }.joined(separator: "\n")
+        let wholeItem = #"{"id":"rf1","position":"2000","revision":"1","head":false,"kind":"tool_call","call_id":"call-rf1","name":"read_file","tool_kind":"read","state":"succeeded","summary":"src/main.swift","display":{"type":"read","path":"src/main.swift","start_line":1,"end_line":25,"total_lines":25},"output":{"text":\#(Self.jsonStringLiteral(fileBody))},"duration_ms":120}"#
+        controller.applyPush(.apply(headerJSON: "", upserts: [wholeItem], removed: []))
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        for i in 60..<180 {
+            _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 30.0 + Double(i) * (1.0 / 120.0))
+        }
+
+        let snapWholeOpen = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let headerWholeOpen = snapWholeOpen.scene.hitRegions.first { $0.id == "tool:rf1" }
+        #expect(abs((headerWholeOpen?.rectPt.minY ?? 0) - beforeMinY) < 1.0)
+        let rf1RowIdx = controller.timeline.visibleRows().firstIndex { $0.id == "rf1" }
+        #expect(rf1RowIdx != nil)
+        #expect(controller.nestedVerticalZones.contains { $0.id == "tool-scroll:rf1:out" && $0.maxOffsetY > 100 })
+
+        // Collapse at the exact same cursor position -> header stays pinned
+        controller.handleAction(id: "tool:rf1", pointPt: .zero, modifiers: [], clickCount: 1)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        for i in 180..<300 {
+            _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 30.0 + Double(i) * (1.0 / 120.0))
+        }
+        let snapCollapsed = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let headerCollapsed = snapCollapsed.scene.hitRegions.first { $0.id == "tool:rf1" }
+        #expect(abs((headerCollapsed?.rectPt.minY ?? 0) - beforeMinY) < 1.0)
+        #expect(!controller.nestedVerticalZones.contains { $0.id == "tool-scroll:rf1:out" })
+    }
+
+    @MainActor
+    @Test func zeroDeadZoneSubpixelScrollAndSmoothWheelInterpolation() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        var upserts: [String] = []
+        for idx in 0..<24 {
+            let pos = (idx + 1) * 100
+            upserts.append(#"{"id":"s\#(idx)","position":"\#(pos)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Smooth scroll line \#(idx) verifying zero dead zone, critically damped wheel, 90Hz-on-120Hz interpolation, and subpixel glyphs."}}]}"#)
+        }
+        controller.applyPush(.apply(headerJSON: #"{"info":{"title":"SmoothScroll"}}"#, upserts: upserts, removed: []))
+
+        let viewport = CGSize(width: 720, height: 420)
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: viewport))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+
+        // 1. 0.0pt vertical dead zone: < 4pt and < 0.05pt deltas respond immediately without swallowing
+        controller.isAutoFollow = false
+        let startMid = min(controller.scroll.maxOffset * 0.5, 400)
+        controller.scroll.snapTo(startMid)
+        canvas.processScrollEvent(deltaX: 0, deltaY: -0.4, locationPt: CGPoint(x: 360, y: 210), isPrecise: true, phase: .began, momentumPhase: [])
+        #expect(abs(controller.scroll.offset - (startMid - 0.4)) < 0.001)
+        for _ in 0..<5 {
+            canvas.processScrollEvent(deltaX: 0, deltaY: -0.02, locationPt: CGPoint(x: 360, y: 210), isPrecise: true, phase: .changed, momentumPhase: [])
+        }
+        #expect(abs(controller.scroll.offset - (startMid - 0.5)) < 0.005)
+        canvas.processScrollEvent(deltaX: 0, deltaY: 0, locationPt: CGPoint(x: 360, y: 210), isPrecise: true, phase: .ended, momentumPhase: [])
+
+        // 2. Smooth discrete wheel curve: frame 1 eases in gently (peak velocity in mid-glide, zero initial spike)
+        controller.scroll.snapTo(startMid)
+        canvas.processScrollEvent(deltaX: 0, deltaY: -40, locationPt: CGPoint(x: 360, y: 210), isPrecise: false, phase: [], momentumPhase: [])
+        var wheelSteps: [Float] = []
+        var prevOffset = controller.scroll.offset
+        for i in 0..<45 {
+            _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 40.0 + Double(i) * (1.0 / 120.0))
+            let cur = controller.scroll.offset
+            wheelSteps.append(prevOffset - cur)
+            #expect(cur <= prevOffset + 0.001)
+            prevOffset = cur
+        }
+        #expect(wheelSteps[0] > 0.05 && wheelSteps[0] < 3.0)
+        let peakMidStep = wheelSteps[2..<12].max() ?? 0
+        #expect(peakMidStep > wheelSteps[0] * 1.25)
+
+        // 3. 90Hz-on-120Hz stateless precise mouse interpolation (zero frozen 4th ticks)
+        controller.scroll.snapTo(startMid)
+        let before90 = controller.scroll.offset
+        for tick in 0..<12 {
+            if tick % 4 != 3 {
+                canvas.processScrollEvent(deltaX: 0, deltaY: -8.0, locationPt: CGPoint(x: 360, y: 210), isPrecise: true, phase: [], momentumPhase: [])
+            }
+            let p0 = controller.scroll.offset
+            _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 50.0 + Double(tick) * (1.0 / 120.0))
+            let p1 = controller.scroll.offset
+            #expect(p1 < p0) // Every 120Hz tick moves strictly downward in offset (including tick % 4 == 3!)
+        }
+        canvas.finishStatelessScrollGesture()
+        for i in 0..<24 {
+            _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 51.0 + Double(i) * (1.0 / 120.0))
+        }
+        #expect(abs((before90 - controller.scroll.offset) - 72.0) < 0.25)
+
+        // 4. 1-pass direct rendering & subpixel vertical glyph movement during motion, integer settle at rest
+        controller.scroll.snapTo(200)
+        let restSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(restSnap.scene.needsBlurPyramid == false)
+        let restGlyphY = restSnap.scene.layerGlyphs[1].first?.first?.rect.y ?? 0
+        #expect(abs(restGlyphY - restGlyphY.rounded()) < 0.01)
+
+        // Start active scroll gesture (offset 200 -> 199.75 = +0.5px at 2x scale) -> exact 0.5px subpixel delta
+        canvas.processScrollEvent(deltaX: 0, deltaY: 0, locationPt: CGPoint(x: 360, y: 210), isPrecise: true, phase: .began, momentumPhase: [])
+        controller.handleVerticalScroll(deltaY: 0, isPrecise: true, began: true, ended: false, isMomentum: false, isStatelessPrecise: false, viewportPt: viewport)
+        #expect(controller.isScrollingInMotion == true)
+        let activeSnapA = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(activeSnapA.scene.needsBlurPyramid == false)
+        let activeGlyphYA = activeSnapA.scene.layerGlyphs[1].first?.first?.rect.y ?? 0
+
+        canvas.processScrollEvent(deltaX: 0, deltaY: -0.25, locationPt: CGPoint(x: 360, y: 210), isPrecise: true, phase: .changed, momentumPhase: [])
+        let activeSnapB = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let activeGlyphYB = activeSnapB.scene.layerGlyphs[1].first?.first?.rect.y ?? 0
+        #expect(abs((activeGlyphYB - activeGlyphYA) - 0.5) < 0.05)
+        let maxFrac = max(abs(activeGlyphYA - activeGlyphYA.rounded()), abs(activeGlyphYB - activeGlyphYB.rounded()))
+        #expect(maxFrac > 0.2)
+
+        // End gesture & settle -> snaps back to crisp integer backing pixels
+        canvas.processScrollEvent(deltaX: 0, deltaY: 0, locationPt: CGPoint(x: 360, y: 210), isPrecise: true, phase: .ended, momentumPhase: [])
+        for i in 0..<10 {
+            _ = controller.step(dt: 1.0 / 120.0, viewportPt: viewport, now: 60.0 + Double(i) * (1.0 / 120.0))
+        }
+        #expect(controller.isScrollingInMotion == false)
+        let settledSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let settledGlyphY = settledSnap.scene.layerGlyphs[1].first?.first?.rect.y ?? 0
+        #expect(abs(settledGlyphY - settledGlyphY.rounded()) < 0.01)
+    }
+
+    @MainActor
+    @Test func turnChangesSummaryCardAggregatesEditsExpandsInlineDiffAndTriggersShowChanges() throws {
+        let model = AppModel(storage: MemoryStorage())
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: model)
+        let header = """
+        {
+          "turns": [
+            {
+              "id": "t1",
+              "position": "400",
+              "revision": "3",
+              "state": "ended",
+              "outcome": "succeeded",
+              "started_at": "2026-12-21T10:00:00Z",
+              "duration_ms": 8000,
+              "summary": {"tool_calls": 2, "files_changed": 2, "added_lines": 6, "removed_lines": 3}
+            }
+          ],
+          "live": {"activity": {"state": "idle"}}
+        }
+        """
+        let upserts = [
+            #"{"id":"u1","position":"100","revision":"1","turn_id":"t1","kind":"user_message","blocks":[{"type":"text","body":{"text":"Update A and rename B"}}]}"#,
+            #"{"id":"w:e1","position":"200","revision":"2","turn_id":"t1","kind":"work","last_position":"350","tool_calls":2,"files_changed":2,"added_lines":6,"removed_lines":3}"#,
+            #"{"id":"tc-a","position":"300","revision":"2","turn_id":"t1","head":true,"kind":"tool_call","call_id":"call-a","name":"Edit","tool_kind":"edit","state":"succeeded","summary":"Sources/A.swift","display":{"type":"diff","files":[{"path":"Sources/A.swift","op":"modify","added":4,"removed":1,"diff":"-let oldVal = 1\n+let newVal = 42"}]}}"#,
+            #"{"id":"tc-b","position":"350","revision":"2","turn_id":"t1","head":true,"kind":"tool_call","call_id":"call-b","name":"Edit","tool_kind":"edit","state":"succeeded","summary":"Sources/B2.swift","display":{"type":"diff","files":[{"path":"Sources/B.swift","op":"move","move_to":"Sources/B2.swift","added":2,"removed":2}]}}"#,
+            #"{"id":"a1","position":"400","revision":"3","turn_id":"t1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"All edits complete."}}]}"#
+        ]
+        controller.applyPush(.apply(headerJSON: header, upserts: upserts, removed: []))
+
+        let rows = controller.timeline.visibleRows()
+        #expect(rows.contains { $0.id == "changes:t1" })
+        guard let chgRow = rows.first(where: { $0.id == "changes:t1" }),
+              case .turnChanges(let chg) = chgRow.entry.kind else {
+            Issue.record("Expected changes:t1 TurnChanges row")
+            return
+        }
+        #expect(chg.files.count == 2)
+        #expect(chg.files[0].path == "Sources/A.swift")
+        #expect(chg.files[1].moveTo == "Sources/B2.swift")
+
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: CGSize(width: 720, height: 520)))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        controller.snapToLatest()
+
+        let collapsedSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(collapsedSnap.scene.hitRegions.contains { $0.id == "chg:t1" })
+
+        controller.handleAction(id: "chg:t1", pointPt: .zero, modifiers: [], clickCount: 1)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        for frame in 0..<25 {
+            _ = controller.step(dt: 1.0 / 60.0, viewportPt: CGSize(width: 720, height: 520), now: 10.0 + Double(frame) * (1.0 / 60.0))
+        }
+        let expandedSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let expandedHits = Set(expandedSnap.scene.hitRegions.map(\.id))
+        #expect(expandedHits.contains("chg-file:t1:Sources/A.swift"))
+        #expect(expandedHits.contains("chg-file:t1:Sources/B.swift"))
+
+        controller.handleAction(id: "chg-file:t1:Sources/A.swift", pointPt: .zero, modifiers: [], clickCount: 1)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        for frame in 0..<25 {
+            _ = controller.step(dt: 1.0 / 60.0, viewportPt: CGSize(width: 720, height: 520), now: 20.0 + Double(frame) * (1.0 / 60.0))
+        }
+        let fileExpandedSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(fileExpandedSnap.scene.hitRegions.contains { $0.id == "chg-open:t1:Sources/A.swift" })
+    }
+
+    @MainActor
+    @Test func workingLiveStatusCarouselRollsStepsAndShowsPendingApproval() throws {
+        // 1. Folded live work run single-step carousel rolling + approval badge
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        let headerLiveFold = """
+        {
+          "turns": [{"id": "t2", "position": "400", "revision": "2", "state": "active", "started_at": "2026-12-21T10:01:00Z"}],
+          "live": {
+            "activity": {"state": "working", "since": "2026-12-21T10:01:00Z"},
+            "requests": [{"id": "req-9", "kind": "permission", "tool_call_id": "call-live-1", "title": "Bash", "options": [{"id": "yes", "label": "Allow"}]}]
+          }
+        }
+        """
+        let upserts = [
+            #"{"id":"u2","position":"100","revision":"1","turn_id":"t2","kind":"user_message","blocks":[{"type":"text","body":{"text":"Run tests"}}]}"#,
+            #"{"id":"w:live","position":"200","revision":"2","turn_id":"t2","kind":"work","last_position":"350","tool_calls":1}"#,
+            #"{"id":"tc1","position":"250","revision":"2","turn_id":"t2","kind":"tool_call","call_id":"call-live-1","name":"Bash","tool_kind":"bash","state":"running","summary":"swift test"}"#
+        ]
+        controller.applyPush(.apply(headerJSON: headerLiveFold, upserts: upserts, removed: []))
+
+        let rows = controller.timeline.visibleRows()
+        guard let foldRow = rows.first(where: { $0.id == "w:live" }) else {
+            Issue.record("Expected collapsed w:live workRun row")
+            return
+        }
+        #expect(foldRow.workStatus != nil)
+        #expect(foldRow.workStatus?.liveCount == 1)
+        #expect(foldRow.workStatus?.singleLiveStep != nil)
+        #expect(foldRow.workStatus?.askingLabel == "Needs approval")
+
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: CGSize(width: 720, height: 480)))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+
+        // Transition active step -> LiveStepTransition should advance smoothly over step() ticks, and 4 parallel calls produce "+1 more"
+        let updatedUpserts = [
+            #"{"id":"tc1","position":"250","revision":"3","turn_id":"t2","kind":"tool_call","call_id":"call-live-1","name":"Bash","tool_kind":"bash","state":"succeeded","summary":"swift test"}"#,
+            #"{"id":"tc2","position":"300","revision":"3","turn_id":"t2","kind":"tool_call","call_id":"call-live-2","name":"Grep","tool_kind":"search","state":"running","summary":"ZeroKit"}"#
+        ]
+        controller.applyPush(.apply(headerJSON: headerLiveFold, upserts: updatedUpserts, removed: []))
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        if let tr = controller.liveStepTransitions["w:live"] {
+            let p0 = tr.progress
+            _ = controller.step(dt: 0.08, viewportPt: CGSize(width: 720, height: 480), now: 100.0)
+            let p1 = controller.liveStepTransitions["w:live"]?.progress ?? 1.0
+            #expect(p1 >= p0)
+        }
+
+        let manyUpserts = [
+            #"{"id":"tc3","position":"310","revision":"4","turn_id":"t2","kind":"tool_call","call_id":"call-live-3","name":"Read","tool_kind":"read","state":"running","summary":"A.swift"}"#,
+            #"{"id":"tc4","position":"320","revision":"4","turn_id":"t2","kind":"tool_call","call_id":"call-live-4","name":"Read","tool_kind":"read","state":"running","summary":"B.swift"}"#,
+            #"{"id":"tc5","position":"330","revision":"4","turn_id":"t2","kind":"tool_call","call_id":"call-live-5","name":"Read","tool_kind":"read","state":"running","summary":"C.swift"}"#
+        ]
+        controller.applyPush(.apply(headerJSON: headerLiveFold, upserts: manyUpserts, removed: []))
+        let manyFold = controller.timeline.visibleRows().first(where: { $0.id == "w:live" })
+        #expect(manyFold?.workStatus?.liveCount == 4)
+        #expect(manyFold?.workStatus?.moreLiveCount == 1)
+
+        // 2. Standalone Working row when active turn has no active work fold
+        let standalone = ZeroKitChatController(machineId: "m1", paneId: "p2", model: nil)
+        standalone.applyPush(.apply(
+            headerJSON: #"{"turns":[{"id":"t3","position":"200","revision":"1","state":"active","started_at":"2026-12-21T10:02:00Z"}],"live":{"activity":{"state":"working"}}}"#,
+            upserts: [#"{"id":"u3","position":"100","revision":"1","turn_id":"t3","kind":"user_message","blocks":[{"type":"text","body":{"text":"Think"}}]}"#],
+            removed: []
+        ))
+        #expect(standalone.timeline.visibleRows().contains { $0.id == "working:t3" })
+    }
+
+    @MainActor
+    @Test func zeroKitDiffEngineAndViewerRenderCodeMarkdownAndUnifiedSplitDiffs() async throws {
+        // 1. Language detection + diff engine + inline UTF-16 ranges + fold toggle + search
+        let lang = ZeroKitViewerLanguage.detect(path: "Sources/App/Main.swift")
+        #expect(lang.id == "swift")
+        #expect(ZeroKitViewerLanguage.detect(path: "README.md").isMarkdown)
+
+        let oldLines = (1...30).map { $0 == 14 ? "let timeoutSeconds = 15" : "func line\($0)() {}" }
+        let newLines = (1...30).map { $0 == 14 ? "let timeoutSeconds = 30" : "func line\($0)() {}" }
+        let doc = ZeroKitDiffEngine.compute(
+            oldText: oldLines.joined(separator: "\n"),
+            newText: newLines.joined(separator: "\n"),
+            languageId: "swift"
+        )
+        #expect(doc.additions == 1)
+        #expect(doc.deletions == 1)
+        #expect(doc.hunkCount == 1)
+
+        let foldedProj = doc.project(expandedFoldIds: [])
+        #expect(foldedProj.unifiedRows.contains { if case .fold = $0 { return true }; return false })
+        #expect(foldedProj.splitRows.contains { if case .fold = $0 { return true }; return false })
+
+        // Verify intra-line diff highlights only the changed token suffix
+        let removedLine = foldedProj.unifiedRows.first {
+            if case .line(_, .removed, _, _, _, _) = $0 { return true }; return false
+        }
+        if case let .line(_, .removed, _, _, text, ranges)? = removedLine {
+            #expect(ranges.count == 1)
+            #expect((text as NSString).substring(with: ranges[0]) == "15")
+        } else {
+            Issue.record("Expected removed line with inline diff highlight")
+        }
+
+        // Unfolding expands all hidden unchanged context
+        let firstFoldId = foldedProj.unifiedRows.compactMap { row -> String? in
+            if case let .fold(id, _, _, _) = row { return id }; return nil
+        }.first
+        #expect(firstFoldId != nil)
+        let unfoldedProj = doc.project(expandedFoldIds: Set([firstFoldId!]))
+        #expect(unfoldedProj.unifiedRows.count > foldedProj.unifiedRows.count)
+
+        let searchHits = ZeroKitSearchEngine.findAll(query: "timeoutSeconds", inUnified: foldedProj.unifiedRows)
+        #expect(searchHits.count == 2)
+
+        // 2. End-to-end ZeroKitViewerController + headless Metal rendering across Source, Markdown, Unified Diff & Split Diff
+        let model = AppModel(storage: MemoryStorage())
+        let fakeAPI = MockViewerFilesAndGitAPI(
+            files: [
+                "Sources/Demo.swift": "import Foundation\n\nfunc greet(name: String) -> String {\n    return \"Hello, \\(name)\"\n}\n",
+                "README.md": "# Architecture\n\nSome **Markdown** text with `inline` code and a [link](Sources/Demo.swift).\n"
+            ],
+            oldSide: "let a = 1\nlet b = 2\nlet c = 3\nlet d = 4\nlet e = 5\nlet f = 6\nlet g = 7\nlet h = 8\nlet i = 9\nlet j = 10\n",
+            newSide: "let a = 1\nlet b = 200\nlet c = 3\nlet d = 4\nlet e = 5\nlet f = 6\nlet g = 7\nlet h = 8\nlet i = 9\nlet j = 10\n"
+        )
+        model.filesOverride = fakeAPI
+        model.gitOverride = fakeAPI
+
+        let viewer = ZeroKitViewerController(model: model)
+        let container = try ZeroKitViewerContainerView(controller: viewer)
+        container.frame = NSRect(origin: .zero, size: CGSize(width: 680, height: 480))
+        container.layoutSubtreeIfNeeded()
+
+        // Open Swift source file
+        model.filePanel.open(FileRef(machineId: "m1", scope: .workspace("ws1"), path: "Sources/Demo.swift"), line: 3, preview: false)
+        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        try await Task.sleep(for: .milliseconds(80))
+        let srcSnap = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(srcSnap.scene.needsBlurPyramid == false)
+        viewer.updateFindQuery("greet", jumpToFirst: true)
+        #expect(viewer.findMatches.count == 1)
+
+        // Open Markdown file (Preview & Source toggle)
+        model.filePanel.open(FileRef(machineId: "m1", scope: .workspace("ws1"), path: "README.md"), preview: false)
+        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        try await Task.sleep(for: .milliseconds(80))
+        let mdPreviewSnap = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(!mdPreviewSnap.scene.layerGlyphs.isEmpty)
+        viewer.command("togglePreview")
+        let mdSourceSnap = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(!mdSourceSnap.scene.layerGlyphs.isEmpty)
+
+        // Open Diff file (Unified & Split)
+        let cf = ChangedFile(
+            path: "Sources/Demo.swift",
+            section: "unstaged",
+            status: "modified",
+            old: GitSide(version: .head, path: "Sources/Demo.swift"),
+            new: GitSide(version: .worktree, path: "Sources/Demo.swift")
+        )
+        model.openChange(machineId: "m1", workspaceId: "ws1", file: cf, pinned: true)
+        if let p = model.filePanel.pendingOpen { viewer.open(p) }
+        try await Task.sleep(for: .milliseconds(80))
+
+        viewer.setDiffLayout("unified")
+        let uSnap = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(!uSnap.scene.layerGlyphs.isEmpty)
+
+        viewer.setDiffLayout("split")
+        let sSnap = try container.canvasView.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(!sSnap.scene.layerGlyphs.isEmpty)
+    }
+
+    private static func jsonStringLiteral(_ raw: String) -> String {
+        let data = try! JSONSerialization.data(withJSONObject: [raw])
+        let arr = String(data: data, encoding: .utf8)!
+        return String(arr.dropFirst().dropLast())
+    }
     #endif
 }
+
+#if os(macOS)
+private final class MockViewerFilesAndGitAPI: FilesAPI, GitAPI, @unchecked Sendable {
+    let files: [String: String]
+    let oldSide: String
+    let newSide: String
+
+    init(files: [String: String], oldSide: String, newSide: String) {
+        self.files = files
+        self.oldSide = oldSide
+        self.newSide = newSide
+    }
+
+    func fileTree(machineId: String, scope: FileScope) -> (any FileTreeHandle)? { nil }
+
+    func filesResolve(machineId: String, link: String, workspaceId: String?, terminalId: String?, conversationId: String?) async throws -> ResolvedFile {
+        ResolvedFile(root: FileRoot(scope: .workspace(workspaceId ?? "ws1"), dir: "/repo"),
+                     scope: .workspace(workspaceId ?? "ws1"), path: link, absolute: "/repo/\(link)",
+                     stat: FileStat(kind: "text", size: 100, revision: "rev1"))
+    }
+
+    func filesStat(machineId: String, scope: FileScope, path: String) async throws -> FileStat {
+        FileStat(kind: "text", size: UInt64(files[path]?.utf8.count ?? 0), revision: "rev1")
+    }
+
+    func filesRead(machineId: String, scope: FileScope, path: String, offset: UInt64, maxBytes: UInt64?, revision: String?) async throws -> FileChunk {
+        guard let content = files[path] else { throw FilesError(code: "not_found", message: path) }
+        return FileChunk(root: FileRoot(scope: scope, dir: "/repo"), path: path, kind: "text",
+                         size: UInt64(content.utf8.count), revision: "rev1",
+                         offset: 0, nextOffset: UInt64(content.utf8.count), eof: true, text: content)
+    }
+
+    func watchFile(machineId: String, scope: FileScope, path: String) -> (any FileWatchHandle)? { nil }
+
+    func changes(machineId: String, workspaceId: String) -> (any ChangesHandle)? { nil }
+
+    func readSide(machineId: String, workspaceId: String, side: GitSide) async throws -> SideContent {
+        let txt = (side.version == .head) ? oldSide : newSide
+        return SideContent(image: false, text: txt, size: UInt64(txt.utf8.count), revision: side.version == .head ? "h" : "w")
+    }
+
+    func gitDiff(machineId: String, workspaceId: String, file: ChangedFile, mergeBase: String?) async throws -> GitPatch {
+        GitPatch(patch: "@@ -1 +1 @@\n-old\n+new\n")
+    }
+}
+#endif

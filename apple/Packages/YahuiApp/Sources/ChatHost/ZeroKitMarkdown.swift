@@ -45,6 +45,37 @@ public enum ZeroKitMarkdown {
             case .inlineLocalImage(_, let alt): return alt
             }
         }
+
+        public var markdownText: String {
+            switch self {
+            case .text(let s, let style):
+                var out = s
+                if style.isCode {
+                    let ticks = s.contains("`") ? "`` " : "`"
+                    let close = s.contains("`") ? " ``" : "`"
+                    out = "\(ticks)\(s)\(close)"
+                } else {
+                    if style.isStrikethrough { out = "~~\(out)~~" }
+                    if style.isItalic { out = "*\(out)*" }
+                    if style.isBold { out = "**\(out)**" }
+                }
+                if let target = style.target {
+                    switch target {
+                    case .link(let url):
+                        if s != url { out = "[\(out)](\(url))" }
+                    case .remoteImage(let url, let alt, _):
+                        out = "![\(alt)](\(url))"
+                    case .herdr(let addr):
+                        if s != addr { out = addr }
+                    }
+                }
+                return out
+            case .inlineMath(_, let raw):
+                return raw
+            case .inlineLocalImage(let path, let alt):
+                return "![\(alt)](\(path))"
+            }
+        }
     }
 
     public enum TableAlignment: Equatable, Sendable {
@@ -97,6 +128,54 @@ public enum ZeroKitMarkdown {
                 case .localPath(let p, _, _): return alt.isEmpty ? p : alt
                 case .remoteURL(let u, _, _): return alt.isEmpty ? u : alt
                 case .contentRef(_, _, _, _, let name): return alt.isEmpty ? (name ?? "Image") : alt
+                }
+            case .thematicBreak:
+                return "---"
+            }
+        }
+
+        public var markdownText: String {
+            switch self {
+            case .heading(let level, let inlines):
+                return String(repeating: "#", count: max(1, min(6, level))) + " " + inlines.map(\.markdownText).joined()
+            case .paragraph(let inlines):
+                return inlines.map(\.markdownText).joined()
+            case .listItem(let indent, let marker, let task, let inlines):
+                let pad = String(repeating: "  ", count: max(0, indent))
+                let prefix = task.map { $0 == .checked ? "- [x] " : "- [ ] " } ?? "\(marker) "
+                return pad + prefix + inlines.map(\.markdownText).joined()
+            case .quote(let depth, let inlines):
+                return String(repeating: "> ", count: max(1, depth)) + inlines.map(\.markdownText).joined()
+            case .codeBlock(let language, let lines, _):
+                let fence = lines.contains(where: { $0.contains("```") }) ? "````" : "```"
+                return "\(fence)\(language ?? "")\n" + lines.joined(separator: "\n") + "\n\(fence)"
+            case .mermaid(let source):
+                return "```mermaid\n\(source)\n```"
+            case .mathBlock(let tex):
+                return "$$\n\(tex)\n$$"
+            case .table(let headers, let alignments, let rows):
+                let escCell: ([InlineNode]) -> String = { nodes in
+                    nodes.map(\.markdownText).joined().replacingOccurrences(of: "|", with: "\\|")
+                }
+                let headerLine = "| " + headers.map(escCell).joined(separator: " | ") + " |"
+                let sepLine = "| " + headers.indices.map { i in
+                    switch i < alignments.count ? alignments[i] : .leading {
+                    case .leading: return ":---"
+                    case .center: return ":---:"
+                    case .trailing: return "---:"
+                    }
+                }.joined(separator: " | ") + " |"
+                let bodyLines = rows.map { row in
+                    "| " + headers.indices.map { i in
+                        i < row.count ? escCell(row[i]) : ""
+                    }.joined(separator: " | ") + " |"
+                }
+                return ([headerLine, sepLine] + bodyLines).joined(separator: "\n")
+            case .image(let source, let alt):
+                switch source {
+                case .localPath(let p, _, _): return "![\(alt)](\(p))"
+                case .remoteURL(let u, _, _): return "![\(alt)](\(u))"
+                case .contentRef(_, _, _, _, let name): return "![\(alt.isEmpty ? (name ?? "image") : alt)]()"
                 }
             case .thematicBreak:
                 return "---"

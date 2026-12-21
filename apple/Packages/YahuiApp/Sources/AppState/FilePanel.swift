@@ -1,6 +1,11 @@
 import Foundation
 import Observation
 
+/// Which GUI renderer draws the File/Diff viewer (WebKit CodeMirror vs ZeroKit Metal).
+public enum ViewerRenderer: String, Codable, Sendable, CaseIterable {
+    case web, zerokit
+}
+
 /// The file panel's width state: the right sidebar
 /// hidden; its Files tab (the tree); the viewer beside the panes (they get
 /// narrower); the viewer over the pane area (the panes keep their size).
@@ -147,6 +152,26 @@ public struct FileViewerSnapshot: Codable, Equatable, Sendable {
     public var collapsedSections: Set<String> { didSet { if collapsedSections != oldValue { save() } } }
     /// The diff tabs' layout the user chose (`unified`, `split`).
     public var diffLayout: String { didSet { if diffLayout != oldValue { save() } } }
+    /// Which GUI renderer draws the File/Diff viewer (`zerokit` in preview builds, `web` by default otherwise).
+    public var viewerRenderer: ViewerRenderer = FilePanelStore.defaultViewerRenderer
+
+    private static var defaultViewerRenderer: ViewerRenderer {
+        if let raw = ProcessInfo.processInfo.environment["YAHUI_VIEWER_RENDERER"]?.lowercased() {
+            switch raw {
+            case "zerokit": return .zerokit
+            case "web": return .web
+            default: break
+            }
+        }
+        if Bundle.main.bundleIdentifier == "local.yahui.mac" {
+            return .zerokit
+        }
+        return .web
+    }
+
+    public func toggleViewerRenderer() {
+        viewerRenderer = (viewerRenderer == .zerokit) ? .web : .zerokit
+    }
     @ObservationIgnored private var comparisons: [String: String]
     /// The shown owner's key (`m/tab` or `m/ws`).
     public private(set) var key: String?
