@@ -277,6 +277,7 @@ extension ZeroKitChatController {
         isStatelessPrecise: Bool,
         viewportPt: CGSize
     ) {
+        pacing.scrollEvent(momentum: isPrecise && isMomentum)
         lastScrollWasPrecise = isPrecise
         collapseMayRestoreAutoFollow = false
         let eventTime = scrollEventTimeForTesting ?? currentScrollEventTimestamp() ?? lastStepNow

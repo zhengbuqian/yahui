@@ -1302,6 +1302,8 @@ struct ZeroKitViewerSelectionText {
     private var lastStepNow: CFTimeInterval = 0
     /// The time of the scroll event being handled, in place of the event's own timestamp (tests).
     var scrollEventTimeForTesting: CFTimeInterval?
+    /// Frame pacing, written to the log while the frame rate is shown.
+    let pacing = ZeroKitPacingRecorder(kind: .viewer)
 
     public let textSelection = NativeTextSelection()
     private var isSelectingText: Bool = false
@@ -1426,6 +1428,8 @@ struct ZeroKitViewerSelectionText {
 
     public func step(dt: Float, viewportPt: CGSize, now: CFTimeInterval) -> Bool {
         var active = false
+        pacing.stepBegan(enabled: viewer?.model.preferences.showFrameRate == true, target: now,
+                         momentum: momentum.isPending || isMomentumScrollActive)
         lastStepNow = now
         if isMomentumScrollActive && (now - lastMomentumEventTime) > 0.10 {
             isMomentumScrollActive = false
@@ -1473,7 +1477,11 @@ struct ZeroKitViewerSelectionText {
         } else {
             scrollbarAlpha = wantScrollbar
         }
-        return active
+        return pacing.stepEnded(active)
+    }
+
+    public func didCommitFrame(totalAppWorkMs: Double, cpuEncodeMs: Double, gpuExecMs: Double?) {
+        pacing.frameCommitted(canvas: canvasView, offset: scroll.offset, fingersOn: isDirectTouchGestureActive)
     }
 
     public func buildScene(
@@ -2876,6 +2884,7 @@ struct ZeroKitViewerSelectionText {
     public func handleVerticalScroll(deltaY: Float, isPrecise: Bool, began: Bool, ended: Bool, isMomentum: Bool,
                                      isStatelessPrecise: Bool, viewportPt: CGSize) {
         _ = viewportPt
+        pacing.scrollEvent(momentum: isPrecise && isMomentum)
         let eventTime = scrollEventTimeForTesting ?? currentScrollEventTimestamp() ?? lastStepNow
         if began {
             isDirectTouchGestureActive = isPrecise && !isMomentum

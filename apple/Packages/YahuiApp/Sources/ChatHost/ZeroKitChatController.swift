@@ -204,6 +204,8 @@ import simd
     var momentumEndPending = false
     /// The frame time the last `step` was for.
     var lastStepNow: CFTimeInterval = 0
+    /// Frame pacing, written to the log while the frame rate is shown (Mac).
+    let pacing = ZeroKitPacingRecorder(kind: .chat)
     /// The time of the scroll event being handled, in place of the event's own timestamp (tests).
     var scrollEventTimeForTesting: CFTimeInterval?
     private var wasScrollingInMotion: Bool = false
@@ -892,6 +894,7 @@ import simd
             isMomentumScrollActive = false
         }
 #if os(macOS)
+        pacing.stepBegan(enabled: showFrameRate, target: now, momentum: momentum.isPending || isMomentumScrollActive)
         if stepMomentum(dt: dt, now: now) {
             active = true
         }
@@ -1039,7 +1042,7 @@ import simd
         }
         wasScrollingInMotion = isScrollingInMotion
 
-        return active
+        return pacing.stepEnded(active)
     }
 
     public func buildScene(
