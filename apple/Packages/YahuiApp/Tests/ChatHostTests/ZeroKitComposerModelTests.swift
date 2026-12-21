@@ -9,10 +9,25 @@ import Testing
     var calls: [String] = []
     var sendReceipt = SendReceipt(receipt: "delivered", commandId: "c1")
     var settingReceipt = "delivered"
+    /// The attachments of each send.
+    var sentAttachments: [[String]] = []
+    /// The conversation's limits for attachments (nil: it takes none) and the uploads it began, by file name.
+    var policy: AttachmentPolicy?
+    var uploads: [String: ManualUpload] = [:]
 
     func send(_ text: String, attachments: [String], force: Bool) async -> SendReceipt {
         calls.append("send:\(text):\(force)")
+        sentAttachments.append(attachments)
         return sendReceipt
+    }
+    var attachmentPolicy: AttachmentPolicy? { policy }
+    func attachFile(path: String) throws -> any AttachmentUpload {
+        try attachBytes(name: (path as NSString).lastPathComponent, data: Data(count: 1))
+    }
+    func attachBytes(name: String, data: Data) throws -> any AttachmentUpload {
+        let u = ManualUpload(name: name, size: UInt64(data.count))
+        uploads[name] = u
+        return u
     }
     func stop() async -> (receipt: String, reason: String?, message: String?) { calls.append("stop"); return ("delivered", nil, nil) }
     func setSetting(category: String, value: String) async -> (receipt: String, reason: String?, message: String?, resultJSON: String?) {

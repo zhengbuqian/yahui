@@ -123,9 +123,11 @@ public struct ZeroKitCommandCatalog: Equatable, Sendable {
         self.notes = notes
     }
 
+    /// The conversation's `agent.commands`; no answer (it lists none, or it could not be asked) is an empty list, as
+    /// the chat page takes it (chat.js `commands`). Nil only for an answer that is not a list.
     public static func parse(_ rawJSON: String?) -> ZeroKitCommandCatalog? {
-        guard let rawJSON,
-              let data = rawJSON.data(using: .utf8),
+        guard let rawJSON else { return ZeroKitCommandCatalog() }
+        guard let data = rawJSON.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return nil
         }
@@ -591,7 +593,16 @@ public final class ZeroKitMentionCompleter {
     }
 }
 
-#if os(macOS)
+/// What attaching files asks of a conversation (`ChatSession`): its limits (nil: it takes no attachments) and the
+/// uploads.
+@MainActor public protocol ZeroKitAttachmentSession: AnyObject {
+    var attachmentPolicy: AttachmentPolicy? { get }
+    func attachFile(path: String) throws -> any AttachmentUpload
+    func attachBytes(name: String, data: Data) throws -> any AttachmentUpload
+}
+
+extension ChatSession: ZeroKitAttachmentSession {}
+
 /// Shared attachment manager backed by `ChatAttachmentDrafts.shared` so attachment chips
 /// seamlessly persist across conversation switches and Web <-> ZeroKit transitions.
 @MainActor @Observable
@@ -599,6 +610,8 @@ final class ZeroKitAttachmentManager {
     private(set) var chips: [AttachmentChip] = []
     private(set) var draftKey: String = ""
     @ObservationIgnored var onUploadsSettled: (() -> Void)?
+    /// The shown draft's chips changed (added, progressed, settled, removed, sent, another draft shown).
+    @ObservationIgnored var onChipsChanged: (() -> Void)?
 
     var hasUploading: Bool {
         chips.contains { $0.state == "preparing" || $0.state == "uploading" }
@@ -608,38 +621,26 @@ final class ZeroKitAttachmentManager {
         chips.contains { $0.state == "failed" }
     }
 
+    /// How much of the chips that have not failed is uploaded (0…1; chat.js `attsProgress`).
+    var progress: Double {
+        let up = chips.filter { $0.state != "failed" }
+        let total = up.reduce(UInt64(0)) { $0 + $1.size }
+        guard total > 0 else { return 0 }
+        let sent = up.reduce(UInt64(0)) { $0 + ($1.state == "ready" ? $1.size : min($1.sent, $1.size)) }
+        return Double(sent) / Double(total)
+    }
+
+    private func show(_ list: [AttachmentChip]) {
+        chips = list
+        onChipsChanged?()
+    }
+
     func sync(draftKey: String) {
         self.draftKey = draftKey
-        chips = ChatAttachmentDrafts.shared.chips[draftKey] ?? []
+        show(ChatAttachmentDrafts.shared.chips[draftKey] ?? [])
     }
 
-    func pickFiles(window: NSWindow?, session: ChatSession?) -> String? {
-        guard session?.attachmentPolicy != nil else { return "This agent takes no attachments" }
-        if let paths = ChatTestHooks.pickPaths {
-            ChatTestHooks.pickPaths = nil
-            for p in paths { addFile(path: p, session: session) }
-            return nil
-        }
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.prompt = "Attach"
-        let done: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
-            guard resp == .OK, let self else { return }
-            for u in panel.urls {
-                self.addFile(path: u.path, session: session)
-            }
-        }
-        if let window {
-            panel.beginSheetModal(for: window, completionHandler: done)
-        } else {
-            done(panel.runModal())
-        }
-        return nil
-    }
-
-    func addFile(path: String, session: ChatSession?) {
+    func addFile(path: String, session: (any ZeroKitAttachmentSession)?) {
         guard let s = session, let policy = s.attachmentPolicy else { return }
         let key = draftKey
         let url = URL(fileURLWithPath: path)
@@ -663,7 +664,7 @@ final class ZeroKitAttachmentManager {
         }
     }
 
-    func addBytes(name: String, mime: String?, data: Data, session: ChatSession?) {
+    func addBytes(name: String, mime: String?, data: Data, session: (any ZeroKitAttachmentSession)?) {
         guard let s = session, let policy = s.attachmentPolicy else { return }
         let key = draftKey
         let size = UInt64(data.count)
@@ -690,11 +691,11 @@ final class ZeroKitAttachmentManager {
             if c.state != "ready" { c.upload?.cancel() }
             list.removeAll { $0.id == id }
             ChatAttachmentDrafts.shared.chips[key] = list
-            chips = list
+            show(list)
         }
     }
 
-    func retry(_ id: String, session: ChatSession?) {
+    func retry(_ id: String, session: (any ZeroKitAttachmentSession)?) {
         guard let c = chips.first(where: { $0.id == id }) else { return }
         remove(id)
         if let p = c.path {
@@ -769,7 +770,7 @@ final class ZeroKitAttachmentManager {
         }
         ChatAttachmentDrafts.shared.chips[sendDraftKey] = list
         if draftKey == sendDraftKey {
-            chips = list
+            show(list)
         }
     }
 
@@ -787,7 +788,7 @@ final class ZeroKitAttachmentManager {
             list.append(k)
         }
         drafts.chips[key] = list
-        chips = list
+        show(list)
     }
 
     private func appendFailure(name: String, size: UInt64, error: String, draftKey key: String) {
@@ -795,7 +796,7 @@ final class ZeroKitAttachmentManager {
         var list = ChatAttachmentDrafts.shared.chips[key] ?? []
         list.append(AttachmentChip(id: "a\(ChatAttachmentDrafts.shared.seq)", name: name, size: size, state: "failed", error: error))
         ChatAttachmentDrafts.shared.chips[key] = list
-        if key == draftKey { chips = list }
+        if key == draftKey { show(list) }
     }
 
     private func startUpload(
@@ -820,7 +821,7 @@ final class ZeroKitAttachmentManager {
                 self.applyProgress(&list[idx], p)
                 ChatAttachmentDrafts.shared.chips[key] = list
                 if self.draftKey == key {
-                    self.chips = list
+                    self.show(list)
                     if !self.hasUploading {
                         self.onUploadsSettled?()
                     }
@@ -830,7 +831,7 @@ final class ZeroKitAttachmentManager {
         var list = ChatAttachmentDrafts.shared.chips[key] ?? []
         list.append(chip)
         ChatAttachmentDrafts.shared.chips[key] = list
-        if key == draftKey { chips = list }
+        if key == draftKey { show(list) }
     }
 
     private func applyProgress(_ c: inout AttachmentChip, _ p: AttachmentProgress) {
@@ -843,6 +844,36 @@ final class ZeroKitAttachmentManager {
         case .failed(let code, let message): c.state = "failed"; c.error = AttachmentLimits.text(code, message)
         case .cancelled: c.state = "failed"; c.error = AttachmentLimits.text("cancelled")
         }
+    }
+}
+
+#if os(macOS)
+extension ZeroKitAttachmentManager {
+    /// "+" on the Mac: the file panel (a sheet of `window`), or the paths the tests set (`ChatTestHooks.pickPaths`).
+    func pickFiles(window: NSWindow?, session: (any ZeroKitAttachmentSession)?) -> String? {
+        guard session?.attachmentPolicy != nil else { return "This agent takes no attachments" }
+        if let paths = ChatTestHooks.pickPaths {
+            ChatTestHooks.pickPaths = nil
+            for p in paths { addFile(path: p, session: session) }
+            return nil
+        }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.prompt = "Attach"
+        let done: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
+            guard resp == .OK, let self else { return }
+            for u in panel.urls {
+                self.addFile(path: u.path, session: session)
+            }
+        }
+        if let window {
+            panel.beginSheetModal(for: window, completionHandler: done)
+        } else {
+            done(panel.runModal())
+        }
+        return nil
     }
 }
 

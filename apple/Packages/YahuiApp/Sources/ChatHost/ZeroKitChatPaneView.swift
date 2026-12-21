@@ -380,7 +380,8 @@ public struct ZeroKitChatPaneContent: View {
         commandsLoading = true
         let raw = await session.commandsJSON()
         commandsLoading = false
-        if let parsed = ZeroKitCommandCatalog.parse(raw) {
+        // No answer leaves the list as it was (asked again next time).
+        if raw != nil, let parsed = ZeroKitCommandCatalog.parse(raw) {
             commandCatalog = parsed
         } else if force {
             commandCatalog = nil

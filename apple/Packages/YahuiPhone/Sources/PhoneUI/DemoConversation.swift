@@ -8,7 +8,7 @@ import Foundation
 /// one with "unknown" in it gets no result (Result unknown), one with "refuse" is refused (the terminal's
 /// input box has text). The model and the effort change by `setting.set`; attachments upload at once. Made long
 /// (`long`), it has two tasks: a sub-agent that runs (its conversation is `subagentId`, a short one of its own) and
-/// a background shell that finished.
+/// a background shell that finished; and more commands than the `/` list shows at once (`moreCommands`).
 final class DemoConversation: ConversationHandle, @unchecked Sendable {
     static let id = "demo-conversation"
     /// The running sub-agent's conversation.
@@ -238,11 +238,23 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
     }
     func close() { lock.withLock { continuation?.finish(); continuation = nil } }
 
+    /// The long demo's further commands: more than the `/` list shows at once, a project command that takes an
+    /// argument, one that moves the agent to a new session, one answered in the terminal, and a skill.
+    static let moreCommands = ","
+        + "{\"text\":\"/clear\",\"origin\":\"builtin\",\"description\":\"Start again with an empty context\"},"
+        + "{\"text\":\"/new\",\"behavior\":\"session_change\",\"origin\":\"builtin\",\"description\":\"Start a new session\"},"
+        + "{\"text\":\"/status\",\"origin\":\"builtin\",\"description\":\"Show the session's state\"},"
+        + "{\"text\":\"/doctor\",\"behavior\":\"terminal_answer\",\"origin\":\"builtin\",\"description\":\"Check the installation\"},"
+        + "{\"text\":\"/help\",\"origin\":\"builtin\",\"description\":\"List the commands\"},"
+        + "{\"text\":\"/review-plan\",\"origin\":\"project\",\"argument_hint\":\"[partition]\",\"description\":\"Review a compaction plan\"},"
+        + "{\"text\":\"/tidy-imports\",\"origin\":\"skill\",\"description\":\"Sort and group the imports\"}"
+
     func commandsJSON() async throws -> String {
         "{\"agent\":\"claude\",\"commands\":["
             + "{\"text\":\"/compact\",\"origin\":\"builtin\",\"description\":\"Compact the conversation\"},"
             + "{\"text\":\"/context\",\"origin\":\"builtin\",\"description\":\"Show the context window\"},"
-            + "{\"text\":\"/model\",\"behavior\":\"picker\",\"origin\":\"builtin\",\"description\":\"Choose the model\"}],"
+            + "{\"text\":\"/model\",\"behavior\":\"picker\",\"origin\":\"builtin\",\"description\":\"Choose the model\"}"
+            + (Self.long ? Self.moreCommands : "") + "],"
             + "\"settings\":["
             + "{\"category\":\"model\",\"switch\":\"command\",\"terminal_command\":\"/model\",\"options\":["
             + "{\"value\":\"opus\",\"label\":\"Opus 5.5\",\"description\":\"For complex work and everyday tasks\"},"

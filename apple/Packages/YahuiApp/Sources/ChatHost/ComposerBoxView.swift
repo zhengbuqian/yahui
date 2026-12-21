@@ -34,6 +34,8 @@ public struct ComposerBoxView: View {
     @State private var anywayAnswered = false
     /// Something is dragged over the box.
     @State private var dropTargeted = false
+    /// The glass box's top in the window: the `/` list's room above it.
+    @State private var glassTop: CGFloat = 0
     @FocusState private var focused: Bool
     @Environment(\.theme) private var theme
 
@@ -53,7 +55,29 @@ public struct ComposerBoxView: View {
         .onChange(of: focused) { _, on in
             // Which chat holds the keyboard (KeyboardHandoff): the box is not inside the page's web view.
             if let key = link.paneKey { KeyboardHandoff.chatFocus(key, on) }
-            if on { link.focused() }
+            // The keyboard put away closes the `/` list for the word typed.
+            if on { link.focused() } else { link.dismissCommands() }
+        }
+    }
+
+    /// The `/` list (`box.commands`: ZeroKit's composer gives it, the chat page draws its own) while the field holds
+    /// the keyboard, its bottom over the box's top; under it, up to the window's top, a tap closes it (for the word
+    /// typed) and does nothing else.
+    @ViewBuilder private var commandList: some View {
+        if active, focused, let c = box.commands {
+            ZStack(alignment: .bottom) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .padding(.horizontal, -20)
+                    .onTapGesture { link.dismissCommands() }
+                    .accessibilityHidden(true)
+                CommandList(commands: c, room: glassTop - 120) { link.command($0) }
+                    .padding(.bottom, 6)
+            }
+            // From the window's top down to the box's: the overlay starts at the box's top, so it is moved up by
+            // its own height (an offset moves the drawing, the taps and the accessibility frame together).
+            .frame(height: max(glassTop, 0), alignment: .bottom)
+            .offset(y: -max(glassTop, 0))
         }
     }
 
@@ -77,6 +101,9 @@ public struct ComposerBoxView: View {
                     StatusLine(status: s, details: s.details.map(box.detailsText), act: link.act).padding(.horizontal, 16).padding(.top, 10)
                 }
                 if let h = box.hintLine { HintLine(hint: h, act: link.act).padding(.horizontal, 16).padding(.top, 10) }
+                if let w = box.warning {
+                    HintLine(hint: w, act: link.act, id: "composer.warning").padding(.horizontal, 16).padding(.top, 10)
+                }
                 if !link.files.isEmpty || box.attach.queued { files }
                 field
                 controls
@@ -87,6 +114,9 @@ public struct ComposerBoxView: View {
         #endif
         // Its shadow reaches past the pane's bottom: the tab pager clips only its sides (PagerPages).
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { glassTop = $0 }
+        // The `/` list right above the box, over the conversation; it moves with the box (the keyboard).
+        .overlay(alignment: .top) { commandList }
         // Files, images and text dropped on it (an iPad plate): as a drop on the page.
         .overlay {
             if dropTargeted {
@@ -433,11 +463,102 @@ private struct StatusLine: View {
     }
 }
 
+/// The `/` list: a row per command matching the word typed (its name with the match marked, what it takes and what
+/// it does, `terminal` or `new session` where that is what it does), or one line instead (loading, none listed, none
+/// match). Rows of a full touch target; more than fit in its room scroll. A row puts its command in the box.
+private struct CommandList: View {
+    let commands: ComposerBox.Commands
+    /// The height it may take (the room above the box, below the bars).
+    let room: CGFloat
+    let choose: (String) -> Void
+    @Environment(\.theme) private var theme
+
+    static let rowHeight: CGFloat = 52
+    /// At most four rows and a half: a cut row says the list scrolls.
+    static let maxRows: CGFloat = 4.5
+
+    var body: some View {
+        Group {
+            if commands.rows.isEmpty {
+                HStack(spacing: 10) {
+                    if commands.state == "loading" { ProgressView().controlSize(.small) }
+                    Text(commands.text ?? "")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(minHeight: 44)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("composer.commands.note")
+            } else {
+                let rows = min(CGFloat(commands.rows.count), Self.maxRows, max(floor(room / Self.rowHeight) - 0.5, 1.5))
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(commands.rows.enumerated()), id: \.element.id) { i, r in
+                            row(r, last: i == commands.rows.count - 1)
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: (rows * Self.rowHeight).rounded())
+                .accessibilityIdentifier("composer.commands.rows")
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("composer.commands")
+    }
+
+    private func row(_ r: ComposerBox.Commands.Row, last: Bool) -> some View {
+        let p = r.parts
+        return Button { choose(r.text) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: r.skill ? "sparkles" : "slash.circle")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(p.lead)\(Text(p.match).foregroundStyle(theme.color(.link)))\(p.rest)")
+                        .font(.body.monospaced().weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let d = r.detail {
+                        Text(d).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                if let t = r.tag {
+                    Text(t).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(height: Self.rowHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(CommandRowStyle())
+        .overlay(alignment: .bottom) { if !last { Divider().padding(.leading, 52) } }
+        .accessibilityIdentifier("composer.command.\(r.text)")
+    }
+}
+
+/// A row of the `/` list: shaded while the finger is on it.
+private struct CommandRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background(configuration.isPressed ? Color(uiColor: .systemFill) : Color.clear)
+    }
+}
+
 /// Why Send is off, over the message (the page's tray line): a warning with the terminal's mark and Open
-/// terminal when the terminal is the way out, else a quiet line.
+/// terminal when the terminal is the way out, else a quiet line. Also a command's warning (`ComposerBox.warning`).
 private struct HintLine: View {
     let hint: ComposerBox.Hint
     let act: (String) -> Void
+    var id = "composer.hint"
     @Environment(\.theme) private var theme
 
     var body: some View {
@@ -464,14 +585,14 @@ private struct HintLine: View {
                             .frame(minHeight: 36)
                             .contentShape(Rectangle())
                             .disabled(!a.on)
-                            .accessibilityIdentifier("composer.hint.\(a.act)")
+                            .accessibilityIdentifier("\(id).\(a.act)")
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("composer.hint")
+        .accessibilityIdentifier(id)
     }
 }
 

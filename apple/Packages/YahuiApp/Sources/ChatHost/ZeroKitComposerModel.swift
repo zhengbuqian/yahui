@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 /// A JSON value, or null.
 private func nul(_ v: Any?) -> Any { v ?? NSNull() }
 
-/// What the composer asks of its conversation (`ChatSession`).
-@MainActor public protocol ZeroKitComposerSession: AnyObject {
+/// What the composer asks of its conversation (`ChatSession`), its attachments included.
+@MainActor public protocol ZeroKitComposerSession: ZeroKitAttachmentSession {
     func send(_ text: String, attachments: [String], force: Bool) async -> SendReceipt
     func stop() async -> (receipt: String, reason: String?, message: String?)
     func setSetting(category: String, value: String) async -> (receipt: String, reason: String?, message: String?, resultJSON: String?)
@@ -25,9 +25,10 @@ extension ChatSession: ZeroKitComposerSession {}
 
 /// The composer of a ZeroKit chat, without any view: the draft, what Send does in each state of the conversation,
 /// Stop, its own send followed to its result, the send gate and Send anyway, the model and effort, the context
-/// reading. The same rules as the chat page's composer (chat.js `sendState`, `statusLine`, `sendHint`,
-/// `nativeState`); `boxState()` is what the touch message box draws (`ComposerBox`), field for field as the page
-/// gives it.
+/// reading, the draft's attachments and a send that waits for their uploads, the `/` list. The same rules as the
+/// chat page's composer (chat.js `sendState`, `statusLine`, `sendHint`, `send`, `setAttachments`, `nativeState`;
+/// commands.js `menu`, `warning`); `boxState()` is what the touch message box draws (`ComposerBox`), field for
+/// field as the page gives it, with the `/` list and its warning line, which the page draws itself.
 @MainActor @Observable public final class ZeroKitComposerModel {
     /// Its own send, from Send until it is delivered or refused (the text stays, read-only).
     public struct Own: Equatable, Sendable {
@@ -101,6 +102,21 @@ extension ChatSession: ZeroKitComposerSession {}
     @ObservationIgnored public var onSent: (() -> Void)?
     /// A setting chosen in the agent's own picker: its command typed in the terminal, then the terminal shown.
     @ObservationIgnored public var onPicker: ((String) -> Void)?
+    /// "+": the host's pickers (`photos` or `files`); what is picked comes back through `addFile`.
+    @ObservationIgnored public var onPick: ((String) -> Void)?
+    /// A notice for the user (a file dropped on a conversation that takes none).
+    @ObservationIgnored public var onNotice: ((String) -> Void)?
+    /// The draft's chips changed (`ChatComposerLink.setFiles` draws them).
+    @ObservationIgnored var onFiles: (([AttachmentChip]) -> Void)?
+
+    /// The draft's attachments, kept per conversation (`ChatAttachmentDrafts`) and uploaded through it.
+    @ObservationIgnored let attachments = ZeroKitAttachmentManager()
+    /// Send pressed during an upload: the chips it waits for (chat.js `atts.queued`); nil: no send waits.
+    public private(set) var queued: [String]?
+    /// The machine of the draft's conversation (where a sent message's images are kept for the transcript).
+    @ObservationIgnored private var machineId: String?
+    /// The `/` list is closed for this draft (the user closed it, or a complete command was chosen).
+    @ObservationIgnored private var closedFor: String?
 
     /// Commands let go here (Unblock, Dismiss): their text is the user's again, never sent again.
     @ObservationIgnored private var letGo: Set<String> = []
@@ -117,7 +133,9 @@ extension ChatSession: ZeroKitComposerSession {}
     /// The sub-agent shown from the tasks sheet and its state as last told.
     @ObservationIgnored private var shownTask: (id: String, state: String?)?
 
-    public init() {}
+    public init() {
+        attachments.onChipsChanged = { [weak self] in self?.chipsChanged() }
+    }
 
     // MARK: - What comes in
 
@@ -140,16 +158,26 @@ extension ChatSession: ZeroKitComposerSession {}
         publish()
     }
 
-    /// The agent's commands and setting choices.
+    /// The agent's commands and setting choices; nil: not answered yet (the `/` list says it is loading them).
     public func setCatalog(_ c: ZeroKitCommandCatalog?) {
         catalog = c
         publish()
     }
 
-    /// Another conversation: its draft, nothing of the last one's sends.
+    /// The draft's conversation (`draftKey`: `machine/conversation`, the pane's while it shows none): its chips are
+    /// shown, and those it sends are kept for the transcript under `machineId`.
+    public func attachScope(machineId: String, draftKey: String) {
+        guard machineId != self.machineId || draftKey != attachments.draftKey else { return }
+        self.machineId = machineId
+        attachments.sync(draftKey: draftKey)
+    }
+
+    /// Another conversation: its draft, nothing of the last one's sends (a send waiting for its uploads ends; its
+    /// chips stay with that conversation's draft). Its chips come with `attachScope`.
     public func reset(draft: String) {
         self.draft = draft
         own = nil; receipt = nil; anyway = nil; letGo = []
+        queued = nil; closedFor = nil
         settingBusy = nil; settingFailed = nil; settingUnconfirmed = nil
         verifyBusy = false; verifyNote = nil; contextOpen = false
         ticker?.cancel(); ticker = nil
@@ -185,8 +213,12 @@ extension ChatSession: ZeroKitComposerSession {}
     }
     var dialogOpen: Bool { caps.unavailable["prompt.submit"] == "request_pending" }
     var canInterrupt: Bool { composer.mode == "send" && caps.canStop }
-    /// With an empty draft the button is Stop while Stop can be sent; otherwise Send.
-    public var sendIsStop: Bool { blank && canInterrupt }
+    /// The draft has attachments (chips, whatever their state).
+    var hasFiles: Bool { !attachments.chips.isEmpty }
+    /// The conversation's limits for attachments; nil: it takes none ("+" is not offered).
+    var policy: AttachmentPolicy? { session?.attachmentPolicy }
+    /// With an empty draft and no attachment the button is Stop while Stop can be sent; otherwise Send.
+    public var sendIsStop: Bool { blank && !hasFiles && canInterrupt }
     var unreachable: Bool { caps.unavailable.values.contains("unreachable") }
     /// What needs the machine is not offered while no hub reaches it.
     private func may(_ act: String) -> Bool {
@@ -197,6 +229,8 @@ extension ChatSession: ZeroKitComposerSession {}
 
     struct SendState: Equatable {
         var kind: String, busy: Bool, halting: Bool, disabled: Bool, why: String, off: String?, label: String
+        /// An attachment uploads; `progress` in percent.
+        var uploading = false, progress = 0
     }
 
     func sendState() -> SendState {
@@ -205,17 +239,23 @@ extension ChatSession: ZeroKitComposerSession {}
         let halting = stopping && outbox.contains {
             $0.kind == "agent.interrupt" && $0.unconfirmed == nil && ($0.receipt == "pending" || $0.receipt == "delivered")
         }
-        var disabled: Bool, why: String
+        var disabled: Bool, why: String, off: String? = nil, up = false
         if composer.mode != "send" { disabled = true; why = composer.reason }
         else if stopping { disabled = false; why = halting ? "Stopping…" : "Interrupt" }
         else if locked { disabled = true; why = busy ? "Sending…" : "Its result is not known yet" }
         else if dialogOpen { disabled = true; why = words("request_pending") }
         else {
-            disabled = !composer.canSend || blank
-            why = !composer.canSend ? words(composer.sendReason) : "Send (↩)"
+            let bad = attachments.hasFailed
+            up = attachments.hasUploading
+            disabled = !composer.canSend || (blank && !hasFiles) || bad
+            why = !composer.canSend ? words(composer.sendReason) : bad ? "Remove or retry the attachment that failed"
+                : up ? (queued != nil ? "Sends when the upload finishes · esc cancels" : "Uploading…") : "Send (↩)"
+            // Not for a send that is off for its reason: the hint says it.
+            if composer.canSend && bad { off = why }
         }
         return SendState(kind: stopping ? "stop" : "send", busy: busy, halting: halting, disabled: disabled, why: why,
-                         off: nil, label: stopping ? "Stop response" : busy ? "Sending" : "Send")
+                         off: disabled ? off : nil, label: stopping ? "Stop response" : busy ? "Sending" : "Send",
+                         uploading: up, progress: up ? Int((attachments.progress * 100).rounded()) : 0)
     }
 
     struct Hint: Equatable {
@@ -559,9 +599,54 @@ extension ChatSession: ZeroKitComposerSession {}
         dismissed = now
     }
 
+    // MARK: - The `/` list (commands.js `menu`, chat.js `menuState`, `renderMenu`)
+
+    struct Menu: Equatable {
+        /// `rows`, `loading` (the commands not answered yet), `unlisted` (the agent lists none), `empty` (none match).
+        var state: String
+        /// What the list says instead of rows.
+        var text: String?
+        var rows: [ZeroKitCommandCatalog.CommandMatch]
+    }
+
+    /// The list while the whole draft is a command word being typed (`/word`, `$word`), unless it was closed for
+    /// this draft; nil: closed. Not while its own send is on its way, nor outside the send mode.
+    func menu() -> Menu? {
+        guard composer.mode == "send", !locked, ZeroKitCommandCatalog.slashQuery(draft) != nil, closedFor != draft else { return nil }
+        guard let catalog else { return Menu(state: "loading", text: "Loading commands from \(agentName)…", rows: []) }
+        if catalog.commands.isEmpty {
+            return Menu(state: "unlisted", text: "\(agentName)'s commands aren't listed here. Type it and press ↩; it's sent as typed.", rows: [])
+        }
+        let rows = catalog.slashMatches(for: draft, closedFor: nil) ?? []
+        if rows.isEmpty {
+            return Menu(state: "empty", text: "No commands match \"\(draft.trimmingCharacters(in: .whitespacesAndNewlines))\". It's sent as typed.", rows: [])
+        }
+        return Menu(state: "rows", text: nil, rows: rows)
+    }
+
+    private func menuJSON(_ m: Menu) -> [String: Any] {
+        ["state": m.state, "text": nul(m.text), "rows": m.rows.map { r -> [String: Any] in
+            let c = r.item
+            let tag: String? = c.behavior == "session_change" ? "new session"
+                : c.behavior == "picker" || c.behavior == "terminal_answer" ? "terminal" : nil
+            return ["text": c.text, "at": r.matchOffset, "len": r.matchLength, "hint": nul(c.argumentHint.flatMap { $0.isEmpty ? nil : $0 }),
+                    "description": nul(c.description.flatMap { $0.isEmpty ? nil : $0 }), "tag": nul(tag), "skill": c.origin == "skill"]
+        }]
+    }
+
+    /// A command in the box while the list is closed: what it will do that the chat cannot show (commands.js
+    /// `warning`), with Open terminal when the terminal answers it. Only while a prompt can be typed now.
+    func warningState() -> [String: Any]? {
+        guard menu() == nil, composer.mode == "send", composer.canSend, !dialogOpen,
+              let w = catalog?.warning(for: draft, agentName: agentName) else { return nil }
+        let acts = w.needsTerminal && canOpenTerminal && may("open-terminal") ? [Self.actJSON(Act(act: "open-terminal", label: "Open terminal"))] : []
+        return ["text": w.text, "terminal": w.needsTerminal, "note": NSNull(), "acts": acts]
+    }
+
     // MARK: - The box's state
 
-    /// What the touch message box draws (`ComposerBox`, as chat.js `nativeState` gives it).
+    /// What the touch message box draws (`ComposerBox`, as chat.js `nativeState` gives it, with the `/` list and its
+    /// warning, which the page draws itself).
     public func boxState() -> [String: Any] {
         if draft != seenDraft { seenDraft = draft; textRev += 1 }
         let s = sendState(), hint = sendHint(), line = hint.flatMap { $0.reason == "request_pending" ? nil : $0 }
@@ -570,10 +655,12 @@ extension ChatSession: ZeroKitComposerSession {}
             "mode": mode, "reason": mode == "send" ? "" : composer.reason, "agent": agentName,
             "text": draft, "textRev": textRev, "focusRev": focusRev, "placeholder": placeholder(),
             "editable": mode == "send" && !asking, "locked": locked, "asking": asking, "moved": moved,
-            "send": ["kind": s.kind, "busy": s.busy, "halting": s.halting, "uploading": false, "progress": 0,
+            "send": ["kind": s.kind, "busy": s.busy, "halting": s.halting, "uploading": s.uploading, "progress": s.progress,
                      "enabled": !s.disabled, "label": s.label, "why": nul(s.disabled ? s.off : nil)] as [String: Any],
             "confirm": nul(anyway.map { ["text": $0] }),
-            "attach": ["can": false, "queued": false],
+            "attach": ["can": policy != nil && mode == "send", "queued": queued != nil],
+            "commands": nul(menu().map(menuJSON)),
+            "warning": nul(warningState()),
             "chips": mode == "readonly" ? [] : chipStates(),
             "context": nul(contextState()),
             "rateLimits": [Any](),
@@ -643,17 +730,33 @@ extension ChatSession: ZeroKitComposerSession {}
         sendIsStop ? stop() : send(force: false)
     }
 
-    /// Sends the draft; `force`: Send anyway, confirmed (also while Send is off).
+    /// Sends the draft and its attachments; `force`: Send anyway, confirmed (also while Send is off). Not while an
+    /// attachment failed. While one uploads the send waits for it (`queued`; sent once the uploads are done, never
+    /// with `force`).
     @discardableResult public func send(force: Bool) -> Task<Void, Never>? {
-        guard composer.mode == "send", composer.canSend || force, own == nil, !blank, !dialogOpen, let session else { return nil }
-        let text = draft
+        guard composer.mode == "send", composer.canSend || force, own == nil, !blank || hasFiles, !dialogOpen, let session,
+              !attachments.hasFailed else { return nil }
+        if attachments.hasUploading {
+            if !force { queued = attachments.chips.map(\.id); publish() }
+            return nil
+        }
+        queued = nil
+        guard let files = attachments.prepareSentPayload() else { return nil }
+        let text = draft, key = attachments.draftKey, mid = machineId ?? ""
         own = Own(id: nil, state: "sending", text: text)
         receipt = nil
         publish()
         onSent?()
         return Task { @MainActor [weak self] in
-            let r = await session.send(text, attachments: [], force: force)
-            guard let self, let o = self.own, o.id == nil, o.text == text else { return }
+            let r = await session.send(text, attachments: files.attachmentIds, force: force)
+            guard let self else { return }
+            // Delivered or on its way: the chips go (kept for a message taken back, its images for the transcript);
+            // refused for an attachment: that chip says why.
+            if !files.chipIds.isEmpty {
+                self.attachments.completeSend(chipIds: files.chipIds, sentPairs: files.sentPairs, machineId: mid, commandId: r.commandId,
+                                              receipt: r.receipt, reason: r.reason, draftKey: key)
+            }
+            guard let o = self.own, o.id == nil, o.text == text else { return }
             if r.receipt == "refused" {
                 self.ownRefused(Refusal(reason: r.reason, message: r.message, overridable: r.overridable, diagnosis: r.diagnosis), commandId: r.commandId)
             } else if r.receipt == "delivered" || r.commandId == nil {
@@ -832,13 +935,87 @@ extension ChatSession: ZeroKitComposerSession {}
         publish()
     }
 
-    /// Messages taken back out of the agent's queue (its Edit): above the draft, the field takes the keyboard.
-    public func takeBack(_ texts: [String]) {
+    /// Messages taken back out of the agent's queue (its Edit): above the draft, their attachments as chips again
+    /// (ready; the machine may have let them expire, which the next send says on the chip); the field takes the
+    /// keyboard.
+    public func takeBack(_ texts: [String], attachments ids: [String] = []) {
         let joined = texts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
-        guard !joined.isEmpty, !locked else { return }
-        draft = draft.isEmpty ? joined : joined + "\n" + draft
+        guard !joined.isEmpty || !ids.isEmpty, !locked else { return }
+        if !joined.isEmpty {
+            draft = draft.isEmpty ? joined : joined + "\n" + draft
+            onDraft?(draft)
+        }
+        attachments.restoreTakenBack(ids)
+        focusRev += 1
+        publish()
+    }
+
+    // MARK: - Attachments (chat.js `attach`, `file`, `cancelQueued`, `setAttachments`)
+
+    /// "+": the host's pickers, while the conversation takes attachments and the box sends.
+    public func attach(_ source: String) {
+        guard policy != nil, composer.mode == "send" else { return }
+        onPick?(source == "photos" ? "photos" : "files")
+    }
+
+    /// A file picked or dropped: a chip, uploaded under the conversation's limits (over them: a failed chip saying
+    /// why).
+    public func addFile(name: String, mime: String?, data: Data) {
+        attachments.addBytes(name: name, mime: mime, data: data, session: session)
+    }
+
+    /// A file dropped on the box: attached as a picked one; a conversation that takes none says so.
+    public func dropFile(_ suggested: String?, type: UTType, data: Data) {
+        guard policy != nil else { onNotice?(L10n.t("composer.noAttachments")); return }
+        var name = suggested ?? "Dropped"
+        if (name as NSString).pathExtension.isEmpty, let ext = type.preferredFilenameExtension { name += "." + ext }
+        addFile(name: name, mime: type.preferredMIMEType, data: data)
+    }
+
+    /// A chip's × (an upload is cancelled; a ready one is not sent) or Retry (attached again from its bytes or
+    /// file). Not while its message is on its way: the chips go with it.
+    public func file(_ kind: String, _ id: String) {
+        guard !locked else { return }
+        if kind == "retry" { attachments.retry(id, session: session) } else { attachments.remove(id) }
+    }
+
+    /// A send waiting for its uploads, cancelled (the draft and its chips stay).
+    public func cancelQueued() {
+        guard queued != nil else { return }
+        queued = nil
+        publish()
+    }
+
+    /// The chips changed. A send waiting for them goes once they are all uploaded (none failed); a list without
+    /// one of the chips it waits for (removed, or another conversation's) ends the wait.
+    private func chipsChanged() {
+        if let q = queued, !q.allSatisfy({ id in attachments.chips.contains { $0.id == id } }) { queued = nil }
+        if queued != nil, !attachments.hasUploading {
+            queued = nil
+            if !attachments.hasFailed { send(force: false) }
+        }
+        onFiles?(attachments.chips)
+        publish()
+    }
+
+    // MARK: - The `/` list's actions (chat.js `insertCommand`, `dismissPopups`)
+
+    /// A row of the list chosen: its command is the draft (a space after one that takes arguments); the field keeps
+    /// the keyboard. A command without arguments is complete: the list stays closed for it.
+    public func command(_ text: String) {
+        guard !locked, composer.mode == "send", let c = catalog?.commands.first(where: { $0.text == text }) else { return }
+        draft = ZeroKitCommandCatalog.insertion(for: c)
+        closedFor = (c.argumentHint ?? "").isEmpty ? draft : nil
         onDraft?(draft)
         focusRev += 1
+        publish()
+    }
+
+    /// The list closed by the user (a tap outside it, the keyboard put away): closed for this draft; a change of the
+    /// draft opens it again.
+    public func dismissCommands() {
+        guard menu() != nil else { return }
+        closedFor = draft
         publish()
     }
 }
@@ -863,11 +1040,13 @@ extension ChatSession: ZeroKitComposerSession {}
     func picker(_ category: String) { model.picker(category) }
     func context(_ open: Bool) { model.context(open) }
     func task(_ id: String) { model.task(id) }
-    func attach(_ source: String) {}
-    func file(_ kind: String, _ id: String) {}
-    func cancelQueued() {}
+    func attach(_ source: String) { model.attach(source) }
+    func file(_ kind: String, _ id: String) { model.file(kind, id) }
+    func cancelQueued() { model.cancelQueued() }
     func focused() {}
     func open(_ url: String) { model.open(url) }
     func dropText(_ text: String, quote: Bool) { model.dropText(text, quote: quote) }
-    func dropFile(_ suggested: String?, type: UTType, data: Data) {}
+    func dropFile(_ suggested: String?, type: UTType, data: Data) { model.dropFile(suggested, type: type, data: data) }
+    func command(_ text: String) { model.command(text) }
+    func dismissCommands() { model.dismissCommands() }
 }

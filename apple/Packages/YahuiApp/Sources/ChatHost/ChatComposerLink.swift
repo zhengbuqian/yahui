@@ -40,6 +40,11 @@ import UniformTypeIdentifiers
     func dropText(_ text: String, quote: Bool)
     /// A file or an image dropped on the box, under the host's limits.
     func dropFile(_ suggested: String?, type: UTType, data: Data)
+    /// A row of the box's `/` list chosen (its command's text). The box draws the list only from a state that has
+    /// one (`ComposerBox.commands`), which the chat page never gives: it draws its own.
+    func command(_ text: String)
+    /// The box's `/` list closed by the user (a tap outside it, the keyboard put away).
+    func dismissCommands()
 }
 
 /// The native message box on touch (the iPhone's pane, the iPad's chat plate) and its backend. The backend keeps
@@ -119,6 +124,10 @@ import UniformTypeIdentifiers
     public func focused() { backend?.focused() }
     public func open(_ url: String) { backend?.open(url) }
     func dropText(_ text: String, quote: Bool) { backend?.dropText(text, quote: quote) }
+    /// A row of the `/` list: its command put in the box.
+    public func command(_ text: String) { backend?.command(text) }
+    /// The `/` list closed for the word typed.
+    public func dismissCommands() { backend?.dismissCommands() }
 }
 
 /// The chat page as the box's backend: every action is the page's `yahuiChat.composer.*`, which applies the web
@@ -167,6 +176,9 @@ import UniformTypeIdentifiers
         controller?.dropFile(suggested, type: type, data: data)
         #endif
     }
+    /// The page draws its own `/` list and takes its rows there: the box draws none for it.
+    func command(_ text: String) {}
+    func dismissCommands() {}
 }
 
 #if os(iOS)

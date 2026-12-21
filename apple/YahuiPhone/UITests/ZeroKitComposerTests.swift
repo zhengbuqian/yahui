@@ -78,6 +78,8 @@ final class ZeroKitComposerTests: XCTestCase {
         app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"]
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_DEMO_LONG"] = "1"
+        // "+" picks an image without the system's pickers.
+        app.launchEnvironment["YAHUI_UITEST_PICK"] = "1"
         app.launch()
         app.showHomeTab("Settings")
         wait(el("settings.appearance"), 10, "Settings › Appearance").tap()
@@ -209,5 +211,118 @@ final class ZeroKitComposerTests: XCTestCase {
         XCTAssertTrue(waitFor(5) { !self.el("taskSheet").exists }, "Done closes the sheet")
         XCTAssertTrue(box.exists, "the box again")
         shot("zkc-23-tasks-closed")
+    }
+
+    var chips: XCUIElementQuery { app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'composer.file.'")) }
+
+    /// "+" offers Photo Library and Choose Files; a file picked (the pick stubbed: YAHUI_UITEST_PICK) is a chip in the
+    /// box, which × removes; picked again and sent with a message, the chip goes with it and the message arrives.
+    func testAttachments() {
+        openChat()
+        let add = wait(el("composer.add"), 10, "the box's +")
+        add.tap()
+        wait(app.buttons["Choose Files"], 5, "Choose Files")
+        XCTAssertTrue(app.buttons["Photo Library"].exists, "Photo Library")
+        shot("zkc-30-plus-menu")
+        app.buttons["Choose Files"].tap()
+        XCTAssertTrue(waitFor(5) { self.chips.count == 1 }, "a chip")
+        XCTAssertTrue(chips.firstMatch.staticTexts["picked.png"].exists, "the file's name on its chip")
+        XCTAssertTrue(waitFor(5) { self.sendButton.isEnabled }, "uploaded: a file alone can be sent")
+        shot("zkc-31-chip")
+
+        // × removes it.
+        wait(app.buttons["Remove picked.png"], 5, "the chip's ×").tap()
+        XCTAssertTrue(waitFor(5) { self.chips.count == 0 }, "removed")
+        XCTAssertFalse(sendButton.isEnabled, "nothing to send")
+        shot("zkc-32-chip-removed")
+
+        // Picked again, sent with a message: Sending, the chip goes with it; delivered, the box is empty.
+        add.tap()
+        wait(app.buttons["Choose Files"], 5, "Choose Files").tap()
+        XCTAssertTrue(waitFor(5) { self.chips.count == 1 }, "a chip again")
+        field.tap()
+        wait(keyboard, 10, "the keyboard")
+        let prompt = "What colour is the picked image"
+        field.typeText(prompt)
+        XCTAssertTrue(waitFor(5) { self.sendButton.isEnabled }, "Send")
+        shot("zkc-33-chip-and-text")
+        sendButton.tap()
+        XCTAssertTrue(waitFor(3) { self.sendButton.label == "Sending" }, "Sending: \(sendButton.label)")
+        XCTAssertTrue(waitFor(3) { self.chips.count == 0 }, "the chip goes with the message")
+        XCTAssertEqual(value(field), prompt, "the text stays while it is on its way")
+        shot("zkc-34-sending-with-file")
+        XCTAssertTrue(waitFor(15) { self.sendButton.label == "Send" && self.value(self.field) != prompt }, "delivered: the box empty (\(value(field)))")
+        XCTAssertTrue(waitFor(10) { self.state()["lastItem"] == self.oneWord(prompt) }, "the message in the transcript")
+        shot("zkc-35-sent-with-file")
+    }
+
+    /// The `/` list over the box: "/" opens it with rows of a full touch target, more than fit scroll; the word typed
+    /// filters it; a row puts its command in the box, which keeps the keyboard. A tap outside closes it for the word
+    /// (the keyboard stays); the keyboard put away and back, it stays closed for that word, and opens again as the word
+    /// changes. A command answered in the terminal is warned about above the message.
+    func testCommandList() {
+        openChat()
+        field.tap()
+        wait(keyboard, 10, "the keyboard")
+        field.typeText("/")
+        let list = wait(el("composer.commands"), 5, "the / list")
+        let compact = wait(el("composer.command./compact"), 5, "the first row")
+        shot("zkc-40-command-list")
+        XCTAssertGreaterThanOrEqual(compact.frame.height, 44, "a full touch target: \(compact.frame)")
+        XCTAssertLessThanOrEqual(list.frame.maxY, field.frame.minY, "above the box: \(list.frame) field \(field.frame)")
+        XCTAssertGreaterThan(list.frame.minY, 0, "on screen: \(list.frame)")
+        let last = el("composer.command./tidy-imports")
+        XCTAssertFalse(last.exists && last.isHittable, "more rows than fit")
+        list.swipeUp()
+        XCTAssertTrue(waitFor(5) { last.exists && last.isHittable }, "the list scrolls to its last row")
+        shot("zkc-41-command-list-scrolled")
+
+        // The word filters it.
+        field.typeText("co")
+        XCTAssertTrue(waitFor(5) { self.el("composer.command./context").exists && !self.el("composer.command./model").exists }, "filtered")
+        XCTAssertTrue(el("composer.command./compact").exists, "both that start with it")
+        shot("zkc-42-command-list-filtered")
+
+        // A row: its command in the box, the keyboard stays, the list closed.
+        el("composer.command./context").tap()
+        XCTAssertTrue(waitFor(5) { self.value(self.field) == "/context" }, "the command in the box: \(value(field))")
+        XCTAssertTrue(waitFor(5) { !list.exists }, "closed once chosen")
+        XCTAssertTrue(keyboard.exists, "the keyboard stays")
+        shot("zkc-43-command-chosen")
+
+        // A tap outside closes it for the word; the keyboard stays.
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8) + "/m")
+        wait(el("composer.commands"), 5, "the list for /m")
+        chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(waitFor(5) { !self.el("composer.commands").exists }, "a tap outside closes it")
+        XCTAssertTrue(keyboard.exists, "the tap only closes the list")
+        XCTAssertEqual(value(field), "/m")
+        shot("zkc-44-command-list-dismissed")
+
+        // A letter more opens it again. A command the agent answers in its terminal: said above the message, with
+        // Open terminal.
+        field.typeText("o")
+        wait(el("composer.command./model"), 5, "open again for /mo: the /model row").tap()
+        XCTAssertTrue(waitFor(5) { self.value(self.field) == "/model" }, "the command in the box: \(value(field))")
+        let warning = wait(el("composer.warning"), 5, "the command's warning")
+        XCTAssertTrue(warning.staticTexts["/model opens a picker in Claude's terminal"].exists, "its words: \(warning.debugDescription)")
+        XCTAssertTrue(el("composer.warning.open-terminal").exists, "Open terminal")
+        XCTAssertLessThan(warning.frame.minY, field.frame.minY, "above the message")
+        XCTAssertFalse(el("composer.commands").exists, "the list closed for the command chosen")
+        shot("zkc-45-command-warning")
+
+        // The keyboard away and back: still closed for /model; a letter typed (wherever the caret is) opens it
+        // again, saying that no command matches.
+        chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(waitFor(5) { !self.keyboard.exists }, "the keyboard away")
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        wait(keyboard, 10, "the keyboard again")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertFalse(el("composer.commands").exists, "still closed for /model")
+        shot("zkc-46-keyboard-back")
+        field.typeText("s")
+        let note = wait(el("composer.commands.note"), 5, "the list again, with its note")
+        XCTAssertTrue(note.label.hasPrefix("No commands match"), note.label)
+        shot("zkc-47-command-list-none-match")
     }
 }

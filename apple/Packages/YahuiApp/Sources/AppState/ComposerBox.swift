@@ -247,6 +247,48 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
     public var tasks: Tasks?
     /// Send anyway asked, waiting for the answer; nil: nothing asked.
     public var confirm: Confirm?
+    /// The `/` list over the box while the draft is a command word being typed (commands.js `menu`); nil: closed.
+    /// Only ZeroKit's composer gives it: the chat page draws its own list.
+    public var commands: Commands?
+    /// A command in the box that will do what the chat cannot show (commands.js `warning`): drawn as the hint is,
+    /// above the message. Only ZeroKit's composer gives it: the chat page draws its own.
+    public var warning: Hint?
+
+    /// The `/` list: its rows, or what it says instead.
+    public struct Commands: Decodable, Equatable, Sendable {
+        public struct Row: Decodable, Equatable, Sendable, Identifiable {
+            /// The command as typed (`/compact`, `$skill`); choosing the row puts it in the box.
+            public var text: String
+            /// The match in the name after its sigil, in characters (`at` -1: none marked).
+            public var at: Int
+            public var len: Int
+            /// What it takes after it (`argument_hint`).
+            public var hint: String?
+            public var description: String?
+            /// `new session` (it moves the agent to another session), `terminal` (answered in the terminal); nil.
+            public var tag: String?
+            /// A skill rather than a command.
+            public var skill: Bool
+            public var id: String { text }
+
+            /// The command's sigil, the name before the match, the match and the rest (the match empty: none).
+            public var parts: (lead: String, match: String, rest: String) {
+                let sigil = String(text.prefix(1)), name = Array(text.dropFirst())
+                guard at >= 0, len > 0, at + len <= name.count else { return (text, "", "") }
+                return (sigil + String(name[..<at]), String(name[at..<(at + len)]), String(name[(at + len)...]))
+            }
+
+            /// The line under the name: what it takes, then what it does.
+            public var detail: String? {
+                let s = [hint, description].compactMap { $0 }.joined(separator: " · ")
+                return s.isEmpty ? nil : s
+            }
+        }
+        /// `rows`, `loading` (the agent's commands not answered yet), `unlisted` (it lists none), `empty` (none match).
+        public var state: String
+        public var text: String?
+        public var rows: [Row]
+    }
 
     /// Every task of the page's work strip (sub-agents, background agents and shells, a sub-agent's shells
     /// too, monitors, workflows), in the strip's order, each naming the row it is drawn beneath as the page
