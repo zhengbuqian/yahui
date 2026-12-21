@@ -1774,7 +1774,7 @@ private struct ZeroKitSubagentPanelState: Equatable {
 
 /// AppKit NSTextView composer supporting Return to submit (when IME is idle),
 /// Shift+Return / Option+Return to insert newlines, file/image paste & drop, popup key handling, and auto-growing 1..8 lines.
-private struct ZeroKitComposerTextView: NSViewRepresentable {
+struct ZeroKitComposerTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var measuredHeight: CGFloat
     @Binding var cursorUTF16Offset: Int
@@ -2032,15 +2032,71 @@ private struct ZeroKitComposerTextView: NSViewRepresentable {
             super.mouseDown(with: event)
         }
 
+        /// The pasteboard Paste reads (the general one; tests use their own).
+        var pasteboard: NSPasteboard = .general
+
+        enum PastedAttachment: Equatable {
+            case files([URL])
+            case image(Data)
+        }
+
+        /// What a paste or drop of `pb` attaches: file URLs as files; image data (as PNG) when there is no
+        /// text besides it, or the text is only the image's address (a browser's copied image). Text with an
+        /// image (an editor's mixed selection) is not an attachment: it pastes as text.
+        static func pastedAttachment(from pb: NSPasteboard) -> PastedAttachment? {
+            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+                return .files(urls)
+            }
+            let hasImage = pb.availableType(from: [.png, .tiff]) != nil
+            guard hasImage else { return nil }
+            if let text = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                let isAddress = !text.contains(where: \.isWhitespace) && URL(string: text)?.scheme != nil
+                guard isAddress else { return nil }
+            }
+            if let png = pb.data(forType: .png), !png.isEmpty {
+                return .image(png)
+            }
+            if let tiff = pb.data(forType: .tiff),
+               let rep = NSBitmapImageRep(data: tiff),
+               let png = rep.representation(using: .png, properties: [:]) {
+                return .image(png)
+            }
+            return nil
+        }
+
+        // A plain text view reads only text, so AppKit disables Paste (and ⌘V never arrives) when the
+        // pasteboard holds just an image or a file. Attachments are readable here whenever they can be attached.
+        override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+            let base = super.readablePasteboardTypes
+            guard canAttach else { return base }
+            return base + [.fileURL, .png, .tiff].filter { !base.contains($0) }
+        }
+
+        override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+            if item.action == #selector(paste(_:)) {
+                guard isEditable else { return false }
+                if canAttach && Self.pastedAttachment(from: pasteboard) != nil { return true }
+                return pasteboard.availableType(from: super.readablePasteboardTypes) != nil
+            }
+            return super.validateUserInterfaceItem(item)
+        }
+
+        override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+            if menuItem.action == #selector(paste(_:)) {
+                return validateUserInterfaceItem(menuItem)
+            }
+            return super.validateMenuItem(menuItem)
+        }
+
         override func paste(_ sender: Any?) {
-            if canAttach && handlePasteboardAttachments(NSPasteboard.general) {
+            if canAttach && handlePasteboardAttachments(pasteboard) {
                 return
             }
-            super.paste(sender)
+            _ = readSelection(from: pasteboard)
         }
 
         override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-            if canAttach && hasFileOrImageDrag(sender.draggingPasteboard) {
+            if canAttach && Self.pastedAttachment(from: sender.draggingPasteboard) != nil {
                 return .copy
             }
             return super.draggingEntered(sender)
@@ -2053,29 +2109,17 @@ private struct ZeroKitComposerTextView: NSViewRepresentable {
             return super.performDragOperation(sender)
         }
 
-        private func hasFileOrImageDrag(_ pb: NSPasteboard) -> Bool {
-            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-                return true
-            }
-            return pb.data(forType: .png) != nil || pb.data(forType: .tiff) != nil
-        }
-
         private func handlePasteboardAttachments(_ pb: NSPasteboard) -> Bool {
-            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            switch Self.pastedAttachment(from: pb) {
+            case .files(let urls)?:
                 onAttachFileURLs?(urls)
                 return true
-            }
-            if let png = pb.data(forType: .png), !png.isEmpty {
+            case .image(let png)?:
                 onAttachImageData?(png, "Pasted image.png", "image/png")
                 return true
+            case nil:
+                return false
             }
-            if let tiff = pb.data(forType: .tiff),
-               let rep = NSBitmapImageRep(data: tiff),
-               let png = rep.representation(using: .png, properties: [:]) {
-                onAttachImageData?(png, "Pasted image.png", "image/png")
-                return true
-            }
-            return false
         }
 
         override func keyDown(with event: NSEvent) {

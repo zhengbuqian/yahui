@@ -1107,6 +1107,7 @@ private extension FileRef {
     // Per-tab syntax highlight & line wrap caches
     private var cachedHighlightsTabKey: String = ""
     private var cachedHighlightedLines: [[ZeroKitCodeHighlighter.Span]] = []
+    private var cachedSourceMaxLineW: Float = 0
     private var cachedWrappedSource: (tabKey: String, widthInt: Int, wrap: Bool, lines: [(lineNumber: Int, text: String, spans: [ZeroKitCodeHighlighter.Span])])?
     private var cachedMarkdownLayout: (tabKey: String, widthInt: Int, height: Float, blocks: [MarkdownBlockLayout])?
 
@@ -1416,13 +1417,15 @@ private extension FileRef {
         currentMatchIndex: Int
     ) {
         let contentKey = "\(tabId)|\(languageId)|\(lines.count)|\(lines.first ?? "")|\(lines.last ?? "")"
+        let monoSz: CGFloat = 12.5
         if cachedHighlightsTabKey != contentKey {
             cachedHighlightsTabKey = contentKey
             cachedHighlightedLines = ZeroKitCodeHighlighter.highlight(lines: lines, language: languageId)
             cachedWrappedSource = nil
+            // Measured once per content: per frame it would cost every resize and scroll frame its budget.
+            cachedSourceMaxLineW = Float(lines.prefix(2000).map { ctx.atlas.measureWidth(text: $0, role: .mono, sizePt: monoSz) }.max() ?? 0)
         }
 
-        let monoSz: CGFloat = 12.5
         let lineH: Float = 20.0
         let digits = max(3, String(max(1, lines.count)).count)
         let gutterW = Float(digits) * 8.0 + 22.0
@@ -1443,8 +1446,11 @@ private extension FileRef {
                     if wrapped.count <= 1 {
                         built.append((i + 1, wrapped.first ?? lines[i], rowSpans))
                     } else {
+                        var segStart = 0
                         for (wi, seg) in wrapped.enumerated() {
-                            built.append((wi == 0 ? i + 1 : 0, seg, sliceSpans(rowSpans, matching: seg, occurrenceStart: wi == 0 ? 0 : nil)))
+                            let segLen = (seg as NSString).length
+                            built.append((wi == 0 ? i + 1 : 0, seg, Self.sliceSpans(rowSpans, utf16Range: NSRange(location: segStart, length: segLen))))
+                            segStart += segLen
                         }
                     }
                 }
@@ -1457,9 +1463,7 @@ private extension FileRef {
             visualRows = (0..<lines.count).map { i in
                 (i + 1, lines[i], i < cachedHighlightedLines.count ? cachedHighlightedLines[i] : [ZeroKitCodeHighlighter.Span(role: .plain, text: lines[i])])
             }
-            // Compute horizontal extent over sampled visible neighborhood + long lines cleanly
-            let maxLineW = Float(lines.prefix(2000).map { ctx.atlas.measureWidth(text: $0, role: .mono, sizePt: monoSz) }.max() ?? 0)
-            maxHorizontalOffset = max(0, maxLineW - availTextW + 32)
+            maxHorizontalOffset = max(0, cachedSourceMaxLineW - availTextW + 32)
             horizontalOffset = max(0, min(horizontalOffset, maxHorizontalOffset))
         }
 
@@ -2630,9 +2634,20 @@ private extension FileRef {
         return out.isEmpty ? [""] : out
     }
 
-    private func sliceSpans(_ spans: [ZeroKitCodeHighlighter.Span], matching seg: String, occurrenceStart: Int?) -> [ZeroKitCodeHighlighter.Span] {
-        _ = occurrenceStart
-        return [ZeroKitCodeHighlighter.Span(role: spans.first?.role ?? .plain, text: seg)]
+    /// The spans of one wrapped segment (`utf16Range` of the logical line), each keeping its own role.
+    static func sliceSpans(_ spans: [ZeroKitCodeHighlighter.Span], utf16Range: NSRange) -> [ZeroKitCodeHighlighter.Span] {
+        var out: [ZeroKitCodeHighlighter.Span] = []
+        var pos = 0
+        for span in spans {
+            let ns = span.text as NSString
+            let a = max(utf16Range.location, pos)
+            let b = min(NSMaxRange(utf16Range), pos + ns.length)
+            if b > a {
+                out.append(ZeroKitCodeHighlighter.Span(role: span.role, text: ns.substring(with: NSRange(location: a - pos, length: b - a))))
+            }
+            pos += ns.length
+        }
+        return out
     }
 
     private func inlinesPlainText(_ inlines: [ZeroKitMarkdown.InlineNode]) -> String {

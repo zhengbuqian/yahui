@@ -60,6 +60,18 @@ import simd
     }
 }
 
+extension ZeroKitCanvasView {
+    /// The cursor the page controller wants at `pointPt` (canvas coordinates), the same one a mouse move sets.
+    func controllerCursor(at pointPt: CGPoint) -> NSCursor {
+        let hit = lastScene?.hitTest(pointPt: pointPt)
+        return controller?.preferredCursor(for: hit?.id, pointPt: pointPt) ?? .arrow
+    }
+
+    func applyControllerCursor(at pointPt: CGPoint) {
+        controllerCursor(at: pointPt).set()
+    }
+}
+
 /// Hosts `ZeroKitCanvasView` inside a Yahui glass plate without letting `ZeroKitCanvasView.applyBehindWindowMode()`
 /// overwrite `MainWindow.isOpaque` or `MainWindow.backgroundColor`.
 @MainActor public final class ZeroKitChatContainerView: NSView {
@@ -128,6 +140,23 @@ import simd
         if w.backgroundColor != background { w.backgroundColor = background }
         if canvasView.metalLayer.isOpaque { canvasView.metalLayer.isOpaque = false }
         if canvasView.metalLayer.backgroundColor != nil { canvasView.metalLayer.backgroundColor = nil }
+    }
+
+    // The canvas sets the cursor on mouse moves. AppKit also sends cursor updates (on entering the pane, and
+    // whenever cursor rects are rebuilt after any layout in the window); unanswered, those reset it to the
+    // arrow, so the two alternate. Answering them with the same cursor makes the canvas its only owner.
+    private var cursorTrackingArea: NSTrackingArea?
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let cursorTrackingArea { removeTrackingArea(cursorTrackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        cursorTrackingArea = area
+    }
+
+    public override func cursorUpdate(with event: NSEvent) {
+        canvasView.applyControllerCursor(at: canvasView.convert(event.locationInWindow, from: nil))
     }
 
     @objc public func performFindPanelAction(_ sender: Any?) {
@@ -385,8 +414,53 @@ import simd
     private var scrollbarGrabOffsetY: CGFloat = 0
     private var lastScrollbarTrack: CGRect = .zero
     private var lastScrollbarThumb: CGRect = .zero
-    private var blockPlainTextByIndex: [Int: String] = [:]
-    private var blockMarkdownTextByIndex: [Int: String] = [:]
+    /// The text a reader can select in one row: exactly the selectable characters the row draws, in reading
+    /// order. A message's text is its blocks (`ZeroKitMarkdown.SelectionText`); any other row's text is the
+    /// source lines of its open text areas joined by a newline (a line wrapped on screen stays one line).
+    /// Selection offsets of the row index this text, and both copy variants read it.
+    struct RowSelectionText {
+        let text: String
+        /// The start of each message block in `text`; drawing seeks to them. Empty for other rows.
+        let pieceStarts: [Int]
+        /// A message's blocks, for Markdown copy; nil for other rows, which copy their plain text.
+        let blocks: ZeroKitMarkdown.SelectionText?
+        /// What copying the whole row as Markdown gives: a message as written, else `text`.
+        let wholeMarkdown: String
+
+        init(lines: [String]) {
+            text = lines.joined(separator: "\n")
+            pieceStarts = []
+            blocks = nil
+            wholeMarkdown = text
+        }
+
+        init(blocks: ZeroKitMarkdown.SelectionText, markdown: String) {
+            text = blocks.text
+            pieceStarts = blocks.pieces.map(\.range.location)
+            self.blocks = blocks
+            wholeMarkdown = markdown.isEmpty ? blocks.text : markdown
+        }
+
+        /// Markdown for `range` of `text`: the whole row gives `wholeMarkdown`, part of a message keeps its
+        /// marks, part of any other row is its plain text.
+        func markdown(in range: NSRange) -> String {
+            let ns = text as NSString
+            if range.location == 0 && range.length >= ns.length { return wholeMarkdown }
+            return blocks?.markdown(in: range) ?? ns.substring(with: range)
+        }
+    }
+    private var selectionTextCache: [String: (version: String, text: RowSelectionText)] = [:]
+    /// While a row draws: its selectable text and how far its lines have been placed in it. Every line of
+    /// the row is placed in order (an undrawn line is passed over), so each registered line gets its exact
+    /// offset in that text, whether or not earlier lines were drawn.
+    private struct SelectionCursor {
+        let text: NSString
+        let pieceStarts: [Int]
+        var position: Int
+        /// True at the start of the text or of a piece, where no line separator precedes the next line.
+        var atPieceStart: Bool
+    }
+    private var selectionCursor: SelectionCursor?
 
     // Interactive targets registered per frame
     private var actionLinks: [String: String] = [:]
@@ -512,6 +586,7 @@ import simd
         toolLinesWrapCache.removeAll()
         toolHighlightedSpansCache.removeAll()
         mermaidHighlightedCache.removeAll()
+        selectionTextCache.removeAll()
         cachedPaletteEntry = nil
     }
 
@@ -595,12 +670,87 @@ import simd
         scrollbarHoldRemaining = 0.55
     }
 
+    /// Registers a drawn line at its offset in the selectable text of the row being drawn.
     private func registerSelectableLine(_ line: SelectableLine, addsIBeamZone: Bool = true) {
+        let start = advanceSelectionCursor(over: line.text)
+        let line = SelectableLine(blockID: line.blockID, blockIndex: line.blockIndex, lineOrdinal: line.lineOrdinal,
+                                  blockUTF16Start: start, text: line.text, rectPt: line.rectPt, role: line.role,
+                                  sizePt: line.sizePt, trailingJoin: line.trailingJoin, runs: line.runs)
         textSelection.register(line)
         selectableLineRectsByBlockID[line.blockID, default: []].append(line.rectPt)
         if addsIBeamZone {
             selectableTextZones.append(line.rectPt.insetBy(dx: -4, dy: -4))
         }
+    }
+
+    /// One I-beam zone for a whole text block (its lines, the space between them and the gap after it), so
+    /// the cursor never changes while it moves inside the block.
+    private func addTextBlockZone(_ rect: CGRect) {
+        guard rect.width > 0, rect.height > 0 else { return }
+        selectableTextZones.append(rect)
+    }
+
+    /// Places a line of the row being drawn in the row's selectable text and returns its offset there.
+    @discardableResult
+    private func advanceSelectionCursor(over lineText: String) -> Int {
+        guard var cur = selectionCursor else { return 0 }
+        let len = (lineText as NSString).length
+        var start = cur.position
+        if len > 0 {
+            let found = cur.text.range(of: lineText, options: [.literal],
+                                       range: NSRange(location: cur.position, length: cur.text.length - cur.position))
+            if found.location != NSNotFound { start = found.location }
+        } else if !cur.atPieceStart, start < cur.text.length, cur.text.character(at: start) == 10 {
+            start += 1
+        }
+        cur.position = min(cur.text.length, start + len)
+        cur.atPieceStart = false
+        selectionCursor = cur
+        return start
+    }
+
+    /// Moves the cursor to the start of block `index` of the current message (blocks before it may be undrawn).
+    private func seekSelectionCursor(toBlock index: Int) {
+        guard var cur = selectionCursor, index >= 0, index < cur.pieceStarts.count else { return }
+        cur.position = cur.pieceStarts[index]
+        cur.atPieceStart = true
+        selectionCursor = cur
+    }
+
+    /// The selectable text of a row in its current state (which parts are open).
+    private func rowSelectionText(_ row: ZeroKitChatTimeline.DisplayRow) -> RowSelectionText {
+        let entry = row.entry
+        var version = "\(entry.revision)|\(entry.contentSignature)|\(row.isExpanded)"
+        var openFiles: [ZeroKitChatTimeline.TurnChangesFile] = []
+        if case .turnChanges(let chg) = entry.kind, timeline.expandedTurnChangesIds.contains(chg.turnId) {
+            // The open files' diff lines come from other items, so their state is part of the version.
+            openFiles = chg.files.filter { timeline.expandedTurnChangeFileKeys.contains("\(chg.turnId):\($0.path)") }
+            version += "|" + openFiles.map { "\($0.path)#\(turnChangePartsTag($0))" }.joined(separator: ",")
+        }
+        if let cached = selectionTextCache[entry.id], cached.version == version {
+            return cached.text
+        }
+        let built: RowSelectionText
+        switch entry.kind {
+        case .userMessage(let blocks, _, _, _), .assistantMessage(let blocks, _, _, _):
+            built = RowSelectionText(blocks: ZeroKitMarkdown.SelectionText(blocks: blocks), markdown: cachedEntryMeta(entry).markdown)
+        case .toolCall(let tc):
+            built = RowSelectionText(lines: row.isExpanded ? tc.sections.flatMap(\.lines) + tc.diffFiles.flatMap(\.diffLines) : [])
+        case .reasoning(_, _, let lines, _, _, _):
+            built = RowSelectionText(lines: row.isExpanded ? lines : [])
+        case .turnChanges(let chg):
+            built = RowSelectionText(lines: openFiles.flatMap { turnChangeDiffLines($0, turnId: chg.turnId).lines })
+        default:
+            built = RowSelectionText(lines: [])
+        }
+        selectionTextCache[entry.id] = (version, built)
+        return built
+    }
+
+    /// The selectable text of row `index`, which the selection offsets in that row refer to.
+    private func rowSelectionText(at index: Int) -> RowSelectionText? {
+        guard index >= 0, index < cachedRows.count else { return nil }
+        return rowSelectionText(cachedRows[index])
     }
 
     private func notifyComposer() {
@@ -808,8 +958,6 @@ import simd
         codeCollapseToggleKeys.removeAll(keepingCapacity: true)
         turnChangeOpenActions.removeAll(keepingCapacity: true)
         interactiveHitIds.removeAll(keepingCapacity: true)
-        blockPlainTextByIndex.removeAll(keepingCapacity: true)
-        blockMarkdownTextByIndex.removeAll(keepingCapacity: true)
         horizontalMaxOffsets.removeAll(keepingCapacity: true)
         nestedVerticalZones.removeAll(keepingCapacity: true)
         if let pointerPt { lastPointerPt = pointerPt }
@@ -1537,7 +1685,7 @@ import simd
     public func copySelectionAsPlainText() -> Bool {
         guard textSelection.hasSelection else { return false }
         let txt = textSelection.selectedText { [weak self] idx in
-            self?.blockPlainTextByIndex[idx] ?? ""
+            self?.rowSelectionText(at: idx)?.text
         }
         guard !txt.isEmpty else { return false }
         NSPasteboard.yahui.clearContents()
@@ -1558,18 +1706,12 @@ import simd
         let hi = max(a, h)
         var pieces: [String] = []
         for bIdx in lo.blockIndex...hi.blockIndex {
-            let plain = blockPlainTextByIndex[bIdx] ?? ""
-            let md = blockMarkdownTextByIndex[bIdx] ?? plain
-            let nsPlain = plain as NSString
-            let s = (bIdx == lo.blockIndex) ? max(0, min(nsPlain.length, lo.utf16Offset)) : 0
-            let e = (bIdx == hi.blockIndex) ? max(0, min(nsPlain.length, hi.utf16Offset)) : nsPlain.length
-            if s == 0 && e >= nsPlain.length && !md.isEmpty {
-                pieces.append(md)
-            } else if e > s {
-                pieces.append(nsPlain.substring(with: NSRange(location: s, length: e - s)))
-            } else if !md.isEmpty && lo.blockIndex != hi.blockIndex {
-                pieces.append(md)
-            }
+            guard let selText = rowSelectionText(at: bIdx) else { continue }
+            let plain = selText.text as NSString
+            let s = (bIdx == lo.blockIndex) ? max(0, min(plain.length, lo.utf16Offset)) : 0
+            let e = (bIdx == hi.blockIndex) ? max(0, min(plain.length, hi.utf16Offset)) : plain.length
+            guard e > s else { continue }
+            pieces.append(selText.markdown(in: NSRange(location: s, length: e - s)))
         }
         let result = pieces.joined(separator: "\n\n")
         if result.isEmpty {
@@ -1904,6 +2046,7 @@ import simd
             if textBlockWrapCache.count > 4000 { textBlockWrapCache.removeAll(keepingCapacity: true) }
             if codeBlockCache.count > 600 { codeBlockCache.removeAll(keepingCapacity: true) }
             if entryMetaCache.count > 1000 { entryMetaCache.removeAll(keepingCapacity: true) }
+            if selectionTextCache.count > 1000 { selectionTextCache.removeAll(keepingCapacity: true) }
             if toolLinesWrapCache.count > 512 { toolLinesWrapCache.removeAll(keepingCapacity: true) }
             if toolHighlightedSpansCache.count > 512 { toolHighlightedSpansCache.removeAll(keepingCapacity: true) }
             if mermaidHighlightedCache.count > 256 { mermaidHighlightedCache.removeAll(keepingCapacity: true) }
@@ -2879,9 +3022,9 @@ import simd
 
             let xInset: CGFloat = row.indented ? 16 : 0
             let rowRect = CGRect(x: colRect.minX + xInset, y: CGFloat(screenY), width: colRect.width - xInset, height: CGFloat(h))
-            let meta = cachedEntryMeta(row.entry)
-            blockPlainTextByIndex[i] = meta.plain
-            blockMarkdownTextByIndex[i] = meta.markdown
+            let selText = rowSelectionText(row)
+            selectionCursor = SelectionCursor(text: selText.text as NSString, pieceStarts: selText.pieceStarts, position: 0, atPieceStart: true)
+            defer { selectionCursor = nil }
             drawRow(
                 row,
                 index: i,
@@ -2993,6 +3136,7 @@ import simd
             let msgHitId = "msg:\(entry.id)"
             messageCopyBodies[msgHitId] = (plain, markdown, timeLabel)
             ctx.registerHit(HitRegion(id: msgHitId, rectPt: bubbleRect, clipRectPt: clip, zOrder: 1, role: .group, label: "User message"))
+            addTextBlockZone(bubbleRect.intersection(clip))
 
             var y = Float(bubbleRect.minY) + 10
             let textX = Float(bubbleRect.minX) + 16
@@ -3026,6 +3170,7 @@ import simd
                     case .codeBlock, .thematicBreak: textW
                     default: layout.wrapWidthPt
                     }
+                    seekSelectionCursor(toBlock: bIdx)
                     y += drawMarkdownBlock(b, blockID: entry.id, blockSubKey: "\(entry.id):\(bIdx)", revision: entry.revision, blockIndex: index, lineOrd: &lineOrd,
                                            xPt: textX, yPt: y, widthPt: blockDrawW, alpha: alpha, ctx: ctx, clip: bubbleClip,
                                            palette: palette, zoom: zoom, hoveredID: hoveredID)
@@ -3096,6 +3241,7 @@ import simd
                     y += bh + (bIdx + 1 < blocks.count ? 6 : 0)
                     continue
                 }
+                seekSelectionCursor(toBlock: bIdx)
                 y += drawMarkdownBlock(b, blockID: entry.id, blockSubKey: stableKey, revision: entry.revision, blockIndex: index, lineOrd: &lineOrd,
                                        xPt: textX, yPt: y, widthPt: textW, alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
                 if bIdx + 1 < blocks.count { y += 6 }
@@ -3474,6 +3620,8 @@ import simd
                         registerSelectableLine(SelectableLine(blockID: entry.id, blockIndex: index, lineOrdinal: lineOrd,
                                                               text: wl, rectPt: CGRect(x: CGFloat(rx), y: CGFloat(ry), width: CGFloat(rw), height: CGFloat(lineH)),
                                                               role: .regular, sizePt: CGFloat(12.5 * zoom)))
+                    } else {
+                        advanceSelectionCursor(over: wl)
                     }
                     lineOrd += 1
                     ry += lineH
@@ -3672,6 +3820,8 @@ import simd
                         registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd,
                                                               text: wl, rectPt: CGRect(x: bodyRect.minX + 10, y: CGFloat(ly), width: CGFloat(bodyW), height: CGFloat(lineH)),
                                                               role: .mono, sizePt: monoSz))
+                    } else {
+                        advanceSelectionCursor(over: wl)
                     }
                     lineOrd += 1
                     ly += lineH
@@ -3790,6 +3940,8 @@ import simd
                         registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: globalLineOrd,
                                                               text: wl, rectPt: CGRect(x: bodyRect.minX + 10, y: CGFloat(ly), width: CGFloat(bodyW), height: CGFloat(lineH)),
                                                               role: .mono, sizePt: monoSz))
+                    } else {
+                        advanceSelectionCursor(over: wl)
                     }
                     globalLineOrd += 1
                     ly += lineH
@@ -3895,6 +4047,8 @@ import simd
                             registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd,
                                                                   text: dl, rectPt: CGRect(x: bodyRect.minX + 10, y: CGFloat(dy), width: CGFloat(bodyW), height: CGFloat(diffLineH)),
                                                                   role: .mono, sizePt: diffSz))
+                        } else {
+                            advanceSelectionCursor(over: dl)
                         }
                         lineOrd += 1
                         dy += diffLineH
@@ -4053,6 +4207,18 @@ import simd
         diffLineH: Float,
         atlas: GlyphAtlas?
     ) -> (wrappedLines: [String], hasMissingHeads: Bool, hasFailure: Bool) {
+        let diff = turnChangeDiffLines(file, turnId: turnId)
+        guard !diff.lines.isEmpty else { return ([], diff.hasMissingHeads, diff.hasFailure) }
+        let key = "chgdiff:\(turnId):\(file.path)#\(turnChangePartsTag(file))#\(diff.lines.count)#\(Int(bodyW.rounded()))#\(zoomPercent)"
+        let wrapped = wrappedToolLines(cacheKey: key, rawLines: diff.lines, widthPt: bodyW, role: .mono, sizePt: diffSz, atlas: atlas)
+        return (wrapped, diff.hasMissingHeads, diff.hasFailure)
+    }
+
+    /// The diff lines of a file in a turn-changes card, from the loaded edits that made it.
+    private func turnChangeDiffLines(
+        _ file: ZeroKitChatTimeline.TurnChangesFile,
+        turnId: String
+    ) -> (lines: [String], hasMissingHeads: Bool, hasFailure: Bool) {
         var rawLines: [String] = []
         var missingHeads = false
         var hasFailure = false
@@ -4074,11 +4240,14 @@ import simd
         if timeline.failedLoadIds.contains("chg:\(turnId)") {
             hasFailure = true
         }
-        guard !rawLines.isEmpty else { return ([], missingHeads, hasFailure) }
-        let revTag = file.parts.map { timeline.itemsById[$0.itemId]?.revision ?? "0" }.joined(separator: ",")
-        let key = "chgdiff:\(turnId):\(file.path)#\(revTag)#\(rawLines.count)#\(Int(bodyW.rounded()))#\(zoomPercent)"
-        let wrapped = wrappedToolLines(cacheKey: key, rawLines: rawLines, widthPt: bodyW, role: .mono, sizePt: diffSz, atlas: atlas)
-        return (wrapped, missingHeads, hasFailure)
+        return (rawLines, missingHeads, hasFailure)
+    }
+
+    /// Changes when any edit behind a turn-changes file changes or finishes loading.
+    private func turnChangePartsTag(_ file: ZeroKitChatTimeline.TurnChangesFile) -> String {
+        file.parts.map { p in
+            timeline.itemsById[p.itemId].map { "\($0.revision)\(isHeadItem($0) ? "h" : "")" } ?? "0"
+        }.joined(separator: ",")
     }
 
     private func measureTurnChangesHeight(
@@ -4268,6 +4437,8 @@ import simd
                             registerSelectableLine(SelectableLine(blockID: entry.id, blockIndex: index, lineOrdinal: lineOrd,
                                                                   text: dl, rectPt: CGRect(x: bodyRect.minX + 8, y: CGFloat(dy), width: CGFloat(bodyW), height: CGFloat(diffLineH)),
                                                                   role: .mono, sizePt: diffSz))
+                        } else {
+                            advanceSelectionCursor(over: dl)
                         }
                         lineOrd += 1
                         dy += diffLineH
@@ -4393,6 +4564,37 @@ import simd
     // MARK: - Markdown Block Rendering
 
     private func drawMarkdownBlock(
+        _ block: ZeroKitMarkdown.Block,
+        blockID: String,
+        blockSubKey: String,
+        revision: String,
+        blockIndex: Int,
+        lineOrd: inout Int,
+        xPt: Float,
+        yPt: Float,
+        widthPt: Float,
+        alpha: Float,
+        ctx: RenderContext,
+        clip: CGRect,
+        palette: ResolvedColors,
+        zoom: Float,
+        hoveredID: String?
+    ) -> Float {
+        let h = drawMarkdownBlockContent(block, blockID: blockID, blockSubKey: blockSubKey, revision: revision, blockIndex: blockIndex,
+                                         lineOrd: &lineOrd, xPt: xPt, yPt: yPt, widthPt: widthPt, alpha: alpha, ctx: ctx,
+                                         clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
+        switch block {
+        case .heading, .paragraph, .listItem, .quote, .codeBlock, .table, .mathBlock:
+            // The block's whole box plus the gap below it, so the zones of consecutive text blocks touch.
+            let box = CGRect(x: CGFloat(xPt), y: CGFloat(yPt), width: CGFloat(widthPt), height: CGFloat(h + 6))
+            addTextBlockZone(box.intersection(clip))
+        case .mermaid, .image, .thematicBreak:
+            break
+        }
+        return h
+    }
+
+    private func drawMarkdownBlockContent(
         _ block: ZeroKitMarkdown.Block,
         blockID: String,
         blockSubKey: String,
@@ -4609,6 +4811,7 @@ import simd
         let codeMaxY = Float(codeClip.maxY) + 24
         for (idx, spans) in cachedCode.highlighted.prefix(shownCount).enumerated() {
             if cy + lh < codeMinY || cy > codeMaxY {
+                advanceSelectionCursor(over: idx < lines.count ? lines[idx] : "")
                 lineOrd += 1
                 cy += lh
                 continue

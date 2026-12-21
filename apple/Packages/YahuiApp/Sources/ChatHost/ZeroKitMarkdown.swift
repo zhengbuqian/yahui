@@ -42,7 +42,7 @@ public enum ZeroKitMarkdown {
             switch self {
             case .text(let s, _): return s
             case .inlineMath(_, let raw): return raw
-            case .inlineLocalImage(_, let alt): return alt
+            case .inlineLocalImage(let path, let alt): return alt.isEmpty ? (path as NSString).lastPathComponent : alt
             }
         }
 
@@ -180,6 +180,182 @@ public enum ZeroKitMarkdown {
             case .thematicBreak:
                 return "---"
             }
+        }
+    }
+
+    // MARK: - Selectable Text
+
+    /// The text a reader can select in a run of blocks, exactly as plain copy returns it: blocks joined by a
+    /// newline, the cells of a table row by a tab and its rows by a newline. List markers, quote bars and
+    /// images are drawn but are not text, so they are not part of it. Every drawn selectable line maps to a
+    /// range of `text`, so a selection's `(utf16Offset)` bounds index this string directly.
+    public struct SelectionText: Sendable {
+        public struct Piece: Sendable {
+            public let block: Block
+            /// The block's range in `text` (empty for blocks with no text).
+            public let range: NSRange
+            /// Tables only: per row (header first), the range of each cell in `text`.
+            public let cellRanges: [[NSRange]]
+        }
+
+        public let text: String
+        /// One piece per block, in block order.
+        public let pieces: [Piece]
+
+        public init(blocks: [Block]) {
+            var out = ""
+            var len = 0
+            var pieces: [Piece] = []
+            pieces.reserveCapacity(blocks.count)
+            func append(_ s: String) {
+                out += s
+                len += (s as NSString).length
+            }
+            for block in blocks {
+                let cells: [[String]]?
+                let body: String
+                switch block {
+                case .heading(_, let inlines), .paragraph(let inlines), .listItem(_, _, _, let inlines), .quote(_, let inlines):
+                    body = inlines.map(\.plainText).joined()
+                    cells = nil
+                case .codeBlock(_, let lines, _):
+                    body = lines.joined(separator: "\n")
+                    cells = nil
+                case .mermaid(let source):
+                    body = source
+                    cells = nil
+                case .mathBlock(let tex):
+                    body = "$$\(tex)$$"
+                    cells = nil
+                case .table(let headers, _, let rows):
+                    let all = ([headers] + rows).map { row in row.map { $0.map(\.plainText).joined() } }
+                    cells = all
+                    body = all.map { $0.joined(separator: "\t") }.joined(separator: "\n")
+                case .image, .thematicBreak:
+                    body = ""
+                    cells = nil
+                }
+                guard !body.isEmpty else {
+                    pieces.append(Piece(block: block, range: NSRange(location: len, length: 0), cellRanges: []))
+                    continue
+                }
+                if len > 0 { append("\n") }
+                let start = len
+                var cellRanges: [[NSRange]] = []
+                if let cells {
+                    var pos = start
+                    for (r, row) in cells.enumerated() {
+                        if r > 0 { pos += 1 }
+                        var rowRanges: [NSRange] = []
+                        for (c, cell) in row.enumerated() {
+                            if c > 0 { pos += 1 }
+                            let cl = (cell as NSString).length
+                            rowRanges.append(NSRange(location: pos, length: cl))
+                            pos += cl
+                        }
+                        cellRanges.append(rowRanges)
+                    }
+                }
+                append(body)
+                pieces.append(Piece(block: block, range: NSRange(location: start, length: len - start), cellRanges: cellRanges))
+            }
+            self.text = out
+            self.pieces = pieces
+        }
+
+        /// Markdown for the part of `text` in `selection`: a block held whole gives its Markdown; part of a
+        /// text block gives that text with its inline marks; whole rows of a table give a table of those rows;
+        /// any other part of a table gives the cell texts (tab and newline separated).
+        public func markdown(in selection: NSRange) -> String {
+            let ns = text as NSString
+            let selLo = max(0, selection.location)
+            let selHi = min(ns.length, NSMaxRange(selection))
+            var out = ""
+            var previous: Block?
+            for piece in pieces where piece.range.length > 0 {
+                let lo = max(selLo, piece.range.location)
+                let hi = min(selHi, NSMaxRange(piece.range))
+                guard hi > lo else { continue }
+                let part: String
+                if lo == piece.range.location && hi == NSMaxRange(piece.range) {
+                    part = piece.block.markdownText
+                } else {
+                    let local = NSRange(location: lo - piece.range.location, length: hi - lo)
+                    switch piece.block {
+                    case .heading(_, let inlines), .paragraph(let inlines), .listItem(_, _, _, let inlines), .quote(_, let inlines):
+                        part = Self.markdown(of: inlines, in: local)
+                    case .table(let headers, let alignments, let rows):
+                        part = Self.tableMarkdown(rows: [headers] + rows, alignments: alignments, cellRanges: piece.cellRanges,
+                                                  lo: lo, hi: hi) ?? ns.substring(with: NSRange(location: lo, length: hi - lo))
+                    default:
+                        part = ns.substring(with: NSRange(location: lo, length: hi - lo))
+                    }
+                }
+                if let previous {
+                    if case .listItem = previous, case .listItem = piece.block {
+                        out += "\n"
+                    } else {
+                        out += "\n\n"
+                    }
+                }
+                out += part
+                previous = piece.block
+            }
+            return out
+        }
+
+        static func markdown(of nodes: [InlineNode], in local: NSRange) -> String {
+            var out = ""
+            var pos = 0
+            for node in nodes {
+                let plain = node.plainText as NSString
+                let a = max(local.location, pos)
+                let b = min(NSMaxRange(local), pos + plain.length)
+                defer { pos += plain.length }
+                guard b > a else { continue }
+                if a == pos && b == pos + plain.length {
+                    out += node.markdownText
+                    continue
+                }
+                let sub = plain.substring(with: NSRange(location: a - pos, length: b - a))
+                if case .text(_, let style) = node {
+                    if case .herdr? = style.target {
+                        out += sub
+                    } else {
+                        out += marked(sub, style: style)
+                    }
+                } else {
+                    out += sub
+                }
+            }
+            return out
+        }
+
+        /// Wraps a run's text in its marks, keeping surrounding spaces outside them.
+        private static func marked(_ s: String, style: InlineStyle) -> String {
+            let core = s.trimmingCharacters(in: .whitespaces)
+            guard !core.isEmpty else { return s }
+            let lead = String(s.prefix(while: { $0 == " " || $0 == "\t" }))
+            let trail = String(s.reversed().prefix(while: { $0 == " " || $0 == "\t" }).reversed())
+            return lead + InlineNode.text(core, style).markdownText + trail
+        }
+
+        /// A table of the selected rows when the selection holds whole rows (the first selected row heads it), else nil.
+        private static func tableMarkdown(rows: [[[InlineNode]]], alignments: [TableAlignment], cellRanges: [[NSRange]],
+                                          lo: Int, hi: Int) -> String? {
+            let rowSpans = cellRanges.map { r -> NSRange in
+                guard let first = r.first, let last = r.last else { return NSRange(location: 0, length: 0) }
+                return NSRange(location: first.location, length: NSMaxRange(last) - first.location)
+            }
+            guard let r0 = rowSpans.firstIndex(where: { NSMaxRange($0) > lo }),
+                  let r1 = rowSpans.lastIndex(where: { $0.location < hi }),
+                  r0 <= r1, lo <= rowSpans[r0].location, hi >= NSMaxRange(rowSpans[r1]), r0 < rows.count, r1 < rows.count else {
+                return nil
+            }
+            let columns = rows[0].count
+            let picked = Array(rows[r0...r1])
+            let head = picked[0]
+            return Block.table(headers: head, alignments: Array(alignments.prefix(columns)), rows: Array(picked.dropFirst())).markdownText
         }
     }
 

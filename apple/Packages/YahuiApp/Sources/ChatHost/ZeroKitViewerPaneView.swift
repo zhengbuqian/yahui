@@ -51,8 +51,38 @@ import ZeroKitMac
         }
     }
 
+    /// The canvas takes the container's size in the same call that resizes the container, so its synchronous
+    /// present lands in the same frame instead of waiting for the next layout pass.
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncCanvasFrame()
+    }
+
+    private var cursorTrackingArea: NSTrackingArea?
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let cursorTrackingArea { removeTrackingArea(cursorTrackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        cursorTrackingArea = area
+    }
+
+    /// Cursor updates get the same cursor a mouse move sets, so AppKit's own updates never reset it to the arrow.
+    public override func cursorUpdate(with event: NSEvent) {
+        canvasView.applyControllerCursor(at: canvasView.convert(event.locationInWindow, from: nil))
+    }
+
     public override func layout() {
         super.layout()
+        syncCanvasFrame()
+        syncMediaOverlay()
+        if let w = window, let op = preservedWindowOpaque {
+            restoreWindowBackdrop(w, opaque: op, background: preservedWindowBackground)
+        }
+    }
+
+    private func syncCanvasFrame() {
         if canvasView.frame != bounds {
             if window != nil && !inLiveResize && canvasView.frame.size != bounds.size {
                 canvasView.isProgrammaticLiveResize = true
@@ -67,10 +97,6 @@ import ZeroKitMac
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
             }
             canvasView.frame = bounds
-        }
-        syncMediaOverlay()
-        if let w = window, let op = preservedWindowOpaque {
-            restoreWindowBackdrop(w, opaque: op, background: preservedWindowBackground)
         }
     }
 

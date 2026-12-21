@@ -1535,6 +1535,426 @@ struct ZeroKitChatTests {
         #expect(!sSnap.scene.layerGlyphs.isEmpty)
     }
 
+    private static let selectionFixture = """
+    Intro with **bold words** and `code span` then [a link](https://example.com) end.
+
+    Second paragraph here.
+
+    | Name | Value |
+    | --- | --- |
+    | alpha | one |
+    | beta | two |
+    | gamma | three |
+
+    After table.
+
+    - item one
+      - nested two
+    - item three
+    """
+
+    @MainActor
+    private static func renderSelectionFixture() throws -> (ZeroKitChatController, ZeroKitChatContainerView, ZeroKitCanvasView) {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        let upserts = [
+            #"{"id":"u0","position":"100","revision":"1","kind":"user_message","blocks":[{"type":"text","body":{"text":"First prompt line\n\nSecond prompt line"}}]}"#,
+            #"{"id":"a1","position":"200","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":\#(Self.jsonStringLiteral(Self.selectionFixture))}}]}"#
+        ]
+        controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Select"}}"#, upserts: upserts, removed: []))
+        let container = try ZeroKitChatContainerView(controller: controller)
+        let size = CGSize(width: 1100, height: 900)
+        container.frame = NSRect(origin: .zero, size: size)
+        let canvas = container.canvasView
+        canvas.frame = NSRect(origin: .zero, size: size)
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        controller.isAutoFollow = false
+        controller.scroll.snapTo(0)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        return (controller, container, canvas)
+    }
+
+    @MainActor
+    @Test func cursorStaysIBeamInsideTextBlocksWhilePointerSweeps() throws {
+        let (controller, container, canvas) = try Self.renderSelectionFixture()
+        var scene = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0).scene
+        let lines = controller.textSelection.lines
+        func line(_ text: String) throws -> SelectableLine { try #require(lines.first { $0.text == text }) }
+
+        let itemOne = try line("item one"), itemThree = try line("item three")
+        let header = try line("Name"), gamma = try line("gamma"), alpha = try line("alpha"), one = try line("one")
+        let intro = try line("Intro with bold words and code span then a link end.")
+        let prompt1 = try line("First prompt line"), prompt2 = try line("Second prompt line")
+        // Sweeps that stay inside one text block: a list (across its items), a table (across cells, rows and
+        // the header), a paragraph line (across words and inline pieces) and a user bubble (across its lines).
+        let sweeps: [(String, CGPoint, CGPoint)] = [
+            ("list", CGPoint(x: itemOne.rectPt.minX + 8, y: itemOne.rectPt.minY + 1), CGPoint(x: itemOne.rectPt.minX + 8, y: itemThree.rectPt.maxY - 1)),
+            ("table rows", CGPoint(x: header.rectPt.minX + 4, y: header.rectPt.minY + 1), CGPoint(x: header.rectPt.minX + 4, y: gamma.rectPt.maxY - 1)),
+            ("table row", CGPoint(x: alpha.rectPt.minX + 1, y: alpha.rectPt.midY), CGPoint(x: one.rectPt.maxX + 30, y: alpha.rectPt.midY)),
+            ("paragraph", CGPoint(x: intro.rectPt.minX + 1, y: intro.rectPt.midY), CGPoint(x: intro.rectPt.maxX - 1, y: intro.rectPt.midY)),
+            ("bubble", CGPoint(x: prompt1.rectPt.minX + 4, y: prompt1.rectPt.minY + 1), CGPoint(x: prompt1.rectPt.minX + 4, y: prompt2.rectPt.maxY - 1)),
+        ]
+        var arrows: [String] = []
+        for rendersBetween in [false, true] {
+            for (name, from, to) in sweeps {
+                let steps = Int(max(abs(to.x - from.x), abs(to.y - from.y)) / 0.5) + 1
+                for s in 0...steps {
+                    let t = CGFloat(s) / CGFloat(steps)
+                    let pt = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
+                    let ev = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: canvas.convert(pt, to: nil), modifierFlags: [],
+                                                             timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+                    canvas.mouseMoved(with: ev)
+                    if rendersBetween && s % 3 == 0 {
+                        scene = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0).scene
+                    }
+                    let cursor = controller.preferredCursor(for: scene.hitTest(pointPt: pt)?.id, pointPt: pt)
+                    if cursor == nil || cursor == NSCursor.arrow {
+                        arrows.append("\(name) \(rendersBetween ? "rendered" : "no frame") (\(pt.x), \(pt.y))")
+                    }
+                }
+            }
+        }
+        #expect(arrows.isEmpty, "arrow inside a text block at \(arrows.prefix(6))")
+
+        // AppKit's own cursor updates get the same cursor as mouse moves, not the arrow.
+        NSCursor.pointingHand.set()
+        if NSCursor.current == NSCursor.pointingHand {
+            NSCursor.arrow.set()
+            let pt = CGPoint(x: intro.rectPt.minX + 20, y: intro.rectPt.midY)
+            let ev = try #require(NSEvent.enterExitEvent(with: .cursorUpdate, location: canvas.convert(pt, to: nil), modifierFlags: [],
+                                                         timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+            container.cursorUpdate(with: ev)
+            #expect(NSCursor.current == NSCursor.iBeam)
+        }
+        NSCursor.arrow.set()
+    }
+
+    @MainActor
+    @Test func copyMatchesHighlightedTextAcrossInlineMarksTablesAndLists() throws {
+        let (controller, _, canvas) = try Self.renderSelectionFixture()
+        let atlas = canvas.compositor.atlas
+        let lines = controller.textSelection.lines
+        func line(_ text: String) throws -> SelectableLine { try #require(lines.first { $0.text == text }) }
+        func point(_ l: SelectableLine, _ idx: Int) -> CGPoint {
+            var remaining = idx
+            for run in l.runs {
+                let ns = run.text as NSString
+                if remaining <= ns.length {
+                    let w = atlas.measureWidth(text: ns.substring(to: remaining), role: run.role, sizePt: run.sizePt)
+                    return CGPoint(x: l.rectPt.minX + run.xOffsetPt + run.textInsetPt + w + 0.3, y: l.rectPt.midY)
+                }
+                remaining -= ns.length
+            }
+            let w = atlas.measureWidth(text: (l.text as NSString).substring(to: min(idx, (l.text as NSString).length)), role: l.role, sizePt: l.sizePt)
+            return CGPoint(x: l.rectPt.minX + w + 0.3, y: l.rectPt.midY)
+        }
+        func copies(from a: (String, Int), to b: (String, Int)) throws -> (plain: String, markdown: String) {
+            let p0 = point(try line(a.0), a.1)
+            let p1 = point(try line(b.0), b.1)
+            #expect(controller.handlePointerDown(pointPt: p0, clickCount: 1, modifiers: []))
+            controller.handlePointerDrag(pointPt: p1)
+            controller.handlePointerUp(pointPt: p1)
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            #expect(controller.copySelectionAsPlainText())
+            let plain = NSPasteboard.yahui.string(forType: .string) ?? ""
+            #expect(controller.copyReadOnlySelection())
+            let md = NSPasteboard.yahui.string(forType: .string) ?? ""
+            return (plain, md)
+        }
+        let parsed = ZeroKitMarkdown.parse(Self.selectionFixture)
+        let table = try #require(parsed.first { if case .table = $0 { return true }; return false })
+        guard case .table(_, let alignments, _) = table else { return }
+        let listMarkdown = parsed.filter { if case .listItem = $0 { return true }; return false }.map(\.markdownText).joined(separator: "\n")
+        let cell: (String) -> [ZeroKitMarkdown.InlineNode] = { [.text($0, .plain)] }
+        let intro = "Intro with bold words and code span then a link end."
+
+        // Inside bold and code runs of one paragraph
+        var c = try copies(from: (intro, 12), to: (intro, 29))
+        #expect(c.plain == "old words and cod")
+        #expect(c.markdown == "**old words** and `cod`")
+        // Across two paragraphs
+        c = try copies(from: (intro, 48), to: ("Second paragraph here.", 10))
+        #expect(c.plain == "end.\nSecond par")
+        #expect(c.markdown == "end.\n\nSecond par")
+        // One table cell
+        c = try copies(from: ("alpha", 1), to: ("alpha", 4))
+        #expect(c.plain == "lph")
+        #expect(c.markdown == "lph")
+        // Part of a row
+        c = try copies(from: ("alpha", 1), to: ("one", 2))
+        #expect(c.plain == "lpha\ton")
+        #expect(c.markdown == "lpha\ton")
+        // Whole rows
+        c = try copies(from: ("alpha", 0), to: ("two", 3))
+        #expect(c.plain == "alpha\tone\nbeta\ttwo")
+        #expect(c.markdown == ZeroKitMarkdown.Block.table(headers: [cell("alpha"), cell("one")], alignments: alignments,
+                                                          rows: [[cell("beta"), cell("two")]]).markdownText)
+        // A table and the paragraphs around it
+        c = try copies(from: ("Second paragraph here.", 7), to: ("After table.", 5))
+        #expect(c.plain == "paragraph here.\nName\tValue\nalpha\tone\nbeta\ttwo\ngamma\tthree\nAfter")
+        #expect(c.markdown == "paragraph here.\n\n\(table.markdownText)\n\nAfter")
+        // Part of a nested list
+        c = try copies(from: ("item one", 5), to: ("nested two", 6))
+        #expect(c.plain == "one\nnested")
+        #expect(c.markdown == "one\nnested")
+        // A whole list
+        c = try copies(from: ("item one", 0), to: ("item three", 10))
+        #expect(c.plain == "item one\nnested two\nitem three")
+        #expect(c.markdown == listMarkdown)
+    }
+
+    @MainActor
+    @Test func copyMatchesHighlightedTextInToolReasoningAndChangesRows() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        let outLines = (1...30).map { String(format: "out line %02d", $0) }
+        let header = """
+        {"info":{"title":"Tools"},"turns":[{"id":"t1","position":"500","revision":"1","state":"ended","outcome":"succeeded",
+        "started_at":"2000-01-01T00:00:00Z","duration_ms":8000,
+        "summary":{"tool_calls":3,"files_changed":1,"added_lines":1,"removed_lines":1}}],"live":{"activity":{"state":"idle"}}}
+        """
+        let upserts = [
+            #"{"id":"u1","position":"100","revision":"1","turn_id":"t1","kind":"user_message","blocks":[{"type":"text","body":{"text":"Run the tools"}}]}"#,
+            #"{"id":"a0","position":"150","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Before the tools.\n\nSecond paragraph."}}]}"#,
+            #"{"id":"w:r1","position":"200","revision":"1","turn_id":"t1","kind":"work","last_position":"230","tool_calls":3,"reasoning":1,"files_changed":1,"added_lines":1,"removed_lines":1}"#,
+            #"{"id":"r1","position":"200","revision":"1","turn_id":"t1","kind":"reasoning","subject":"Planning","body":{"text":"First thought line.\nSecond thought line.\nThird thought line."}}"#,
+            #"{"id":"tc1","position":"210","revision":"1","turn_id":"t1","kind":"tool_call","call_id":"call-1","name":"update_steps","state":"succeeded","summary":"update steps","input":{"text":"{\"steps\":[{\"status\":\"done\",\"title\":\"Stage bundle\"}]}"},"output":{"text":\#(Self.jsonStringLiteral(outLines.joined(separator: "\n")))}}"#,
+            #"{"id":"tc2","position":"220","revision":"1","turn_id":"t1","kind":"tool_call","call_id":"call-2","name":"run_command","tool_kind":"execute","state":"succeeded","display":{"type":"shell","command":"echo hello","exit_code":0},"output":{"text":"hello there\nsecond output\nlast output line"}}"#,
+            #"{"id":"tc3","position":"230","revision":"1","turn_id":"t1","kind":"tool_call","call_id":"call-3","name":"Edit","tool_kind":"edit","state":"succeeded","summary":"Sources/A.swift","display":{"type":"diff","files":[{"path":"Sources/A.swift","op":"modify","added":1,"removed":1,"diff":{"text":"@@ -1 +1 @@\n-let oldValue = 1\n+let newValue = 42"}}]}}"#,
+            #"{"id":"a1","position":"500","revision":"1","turn_id":"t1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"All done."}}]}"#
+        ]
+        controller.applyPush(.apply(headerJSON: header, upserts: upserts, removed: []))
+
+        let viewport = CGSize(width: 1000, height: 1700)
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: viewport))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        controller.isAutoFollow = false
+        controller.scroll.snapTo(0)
+        var now = 10.0
+        func settle() throws {
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            for _ in 0..<90 {
+                _ = controller.step(dt: 1.0 / 60.0, viewportPt: viewport, now: now)
+                now += 1.0 / 60.0
+            }
+            controller.isAutoFollow = false
+            controller.scroll.snapTo(0)
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        }
+        try settle()
+        controller.handleAction(id: "work:w:r1", pointPt: .zero, modifiers: [], clickCount: 1)
+        try settle()
+        // Open every row that starts closed (some kinds start open).
+        let toggles = ["r1": "reason:r1", "tc1": "tool:tc1", "tc2": "tool:tc2", "tc3": "tool:tc3"]
+        for (row, action) in toggles where controller.timeline.visibleRows().first(where: { $0.id == row })?.isExpanded == false {
+            controller.handleAction(id: action, pointPt: .zero, modifiers: [], clickCount: 1)
+        }
+        if !controller.timeline.expandedTurnChangesIds.contains("t1") {
+            controller.handleAction(id: "chg:t1", pointPt: .zero, modifiers: [], clickCount: 1)
+        }
+        try settle()
+        let rows = controller.timeline.visibleRows()
+        for row in toggles.keys {
+            try #require(rows.first { $0.id == row }?.isExpanded == true, "\(row) is open")
+        }
+        try #require(controller.timeline.expandedTurnChangesIds.contains("t1"))
+        controller.handleAction(id: "chg-file:t1:Sources/A.swift", pointPt: .zero, modifiers: [], clickCount: 1)
+        try settle()
+
+        let atlas = canvas.compositor.atlas
+        var lines = controller.textSelection.lines
+        func index(_ row: String, _ text: String) throws -> Int {
+            try #require(lines.firstIndex { $0.blockID == row && $0.text == text }, "no drawn line \"\(text)\" in \(row)")
+        }
+        func rowLines(_ row: String) -> [SelectableLine] { lines.filter { $0.blockID == row } }
+        func point(_ l: SelectableLine, _ idx: Int) -> CGPoint {
+            var remaining = idx
+            for run in l.runs {
+                let ns = run.text as NSString
+                if remaining <= ns.length {
+                    let w = atlas.measureWidth(text: ns.substring(to: remaining), role: run.role, sizePt: run.sizePt)
+                    return CGPoint(x: l.rectPt.minX + run.xOffsetPt + run.textInsetPt + w + 0.3, y: l.rectPt.midY)
+                }
+                remaining -= ns.length
+            }
+            let w = atlas.measureWidth(text: (l.text as NSString).substring(to: min(idx, (l.text as NSString).length)), role: l.role, sizePt: l.sizePt)
+            return CGPoint(x: l.rectPt.minX + w + 0.3, y: l.rectPt.midY)
+        }
+        // The highlighted text: from the start point to the end point over the drawn lines in reading order. No
+        // line in this fixture wraps, so drawn lines meet at newlines.
+        func highlighted(_ i0: Int, _ a: Int, _ i1: Int, _ b: Int) -> String {
+            (i0...i1).map { i in
+                let ns = lines[i].text as NSString
+                let s = i == i0 ? a : 0
+                let e = i == i1 ? b : ns.length
+                return ns.substring(with: NSRange(location: s, length: e - s))
+            }.joined(separator: "\n")
+        }
+        func copies(_ i0: Int, _ a: Int, _ i1: Int, _ b: Int) throws -> (plain: String, markdown: String) {
+            let p0 = point(lines[i0], a)
+            let p1 = point(lines[i1], b)
+            #expect(controller.handlePointerDown(pointPt: p0, clickCount: 1, modifiers: []))
+            controller.handlePointerDrag(pointPt: p1)
+            controller.handlePointerUp(pointPt: p1)
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            #expect(controller.copySelectionAsPlainText())
+            let plain = NSPasteboard.yahui.string(forType: .string) ?? ""
+            #expect(controller.copyReadOnlySelection())
+            let md = NSPasteboard.yahui.string(forType: .string) ?? ""
+            return (plain, md)
+        }
+        func expectCopy(_ name: String, from a: (Int, Int), to b: (Int, Int), plain expected: String? = nil, sameMarkdown: Bool = true) throws {
+            let want = expected ?? highlighted(a.0, a.1, b.0, b.1)
+            let c = try copies(a.0, a.1, b.0, b.1)
+            #expect(c.plain == want, "\(name): plain copy")
+            if sameMarkdown {
+                #expect(c.markdown == want, "\(name): Markdown copy")
+            }
+        }
+
+        let tc1 = rowLines("tc1")
+        let inputLines = tc1.prefix { !outLines.contains($0.text) }
+        let longestInput = try #require(inputLines.max { ($0.text as NSString).length < ($1.text as NSString).length })
+        let inputIdx = try index("tc1", longestInput.text)
+        // The input's last line, as an index into the lines of the current frame.
+        func lastInputIndex() throws -> Int {
+            try #require(lines.lastIndex { $0.blockID == "tc1" && !outLines.contains($0.text) })
+        }
+
+        // A tool call: inside its output, and from its input into its output.
+        try expectCopy("output", from: (try index("tc1", "out line 03"), 4), to: (try index("tc1", "out line 06"), 7))
+        try expectCopy("input to output", from: (inputIdx, 2), to: (try index("tc1", "out line 02"), 5))
+        // A terminal tool's output.
+        try expectCopy("terminal", from: (try index("tc2", "hello there"), 1), to: (try index("tc2", "last output line"), 4))
+        // A diff tool.
+        let tc3 = rowLines("tc3")
+        try #require(tc3.count == 3)
+        try expectCopy("diff", from: (try index("tc3", tc3[0].text), 1), to: (try index("tc3", tc3[2].text), 5))
+        // An expanded reasoning row.
+        try expectCopy("reasoning", from: (try index("r1", "First thought line."), 6), to: (try index("r1", "Third thought line."), 5))
+        // A turn-changes card with one file's inline diff open.
+        let chg = rowLines("changes:t1")
+        try #require(chg.count == 3)
+        try expectCopy("changes", from: (try index("changes:t1", chg[0].text), 1), to: (try index("changes:t1", chg[2].text), 4))
+        // From an assistant message into an expanded tool row below it.
+        try expectCopy("message to tool", from: (try index("a0", "Second paragraph."), 7), to: (try index("tc1", "out line 02"), 3),
+                       sameMarkdown: false)
+
+        // The output's own scroll area scrolled so that its first lines are clipped.
+        let zone = try #require(controller.nestedVerticalZones.first { $0.id.hasPrefix("tool-scroll:tc1:") && $0.maxOffsetY > 50 })
+        controller.setPointerLocationForTesting(CGPoint(x: zone.rectPt.midX, y: zone.rectPt.midY))
+        controller.handleVerticalScroll(deltaY: 60, isPrecise: true, began: true, ended: false, viewportPt: viewport)
+        controller.handleVerticalScroll(deltaY: 0, isPrecise: true, began: false, ended: true, viewportPt: viewport)
+        #expect((controller.nestedVerticalOffsets[zone.id] ?? 0) > 40)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        lines = controller.textSelection.lines
+        #expect(!lines.contains { $0.blockID == "tc1" && $0.text == "out line 01" })
+        try expectCopy("scrolled output", from: (try index("tc1", "out line 06"), 2), to: (try index("tc1", "out line 09"), 5))
+        // From the input into the scrolled output: the clipped lines between are part of the selection.
+        let lastInput = try lastInputIndex()
+        let inputTail = highlighted(try index("tc1", longestInput.text), 2, lastInput, (lines[lastInput].text as NSString).length)
+        try expectCopy("input to scrolled output", from: (try index("tc1", longestInput.text), 2), to: (try index("tc1", "out line 08"), 3),
+                       plain: ([inputTail] + outLines.prefix(7) + ["out"]).joined(separator: "\n"))
+    }
+
+    @MainActor
+    @Test func composerPasteAttachesImagesAndFilesAndPastesText() throws {
+        let tv = ZeroKitComposerTextView.ZeroKitInputTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 40))
+        tv.isRichText = false
+        tv.importsGraphics = false
+        tv.isEditable = true
+        tv.canAttach = true
+        let pb = NSPasteboard(name: NSPasteboard.Name("yahui-test-paste-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        tv.pasteboard = pb
+        var images: [Data] = []
+        var files: [[URL]] = []
+        tv.onAttachImageData = { data, _, _ in images.append(data) }
+        tv.onAttachFileURLs = { files.append($0) }
+        let pasteItem = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                                                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        let tiff = try #require(rep.tiffRepresentation)
+        let pngSignature = Data([0x89, 0x50, 0x4E, 0x47])
+
+        // A screenshot: PNG only
+        pb.clearContents()
+        pb.setData(png, forType: .png)
+        #expect(tv.validateUserInterfaceItem(pasteItem))
+        tv.paste(nil)
+        #expect(images == [png])
+        // An image from Preview: TIFF only, attached as PNG
+        pb.clearContents()
+        pb.setData(tiff, forType: .tiff)
+        #expect(tv.validateUserInterfaceItem(pasteItem))
+        tv.paste(nil)
+        #expect(images.count == 2)
+        #expect(images.last?.prefix(4) == pngSignature)
+        // A browser's copied image: image data and its address
+        pb.clearContents()
+        pb.declareTypes([.png, .string], owner: nil)
+        pb.setData(png, forType: .png)
+        pb.setString("https://example.com/picture.png", forType: .string)
+        tv.paste(nil)
+        #expect(images.count == 3)
+        // A file copied in Finder
+        let url = URL(fileURLWithPath: "/Users/example/Pictures/shot.png")
+        pb.clearContents()
+        pb.writeObjects([url as NSURL])
+        #expect(tv.validateUserInterfaceItem(pasteItem))
+        tv.paste(nil)
+        #expect(files == [[url]])
+        #expect(tv.string.isEmpty)
+        // Text only
+        pb.clearContents()
+        pb.setString("hello paste", forType: .string)
+        #expect(tv.validateUserInterfaceItem(pasteItem))
+        tv.paste(nil)
+        #expect(tv.string == "hello paste")
+        // Text with an image from an editor pastes the text
+        pb.clearContents()
+        pb.declareTypes([.string, .png], owner: nil)
+        pb.setString(" and more", forType: .string)
+        pb.setData(png, forType: .png)
+        tv.paste(nil)
+        #expect(tv.string == "hello paste and more")
+        #expect(images.count == 3)
+        #expect(files.count == 1)
+    }
+
+    @MainActor
+    @Test func wrappedSourceRowsKeepTheirSyntaxColours() {
+        let line = #"let greeting = "hello world" // a trailing comment that wraps"#
+        let spans = ZeroKitCodeHighlighter.highlight(lines: [line], language: "swift")[0]
+        func roles(_ s: [ZeroKitCodeHighlighter.Span]) -> [String] {
+            s.flatMap { sp in Array(repeating: "\(sp.role)", count: (sp.text as NSString).length) }
+        }
+        let all = roles(spans)
+        #expect(Set(all).count > 1)
+        let ns = line as NSString
+        for r in [NSRange(location: 0, length: 20), NSRange(location: 20, length: 20), NSRange(location: 40, length: ns.length - 40)] {
+            let sliced = ZeroKitViewerCanvasController.sliceSpans(spans, utf16Range: r)
+            #expect(sliced.map(\.text).joined() == ns.substring(with: r))
+            #expect(roles(sliced) == Array(all[r.location..<NSMaxRange(r)]))
+        }
+    }
+
+    @MainActor
+    @Test func viewerCanvasFollowsContainerWidthInTheSameCall() throws {
+        let model = AppModel(storage: MemoryStorage())
+        let viewer = ZeroKitViewerController(model: model)
+        let container = try ZeroKitViewerContainerView(controller: viewer)
+        container.frame = NSRect(x: 0, y: 0, width: 300, height: 400)
+        container.layoutSubtreeIfNeeded()
+        #expect(container.canvasView.frame.size == CGSize(width: 300, height: 400))
+        container.setFrameSize(NSSize(width: 400, height: 400))
+        #expect(container.canvasView.frame.size == CGSize(width: 400, height: 400))
+        container.setFrameSize(NSSize(width: 340, height: 420))
+        #expect(container.canvasView.frame.size == CGSize(width: 340, height: 420))
+    }
+
     private static func jsonStringLiteral(_ raw: String) -> String {
         let data = try! JSONSerialization.data(withJSONObject: [raw])
         let arr = String(data: data, encoding: .utf8)!
