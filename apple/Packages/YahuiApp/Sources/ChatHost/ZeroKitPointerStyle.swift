@@ -56,7 +56,23 @@ extension RenderContext {
         }
         return best?.id
     }
+
+    /// Registers `hit` for a control drawn as a shape (a pill, chip, header, row or icon button) and draws its
+    /// pressed look: while the pointer holds the control down inside it (`pressedElementID`), a veil of `ink` over
+    /// the region's rect, above the control's fill and hover look and under its label. With the page's text colour
+    /// as `ink`, a held control reads darker on a light page and lighter on a dark one. Links drawn as text register
+    /// with `registerHit` and take no veil: their hover underline stays while they are held.
+    func registerButton(_ hit: HitRegion, radiusPt: Float, ink: SIMD4<Float>, opacity: Float = 1,
+                        continuous: Bool = false, layer: RenderLayer = .cards) {
+        registerHit(hit)
+        guard pressedElementID == hit.id else { return }
+        addRect(hit.rectPt, radiusPt: radiusPt, fill: SIMD4<Float>(ink.x, ink.y, ink.z, pressedVeilAlpha),
+                opacity: opacity, continuous: continuous, clipPt: hit.clipRectPt, layer: layer)
+    }
 }
+
+/// The opacity of the pressed-look veil.
+private let pressedVeilAlpha: Float = 0.12
 
 /// SwiftUI's hosting view decides the pointer over the views it hosts, and with no pointer style it decides on
 /// the arrow. This gives it the pointer the canvas wants, so both set the same one. The modifier observes only

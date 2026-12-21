@@ -1022,7 +1022,7 @@ import simd
         nestedVerticalZones.removeAll(keepingCapacity: true)
         if let pointerPt { lastPointerPt = pointerPt }
 
-        ctx.withLockedModernChrome {
+        ctx.withoutStyleTransform {
             ctx.setBackdropAlpha(0.0)
             ctx.subpixelVerticalPositioning = isScrollingInMotion
             let vpRect = CGRect(origin: .zero, size: viewportPt)
@@ -3219,7 +3219,8 @@ import simd
                 ctx.drawText(label, xPt: Float(pill.minX) + 10, yPt: Float(pill.minY) + 4, role: .medium, sizePt: 11.5,
                              color: palette.textSecondary, clipPt: vpRect, layer: .cards)
                 if !timeline.isLoadingEarlier {
-                    ctx.registerHit(HitRegion(id: "load-earlier", rectPt: pill, clipRectPt: vpRect, zOrder: 15, role: .button, label: label))
+                    ctx.registerButton(HitRegion(id: "load-earlier", rectPt: pill, clipRectPt: vpRect, zOrder: 15, role: .button, label: label),
+                                       radiusPt: 11, ink: palette.textPrimary)
                     interactiveHitIds.insert("load-earlier")
                 }
             }
@@ -3420,7 +3421,8 @@ import simd
                                  opacity: alpha, maxWidthPt: chipRect.width - 12, clipPt: bubbleClip, layer: .cards)
                     if isClickable, let path = att.path {
                         userAttachmentPaths[attId] = path
-                        ctx.registerHit(HitRegion(id: attId, rectPt: chipRect, clipRectPt: bubbleClip, zOrder: 8, role: .button, label: att.name))
+                        ctx.registerButton(HitRegion(id: attId, rectPt: chipRect, clipRectPt: bubbleClip, zOrder: 8, role: .button, label: att.name),
+                                           radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
                         interactiveHitIds.insert(attId)
                     }
                 }
@@ -3451,6 +3453,9 @@ import simd
             let clipBot = Float(clip.maxY) + 80
             for (bIdx, b) in blocks.enumerated() {
                 let stableKey = "\(entry.id):\(bIdx)"
+                // Lines are numbered from their block's index, so the ids made from line numbers (links) stay the
+                // same whether or not the blocks above are culled.
+                lineOrd = bIdx << 20
                 let bh = measureMarkdownBlock(b, blockKey: stableKey, revision: entry.revision, widthPt: textW, zoom: zoom, palette: palette, atlas: ctx.atlas)
                 if y + bh < clipTop || y > clipBot {
                     y += bh + (bIdx + 1 < blocks.count ? 6 : 0)
@@ -3489,7 +3494,8 @@ import simd
                         _ = ctx.drawSymbol(sym, centerXPt: Float(copyRect.midX), centerYPt: Float(copyRect.midY),
                                            pointSize: 11, role: .medium, color: col, opacity: alpha, clipPt: clip, layer: .cards)
                         copyCodeBodies[copyId] = markdown
-                        ctx.registerHit(HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy as Markdown"))
+                        ctx.registerButton(HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy as Markdown"),
+                                           radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
                         interactiveHitIds.insert(copyId)
                     }
                 }
@@ -3567,8 +3573,9 @@ import simd
                          sizePt: CGFloat(12.5 * zoom), color: palette.textSecondary, opacity: alpha,
                          maxWidthPt: max(80, CGFloat(rightX) - headerRect.minX - 26), clipPt: clip, layer: .cards)
 
-            ctx.registerHit(HitRegion(id: hitId, rectPt: headerRect, clipRectPt: clip, zOrder: 5, role: .toggle,
-                                      label: summary, isSelected: row.isExpanded))
+            ctx.registerButton(HitRegion(id: hitId, rectPt: headerRect, clipRectPt: clip, zOrder: 5, role: .toggle,
+                                         label: summary, isSelected: row.isExpanded),
+                               radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(hitId)
 
             if !row.isExpanded, let ws, let liveStep = ws.singleLiveStep {
@@ -3697,7 +3704,8 @@ import simd
                 ctx.drawText(pillLabel, xPt: Float(pillRect.minX) + 6, yPt: Float(pillRect.minY) + 3,
                              role: .medium, sizePt: 11, color: palette.link, opacity: alpha, clipPt: rowClip, layer: .cards)
                 subagentActions[subHitId] = sub
-                ctx.registerHit(HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: rowClip, zOrder: 9, role: .button, label: "Open \(sub.title)"))
+                ctx.registerButton(HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: rowClip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
+                                   radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
                 interactiveHitIds.insert(subHitId)
                 rightEdge -= 8
             }
@@ -3744,8 +3752,9 @@ import simd
                              maxWidthPt: availSum, clipPt: rowClip, layer: .cards)
             }
 
-            ctx.registerHit(HitRegion(id: hitId, rectPt: headerRect, clipRectPt: rowClip, zOrder: 5, role: .toggle,
-                                      label: "\(tc.name) \(sumText)", isSelected: row.isExpanded))
+            ctx.registerButton(HitRegion(id: hitId, rectPt: headerRect, clipRectPt: rowClip, zOrder: 5, role: .toggle,
+                                         label: "\(tc.name) \(sumText)", isSelected: row.isExpanded),
+                               radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(hitId)
 
             if row.isExpanded && rect.height > headerRect.height + 6 {
@@ -3794,8 +3803,9 @@ import simd
             ctx.drawText(fullLabel, xPt: Float(headerRect.minX) + 22, yPt: Float(headerRect.midY) - 7,
                          role: .regular, sizePt: CGFloat(12 * zoom), color: palette.textSecondary, opacity: alpha,
                          maxWidthPt: max(80, headerRect.width - 32), clipPt: rowClip, layer: .cards)
-            ctx.registerHit(HitRegion(id: hitId, rectPt: headerRect, clipRectPt: rowClip, zOrder: 5, role: .toggle,
-                                      label: fullLabel, isSelected: row.isExpanded))
+            ctx.registerButton(HitRegion(id: hitId, rectPt: headerRect, clipRectPt: rowClip, zOrder: 5, role: .toggle,
+                                         label: fullLabel, isSelected: row.isExpanded),
+                               radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(hitId)
 
             if row.isExpanded && !lines.isEmpty && rect.height > headerRect.height + 6 {
@@ -3869,7 +3879,8 @@ import simd
                     ctx.drawText(pillLabel, xPt: Float(pillRect.minX) + 7, yPt: Float(pillRect.minY) + 3.5,
                                  role: .medium, sizePt: 11, color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
                     subagentActions[subHitId] = sub
-                    ctx.registerHit(HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"))
+                    ctx.registerButton(HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
+                                       radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
                     interactiveHitIds.insert(subHitId)
                     trailingReserve += CGFloat(pw) + 12
                 }
@@ -3901,7 +3912,8 @@ import simd
                     ctx.drawText(pillLabel, xPt: Float(pillRect.minX) + 6, yPt: Float(pillRect.minY) + 3,
                                  role: .medium, sizePt: 11, color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
                     subagentActions[subHitId] = sub
-                    ctx.registerHit(HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"))
+                    ctx.registerButton(HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
+                                       radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
                     interactiveHitIds.insert(subHitId)
                     trailingReserve += CGFloat(pw) + 10
                 }
@@ -3988,7 +4000,8 @@ import simd
                                    pointSize: 11, role: .medium, color: isCopied ? palette.success : palette.textSecondary,
                                    opacity: alpha, clipPt: clip, layer: .cards)
                 copyCodeBodies[cmdCopyId] = copyCmd
-                ctx.registerHit(HitRegion(id: cmdCopyId, rectPt: btnRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy command"))
+                ctx.registerButton(HitRegion(id: cmdCopyId, rectPt: btnRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy command"),
+                                   radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
                 interactiveHitIds.insert(cmdCopyId)
                 rightX -= 28
             }
@@ -4054,7 +4067,8 @@ import simd
                                        pointSize: 10.5, role: .medium, color: isCopied ? palette.success : palette.textSecondary,
                                        opacity: alpha * (isHover || isCopied ? 1.0 : 0.72), clipPt: clip, layer: .cards)
                     copyCodeBodies[outCopyId] = outCopy
-                    ctx.registerHit(HitRegion(id: outCopyId, rectPt: outBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy output"))
+                    ctx.registerButton(HitRegion(id: outCopyId, rectPt: outBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy output"),
+                                       radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
                     interactiveHitIds.insert(outCopyId)
                 }
 
@@ -4108,7 +4122,8 @@ import simd
                                        pointSize: 10.5, role: .medium, color: isCopied ? palette.success : palette.textSecondary,
                                        opacity: alpha, clipPt: clip, layer: .cards)
                     copyCodeBodies[copyId] = copyVal
-                    ctx.registerHit(HitRegion(id: copyId, rectPt: copyBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy \(sec.title.lowercased())"))
+                    ctx.registerButton(HitRegion(id: copyId, rectPt: copyBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy \(sec.title.lowercased())"),
+                                       radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
                     interactiveHitIds.insert(copyId)
                 }
 
@@ -4202,7 +4217,8 @@ import simd
                                    pointSize: 10.5, role: .medium, color: pCopied ? palette.success : palette.textSecondary,
                                    opacity: alpha, clipPt: clip, layer: .cards)
                 copyCodeBodies[pathCopyId] = df.path
-                ctx.registerHit(HitRegion(id: pathCopyId, rectPt: pBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy path"))
+                ctx.registerButton(HitRegion(id: pathCopyId, rectPt: pBtn, clipRectPt: clip, zOrder: 9, role: .button, label: "Copy path"),
+                                   radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
                 interactiveHitIds.insert(pathCopyId)
                 rx -= 28
 
@@ -4552,8 +4568,9 @@ import simd
             _ = ctx.drawSymbol(isOpen ? "chevron.down" : "chevron.right",
                                centerXPt: Float(headRect.maxX) - 14, centerYPt: Float(headRect.midY),
                                pointSize: 10, role: .semibold, color: palette.textSecondary, opacity: alpha, clipPt: rowClip, layer: .cards)
-            ctx.registerHit(HitRegion(id: headId, rectPt: headRect, clipRectPt: rowClip, zOrder: 6, role: .toggle,
-                                      label: label, isSelected: isOpen))
+            ctx.registerButton(HitRegion(id: headId, rectPt: headRect, clipRectPt: rowClip, zOrder: 6, role: .toggle,
+                                         label: label, isSelected: isOpen),
+                               radiusPt: Float(DesignTokens.Radius.tool), ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(headId)
         }
 
@@ -4610,8 +4627,9 @@ import simd
                          opacity: alpha, maxWidthPt: max(40, CGFloat(rx) - badgeRect.maxX - 10),
                          clipPt: rowClip, layer: .cards)
 
-            ctx.registerHit(HitRegion(id: fileHitId, rectPt: fileRect, clipRectPt: rowClip, zOrder: 7, role: .toggle,
-                                      label: name, isSelected: fileOpen))
+            ctx.registerButton(HitRegion(id: fileHitId, rectPt: fileRect, clipRectPt: rowClip, zOrder: 7, role: .toggle,
+                                         label: name, isSelected: fileOpen),
+                               radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(fileHitId)
             curY += 26
 
@@ -4981,7 +4999,8 @@ import simd
         ctx.drawText(copyLabel, xPt: Float(copyRect.minX) + 8, yPt: Float(copyRect.minY) + 2.5,
                      role: .medium, sizePt: 11, color: copied ? palette.success : palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
         copyCodeBodies[copyId] = lines.joined(separator: "\n")
-        ctx.registerHit(HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy code"))
+        ctx.registerButton(HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy code"),
+                           radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
         interactiveHitIds.insert(copyId)
 
         let totalChars = lines.reduce(0) { $0 + $1.count }
@@ -5060,7 +5079,8 @@ import simd
             ctx.drawText(toggleLabel, xPt: Float(barRect.midX) - tw * 0.5, yPt: Float(barRect.minY) + 5,
                          role: .medium, sizePt: 11.5, color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
             codeCollapseToggleKeys[toggleId] = zoneId
-            ctx.registerHit(HitRegion(id: toggleId, rectPt: barRect, clipRectPt: clip, zOrder: 8, role: .button, label: toggleLabel))
+            ctx.registerButton(HitRegion(id: toggleId, rectPt: barRect, clipRectPt: clip, zOrder: 8, role: .button, label: toggleLabel),
+                               radiusPt: 0, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(toggleId)
         }
         return boxH + 4
@@ -5128,7 +5148,8 @@ import simd
         ctx.drawText(copyLabel, xPt: Float(copyRect.minX) + 7, yPt: Float(copyRect.minY) + 2.5,
                      role: .medium, sizePt: 11, color: copied ? palette.success : palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
         copyCodeBodies[copyId] = source
-        ctx.registerHit(HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy Mermaid source"))
+        ctx.registerButton(HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy Mermaid source"),
+                           radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
         interactiveHitIds.insert(copyId)
 
         if readyAsset != nil {
@@ -5141,7 +5162,8 @@ import simd
             ctx.drawText(tLabel, xPt: Float(toggleRect.minX) + 7, yPt: Float(toggleRect.minY) + 2.5,
                          role: .medium, sizePt: 11, color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
             mermaidToggleKeys[toggleId] = blockKey
-            ctx.registerHit(HitRegion(id: toggleId, rectPt: toggleRect, clipRectPt: clip, zOrder: 8, role: .button, label: tLabel))
+            ctx.registerButton(HitRegion(id: toggleId, rectPt: toggleRect, clipRectPt: clip, zOrder: 8, role: .button, label: tLabel),
+                               radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(toggleId)
         }
 
@@ -5292,7 +5314,8 @@ import simd
             ctx.drawText(label, xPt: Float(pill.minX) + 24, yPt: Float(pill.midY) - 7, role: .medium, sizePt: 12,
                          color: palette.link, opacity: alpha, maxWidthPt: max(40, pill.width - 30), clipPt: clip, layer: .cards)
             actionLinks[hitId] = url
-            ctx.registerHit(HitRegion(id: hitId, rectPt: pill, clipRectPt: clip, zOrder: 6, role: .link, label: label))
+            ctx.registerButton(HitRegion(id: hitId, rectPt: pill, clipRectPt: clip, zOrder: 6, role: .link, label: label),
+                               radiusPt: 7, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(hitId)
             return 30
         }
@@ -6132,7 +6155,8 @@ import simd
             ctx.drawText(btn.label, xPt: btnX + 8, yPt: btnY + 4, role: .medium, sizePt: 11.5,
                          color: btn.primary ? palette.link : palette.textPrimary, clipPt: clip, layer: .cards)
             outboxActions[hitId] = (btn.action, entry)
-            ctx.registerHit(HitRegion(id: hitId, rectPt: pill, clipRectPt: clip, zOrder: 10, role: .button, label: btn.label))
+            ctx.registerButton(HitRegion(id: hitId, rectPt: pill, clipRectPt: clip, zOrder: 10, role: .button, label: btn.label),
+                               radiusPt: 6, ink: palette.textPrimary)
             interactiveHitIds.insert(hitId)
             btnX -= 6
         }
@@ -6173,7 +6197,8 @@ import simd
             ctx.drawText(opt.label, xPt: ox + 10, yPt: oy + 5, role: .medium, sizePt: 12,
                          color: isAllow ? palette.link : palette.textPrimary, clipPt: clip, layer: .cards)
             pendingRequestActions[optId] = (req.id, opt.id)
-            ctx.registerHit(HitRegion(id: optId, rectPt: pill, clipRectPt: clip, zOrder: 9, role: .button, label: opt.label))
+            ctx.registerButton(HitRegion(id: optId, rectPt: pill, clipRectPt: clip, zOrder: 9, role: .button, label: opt.label),
+                               radiusPt: 7, ink: palette.textPrimary)
             interactiveHitIds.insert(optId)
             ox += ow + 8
         }
@@ -6207,7 +6232,8 @@ import simd
                     border: palette.line, borderWidthPt: 0.75, continuous: true, clipPt: vpRect, layer: .overlay)
         ctx.drawText(label, xPt: Float(pill.minX) + 12, yPt: Float(pill.minY) + 6.5, role: .semibold, sizePt: 12,
                      color: palette.textPrimary, clipPt: vpRect, layer: .overlay)
-        ctx.registerHit(HitRegion(id: "latest-pill", rectPt: pill, clipRectPt: vpRect, zOrder: 20, role: .button, label: "Jump to latest"))
+        ctx.registerButton(HitRegion(id: "latest-pill", rectPt: pill, clipRectPt: vpRect, zOrder: 20, role: .button, label: "Jump to latest"),
+                           radiusPt: 14, ink: palette.textPrimary, continuous: true, layer: .overlay)
         interactiveHitIds.insert("latest-pill")
     }
 

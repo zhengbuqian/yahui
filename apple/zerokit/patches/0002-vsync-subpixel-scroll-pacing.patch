@@ -1,8 +1,8 @@
 diff --git a/Sources/ZeroKitCore/Compositor/RenderContext.swift b/Sources/ZeroKitCore/Compositor/RenderContext.swift
-index da79dd0..480086d 100644
+index 2f5bd5b..cd446c6 100644
 --- a/Sources/ZeroKitCore/Compositor/RenderContext.swift
 +++ b/Sources/ZeroKitCore/Compositor/RenderContext.swift
-@@ -1021,6 +1021,7 @@ public final class RenderContext {
+@@ -1187,6 +1187,7 @@ public final class RenderContext {
      public var stage3D: StagePerspective3D = .flat
      public var liquidField: LiquidFieldUniformsGPU = .empty
      public var isAnimating: Bool = false
@@ -10,25 +10,25 @@ index da79dd0..480086d 100644
  
      private var layerUI: [[UIInstanceGPU]] = Array(repeating: [], count: RenderLayer.allCases.count)
      private var layerCards: [[CardDrawCommand]] = Array(repeating: [], count: RenderLayer.allCases.count)
-@@ -1161,6 +1162,7 @@ public final class RenderContext {
+@@ -1329,6 +1330,7 @@ public final class RenderContext {
              : SIMD4<Float>(0.16, 0.17, 0.20, 1.0)
          clearColor = palette.canvasBg
          isAnimating = false
 +        subpixelVerticalPositioning = false
      }
  
-     /// Dynamically updates the active 40-year Apple UI era (`0.0 = 1984 System 1` ... `5.0 = 2026 Liquid Glass`)
-@@ -2058,7 +2060,8 @@ public final class RenderContext {
-         let retroSharp: Float = (!lockModernChrome && eraProgress < 1.0)
-             ? AppleUIEra.weights(for: eraProgress).w0
-             : -Float(sizePt)
+     /// Dynamically updates the optional `RenderStyleTransform` inside a frame before emitting UI geometry,
+@@ -2176,7 +2178,8 @@ public final class RenderContext {
+             ?? (color: color, vibrancy: vibrancy, glyphHint: -Float(sizePt))
+         let finalColor = SIMD4<Float>(styled.color.x, styled.color.y, styled.color.z, styled.color.w * opacity)
+         let glyphHint = styled.glyphHint
 -        let baselineYPx = floorf((yPt + shaped.ascentPt) * scale + 0.502)
 +        let rawBaselineYPx = (yPt + shaped.ascentPt) * scale
 +        let baselineYPx = subpixelVerticalPositioning ? rawBaselineYPx : floorf(rawBaselineYPx + 0.502)
          let originXPx = floorf(xPt * scale + 0.502)
-         let effVib = morphed.vibrancy
+         let effVib = styled.vibrancy
          let vMode = Float(effVib.rawValue)
-@@ -2156,7 +2159,8 @@ public final class RenderContext {
+@@ -2275,7 +2278,8 @@ public final class RenderContext {
              gw = (e.widthPt * scale).rounded()
              gh = (e.heightPt * scale).rounded()
              gx = (centerXPt * scale - gw * 0.5).rounded()
@@ -215,10 +215,10 @@ index 8e47aa5..70a3398 100644
              offset += velocity * dt
              velocity *= expf(-7.5 * dt)
 diff --git a/Sources/ZeroKitMac/ZeroKitCanvasView.swift b/Sources/ZeroKitMac/ZeroKitCanvasView.swift
-index c08af76..7e2a380 100644
+index eb7cfd3..be0fe68 100644
 --- a/Sources/ZeroKitMac/ZeroKitCanvasView.swift
 +++ b/Sources/ZeroKitMac/ZeroKitCanvasView.swift
-@@ -119,7 +119,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -135,7 +135,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
              } else {
                  if !inLiveResize {
                      metalLayer.presentsWithTransaction = false
@@ -227,7 +227,7 @@ index c08af76..7e2a380 100644
                      let scale = currentBackingScale()
                      let pxW = max(4, Int((bounds.width * CGFloat(scale)).rounded()))
                      let pxH = max(4, Int((bounds.height * CGFloat(scale)).rounded()))
-@@ -140,15 +140,13 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -156,15 +156,13 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
      /// Metal sees 0 render passes/s and Apple's GPU driver releases its ~193 MB idle driver heap.
      public var caretBlinkSettleSeconds: CFTimeInterval = 10.6
      private var idleReclaimWorkItem: DispatchWorkItem?
@@ -244,7 +244,7 @@ index c08af76..7e2a380 100644
      private var lastPhysicsStepTime: CFTimeInterval = 0
      private var lastActivityTime: CFTimeInterval = CACurrentMediaTime()
      private var lastSyncResizeSizePx: (Int, Int) = (0, 0)
-@@ -193,9 +191,8 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -209,9 +207,8 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
          layer.pixelFormat = .bgra8Unorm
          layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
          layer.framebufferOnly = true
@@ -256,7 +256,7 @@ index c08af76..7e2a380 100644
          layer.isOpaque = true
          layer.zPosition = 10
          layer.actions = Self.disabledLayerActions
-@@ -449,7 +446,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -465,7 +462,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
      public override func viewDidEndLiveResize() {
          super.viewDidEndLiveResize()
          metalLayer.presentsWithTransaction = false
@@ -265,7 +265,7 @@ index c08af76..7e2a380 100644
          let scale = currentBackingScale()
          let pxW = max(4, Int((bounds.width * CGFloat(scale)).rounded()))
          let pxH = max(4, Int((bounds.height * CGFloat(scale)).rounded()))
-@@ -597,7 +594,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -615,7 +612,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
              DispatchQueue.main.async { [weak self] in
                  guard let self, self.syncPresentRestoreGen == gen, !self.effectiveLiveResize else { return }
                  self.metalLayer.presentsWithTransaction = false
@@ -274,7 +274,7 @@ index c08af76..7e2a380 100644
              }
          }
          return submitted
-@@ -617,6 +614,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -635,6 +632,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
          if let dl = displayLink, dl.isPaused {
              let wakeNow = CACurrentMediaTime()
              lastTickTime = wakeNow
@@ -282,7 +282,7 @@ index c08af76..7e2a380 100644
              lastPhysicsStepTime = wakeNow
              compositor.timingRing.resetPresentedBaseline()
              dl.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-@@ -751,6 +749,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -769,6 +767,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
                  idleSuspensionCount += 1
              }
              liveFPS = 0
@@ -290,7 +290,7 @@ index c08af76..7e2a380 100644
              recentFrameTimestamps.removeAll(keepingCapacity: true)
              let item = DispatchWorkItem { [weak self] in
                  guard let self, self.isIdleSuspended else { return }
-@@ -786,6 +785,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -804,6 +803,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
              idleSuspensionCount += 1
          }
          liveFPS = 0
@@ -298,7 +298,7 @@ index c08af76..7e2a380 100644
          recentFrameTimestamps.removeAll(keepingCapacity: true)
          // Encode one final quiescent frame so on-screen telemetry visibly reflects "Idle · 0 Hz"
          // before the display link stays completely asleep.
-@@ -806,17 +806,17 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -824,17 +824,17 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
  
      @objc fileprivate func handleDisplayLinkTick(_ link: CADisplayLink) {
          let now = CACurrentMediaTime()
@@ -324,7 +324,7 @@ index c08af76..7e2a380 100644
              link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
              isDirty = false
              return
-@@ -829,10 +829,10 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -847,10 +847,10 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
              return
          }
  
@@ -338,7 +338,7 @@ index c08af76..7e2a380 100644
          lastStepMs = (CACurrentMediaTime() - tStep0) * 1000.0
          let hasVideo = controller?.hasActiveVideo ?? false
          let needsFrame = isDirty || ctrlAnimating || (lastScene?.isAnimating ?? false)
-@@ -843,7 +843,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -861,7 +861,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
                  link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
                  if (now - lastVideoDrawTime) < (1.0 / 32.0) { return }
                  lastVideoDrawTime = now
@@ -347,7 +347,7 @@ index c08af76..7e2a380 100644
                  return
              }
              if (now - lastActivityTime) >= 1.2 {
-@@ -854,7 +854,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -872,7 +872,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
  
          link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
          isDirty = false
@@ -356,7 +356,7 @@ index c08af76..7e2a380 100644
      }
  
      @discardableResult
-@@ -912,12 +912,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -931,12 +931,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
          guard m.wasSubmitted else { return false }
          let totalAppWorkMs = lastStepMs + lastSceneBuildMs + m.cpuEncodeMs
          ctrl.didCommitFrame(totalAppWorkMs: totalAppWorkMs, cpuEncodeMs: m.cpuEncodeMs, gpuExecMs: m.gpuTimingValid ? m.gpuExecMs : nil)
@@ -370,7 +370,7 @@ index c08af76..7e2a380 100644
          renderedFrameCount += 1
  
          if isFinalIdleFrame {
-@@ -1153,8 +1148,8 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -1216,8 +1211,8 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
      public override func scrollWheel(with event: NSEvent) {
          let pt = convert(event.locationInWindow, from: nil)
          let isPrecise = event.hasPreciseScrollingDeltas
@@ -381,7 +381,7 @@ index c08af76..7e2a380 100644
          processScrollEvent(
              deltaX: dx,
              deltaY: dy,
-@@ -1217,20 +1212,24 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -1280,20 +1275,24 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
  
              var justLocked = false
              if scrollAxisLock == .undecided {
@@ -418,7 +418,7 @@ index c08af76..7e2a380 100644
                  }
              }
  
-@@ -1271,15 +1270,23 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -1334,15 +1333,23 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
                      }
                  }
              case .vertical, .undecided:
@@ -450,7 +450,7 @@ index c08af76..7e2a380 100644
                  }
                  if momentumEnded || cancelled {
                      scrollAxisLock = .undecided
-@@ -1287,10 +1294,20 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -1350,10 +1357,20 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
                  }
              }
          } else {
@@ -474,7 +474,7 @@ index c08af76..7e2a380 100644
      }
  
      private func scheduleStatelessScrollEnd() {
-@@ -1316,7 +1333,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -1379,7 +1396,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
              }
          case .vertical, .undecided:
              if scrollGestureDispatchedBegan {

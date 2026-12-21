@@ -3176,6 +3176,130 @@ struct ZeroKitChatTests {
         #expect(host.window.firstResponder === host.canvas)
     }
 
+    /// The fills of the rects drawn exactly over `rectPt`, in drawing order.
+    private static func fills(over rectPt: CGRect, in scene: RenderScene) -> [SIMD4<Float>] {
+        let s = scene.scale
+        let want = SIMD4<Float>(Float(rectPt.minX) * s, Float(rectPt.minY) * s, Float(rectPt.width) * s, Float(rectPt.height) * s)
+        return scene.layerUI.joined().filter {
+            let d = $0.rect - want
+            return max(abs(d.x), abs(d.y), abs(d.z), abs(d.w)) < 0.01
+        }.map(\.fillColor)
+    }
+
+    /// A control drawn as a shape shows its pressed look while the pointer holds it down inside it: a veil over its
+    /// hover look. Dragged out, neither look is drawn; dragged back in, the pressed look returns; released inside,
+    /// the action runs and the hover look stays. A link drawn as text keeps its hover look and takes no veil.
+    @MainActor
+    @Test func chatControlsShowThePressedLookOnlyWhileHeldInside() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        let header = #"{"capabilities":{"available":["request.answer"],"unavailable":{}},"live":{"requests":[{"id":"req-1","kind":"permission","title":"Run migration","options":[{"id":"allow","label":"Allow","kind":"allow_once"}]}]}}"#
+        controller.applyPush(.apply(headerJSON: header, upserts: [
+            #"{"id":"a1","position":"100","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Read [the guide](https://example.com/guide) first."}}]}"#,
+            #"{"id":"tc1","position":"200","revision":"1","kind":"tool_call","head":true,"call_id":"call-1","name":"Bash","state":"succeeded","summary":"list files"}"#
+        ], removed: []))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480), styleMask: [.titled], backing: .buffered, defer: true)
+        let canvas = try ZeroKitCanvasView(frame: NSRect(x: 0, y: 0, width: 720, height: 480))
+        window.contentView = canvas
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        controller.snapToLatest()
+        var scene = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0).scene
+        func send(_ type: NSEvent.EventType, _ pt: CGPoint) throws {
+            try sendMouse(type, pt, to: canvas)
+            scene = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0).scene
+        }
+        let away = CGPoint(x: 2, y: 2)
+        try #require(scene.hitTest(pointPt: away) == nil)
+
+        for id in ["req-opt:req-1:allow", "tool:tc1"] {
+            let rect = try #require(scene.hitRegions.first { $0.id == id }).rectPt
+            let inside = CGPoint(x: rect.midX, y: rect.midY)
+            let plain = Self.fills(over: rect, in: scene)
+            try send(.mouseMoved, inside)
+            let hover = Self.fills(over: rect, in: scene)
+            try send(.leftMouseDown, inside)
+            let pressed = Self.fills(over: rect, in: scene)
+            #expect(pressed.count == hover.count + 1, "\(id): one veil over the hover look")
+            #expect(Array(pressed.prefix(hover.count)) == hover, "\(id)")
+            try send(.leftMouseDragged, away)
+            #expect(Self.fills(over: rect, in: scene) == plain, "\(id): dragged out")
+            try send(.leftMouseDragged, inside)
+            #expect(Self.fills(over: rect, in: scene) == pressed, "\(id): dragged back in")
+            try send(.leftMouseUp, inside)
+            #expect(Self.fills(over: rect, in: scene) == hover, "\(id): released")
+        }
+        #expect(controller.timeline.expandedItemIds.contains("tc1"), "the release inside the tool header opened it")
+
+        let link = try #require(scene.hitRegions.first { $0.id.hasPrefix("link:a1:") })
+        let onLink = CGPoint(x: link.rectPt.midX, y: link.rectPt.midY)
+        try send(.mouseMoved, onLink)
+        let linkHover = scene.totalUIInstances
+        try send(.leftMouseDown, onLink)
+        #expect(scene.totalUIInstances == linkHover, "a held text link draws nothing more than its hover look")
+        try send(.leftMouseDragged, away)
+        try send(.leftMouseUp, away)
+    }
+
+    /// The viewer's buttons show the same pressed look while held inside.
+    @MainActor
+    @Test func viewerButtonsShowThePressedLookOnlyWhileHeldInside() async throws {
+        let path = "Docs/Code.md"
+        let host = try await Self.hostedViewer(path, files: [path: "# Code\n\n```swift\nlet x = 1\n```\n"])
+        if host.viewer.activeTab?.showMarkdownSource == true { host.viewer.command("togglePreview") }
+        try host.frame()
+        var scene = try #require(host.canvas.lastScene)
+        let rect = try #require(scene.hitRegions.first { $0.id.hasPrefix("md-copy-code:") }).rectPt
+        let inside = CGPoint(x: rect.midX, y: rect.midY)
+        let away = CGPoint(x: 2, y: host.canvas.bounds.maxY - 2)
+        func send(_ type: NSEvent.EventType, _ pt: CGPoint) throws {
+            try sendMouse(type, pt, to: host.canvas)
+            try host.frame()
+            scene = try #require(host.canvas.lastScene)
+        }
+        let plain = Self.fills(over: rect, in: scene)
+        try send(.leftMouseDown, inside)
+        let pressed = Self.fills(over: rect, in: scene)
+        #expect(pressed.count == plain.count + 1, "one veil over the button")
+        #expect(Array(pressed.prefix(plain.count)) == plain)
+        try send(.leftMouseDragged, away)
+        #expect(Self.fills(over: rect, in: scene) == plain, "dragged out")
+        try send(.leftMouseUp, away)
+        #expect(Self.fills(over: rect, in: scene) == plain, "released outside")
+    }
+
+    /// A link's hit id stays the same while its message scrolls, whether or not the blocks above it are culled, so a
+    /// press on it is still taken at the release.
+    @MainActor
+    @Test func linkIdsStayTheSameWhileTheBlocksAboveAreCulled() throws {
+        let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        let text = ((0..<30).map { "Paragraph \($0) of the answer." } + ["The end, see [the guide](https://example.com/guide)."])
+            .joined(separator: "\n\n")
+        controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Links"}}"#, upserts: [
+            #"{"id":"a1","position":"100","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":\#(Self.jsonStringLiteral(text))}}]}"#
+        ], removed: []))
+        let canvas = try ZeroKitCanvasView(frame: NSRect(x: 0, y: 0, width: 720, height: 300))
+        canvas.controller = controller
+        controller.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        controller.isAutoFollow = false
+        try #require(controller.scroll.maxOffset > 400)
+        var ids: Set<String> = []
+        var frames = 0
+        var offset = controller.scroll.maxOffset
+        while offset > controller.scroll.maxOffset - 150 {
+            controller.scroll.snapTo(offset)
+            let scene = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0).scene
+            let linkIds = scene.hitRegions.map(\.id).filter { $0.hasPrefix("link:") }
+            if !linkIds.isEmpty { frames += 1 }
+            ids.formUnion(linkIds)
+            offset -= 7
+        }
+        try #require(frames > 10)
+        #expect(ids.count == 1, "\(ids.sorted())")
+    }
+
     private static func jsonStringLiteral(_ raw: String) -> String {
         let data = try! JSONSerialization.data(withJSONObject: [raw])
         let arr = String(data: data, encoding: .utf8)!
@@ -3185,6 +3309,21 @@ struct ZeroKitChatTests {
 }
 
 #if os(macOS)
+/// A mouse event of `type` at `pt` (in the canvas) given to `canvas` as its window gives it: a move, or a press, drag
+/// or release of the left button.
+@MainActor
+private func sendMouse(_ type: NSEvent.EventType, _ pt: CGPoint, to canvas: ZeroKitCanvasView) throws {
+    let e = try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(pt, to: nil), modifierFlags: [], timestamp: 0,
+                                            windowNumber: canvas.window?.windowNumber ?? 0, context: nil, eventNumber: 0,
+                                            clickCount: 1, pressure: 1))
+    switch type {
+    case .leftMouseDown: canvas.mouseDown(with: e)
+    case .leftMouseDragged: canvas.mouseDragged(with: e)
+    case .leftMouseUp: canvas.mouseUp(with: e)
+    default: canvas.mouseMoved(with: e)
+    }
+}
+
 /// A view that takes the keyboard instead of the viewer (as a terminal or a composer does) and counts the keys it gets.
 private final class KeyTakingView: NSView {
     var keys = 0

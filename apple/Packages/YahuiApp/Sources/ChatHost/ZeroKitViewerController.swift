@@ -1503,7 +1503,7 @@ struct ZeroKitViewerSelectionText {
             palette = resolved
         }
 
-        ctx.withLockedModernChrome {
+        ctx.withoutStyleTransform {
             ctx.setBackdropAlpha(0.0)
             ctx.subpixelVerticalPositioning = isScrollingInMotion
             let vpRect = CGRect(origin: .zero, size: viewportPt)
@@ -1938,7 +1938,8 @@ struct ZeroKitViewerSelectionText {
                 ctx.drawText(label, xPt: Float(vpRect.midX) - lw * 0.5, yPt: y + 3.5, role: .medium, sizePt: 11.5, color: palette.link, clipPt: vpRect, layer: .cards)
                 foldToggleIds[hitId] = fid
                 interactiveHitIds.insert(hitId)
-                ctx.registerHit(HitRegion(id: hitId, rectPt: fullRow, clipRectPt: vpRect, zOrder: 5, role: .button, label: label))
+                ctx.registerButton(HitRegion(id: hitId, rectPt: fullRow, clipRectPt: vpRect, zOrder: 5, role: .button, label: label),
+                                   radiusPt: 0, ink: palette.textPrimary)
 
             case let .line(_, kind, oldNum, newNum, text, changedRanges):
                 let codeArea = CGRect(x: vpRect.minX + CGFloat(oldGutterW + newGutterW) + 1, y: CGFloat(y), width: codeClip.width, height: CGFloat(rowH))
@@ -2112,7 +2113,8 @@ struct ZeroKitViewerSelectionText {
                 ctx.drawText(label, xPt: Float(vpRect.midX) - lw * 0.5, yPt: y + 3.5, role: .medium, sizePt: 11.5, color: palette.link, clipPt: vpRect, layer: .cards)
                 foldToggleIds[hitId] = fid
                 interactiveHitIds.insert(hitId)
-                ctx.registerHit(HitRegion(id: hitId, rectPt: fullRow, clipRectPt: vpRect, zOrder: 5, role: .button, label: label))
+                ctx.registerButton(HitRegion(id: hitId, rectPt: fullRow, clipRectPt: vpRect, zOrder: 5, role: .button, label: label),
+                                   radiusPt: 0, ink: palette.textPrimary)
 
             case let .line(_, left, right, leftKind, rightKind):
                 drawSplitSide(
@@ -2460,7 +2462,8 @@ struct ZeroKitViewerSelectionText {
             _ = ctx.drawSymbol("doc.on.doc", centerXPt: Float(copyBtn.midX), centerYPt: Float(copyBtn.midY), pointSize: 10.5, role: .medium, color: palette.textSecondary, opacity: 1.0, clipPt: vpRect, layer: .cards)
             actionCommands[copyId] = "copy-snippet:\(rawLines.joined(separator: "\n"))"
             interactiveHitIds.insert(copyId)
-            ctx.registerHit(HitRegion(id: copyId, rectPt: copyBtn, clipRectPt: vpRect, zOrder: 8, role: .button, label: "Copy code"))
+            ctx.registerButton(HitRegion(id: copyId, rectPt: copyBtn, clipRectPt: vpRect, zOrder: 8, role: .button, label: "Copy code"),
+                               radiusPt: 5, ink: palette.textPrimary)
 
         case .quote(let depth, _):
             let indentPt = Float(max(0, min(3, depth - 1))) * 10.0
@@ -2679,7 +2682,8 @@ struct ZeroKitViewerSelectionText {
                 ctx.drawText(b.label, xPt: bx + 10, yPt: btnY + 6, role: .medium, sizePt: 11.5, color: palette.textPrimary, clipPt: vpRect, layer: .cards)
                 actionCommands[b.id] = b.cmd
                 interactiveHitIds.insert(b.id)
-                ctx.registerHit(HitRegion(id: b.id, rectPt: pill, clipRectPt: vpRect, zOrder: 10, role: .button, label: b.label))
+                ctx.registerButton(HitRegion(id: b.id, rectPt: pill, clipRectPt: vpRect, zOrder: 10, role: .button, label: b.label),
+                                   radiusPt: 6, ink: palette.textPrimary)
                 bx += bw + 8
             }
         }
