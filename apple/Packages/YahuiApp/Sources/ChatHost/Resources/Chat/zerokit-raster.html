@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" style="background:transparent">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self'">
+<title>ZeroKit Rasterizer</title>
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent !important;
+    overflow: hidden;
+  }
+  #stage {
+    display: inline-block;
+    background: transparent !important;
+    overflow: visible !important;
+    line-height: normal;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  #stage .katex-display {
+    margin: 0 !important;
+  }
+  #stage svg {
+    display: block;
+    background: transparent !important;
+  }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script src="vendor/katex/katex.min.js"></script>
+<script src="zerokit-raster.js"></script>
+</body>
+</html>

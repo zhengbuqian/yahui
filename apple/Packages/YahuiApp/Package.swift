@@ -87,7 +87,8 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../YahuiKit"),
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1")
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+        .package(path: "../../build/ZeroKit")
     ],
     targets: [
         .binaryTarget(name: "GhosttyKit", path: "GhosttyKit.xcframework"),
@@ -102,8 +103,19 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: ghosttyLinks
         ),
-        .target(name: "ChatHost", dependencies: ["AppState", "DesignSystem", "SharedUI"],
-                resources: [.copy("Resources/Brands"), .copy("Resources/Chat"), .copy("Resources/Viewer")]),
+        .target(
+            name: "ChatHost",
+            dependencies: [
+                "AppState",
+                "DesignSystem",
+                "SharedUI",
+                .product(name: "ZeroKitCore", package: "ZeroKit"),
+                .product(name: "ZeroKitMac", package: "ZeroKit", condition: .when(platforms: [.macOS])),
+                .product(name: "ZeroKitIOS", package: "ZeroKit", condition: .when(platforms: [.iOS]))
+            ],
+            resources: [.copy("Resources/Brands"), .copy("Resources/Chat"), .copy("Resources/Viewer")],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         .target(name: "PaneLayout", dependencies: ["AppState", "TerminalSession", "TerminalKit", "DesignSystem", "ChatHost", "SharedUI"]),
         // SwiftUI content the design draws the same on every device (pairing
         // form, machine routes, hubs); each platform's shell wraps it.
@@ -117,6 +129,7 @@ let package = Package(
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         .testTarget(name: "AppStateTests", dependencies: ["AppState"]),
+        .testTarget(name: "ChatHostTests", dependencies: ["ChatHost", "AppState", "DesignSystem", .product(name: "ZeroKitCore", package: "ZeroKit"), .product(name: "ZeroKitMac", package: "ZeroKit", condition: .when(platforms: [.macOS]))], swiftSettings: [.swiftLanguageMode(.v5)]),
         .testTarget(name: "TerminalSessionTests", dependencies: ["TerminalSession", "AppState"]),
         .testTarget(name: "PaneLayoutTests", dependencies: ["PaneLayout", "AppState", "TerminalKit", "ChatHost"]),
         .testTarget(name: "TerminalKitTests", dependencies: ["TerminalKit"]),

@@ -135,7 +135,7 @@ struct YahuiMacApp: App {
         #if DEBUG
         let debug = true
         #else
-        let debug = false
+        let debug = Bundle.main.bundleIdentifier == "local.yahui.mac"
         #endif
         return TestRunGate.offered(debug: debug, launch: launch, environment: ProcessInfo.processInfo.environment)
     }

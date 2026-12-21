@@ -409,6 +409,13 @@ extension ClientAPI {
 /// What a plate shows (Pane plates: the chat/terminal mode toggle).
 public enum PaneMode: String, Equatable, Sendable, Codable { case chat, terminal }
 
+/// Which GUI renderer draws a chat pane while in `.chat` mode.
+public enum ChatRenderer: String, Equatable, Sendable, Codable, CaseIterable {
+    case web
+    case zerokit
+    case split
+}
+
 /// A pane's chat binding and its default mode: a terminal bound to a
 /// conversation opens in chat, and so does one an agent is being started in
 /// (`launch`: the chat page draws the launch); anything else is a terminal, so
@@ -547,6 +554,54 @@ public enum ChatPush: Equatable, Sendable {
     public var viewOnly = false { didSet { if viewOnly != oldValue { pushComposer() } } }
     /// Receives what to apply. Set by the view; the session replays everything when it changes.
     public var sink: ((ChatPush) -> Void)? { didSet { replay() } }
+    private var observers: [UUID: (ChatPush) -> Void] = [:]
+
+    private func emit(_ push: ChatPush) {
+        sink?(push)
+        for observer in observers.values { observer(push) }
+    }
+
+    /// Registers an additional chat view observer (e.g. an experimental renderer beside the web view)
+    /// and immediately replays the current held snapshot to it without disturbing `sink`.
+    @discardableResult
+    public func addObserver(_ handler: @escaping (ChatPush) -> Void) -> UUID {
+        let id = UUID()
+        observers[id] = handler
+        replay(to: handler)
+        return id
+    }
+
+    public func removeObserver(_ id: UUID) {
+        observers.removeValue(forKey: id)
+    }
+
+    private func replay(to handler: (ChatPush) -> Void) {
+        handler(.reset)
+        if let h = header ?? handle.header() {
+            var head = Self.headerJSON(h, turns: true)
+            #if DEBUG
+            if let o = overlay { head = Self.headerJSON(h, live: o.live, capabilities: o.capabilities, turns: true) }
+            #endif
+            let allIds = Array(handle.itemStamps().keys)
+            let items = handle.items(ids: allIds)
+            if items.count <= 1000 {
+                handler(.apply(headerJSON: head, upserts: items, removed: []))
+            } else {
+                var i = 0
+                while i < items.count {
+                    let part = Array(items[i..<min(items.count, i + 1000)])
+                    handler(.apply(headerJSON: i == 0 ? head : "{}", upserts: part, removed: []))
+                    i += 1000
+                }
+            }
+            let c = ComposerState.from(capabilitiesJSON: h.capabilitiesJSON, viewOnly: viewOnly, child: h.parentConversationId != nil,
+                                       agentName: h.agentName.map(Self.displayName) ?? Self.displayName(h.agentKind))
+            handler(.composer(c))
+        }
+        handler(.outbox(handle.outbox()))
+        if loadingEarlier { handler(.loading(true, error: nil)) }
+        if let closedReason { handler(.closed(closedReason)) }
+    }
     /// The kinds of the requests pending now (`live.requests[].kind`), in order.
     public private(set) var requestKinds: [String] = []
     /// Told when `requestKinds` changes (the store derives the "needs you" words from it).
@@ -600,7 +655,7 @@ public enum ChatPush: Equatable, Sendable {
         // Watching again: what it holds may have changed in place (held as unreachable while no hub reaches the
         // machine, 03.03 §8 "Unreachable").
         case .resync: scheduleRefresh()
-        case .closed(let r): closedReason = r; sink?(.closed(r))
+        case .closed(let r): closedReason = r; emit(.closed(r))
         }
     }
 
@@ -626,7 +681,7 @@ public enum ChatPush: Equatable, Sendable {
             changesToken = nil
             sentTurns = nil
             attached = [:]
-            sink?(.reset)
+            emit(.reset)
         }
         header = h
         onHeader?(h.capabilitiesJSON)
@@ -652,12 +707,12 @@ public enum ChatPush: Equatable, Sendable {
         if let o = overlay { head = Self.headerJSON(h, live: o.live, capabilities: o.capabilities, turns: turns) }
         #endif
         if json.count <= 1000 {
-            sink?(.apply(headerJSON: head, upserts: json, removed: removed))
+            emit(.apply(headerJSON: head, upserts: json, removed: removed))
         } else {
             var i = 0
             while i < json.count {
                 let part = Array(json[i..<min(json.count, i + 1000)])
-                sink?(.apply(headerJSON: i == 0 ? head : "{}", upserts: part, removed: i == 0 ? removed : []))
+                emit(.apply(headerJSON: i == 0 ? head : "{}", upserts: part, removed: i == 0 ? removed : []))
                 i += 1000
             }
         }
@@ -708,7 +763,7 @@ public enum ChatPush: Equatable, Sendable {
     /// here instead of waiting for a Dismiss: the card follows the agent.
     private func pushOutbox() {
         let o = handle.outbox()
-        sink?(.outbox(o))
+        emit(.outbox(o))
         for e in o where e.kind == "request.answer" && e.receipt == "refused" { handle.dismiss(commandId: e.commandId) }
     }
 
@@ -716,7 +771,7 @@ public enum ChatPush: Equatable, Sendable {
         guard let h = header else { return }
         let c = ComposerState.from(capabilitiesJSON: h.capabilitiesJSON, viewOnly: viewOnly, child: h.parentConversationId != nil,
                                    agentName: h.agentName.map(Self.displayName) ?? Self.displayName(h.agentKind))
-        if c != lastComposer { lastComposer = c; sink?(.composer(c)) }
+        if c != lastComposer { lastComposer = c; emit(.composer(c)) }
     }
 
     /// Everything again (a new view, a reloaded page).
@@ -727,14 +782,14 @@ public enum ChatPush: Equatable, Sendable {
         generation = nil
         lastComposer = nil
         if header != nil || handle.header() != nil { refresh() }
-        sink?(.outbox(handle.outbox()))
-        if loadingEarlier { sink?(.loading(true, error: nil)) }
+        emit(.outbox(handle.outbox()))
+        if loadingEarlier { emit(.loading(true, error: nil)) }
         // The watch ended: a page made again says why instead of loading forever.
-        if let closedReason { sink?(.closed(closedReason)) }
+        if let closedReason { emit(.closed(closedReason)) }
     }
 
     public func loadEarlier() {
-        guard !loadingEarlier, header?.hasMore == true else { sink?(.loading(false, error: nil)); return }
+        guard !loadingEarlier, header?.hasMore == true else { emit(.loading(false, error: nil)); return }
         loadingEarlier = true
         let h = handle
         Task { @MainActor [weak self] in
@@ -743,7 +798,7 @@ public enum ChatPush: Equatable, Sendable {
             guard let self else { return }
             self.loadingEarlier = false
             self.refresh()
-            self.sink?(.loading(false, error: failure))
+            self.emit(.loading(false, error: failure))
         }
     }
 
@@ -798,7 +853,7 @@ public enum ChatPush: Equatable, Sendable {
         do {
             let r = force ? try await handle.sendPrompt(text, attachments: attachments, force: true)
                 : attachments.isEmpty ? try await handle.sendPrompt(text) : try await handle.sendPrompt(text, attachments: attachments)
-            sink?(.outbox(handle.outbox()))
+            emit(.outbox(handle.outbox()))
             return SendReceipt(r)
         } catch let e as ChatSendError {
             return SendReceipt(receipt: "refused", reason: e.code, message: e.message)
@@ -811,7 +866,7 @@ public enum ChatPush: Equatable, Sendable {
     public func sendAnyway(_ commandId: String) async -> SendReceipt {
         do {
             let r = try await handle.sendAnyway(commandId: commandId)
-            sink?(.outbox(handle.outbox()))
+            emit(.outbox(handle.outbox()))
             return SendReceipt(r)
         } catch let e as ChatSendError {
             return SendReceipt(receipt: "refused", reason: e.code, message: e.message)
@@ -823,7 +878,7 @@ public enum ChatPush: Equatable, Sendable {
     public func stop() async -> (receipt: String, reason: String?, message: String?) {
         do {
             let r = try await handle.stop()
-            sink?(.outbox(handle.outbox()))
+            emit(.outbox(handle.outbox()))
             return (r.receipt, r.reason, r.message)
         } catch let e as ChatSendError {
             return ("refused", e.code, e.message)
@@ -836,7 +891,7 @@ public enum ChatPush: Equatable, Sendable {
     public func steer() async -> (receipt: String, reason: String?, message: String?) {
         do {
             let r = try await handle.steer()
-            sink?(.outbox(handle.outbox()))
+            emit(.outbox(handle.outbox()))
             return (r.receipt, r.reason, r.message)
         } catch let e as ChatSendError {
             return ("refused", e.code, e.message)
@@ -851,7 +906,7 @@ public enum ChatPush: Equatable, Sendable {
     public func editQueued(_ text: String) async -> (receipt: String, reason: String?, message: String?, taken: [TakenBackValue]) {
         do {
             let (r, taken) = try await handle.editQueued(text: text)
-            sink?(.outbox(handle.outbox()))
+            emit(.outbox(handle.outbox()))
             return (r.receipt, r.reason, r.message, r.receipt == "delivered" ? taken : [])
         } catch let e as ChatSendError {
             return ("refused", e.code, e.message, [])
@@ -922,16 +977,16 @@ public enum ChatPush: Equatable, Sendable {
         defer { pushOutbox() }
         do { try await handle.resolve(commandId: id); return nil } catch let e as ChatSendError { return e.code } catch { return "not_sent" }
     }
-    public func dismiss(_ id: String) { handle.dismiss(commandId: id); sink?(.outbox(handle.outbox())) }
+    public func dismiss(_ id: String) { handle.dismiss(commandId: id); emit(.outbox(handle.outbox())) }
 
     /// "Retry" (Couldn't confirm delivery): the same text and attachments as a new command; the receipt and that command.
     public func retry(_ id: String) async -> (receipt: String, reason: String?, message: String?, commandId: String?) {
         do {
             let r = try await handle.retry(commandId: id)
-            sink?(.outbox(handle.outbox()))
+            emit(.outbox(handle.outbox()))
             return (r.receipt, r.reason, r.message, r.commandId)
         } catch let e as ChatSendError {
-            sink?(.outbox(handle.outbox()))
+            emit(.outbox(handle.outbox()))
             return ("refused", e.code, e.message, nil)
         } catch {
             return ("refused", "not_sent", "\(error)", nil)
@@ -943,6 +998,7 @@ public enum ChatPush: Equatable, Sendable {
         pump = nil
         handle.close()
         sink = nil
+        observers = [:]
     }
 
     /// The header as the view's JSON object (turns, info, live, capabilities, paging, `window_names`); `turns`
@@ -994,6 +1050,8 @@ public enum ChatPush: Equatable, Sendable {
     @ObservationIgnored private var sessions: [String: ChatSession] = [:]
     /// The user's choice per pane (machine/pane); absent: the default from the binding.
     public private(set) var modes: [String: PaneMode] = [:]
+    /// Which GUI renderer draws a chat pane (machine/pane); defaults to `.web` unless overridden.
+    public private(set) var renderers: [String: ChatRenderer] = [:]
     @ObservationIgnored private let storage: PreferenceStorage
     @ObservationIgnored private var drafts: [String: String]
     /// What the pending requests of each watched conversation (machine/conversation) ask for.
@@ -1036,6 +1094,40 @@ public enum ChatPush: Equatable, Sendable {
     public func clearMode(machineId: String, paneId: String) {
         modes.removeValue(forKey: Self.key(machineId, paneId))
         onModeChange?()
+    }
+
+    private static var defaultRenderer: ChatRenderer {
+        if let raw = ProcessInfo.processInfo.environment["YAHUI_CHAT_RENDERER"]?.lowercased() {
+            switch raw {
+            case "zerokit": return .zerokit
+            case "split": return .split
+            case "web": return .web
+            default: break
+            }
+        }
+        if Bundle.main.bundleIdentifier == "local.yahui.mac" {
+            return .zerokit
+        }
+        return .web
+    }
+
+    public func renderer(machineId: String, paneId: String) -> ChatRenderer {
+        renderers[Self.key(machineId, paneId)] ?? Self.defaultRenderer
+    }
+
+    public func setRenderer(_ renderer: ChatRenderer, machineId: String, paneId: String) {
+        renderers[Self.key(machineId, paneId)] = renderer
+    }
+
+    public func toggleRenderer(machineId: String, paneId: String) {
+        let cur = renderer(machineId: machineId, paneId: paneId)
+        let next: ChatRenderer = (cur == .web) ? .zerokit : (cur == .split ? .zerokit : .web)
+        setRenderer(next, machineId: machineId, paneId: paneId)
+    }
+
+    public func toggleSplitRenderer(machineId: String, paneId: String) {
+        let cur = renderer(machineId: machineId, paneId: paneId)
+        setRenderer(cur == .split ? .zerokit : .split, machineId: machineId, paneId: paneId)
     }
 
     /// The sub-agent conversation pane `paneId`'s chat shows with it.

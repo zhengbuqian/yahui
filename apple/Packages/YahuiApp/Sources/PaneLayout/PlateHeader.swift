@@ -192,6 +192,7 @@ struct PlateHeader: View {
     /// over it), which every plate has. The title truncates first.
     @ViewBuilder private var touchControls: some View {
         HStack(spacing: Layout.macPaneControlSpacing) {
+            if focused, model.paneMode(machineId, paneId) == .chat { chatRendererControl }
             if focused, !model.canToggleChat(machineId, paneId).isHidden { modeControl }
             Color.clear
                 .frame(width: metrics.controlHit, height: metrics.controlHit)
@@ -228,6 +229,13 @@ struct PlateHeader: View {
         let shown = Set(fit.shown)
         let visible = focused || hovered
         HStack(spacing: Layout.macPaneControlSpacing) {
+            // Experimental ZeroKit Metal vs Web Chat renderer toggle & side-by-side compare (shown only while this pane is in Chat mode).
+            if model.paneMode(machineId, paneId) == .chat, shown.contains(.mode) || width >= 180 {
+                #if os(macOS)
+                chatCompareControl
+                #endif
+                chatRendererControl
+            }
             // The chat/terminal mode toggle: the first control of an agent pane (Pane plates).
             if shown.contains(.mode) { modeControl }
             // Copy Herdr Address: the icon turns into a check for `copyFeedback`.
@@ -299,6 +307,30 @@ struct PlateHeader: View {
             model.togglePaneMode(machineId, paneId)
         }
     }
+
+    /// Experimental per-pane toggle between existing Web Chat and ZeroKit Metal Chat.
+    private var chatRendererControl: some View {
+        ChatRendererControl(
+            renderer: model.chatRenderer(machineId, paneId),
+            metrics: metrics,
+            id: "chat-renderer:\(paneId)"
+        ) {
+            model.toggleChatRenderer(machineId, paneId)
+        }
+    }
+
+    #if os(macOS)
+    /// Per-pane side-by-side Web Chat + ZeroKit Metal Chat comparison toggle.
+    private var chatCompareControl: some View {
+        ChatCompareControl(
+            renderer: model.chatRenderer(machineId, paneId),
+            metrics: metrics,
+            id: "chat-compare:\(paneId)"
+        ) {
+            model.toggleChatSplitRenderer(machineId, paneId)
+        }
+    }
+    #endif
 
     /// The header controls this pane can show (hidden ones take no room).
     private var presentControls: [HeaderControl] {
@@ -408,6 +440,82 @@ private struct CopyAddressControl: View {
             .accessibilityValue(copied ? "copied" : "")
             .debugFrame(copied ? id + ":copied" : id)
         }
+    }
+}
+
+/// Per-pane Chat GUI renderer switch (Web vs ZeroKit Metal).
+private struct ChatRendererControl: View {
+    let renderer: ChatRenderer
+    var metrics: PlateMetrics = .pointer
+    let id: String
+    let action: () -> Void
+    @State private var hovered = false
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let isZeroKitActive = renderer == .zerokit
+        let tip = switch renderer {
+        case .zerokit: "ZeroKit Metal · Switch to Web Chat"
+        case .web: "Web Chat · Switch to ZeroKit Metal"
+        case .split: "Comparing Web & ZeroKit · Switch to ZeroKit Only"
+        }
+        Button(action: action) {
+            Image(systemName: isZeroKitActive ? "bolt.fill" : "bolt")
+                .font(.yahui(metrics.glyph))
+                .foregroundStyle(theme.color(isZeroKitActive ? .link : hovered ? .nativeText : .nativeSecondary))
+                .frame(width: metrics.control, height: metrics.control)
+                .background {
+                    if isZeroKitActive {
+                        Circle().fill(theme.color(.link).opacity(hovered ? 0.22 : 0.14))
+                    } else if hovered {
+                        Circle().fill(theme.color(.nativeHoverFill))
+                    }
+                }
+                .frame(width: metrics.controlHit, height: metrics.controlHit)
+                .contentShape(metrics.touch ? AnyShape(Rectangle()) : AnyShape(Circle()))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .hoverTip(tip)
+        .accessibilityLabel(tip)
+        .accessibilityValue(renderer.rawValue)
+        .debugFrame(id)
+    }
+}
+
+/// Per-pane side-by-side comparison toggle (Web Chat left | ZeroKit Metal Chat right).
+private struct ChatCompareControl: View {
+    let renderer: ChatRenderer
+    var metrics: PlateMetrics = .pointer
+    let id: String
+    let action: () -> Void
+    @State private var hovered = false
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let isSplit = renderer == .split
+        let tip = isSplit ? "Exit Side-by-Side Compare (Web | ZeroKit)" : "Compare Web & ZeroKit Side by Side"
+        Button(action: action) {
+            Image(systemName: isSplit ? "square.split.2x1.fill" : "square.split.2x1")
+                .font(.yahui(metrics.glyph))
+                .foregroundStyle(theme.color(isSplit ? .link : hovered ? .nativeText : .nativeSecondary))
+                .frame(width: metrics.control, height: metrics.control)
+                .background {
+                    if isSplit {
+                        Circle().fill(theme.color(.link).opacity(hovered ? 0.22 : 0.14))
+                    } else if hovered {
+                        Circle().fill(theme.color(.nativeHoverFill))
+                    }
+                }
+                .frame(width: metrics.controlHit, height: metrics.controlHit)
+                .contentShape(metrics.touch ? AnyShape(Rectangle()) : AnyShape(Circle()))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .hoverTip(tip)
+        .accessibilityLabel(tip)
+        .accessibilityValue(isSplit ? "split" : "single")
+        .debugFrame(id)
     }
 }
 

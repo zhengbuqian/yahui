@@ -136,6 +136,8 @@ def main():
     out = (a.out or root / "apple/build/YahuiMac.app").absolute()
     if a.out and out.exists():
         raise SystemExit(f"{out} exists: remove it or choose another --out")
+    if not (root / "apple/build/ZeroKit/Package.swift").is_file():
+        subprocess.run(["bash", str(root / "apple/scripts/prepare-zerokit.sh")], check=True)
     swift = ["swift", "build", "--package-path", str(package), "-c", a.configuration]
     if a.scratch_path:
         swift += ["--scratch-path", str(a.scratch_path.absolute())]

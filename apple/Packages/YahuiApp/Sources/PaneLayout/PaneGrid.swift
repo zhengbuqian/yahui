@@ -993,9 +993,24 @@ struct PanePlate: View {
 
         session?.setFocused(true)
         #if os(macOS)
-        if case .chat = content, let c = ChatViewRegistry.shared.existing(machineId: machineId, paneId: paneId, model: model), let w = c.webView.window {
-            w.makeFirstResponder(c.webView)
-        } else if let tid = pane?.terminalId, let s = surfaces.surface(tid), let w = s.view.window { w.makeFirstResponder(s.view) }
+        switch content {
+        case .chat:
+            let renderer = model.chatRenderer(machineId, paneId)
+            if renderer == .web,
+               let c = ChatViewRegistry.shared.existing(machineId: machineId, paneId: paneId, model: model),
+               let w = c.webView.window {
+                w.makeFirstResponder(c.webView)
+            } else if renderer != .web,
+                      let zk = ZeroKitChatRegistry.shared.existing(machineId: machineId, paneId: paneId, model: model) {
+                zk.restoreFocusIfOutsidePane()
+            }
+        case .terminal(let tid):
+            if let s = surfaces.surface(tid), let w = s.view.window {
+                w.makeFirstResponder(s.view)
+            }
+        default:
+            break
+        }
         #endif
         // iPad: a tap in a terminal or a page takes the keyboard itself.
     }
@@ -1076,23 +1091,41 @@ struct PanePlate: View {
     @ViewBuilder private var contentView: some View {
         switch content {
         case .chat:
-            #if os(iOS)
-            let multiPaneOnTouch = tab.paneIds.count > 1
+            #if os(macOS)
+            switch model.chatRenderer(machineId, paneId) {
+            case .zerokit:
+                zeroKitChatView
+                    .debugFrame("chat:\(paneId)")
+                    .accessibilityLabel(L10n.t("plate.chat"))
+            case .web:
+                webChatView
+                    .debugFrame("chat:\(paneId)")
+                    .accessibilityLabel(L10n.t("plate.chat"))
+            case .split:
+                HStack(spacing: 0) {
+                    webChatView
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Rectangle()
+                        .fill(theme.color(.line))
+                        .frame(width: 1)
+                    zeroKitChatView
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .debugFrame("chat:\(paneId)")
+                .accessibilityLabel(L10n.t("plate.chat"))
+            }
             #else
-            let multiPaneOnTouch = false
-            #endif
-            let hideInput = model.preferences.automaticallyHidesInput(
-                paneMuted: model.isPaneMuted(machineId, paneId), tabMuted: tab.muted,
-                multiPaneOnTouch: multiPaneOnTouch, focused: focused)
             let chat = ChatPaneContent(controller: ChatViewRegistry.shared.controller(machineId: machineId, paneId: paneId, model: model),
                                        session: model.chatSession(machineId, paneId),
                                        launchJSON: model.paneLaunch(machineId, paneId)?.json,
                                        metaJSON: ChatMeta.json(model: model, machineId: machineId, paneId: paneId),
                                        themeId: theme.id, focused: focused && model.focusArea == .panes,
-                                       automaticallyHideComposer: hideInput, terminalId: pane?.terminalId, contextMenu: paneMenuItems, stillWants: stillWants)
+                                       automaticallyHideComposer: automaticallyHideChatInput,
+                                       terminalId: pane?.terminalId, contextMenu: paneMenuItems, stillWants: stillWants)
             chat.chatZoom(model.preferences.chatZoomPercent)
                 .debugFrame("chat:\(paneId)")
                 .accessibilityLabel(L10n.t("plate.chat"))
+            #endif
         case .terminal(let tid):
             // The focused pane's terminal takes the keyboard only while the panes
             // have the focus: a click on a sidebar row keeps it there (Return renames
@@ -1138,6 +1171,45 @@ struct PanePlate: View {
             #endif
         }
     }
+
+    #if os(macOS)
+    private var automaticallyHideChatInput: Bool {
+        model.preferences.automaticallyHidesInput(
+            paneMuted: model.isPaneMuted(machineId, paneId), tabMuted: tab.muted,
+            multiPaneOnTouch: false, focused: focused)
+    }
+
+    private var webChatView: some View {
+        let chat = ChatPaneContent(controller: ChatViewRegistry.shared.controller(machineId: machineId, paneId: paneId, model: model),
+                                   session: model.chatSession(machineId, paneId),
+                                   launchJSON: model.paneLaunch(machineId, paneId)?.json,
+                                   metaJSON: ChatMeta.json(model: model, machineId: machineId, paneId: paneId),
+                                   themeId: theme.id, focused: focused && model.focusArea == .panes,
+                                   automaticallyHideComposer: automaticallyHideChatInput,
+                                   terminalId: pane?.terminalId, contextMenu: paneMenuItems, stillWants: stillWants)
+        return chat.chatZoom(model.preferences.chatZoomPercent)
+    }
+
+    private var zeroKitChatView: some View {
+        ZeroKitChatPaneContent(
+            model: model,
+            machineId: machineId,
+            paneId: paneId,
+            session: model.chatSession(machineId, paneId),
+            launchJSON: model.paneLaunch(machineId, paneId)?.json,
+            focused: focused && model.focusArea == .panes,
+            automaticallyHideComposer: automaticallyHideChatInput,
+            contextMenu: paneMenuItems,
+            onActivatePane: { focus() }
+        )
+    }
+    #else
+    private var automaticallyHideChatInput: Bool {
+        model.preferences.automaticallyHidesInput(
+            paneMuted: model.isPaneMuted(machineId, paneId), tabMuted: tab.muted,
+            multiPaneOnTouch: tab.paneIds.count > 1, focused: focused)
+    }
+    #endif
 }
 
 /// A plate's content in the room under its header (`TouchLayout.ContentRoom`), whatever the content is: laid

@@ -108,6 +108,22 @@ extension AppModel {
         if paneMode(machineId, paneId) == .terminal { paneShowsTerminal(machineId, paneId) }
     }
 
+    public func chatRenderer(_ machineId: String, _ paneId: String) -> ChatRenderer {
+        chats.renderer(machineId: machineId, paneId: paneId)
+    }
+
+    public func setChatRenderer(_ renderer: ChatRenderer, _ machineId: String, _ paneId: String) {
+        chats.setRenderer(renderer, machineId: machineId, paneId: paneId)
+    }
+
+    public func toggleChatRenderer(_ machineId: String, _ paneId: String) {
+        chats.toggleRenderer(machineId: machineId, paneId: paneId)
+    }
+
+    public func toggleChatSplitRenderer(_ machineId: String, _ paneId: String) {
+        chats.toggleSplitRenderer(machineId: machineId, paneId: paneId)
+    }
+
     /// User-initiated identification; no agent-specific UI branch or automatic typing.
     func identifyChatSession(_ machineId: String, _ paneId: String) async {
         let key = machineId + ":" + paneId
