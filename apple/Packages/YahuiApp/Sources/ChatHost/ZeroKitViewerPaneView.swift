@@ -58,21 +58,6 @@ import ZeroKitMac
         syncCanvasFrame()
     }
 
-    private var cursorTrackingArea: NSTrackingArea?
-
-    public override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let cursorTrackingArea { removeTrackingArea(cursorTrackingArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        cursorTrackingArea = area
-    }
-
-    /// Cursor updates get the same cursor a mouse move sets, so AppKit's own updates never reset it to the arrow.
-    public override func cursorUpdate(with event: NSEvent) {
-        canvasView.applyControllerCursor(at: canvasView.convert(event.locationInWindow, from: nil))
-    }
-
     public override func layout() {
         super.layout()
         syncCanvasFrame()
@@ -263,6 +248,7 @@ public struct ZeroKitViewerPaneView: View {
                 theme: theme,
                 mediaShownKey: controller.media.shown.map { "\($0.tabId):\($0.frame.debugDescription)" }
             )
+            .zeroKitPointerStyle(controller.canvasController.pointer)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onChange(of: controller.findBarVisible) { _, show in

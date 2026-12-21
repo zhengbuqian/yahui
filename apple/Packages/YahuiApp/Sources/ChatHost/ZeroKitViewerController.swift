@@ -1103,6 +1103,8 @@ struct ZeroKitViewerSelectionText {
 @MainActor public final class ZeroKitViewerCanvasController: ZeroKitPageController {
     public weak var viewer: ZeroKitViewerController?
     public weak var canvasView: ZeroKitCanvasView?
+    /// The pointer `preferredCursor(for:pointPt:)` gives where the pointer is, for the SwiftUI pointer style.
+    public let pointer = ZeroKitPointerState()
 
     public var scroll = ScrollAxisState()
     public private(set) var horizontalOffset: Float = 0
@@ -1287,6 +1289,8 @@ struct ZeroKitViewerSelectionText {
         actionLinks.removeAll(keepingCapacity: true)
         actionCommands.removeAll(keepingCapacity: true)
         foldToggleIds.removeAll(keepingCapacity: true)
+        // Content that moved under a resting pointer changes what is under it.
+        defer { updatePointer(at: lastPointerPt, hoveredID: lastPointerPt.flatMap { ctx.currentHitID(at: $0) }) }
 
         guard let viewer else { return }
         let theme = viewer.theme
@@ -2511,6 +2515,7 @@ struct ZeroKitViewerSelectionText {
             isDraggingScrollbar = true
             scrollbarGrabOffsetY = pointPt.y - lastScrollbarThumb.minY
             scrollbarHoldRemaining = 0.7
+            updatePointer(at: pointPt, hoveredID: nil)
             return true
         }
         if lastScrollbarTrack.height > 1 && lastScrollbarTrack.insetBy(dx: -4, dy: 0).contains(pointPt) {
@@ -2539,6 +2544,7 @@ struct ZeroKitViewerSelectionText {
         if textSelection.beginDrag(at: target, atlas: atlas) {
             isSelectingText = true
             dragBlock = textSelection.anchor?.blockIndex
+            updatePointer(at: pointPt, hoveredID: nil)
             requestRender()
             return true
         }
@@ -2564,19 +2570,30 @@ struct ZeroKitViewerSelectionText {
     }
 
     public func handlePointerUp(pointPt: CGPoint) {
-        _ = pointPt
+        let wasDragging = isDraggingScrollbar || isSelectingText
         isDraggingScrollbar = false
         if isSelectingText {
             isSelectingText = false
             textSelection.endDrag()
             requestRender()
         }
+        if wasDragging {
+            updatePointer(at: pointPt, hoveredID: canvasView?.lastScene?.hitTest(pointPt: pointPt)?.id)
+        }
     }
 
     public func handleHover(id: String?, pointerPt: CGPoint?) {
-        _ = id
         lastPointerPt = pointerPt
+        updatePointer(at: pointerPt, hoveredID: id)
         requestRender()
+    }
+
+    private func updatePointer(at pointPt: CGPoint?, hoveredID: String?) {
+        guard let pointPt else {
+            pointer.update(.plain)
+            return
+        }
+        pointer.update(ZeroKitPointerKind(preferredCursor(for: hoveredID, pointPt: pointPt)))
     }
 
     public func handleVerticalScroll(deltaY: Float, isPrecise: Bool, began: Bool, ended: Bool, viewportPt: CGSize) {

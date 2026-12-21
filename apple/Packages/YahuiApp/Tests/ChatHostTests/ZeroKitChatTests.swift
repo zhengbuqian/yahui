@@ -1703,7 +1703,8 @@ struct ZeroKitChatTests {
     """
 
     @MainActor
-    private static func renderSelectionFixture() throws -> (ZeroKitChatController, ZeroKitChatContainerView, ZeroKitCanvasView) {
+    private static func renderSelectionFixture(size: CGSize = CGSize(width: 1100, height: 900))
+        throws -> (ZeroKitChatController, ZeroKitChatContainerView, ZeroKitCanvasView) {
         let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
         let upserts = [
             #"{"id":"u0","position":"100","revision":"1","kind":"user_message","blocks":[{"type":"text","body":{"text":"First prompt line\n\nSecond prompt line"}}]}"#,
@@ -1711,7 +1712,6 @@ struct ZeroKitChatTests {
         ]
         controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Select"}}"#, upserts: upserts, removed: []))
         let container = try ZeroKitChatContainerView(controller: controller)
-        let size = CGSize(width: 1100, height: 900)
         container.frame = NSRect(origin: .zero, size: size)
         let canvas = container.canvasView
         canvas.frame = NSRect(origin: .zero, size: size)
@@ -1725,7 +1725,7 @@ struct ZeroKitChatTests {
 
     @MainActor
     @Test func cursorStaysIBeamInsideTextBlocksWhilePointerSweeps() throws {
-        let (controller, container, canvas) = try Self.renderSelectionFixture()
+        let (controller, _, canvas) = try Self.renderSelectionFixture()
         var scene = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0).scene
         let lines = controller.textSelection.lines
         func line(_ text: String) throws -> SelectableLine { try #require(lines.first { $0.text == text }) }
@@ -1764,18 +1764,138 @@ struct ZeroKitChatTests {
             }
         }
         #expect(arrows.isEmpty, "arrow inside a text block at \(arrows.prefix(6))")
+    }
 
-        // AppKit's own cursor updates get the same cursor as mouse moves, not the arrow.
-        NSCursor.pointingHand.set()
-        if NSCursor.current == NSCursor.pointingHand {
-            NSCursor.arrow.set()
-            let pt = CGPoint(x: intro.rectPt.minX + 20, y: intro.rectPt.midY)
-            let ev = try #require(NSEvent.enterExitEvent(with: .cursorUpdate, location: canvas.convert(pt, to: nil), modifierFlags: [],
-                                                         timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
-            container.cursorUpdate(with: ev)
-            #expect(NSCursor.current == NSCursor.iBeam)
+    /// Moves the pointer from `from` to `to` in half-point steps through `hover` and returns the pointer kinds
+    /// seen after each step with repeats collapsed. With `rendersBetween`, a frame is drawn every third step.
+    @MainActor
+    private static func sweepPointerKinds(from: CGPoint, to: CGPoint, canvas: ZeroKitCanvasView, rendersBetween: Bool,
+                                          hover: (String?, CGPoint) -> Void, kind: () -> ZeroKitPointerKind) throws -> [ZeroKitPointerKind] {
+        var scene = try #require(canvas.lastScene)
+        var kinds: [ZeroKitPointerKind] = []
+        let steps = Int(max(abs(to.x - from.x), abs(to.y - from.y)) / 0.5) + 1
+        for s in 0...steps {
+            let t = CGFloat(s) / CGFloat(steps)
+            let pt = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
+            hover(scene.hitTest(pointPt: pt)?.id, pt)
+            if rendersBetween && s % 3 == 0 {
+                scene = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0).scene
+            }
+            if kinds.last != kind() { kinds.append(kind()) }
         }
-        NSCursor.arrow.set()
+        return kinds
+    }
+
+    @MainActor
+    @Test func chatPointerKindChangesOnceOnEnteringAndOnceOnLeavingAParagraph() throws {
+        let (controller, _, canvas) = try Self.renderSelectionFixture()
+        let lines = controller.textSelection.lines
+        let second = try #require(lines.first { $0.text == "Second paragraph here." })
+        #expect(controller.pointer.kind == .plain)
+
+        let left = CGPoint(x: 2, y: second.rectPt.midY)
+        let onText = CGPoint(x: second.rectPt.midX, y: second.rectPt.midY)
+        try #require(controller.preferredCursor(for: nil, pointPt: left) == NSCursor.arrow)
+        for rendersBetween in [false, true] {
+            controller.handleHover(id: nil, pointerPt: left)
+            let hover: (String?, CGPoint) -> Void = { controller.handleHover(id: $0, pointerPt: $1) }
+            let entering = try Self.sweepPointerKinds(from: left, to: onText, canvas: canvas, rendersBetween: rendersBetween,
+                                                      hover: hover, kind: { controller.pointer.kind })
+            #expect(entering == [.plain, .text], "rendersBetween \(rendersBetween)")
+            let leaving = try Self.sweepPointerKinds(from: onText, to: left, canvas: canvas, rendersBetween: rendersBetween,
+                                                     hover: hover, kind: { controller.pointer.kind })
+            #expect(leaving == [.text, .plain], "rendersBetween \(rendersBetween)")
+        }
+
+        // Over a link the pointing hand; the pointer leaving the canvas gives the arrow.
+        let scene = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0).scene
+        let link = try #require(scene.hitRegions.first { $0.id.hasPrefix("link:") })
+        let onLink = CGPoint(x: link.rectPt.midX, y: link.rectPt.midY)
+        controller.handleHover(id: scene.hitTest(pointPt: onLink)?.id, pointerPt: onLink)
+        #expect(controller.pointer.kind == .link)
+        controller.handleHover(id: nil, pointerPt: nil)
+        #expect(controller.pointer.kind == .plain)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(controller.pointer.kind == .plain)
+    }
+
+    @MainActor
+    @Test func chatPointerKindFollowsContentScrolledUnderARestingPointer() throws {
+        let (controller, _, canvas) = try Self.renderSelectionFixture(size: CGSize(width: 1100, height: 260))
+        try #require(controller.scroll.maxOffset > 60)
+        // The pointer rests on a link; scrolling moves the paragraphs below it under the pointer.
+        var scene = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0).scene
+        let link = try #require(scene.hitRegions.first { $0.id.hasPrefix("link:") })
+        let resting = CGPoint(x: link.rectPt.midX, y: link.rectPt.midY)
+        controller.handleHover(id: scene.hitTest(pointPt: resting)?.id, pointerPt: resting)
+        #expect(controller.pointer.kind == .link)
+        var seen: Set<ZeroKitPointerKind> = [controller.pointer.kind]
+        var offset: Float = 0
+        while offset <= controller.scroll.maxOffset {
+            controller.scroll.snapTo(offset)
+            scene = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0).scene
+            let wanted = ZeroKitPointerKind(controller.preferredCursor(for: scene.hitTest(pointPt: resting)?.id, pointPt: resting))
+            #expect(controller.pointer.kind == wanted, "offset \(offset)")
+            seen.insert(controller.pointer.kind)
+            offset += 6
+        }
+        #expect(seen.isSuperset(of: [.link, .text]), "the content under the resting pointer went from a link to text")
+    }
+
+    @MainActor
+    @Test func canvasContainersInstallNoCursorUpdateTrackingArea() async throws {
+        let (_, chatContainer, _) = try Self.renderSelectionFixture()
+        let (_, viewerContainer, _, model) = try await Self.openViewerFile("a.swift", files: ["a.swift": "let a = 1"])
+        defer { withExtendedLifetime(model) {} }
+        for container in [chatContainer as NSView, viewerContainer as NSView] {
+            container.updateTrackingAreas()
+            #expect(!container.trackingAreas.contains { $0.options.contains(.cursorUpdate) }, "\(type(of: container))")
+        }
+    }
+
+    @MainActor
+    @Test func viewerPointerKindIsTextOnSourceLinesAndPlainInTheGutter() async throws {
+        let source = (1...40).map { "let value\($0) = \($0)" }.joined(separator: "\n")
+        let (viewer, container, _, model) = try await Self.openViewerFile("Sources/Values.swift", files: ["Sources/Values.swift": source],
+                                                                           size: CGSize(width: 680, height: 300))
+        defer { withExtendedLifetime(model) {} }
+        let ctl = viewer.canvasController
+        let canvas = container.canvasView
+        let line = try #require(ctl.textSelection.lines.first { $0.text == "let value3 = 3" })
+        #expect(ctl.pointer.kind == .plain)
+
+        let gutter = CGPoint(x: 2, y: line.rectPt.midY)
+        let onText = CGPoint(x: line.rectPt.midX, y: line.rectPt.midY)
+        try #require(ctl.preferredCursor(for: nil, pointPt: gutter) == NSCursor.arrow)
+        for rendersBetween in [false, true] {
+            ctl.handleHover(id: nil, pointerPt: gutter)
+            let hover: (String?, CGPoint) -> Void = { ctl.handleHover(id: $0, pointerPt: $1) }
+            let entering = try Self.sweepPointerKinds(from: gutter, to: onText, canvas: canvas, rendersBetween: rendersBetween,
+                                                      hover: hover, kind: { ctl.pointer.kind })
+            #expect(entering == [.plain, .text], "rendersBetween \(rendersBetween)")
+            let leaving = try Self.sweepPointerKinds(from: onText, to: gutter, canvas: canvas, rendersBetween: rendersBetween,
+                                                     hover: hover, kind: { ctl.pointer.kind })
+            #expect(leaving == [.text, .plain], "rendersBetween \(rendersBetween)")
+        }
+        ctl.handleHover(id: nil, pointerPt: onText)
+        #expect(ctl.pointer.kind == .text)
+        ctl.handleHover(id: nil, pointerPt: nil)
+        #expect(ctl.pointer.kind == .plain)
+
+        // A pointer resting near the bottom of the pane: on a line at the top of the file, on blank space below
+        // the last line once scrolled to the end; the next frame updates the kind.
+        let resting = CGPoint(x: onText.x, y: 300 - 5)
+        ctl.scroll.snapTo(0)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        ctl.handleHover(id: nil, pointerPt: resting)
+        #expect(ctl.pointer.kind == .text)
+        try #require(ctl.scroll.maxOffset > 20)
+        ctl.scroll.snapTo(ctl.scroll.maxOffset)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(ctl.pointer.kind == .plain)
+        ctl.scroll.snapTo(0)
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(ctl.pointer.kind == .text)
     }
 
     @MainActor

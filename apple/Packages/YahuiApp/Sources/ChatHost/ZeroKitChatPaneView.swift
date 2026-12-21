@@ -196,6 +196,7 @@ public struct ZeroKitChatPaneContent: View {
                     showFrameRate: model.preferences.showFrameRate,
                     contextMenu: contextMenu
                 )
+                .zeroKitPointerStyle(ctrl.pointer)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .topTrailing) {
                     if isFindBarVisible {
@@ -586,6 +587,7 @@ public struct ZeroKitChatPaneContent: View {
                     showFrameRate: model.preferences.showFrameRate,
                     contextMenu: nil
                 )
+                .zeroKitPointerStyle(panel.controller.pointer)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }

@@ -60,18 +60,6 @@ import simd
     }
 }
 
-extension ZeroKitCanvasView {
-    /// The cursor the page controller wants at `pointPt` (canvas coordinates), the same one a mouse move sets.
-    func controllerCursor(at pointPt: CGPoint) -> NSCursor {
-        let hit = lastScene?.hitTest(pointPt: pointPt)
-        return controller?.preferredCursor(for: hit?.id, pointPt: pointPt) ?? .arrow
-    }
-
-    func applyControllerCursor(at pointPt: CGPoint) {
-        controllerCursor(at: pointPt).set()
-    }
-}
-
 /// Hosts `ZeroKitCanvasView` inside a Yahui glass plate without letting `ZeroKitCanvasView.applyBehindWindowMode()`
 /// overwrite `MainWindow.isOpaque` or `MainWindow.backgroundColor`.
 @MainActor public final class ZeroKitChatContainerView: NSView {
@@ -140,23 +128,6 @@ extension ZeroKitCanvasView {
         if w.backgroundColor != background { w.backgroundColor = background }
         if canvasView.metalLayer.isOpaque { canvasView.metalLayer.isOpaque = false }
         if canvasView.metalLayer.backgroundColor != nil { canvasView.metalLayer.backgroundColor = nil }
-    }
-
-    // The canvas sets the cursor on mouse moves. AppKit also sends cursor updates (on entering the pane, and
-    // whenever cursor rects are rebuilt after any layout in the window); unanswered, those reset it to the
-    // arrow, so the two alternate. Answering them with the same cursor makes the canvas its only owner.
-    private var cursorTrackingArea: NSTrackingArea?
-
-    public override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let cursorTrackingArea { removeTrackingArea(cursorTrackingArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        cursorTrackingArea = area
-    }
-
-    public override func cursorUpdate(with event: NSEvent) {
-        canvasView.applyControllerCursor(at: canvasView.convert(event.locationInWindow, from: nil))
     }
 
     @objc public func performFindPanelAction(_ sender: Any?) {
@@ -262,6 +233,8 @@ extension ZeroKitCanvasView {
     }
 
     public weak var canvasView: ZeroKitCanvasView?
+    /// The pointer `preferredCursor(for:pointPt:)` gives where the pointer is, for the SwiftUI pointer style.
+    public let pointer = ZeroKitPointerState()
     public weak var composerTextView: NSTextView?
     public var isMediaModalOpen: Bool = false
     private var texturePool: TexturePool?
@@ -1002,7 +975,17 @@ extension ZeroKitCanvasView {
             drawLatestPillIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette, hoveredID: hoveredID)
             drawScrollbarIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette)
         }
+        // Content that moved under a resting pointer changes what is under it.
+        updatePointer(at: lastPointerPt, hoveredID: lastPointerPt.flatMap { ctx.currentHitID(at: $0) })
         lastSceneBuildMs = (CACurrentMediaTime() - buildStart) * 1000.0
+    }
+
+    private func updatePointer(at pointPt: CGPoint?, hoveredID: String?) {
+        guard let pointPt else {
+            pointer.update(.plain)
+            return
+        }
+        pointer.update(ZeroKitPointerKind(preferredCursor(for: hoveredID, pointPt: pointPt)))
     }
 
     // MARK: - Pointer, Scroll & Actions
@@ -1297,6 +1280,7 @@ extension ZeroKitCanvasView {
             scrollbarGrabOffsetY = pointPt.y - lastScrollbarThumb.minY
             isAutoFollow = false
             flashScrollbar()
+            updatePointer(at: pointPt, hoveredID: lastHoverID)
             return true
         }
         if lastScrollbarTrack.height > 1 && lastScrollbarTrack.insetBy(dx: -4, dy: 0).contains(pointPt) {
@@ -1332,6 +1316,7 @@ extension ZeroKitCanvasView {
         let target = isOnNestedScrollbar(pointPt) ? pointPt : (textSelection.nearestTextPoint(to: pointPt) ?? pointPt)
         if textSelection.beginDrag(at: target, atlas: atlas) {
             isSelectingText = true
+            updatePointer(at: pointPt, hoveredID: lastHoverID)
             requestRender()
             return true
         }
@@ -1385,10 +1370,14 @@ extension ZeroKitCanvasView {
         if wasDragging {
             scheduleSaveReadingPosition()
         }
+        let wasSelecting = isSelectingText
         if isSelectingText {
             isSelectingText = false
             textSelection.endDrag()
             requestRender()
+        }
+        if wasDragging || wasSelecting {
+            updatePointer(at: pointPt, hoveredID: canvasView?.lastScene?.hitTest(pointPt: pointPt)?.id)
         }
     }
 
@@ -1398,6 +1387,7 @@ extension ZeroKitCanvasView {
             lastHoverID = id
             requestRender()
         }
+        updatePointer(at: pointerPt, hoveredID: id)
     }
 
     public func setPointerLocationForTesting(_ pt: CGPoint?) {
