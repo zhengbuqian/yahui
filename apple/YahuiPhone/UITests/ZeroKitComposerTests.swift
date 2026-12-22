@@ -67,7 +67,7 @@ final class ZeroKitComposerTests: XCTestCase {
 
     /// The transcript at its end and following the latest message (its position is the end's, at rest).
     func atEnd(_ s: [String: String]) -> Bool {
-        s["follow"] == "1" && abs(offset(s["now"]) - (Double(s["max"] ?? "") ?? .nan)) < 1
+        s["follow"] == "1" && abs((Double(s["y"] ?? "") ?? .nan) - (Double(s["max"] ?? "") ?? .nan)) < 1
     }
 
     /// The text as the reading words it (`lastItem`: whitespace as `_`).
@@ -114,7 +114,7 @@ final class ZeroKitComposerTests: XCTestCase {
         field.tap()
         wait(keyboard, 10, "the keyboard")
         XCTAssertTrue(waitFor(3) { self.box.frame.maxY <= self.keyboard.frame.minY + 1 }, "the box above the keyboard: \(box.frame)")
-        XCTAssertTrue(waitFor(5) { (Double(self.state()["viewHeight"] ?? "") ?? 0) < (Double(rest["viewHeight"] ?? "") ?? 0) - 100 },
+        XCTAssertTrue(waitFor(5) { (Double(self.state()["vh"] ?? "") ?? 0) < (Double(rest["vh"] ?? "") ?? 0) - 100 },
                       "the chat is shorter over the keyboard")
         XCTAssertLessThanOrEqual(chat.frame.maxY, box.frame.minY + 1, "the chat ends above the box: \(chat.frame) \(box.frame)")
         XCTAssertTrue(waitFor(5) { self.atEnd(self.state()) }, "the latest message above the box with the keyboard up")
@@ -145,7 +145,7 @@ final class ZeroKitComposerTests: XCTestCase {
         // A tap on the transcript puts the keyboard away; the chat is as tall as before, at its end.
         chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
         XCTAssertTrue(waitFor(5) { !self.keyboard.exists }, "a tap on the transcript puts the keyboard away")
-        XCTAssertTrue(waitFor(5) { self.state()["viewHeight"] == rest["viewHeight"] }, "the chat as tall as before: \(state())")
+        XCTAssertTrue(waitFor(5) { self.state()["vh"] == rest["vh"] }, "the chat as tall as before: \(state())")
         XCTAssertTrue(waitFor(5) { self.atEnd(self.state()) }, "the new message above the box with the keyboard down")
         shot("zkc-06-keyboard-down")
 
@@ -314,7 +314,7 @@ final class ZeroKitComposerTests: XCTestCase {
         // The keyboard away and back: still closed for /model; a letter typed (wherever the caret is) opens it
         // again, saying that no command matches.
         chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
-        XCTAssertTrue(waitFor(5) { !self.keyboard.exists }, "the keyboard away")
+        XCTAssertTrue(waitFor(5) { !self.keyboard.exists }, "the keyboard away: \(state())")
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         wait(keyboard, 10, "the keyboard again")
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))

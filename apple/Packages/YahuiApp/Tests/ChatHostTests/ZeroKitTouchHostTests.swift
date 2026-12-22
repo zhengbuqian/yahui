@@ -7,7 +7,8 @@ import ZeroKitCore
 import ZeroKitMac
 @testable import ChatHost
 
-/// The controller core as the touch host drives it (content insets, the touch scroller), drawn here in the Mac canvas.
+/// The controller core as the touch host drives it (content insets, the offset from the host's scroll view), drawn here
+/// in the Mac canvas.
 @MainActor
 @Suite("ZeroKit touch host", .serialized)
 struct ZeroKitTouchHostTests {
@@ -64,86 +65,135 @@ struct ZeroKitTouchHostTests {
         #expect(abs(c.scroll.offset - c.scroll.maxOffset) < 0.5)
     }
 
-    @Test func theContentFollowsTheFingerAndATouchStopsAFlingWithoutTapping() throws {
+    /// Forty rows on touch, at the latest message, the host's scroll view in step with the controller.
+    private func touchPane(rows: Int = 40) throws -> (ZeroKitChatController, ZeroKitCanvasView, CGSize) {
+        let c = controller(rows: rows)
+        c.inputIdiom = .touch
         let viewport = CGSize(width: 390, height: 700)
-        let c = controller(rows: 40)
         let v = try canvas(c, viewport)
         _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
-        let start = c.scroll.offset
-        #expect(start > 600)
-
-        // A touch on content at rest may tap.
-        c.touchBegan(now: 10)
-        #expect(c.takeTouchTap())
-        c.touchPanBegan(fingerY: 10, now: 10)
-        c.touchPanChanged(fingerY: 110)
-        #expect(abs(c.scroll.offset - (start - 100)) < 0.01)
-        #expect(!c.isAutoFollow)
-
-        // Released moving down: the content decelerates toward the start.
-        c.touchPanEnded(fingerVelocityY: 2000, now: 10.02)
-        _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 10.1)
-        let moving = c.scroll.offset
-        #expect(moving < start - 140)
-        #expect(c.touchScroller.phase == .decelerating)
-
-        // A finger stops it where it is (on the pixel grid, within half a pixel) and it is drawn there; its lift
-        // taps nothing, and nothing moves after the lift, also once the chat is drawn at rest.
-        c.touchBegan(now: 10.1)
-        _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 10.4)
-        #expect(abs(c.scroll.offset - moving) <= 0.25)
+        // Every row measured, so no row measured later moves the content.
+        c.finishDeferredMeasurementForTesting()
         _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
-        let held = c.scroll.offset
+        let first = try #require(c.takeExternalScrollChange())
+        #expect(first.offset == c.scroll.maxOffset && c.scroll.maxOffset > 600, "at the end: \(first)")
+        #expect(abs(first.contentHeight - (c.scroll.maxOffset + 700)) < 0.01, "the content's height: \(first)")
+        return (c, v, viewport)
+    }
+
+    /// The upserts of `n` rows before the first (positions below it).
+    private static func earlier(_ n: Int) -> [String] {
+        (0..<n).map { #"{"id":"e\#($0)","position":"\#($0 + 1)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Earlier \#($0) line 1\n\nEarlier \#($0) line 2"}}]}"# }
+    }
+
+    /// On touch the host's scroll view owns the offset: the controller draws where it is set, past an end too (a layout
+    /// does not pull it back within the ends), and moves it by nothing of its own (no deceleration, no easing to the
+    /// end while following). Scrolling toward the start leaves following; toward the end within 8 pt of it follows
+    /// again; coming back from past the end (the rubber band) keeps following.
+    @Test func onTouchTheHostsOffsetIsDrawnAndTheControllerMovesNothingByItself() throws {
+        let (c, v, viewport) = try touchPane()
+        let end = c.scroll.maxOffset
+        c.isExternalScrollMoving = true
+        c.setExternalOffset(end + 40, byUser: true)
+        c.setExternalOffset(end + 10, byUser: true)
+        #expect(c.isAutoFollow, "back from past the end")
+        c.setExternalOffset(end - 100, byUser: true)
+        #expect(!c.isAutoFollow, "toward the start")
+        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
         let drawn = c.rowsOnScreenForTesting().map { "\($0.id)@\($0.screenTop)" }
-        #expect(!drawn.isEmpty)
-        #expect(!c.takeTouchTap())
-        c.touchEnded(now: 10.5)
-        #expect(c.touchScroller.phase == .idle)
-        #expect(c.scroll.offset == held)
-        for i in 1...3 { _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 10.5 + Double(i) / 120) }
+        for i in 1...60 { _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 10 + Double(i) / 120) }
         _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
-        #expect(c.scroll.offset == held, "the caught fling does not move on: \(held) → \(c.scroll.offset)")
-        #expect(c.rowsOnScreenForTesting().map { "\($0.id)@\($0.screenTop)" } == drawn)
+        #expect(c.scroll.offset == end - 100)
+        #expect(c.rowsOnScreenForTesting().map { "\($0.id)@\($0.screenTop)" } == drawn, "nothing moved by itself")
+        #expect(c.takeExternalScrollChange() == nil, "nothing for the host")
+
+        c.setExternalOffset(-60, byUser: true)
+        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(c.scroll.offset == -60, "past the start while the scroll view rubber-bands")
+        #expect(abs((c.rowsOnScreenForTesting().first?.screenTop ?? 0) - 76) < 0.5, "drawn 60 pt lower")
+        c.setExternalOffset(0, byUser: true)
+        c.setExternalOffset(end - 5, byUser: true)
+        #expect(c.isAutoFollow, "toward the end within 8 pt of it")
+
+        // Following and at rest, the view getting shorter (the keyboard) keeps the end on screen: the host is told.
+        c.setExternalOffset(end, byUser: true)
+        c.isExternalScrollMoving = false
+        _ = c.takeExternalScrollChange()
+        v.setFrameSize(NSSize(width: 390, height: 420))
+        v.layoutSubtreeIfNeeded()
+        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let shorter = try #require(c.takeExternalScrollChange())
+        #expect(abs(shorter.shift - 280) < 0.5 && shorter.offset == c.scroll.maxOffset, "\(shorter)")
     }
 
-    /// A tap at rest on blank space or a message's body puts the keyboard away; one on a button, one that moves past
-    /// the slop, a cancelled one, one during a drag and one that stops a fling do not.
-    @Test func aTapOnNothingThatActsPutsTheKeyboardAwayAndATouchThatStopsAFlingDoesNot() throws {
-        let viewport = CGSize(width: 390, height: 700)
-        let c = controller(rows: 40)
-        let v = try canvas(c, viewport)
+    /// Rows loaded above the view while the scroll view decelerates: the controller moves the offset by their height,
+    /// so the row at the top of the view stays where it is on screen, and the host takes that move (and the taller
+    /// content) as a shift of its own offset; a move of the scroll view that comes before the host took the shift is
+    /// added to it, not lost.
+    @Test func rowsLoadedAboveMoveTheOffsetWithTheContentAndTheHostTakesTheShift() throws {
+        let (c, v, _) = try touchPane()
+        c.isExternalScrollMoving = true
+        c.setExternalOffset(150, byUser: true)
         _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
-        var rule = ZeroKitTouchKeyboardRule()
-        let p = CGPoint(x: 200, y: 300)
-        func tap(at now: Double, hit: AXRole?, moveBy: CGFloat = 0, cancelled: Bool = false, drag: Bool = false) -> Bool {
-            let touch = NSObject(), id = ObjectIdentifier(touch)
-            c.touchBegan(now: now)
-            rule.began(id, at: p, caught: c.swallowsTouchTap, hit: hit)
-            if drag { rule.dragBegan() }
-            c.touchEnded(now: now + 0.1)
-            _ = c.takeTouchTap()
-            return withExtendedLifetime(touch) { rule.ended(id, at: CGPoint(x: p.x, y: p.y + moveBy), cancelled: cancelled) }
+        _ = c.takeExternalScrollChange()
+        let base = c.scroll.offset
+        let top = try #require(c.rowOnScreen(atY: 4))
+        let height = c.scroll.maxOffset
+        c.applyPush(.apply(headerJSON: #"{"info":{"title":"Touch"}}"#, upserts: Self.earlier(12), removed: []))
+        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+        let moved = c.scroll.offset - base
+        #expect(moved > 300, "the rows above: \(moved)")
+        #expect(abs((c.screenTop(ofRow: top.id) ?? 0) - top.top) < 0.5, "the top row stays on screen")
+        // The scroll view decelerates on 4 pt before the host takes the change.
+        c.setExternalOffset(Float(base) + 4, byUser: true)
+        #expect(abs(c.scroll.offset - (base + 4 + moved)) < 0.01)
+        let change = try #require(c.takeExternalScrollChange())
+        #expect(abs(change.shift - moved) < 0.01 && change.offset == c.scroll.offset, "\(change)")
+        #expect(abs(change.contentHeight - (c.scroll.maxOffset + 700)) < 0.01 && c.scroll.maxOffset > height + 300)
+        #expect(change.animateTo == nil)
+    }
+
+    /// Following at the end, the content growing keeps the end on screen: at rest the offset goes to the new end;
+    /// while the scroll view moves (a finger past the end) it moves as far as the end did, so the motion runs on. When
+    /// a motion comes to rest short of the end while following, the host is asked to go on to the end; the Latest pill
+    /// asks it the same, and the controller does not move by itself.
+    @Test func followingTheEndStaysOnScreenAsTheContentGrowsAndTheHostAnimatesToIt() throws {
+        let (c, v, viewport) = try touchPane()
+        func grow(_ id: String) throws -> ZeroKitChatController.ExternalScrollChange {
+            c.applyPush(.apply(headerJSON: #"{"info":{"title":"Touch"}}"#, upserts: [#"{"id":"\#(id)","position":"\#(90000 + c.timeline.orderedEntries.count)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"More\n\nand more"}}]}"#], removed: []))
+            for i in 1...90 { _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 20 + Double(i) / 120) }
+            _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+            return try #require(c.takeExternalScrollChange())
         }
-        #expect(tap(at: 10, hit: nil), "blank space")
-        #expect(tap(at: 11, hit: .group), "a message's body")
-        #expect(tap(at: 12, hit: nil, moveBy: 7), "within the slop")
-        #expect(!tap(at: 13, hit: .button), "a button")
-        #expect(!tap(at: 14, hit: .link), "a link")
-        #expect(!tap(at: 15, hit: nil, moveBy: 12), "past the slop")
-        #expect(!tap(at: 16, hit: nil, cancelled: true), "cancelled")
-        #expect(!tap(at: 17, hit: nil, drag: true), "a drag")
+        let end = c.scroll.maxOffset
+        let atRest = try grow("g1")
+        #expect(c.scroll.maxOffset > end + 20)
+        #expect(atRest.offset == c.scroll.maxOffset && abs(atRest.shift - (c.scroll.maxOffset - end)) < 0.01, "\(atRest)")
 
-        // A fling caught by the touch.
-        c.touchBegan(now: 20)
-        c.touchPanBegan(fingerY: 10, now: 20)
-        c.touchPanChanged(fingerY: 110)
-        c.touchPanEnded(fingerVelocityY: 2000, now: 20.02)
-        _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 20.1)
-        #expect(c.touchScroller.phase == .decelerating)
-        #expect(!tap(at: 20.1, hit: nil), "a touch that stops a fling")
+        c.isExternalScrollMoving = true
+        c.setExternalOffset(c.scroll.maxOffset + 30, byUser: true)
+        let end2 = c.scroll.maxOffset
+        let moving = try grow("g2")
+        #expect(c.isAutoFollow)
+        #expect(abs(c.scroll.offset - (c.scroll.maxOffset + 30)) < 0.01, "as far past the end: \(c.scroll.offset) / \(c.scroll.maxOffset)")
+        #expect(abs(moving.shift - (c.scroll.maxOffset - end2)) < 0.01)
+
+        c.setExternalOffset(c.scroll.maxOffset - 20, byUser: true)
+        c.setExternalOffset(c.scroll.maxOffset - 3, byUser: true)
+        #expect(c.isAutoFollow, "toward the end within 8 pt of it")
+        c.isExternalScrollMoving = false
+        #expect(c.takeExternalScrollChange()?.animateTo == c.scroll.maxOffset, "on to the end")
+
+        c.setExternalOffset(200, byUser: true)
+        #expect(!c.isAutoFollow)
+        c.handleAction(id: "latest-pill", pointPt: .zero, modifiers: [], clickCount: 1)
+        #expect(c.isAutoFollow)
+        #expect(c.takeExternalScrollChange()?.animateTo == c.scroll.maxOffset)
+        for i in 1...60 { _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 30 + Double(i) / 120) }
+        #expect(c.scroll.offset == 200, "the scroll view animates, not the controller")
     }
 
-    // MARK: - Tap targets, sideways zones, boxes, scroll to the top
+    // MARK: - Tap targets, sideways zones and boxes
 
     private static func json(_ raw: String) -> String {
         let data = try! JSONSerialization.data(withJSONObject: [raw])
@@ -171,17 +221,19 @@ struct ZeroKitTouchHostTests {
         _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
         for i in 0..<120 { _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 1 + Double(i) / 120) }
         c.snapToLatest()
-        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
-        // Until the rows drawn have their measured heights and the conversation rests at the latest message.
+        // Until the rows drawn have their measured heights and the conversation rests at the latest message, the
+        // host's scroll view going where the controller asks.
         var now = 2.0
         for _ in 0..<8 {
             let before = c.scroll.offset
+            if let target = c.takeExternalScrollChange()?.animateTo { c.setExternalOffset(target, byUser: true) }
             for _ in 0..<60 {
                 now += 1.0 / 120
                 _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: now)
             }
             _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
             if c.scroll.offset == before && abs(c.scroll.offset - c.scroll.maxOffset) < 0.5 { break }
+            if c.isAutoFollow { c.snapToLatest() }
         }
         #expect(abs(c.scroll.offset - c.scroll.maxOffset) < 0.5, "at rest at the latest message")
         return (c, v, viewport)
@@ -205,7 +257,7 @@ struct ZeroKitTouchHostTests {
         #expect(pointer.hitTest(pointPt: above)?.id != drawn.id)
 
         #expect(touch.hitRegions.map(\.id) == pointer.hitRegions.map(\.id), "the same regions in the same order")
-        let acting = touch.hitRegions.filter { $0.isEnabled && $0.isInteractive && ZeroKitTouchKeyboardRule.acts($0.role) }
+        let acting = touch.hitRegions.filter { $0.isEnabled && $0.isInteractive && ZeroKitTouchTargets.acts($0.role) }
         #expect(acting.count >= 2, "\(acting.map(\.id))")
         let drawnRects = Dictionary(pointer.hitRegions.map { ($0.id, $0.rectPt) }, uniquingKeysWith: { a, _ in a })
         for (i, a) in acting.enumerated() {
@@ -247,200 +299,19 @@ struct ZeroKitTouchHostTests {
         }
     }
 
-    /// The first travel decides: mostly sideways and begun in a sideways zone moves that zone, sideways elsewhere
-    /// nothing here; up or down begun in a box that can move that way moves the box, else the conversation.
-    @Test func aDragsFirstTravelChoosesWhatItMoves() throws {
+    /// On touch a sideways zone and a box are drawn at the offsets the host's scroll views over them have, past their
+    /// ends too (while those rubber-band); with a pointer the drawn offsets stay within the ends.
+    @Test func zonesAndBoxesOnTouchAreDrawnWhereTheHostsScrollViewsHaveThem() throws {
         let (c, _, _) = try zonesPane()
-        let (zoneID, zone) = try #require(c.horizontalZoneRects.first { $0.key.hasPrefix("code:") })
+        let zone = try #require(c.horizontalZones.first { $0.id.hasPrefix("code:") && $0.maxOffset > 150 })
         let box = try #require(c.nestedVerticalZones.first { $0.id == "tool-scroll:tc2:term" && $0.maxOffsetY > 100 })
-        c.nestedVerticalOffsets[box.id] = 0
-        let inZone = CGPoint(x: zone.midX, y: zone.midY)
-        let inBox = CGPoint(x: box.rectPt.midX, y: box.rectPt.midY)
-        let plain = CGPoint(x: zone.midX, y: zone.minY - 30)
-        #expect(!zone.contains(plain) && !box.rectPt.contains(plain))
-
-        #expect(c.touchPanShouldBegin(translation: CGSize(width: -10, height: 3), from: inZone))
-        #expect(c.touchPanTarget == .sideways(zoneID))
-        #expect(!c.touchPanShouldBegin(translation: CGSize(width: -10, height: 3), from: plain), "sideways outside a zone")
-        #expect(!c.touchPanShouldBegin(translation: CGSize(width: 10, height: -2), from: inBox), "sideways in a box")
-        #expect(c.touchPanShouldBegin(translation: CGSize(width: -6, height: 9), from: inZone))
-        #expect(c.touchPanTarget == .page, "mostly down in a sideways zone")
-        #expect(c.touchPanShouldBegin(translation: CGSize(width: 1, height: -10), from: inBox))
-        #expect(c.touchPanTarget == .box(box.id), "up in a box that can show more below")
-        #expect(c.touchPanShouldBegin(translation: CGSize(width: 1, height: 10), from: inBox))
-        #expect(c.touchPanTarget == .page, "down in a box at its top")
-        #expect(c.touchPanShouldBegin(translation: CGSize(width: 0, height: 10), from: plain))
-        #expect(c.touchPanTarget == .page)
-    }
-
-    /// A sideways zone follows the finger 1:1, glides on by itself after a fling, is stopped by a finger on it (not by
-    /// one elsewhere), is resisted past an end and springs back, and a fling into its end overshoots and comes to rest
-    /// on it; the conversation does not move meanwhile.
-    @Test func aSidewaysZoneScrollsWithItsOwnMomentumAndEndsWhileTheConversationStays() throws {
-        let (c, _, viewport) = try zonesPane()
-        let (id, zone) = try #require(c.horizontalZoneRects.first { $0.key.hasPrefix("code:") })
-        let page = c.scroll.offset
-        let p = CGPoint(x: zone.midX, y: zone.midY)
-        var now = 20.0
-        func frames(_ seconds: Double) {
-            let end = now + seconds
-            while now < end - 1e-9 {
-                now += 1.0 / 120
-                _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: now)
-            }
-        }
-        func drag(by dx: CGFloat, velocity: CGFloat) {
-            c.touchBegan(now: now, at: p)
-            #expect(c.touchPanShouldBegin(translation: CGSize(width: dx > 0 ? 12 : -12, height: 1), from: p))
-            c.touchPanBegan(finger: CGPoint(x: dx > 0 ? 12 : -12, y: 1), now: now)
-            c.touchPanChanged(finger: CGPoint(x: (dx > 0 ? 12 : -12) + dx, y: 3))
-            c.touchPanEnded(fingerVelocity: CGPoint(x: velocity, y: 0), now: now)
-            c.touchEnded(now: now)
-            _ = c.takeTouchTap()
-        }
-
-        // 1:1, then a glide.
-        c.touchBegan(now: now, at: p)
-        #expect(c.touchPanShouldBegin(translation: CGSize(width: -12, height: 1), from: p))
-        c.touchPanBegan(finger: CGPoint(x: -12, y: 1), now: now)
-        c.touchPanChanged(finger: CGPoint(x: -72, y: 4))
-        #expect(abs(c.horizontalScrollOffset(for: id) - 60) < 0.01)
-        #expect(c.scroll.offset == page)
-        let maxX = try #require(c.touchZones[id]).scroller.maxOffset
-        #expect(maxX > 150, "the zone's width past the view: \(maxX)")
-        c.touchPanEnded(fingerVelocity: CGPoint(x: -300, y: 0), now: now)
-        c.touchEnded(now: now)
-        _ = c.takeTouchTap()
-        #expect(c.touchZones[id]?.scroller.phase == .decelerating)
-        frames(0.05)
-        let gliding = c.horizontalScrollOffset(for: id)
-        #expect(gliding > 61)
-
-        // A touch elsewhere leaves it gliding; a touch on it stops it there, and its lift taps nothing.
-        c.touchBegan(now: now, at: CGPoint(x: zone.midX, y: zone.minY - 30))
-        #expect(!c.swallowsTouchTap)
-        c.touchEnded(now: now)
-        _ = c.takeTouchTap()
-        #expect(c.touchZones[id]?.scroller.isMoving == true)
-        frames(0.05)
-        c.touchBegan(now: now, at: p)
-        #expect(c.swallowsTouchTap)
-        let caught = c.horizontalScrollOffset(for: id)
-        frames(0.3)
-        #expect(abs(c.horizontalScrollOffset(for: id) - caught) < 0.01)
-        c.touchEnded(now: now)
-        #expect(!c.takeTouchTap())
-        frames(0.3)
-        #expect(c.touchZones[id] == nil)
-        #expect(abs(c.horizontalScrollOffset(for: id) - caught) < 0.01)
-        #expect(c.scroll.offset == page)
-
-        // A fling into the end: past it a little, then at rest on it.
-        drag(by: -40, velocity: -5000)
-        var furthest: Float = 0
-        for _ in 0..<360 {
-            frames(1.0 / 120)
-            furthest = max(furthest, c.horizontalScrollOffset(for: id))
-        }
-        #expect(furthest > maxX + 1, "overshoots the end: \(furthest) / \(maxX)")
-        #expect(c.horizontalScrollOffset(for: id) == maxX)
-        #expect(c.touchZones[id] == nil)
-        #expect(c.scroll.offset == page)
-
-        // Dragged past the start: resisted, then back to it.
-        c.touchBegan(now: now, at: p)
-        #expect(c.touchPanShouldBegin(translation: CGSize(width: 12, height: 1), from: p))
-        c.touchPanBegan(finger: CGPoint(x: 12, y: 1), now: now)
-        c.touchPanChanged(finger: CGPoint(x: 12 + CGFloat(maxX) + 100, y: 2))
-        let resisted = c.horizontalScrollOffset(for: id)
-        #expect(resisted < 0 && resisted > -100, "\(resisted)")
-        c.touchPanEnded(fingerVelocity: .zero, now: now)
-        c.touchEnded(now: now)
-        frames(2)
-        #expect(c.horizontalScrollOffset(for: id) == 0)
-        #expect(c.touchZones.isEmpty)
-        #expect(c.scroll.offset == page)
-    }
-
-    /// A drag begun in a box moves the box. Keep scrolling inside output and code off: past the box's end the rest of
-    /// the drag moves the conversation, which takes the fling. On: the box alone, resisted past its end and back to
-    /// it, the conversation still.
-    @Test func aBoxTakesADragAndKeepInsideDecidesWhatHappensPastItsEnd() throws {
-        for keep in [false, true] {
-            let (c, _, viewport) = try zonesPane()
-            c.keepInnerScrollForTesting = keep
-            let box = try #require(c.nestedVerticalZones.first { $0.id == "tool-scroll:tc2:term" && $0.maxOffsetY > 100 })
-            c.nestedVerticalOffsets[box.id] = box.maxOffsetY
-            let page = c.scroll.offset
-            #expect(page > 300)
-            let p = CGPoint(x: box.rectPt.midX, y: box.rectPt.midY)
-            var now = 20.0
-            c.touchBegan(now: now, at: p)
-            #expect(c.touchPanShouldBegin(translation: CGSize(width: 0, height: 10), from: p))
-            #expect(c.touchPanTarget == .box(box.id))
-            c.touchPanBegan(finger: CGPoint(x: 0, y: 10), now: now)
-            c.touchPanChanged(finger: CGPoint(x: 0, y: 10 + CGFloat(box.maxOffsetY) / 2))
-            #expect(abs((c.nestedVerticalOffsets[box.id] ?? -1) - box.maxOffsetY / 2) < 0.01, "follows the finger (keep \(keep))")
-            #expect(c.scroll.offset == page)
-            c.touchPanChanged(finger: CGPoint(x: 0, y: 10 + CGFloat(box.maxOffsetY) + 100))
-            if keep {
-                let resisted = c.nestedVerticalOffsets[box.id] ?? 0
-                #expect(resisted < 0 && resisted > -100, "resisted past its top: \(resisted)")
-                #expect(c.scroll.offset == page, "the conversation stays")
-            } else {
-                #expect(abs(c.nestedVerticalOffsets[box.id] ?? -1) < 0.01, "at its top")
-                #expect(abs(c.scroll.offset - (page - 100)) < 0.01, "the rest moves the conversation")
-                #expect(!c.isAutoFollow)
-            }
-            c.touchPanEnded(fingerVelocity: CGPoint(x: 0, y: 800), now: now)
-            c.touchEnded(now: now)
-            let released = c.scroll.offset
-            for _ in 0..<240 {
-                now += 1.0 / 120
-                _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: now)
-            }
-            #expect(abs(c.nestedVerticalOffsets[box.id] ?? -1) < 0.01, "at rest at its top (keep \(keep))")
-            #expect(c.touchZones.isEmpty)
-            if keep {
-                #expect(c.scroll.offset == page)
-            } else {
-                #expect(c.scroll.offset < released - 100, "the conversation took the fling: \(released) → \(c.scroll.offset)")
-            }
-        }
-    }
-
-    /// A tap on the status bar takes the conversation to its start by itself; a finger stops it where it is (not a
-    /// tap) and it stays; left alone it arrives at the start and rests there.
-    @Test func aStatusBarTapGoesToTheStartAndAFingerStopsIt() throws {
-        let viewport = CGSize(width: 390, height: 700)
-        let c = controller(rows: 40)
-        let v = try canvas(c, viewport)
-        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
-        let start = c.scroll.offset
-        #expect(start > 600)
-        c.touchScrollToTop(now: 10)
-        #expect(c.touchScroller.phase == .animating)
-        #expect(!c.isAutoFollow)
-        _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 10.1)
-        let moving = c.scroll.offset
-        #expect(moving < start - 100 && moving > 0, "\(start) → \(moving)")
-
-        c.touchBegan(now: 10.1)
-        #expect(c.swallowsTouchTap)
-        for i in 1...30 { _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 10.1 + Double(i) / 120) }
-        #expect(abs(c.scroll.offset - moving) <= 0.25)
-        c.touchEnded(now: 10.4)
-        #expect(!c.takeTouchTap())
-        let held = c.scroll.offset
-        for i in 1...30 { _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 10.4 + Double(i) / 120) }
-        #expect(c.scroll.offset == held)
-
-        c.touchScrollToTop(now: 11)
-        for i in 1...80 { _ = c.step(dt: 1.0 / 120, viewportPt: viewport, now: 11 + Double(i) / 120) }
-        #expect(c.scroll.offset == 0)
-        #expect(c.touchScroller.phase == .idle)
-        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
-        #expect(c.rowsOnScreenForTesting().first?.id == "a0")
+        c.setExternalZoneOffset(zone.id, x: zone.maxOffset + 30)
+        c.setExternalBoxOffset(box.id, y: -15)
+        #expect(c.horizontalDrawOffset(zone.id, maxOffset: zone.maxOffset) == zone.maxOffset + 30)
+        #expect(c.nestedDrawOffset(box.id, maxOffset: box.maxOffsetY) == -15)
+        c.inputIdiom = .pointer
+        #expect(c.horizontalDrawOffset(zone.id, maxOffset: zone.maxOffset) == zone.maxOffset)
+        #expect(c.nestedDrawOffset(box.id, maxOffset: box.maxOffsetY) == 0)
     }
 }
 #endif

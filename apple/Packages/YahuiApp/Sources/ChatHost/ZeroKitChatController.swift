@@ -210,10 +210,6 @@ import simd
     private var scrollbarHoldRemaining: Float = 0
     public private(set) var scrollbarAlpha: Float = 0
 
-    /// Touch scrolling (iPhone and iPad): owns the offset while a finger is down or its motion runs.
-    public private(set) var touchScroller = ZeroKitTouchScroller()
-    /// A finger stopped a moving scroll: its lift is not a tap, and it shows no pressed look.
-    public private(set) var swallowsTouchTap = false
     /// Space at the top and bottom of the view (the safe area on touch): the first row starts below the top one and
     /// the last ends above the bottom one; rows scroll under both.
     public var contentInsetTop: Float = 0
@@ -227,8 +223,8 @@ import simd
     private var heldInlineHitIDs: Set<String> = []
 
     public var isScrollingInMotion: Bool {
-        touchScroller.isActive || isDirectTouchGestureActive || isMomentumScrollActive || isDraggingScrollbar || scroll.isInMotion
-            || !animatingRowIds.isEmpty
+        isExternalScrollMoving || isDirectTouchGestureActive || isMomentumScrollActive || isDraggingScrollbar
+            || scroll.isInMotion || !animatingRowIds.isEmpty
     }
 
     // Horizontal & nested vertical scroll zones (tables, code blocks, display math, long tool bodies)
@@ -552,7 +548,6 @@ import simd
             invalidateMeasureCaches()
             horizontalOffsets.removeAll()
             horizontalMaxOffsets.removeAll()
-            touchZones.removeAll()
             textSelection.clear()
             anchoredRowID = nil
             anchoredRowScreenY = 0
@@ -602,7 +597,6 @@ import simd
             animatingRowIds.removeAll()
             invalidateMeasureCaches()
             horizontalOffsets.removeAll()
-            touchZones.removeAll()
             textSelection.clear()
             isAutoFollow = true
             taskDoneSeen.removeAll()
@@ -637,7 +631,7 @@ import simd
     public func snapToLatest() {
         isAutoFollow = true
         anchoredRowID = nil
-        scroll.animateTo(scroll.maxOffset)
+        if isOffsetExternal { externalTarget = scroll.maxOffset } else { scroll.animateTo(scroll.maxOffset) }
         scheduleSaveReadingPosition(coalesceDuringScroll: false)
         requestRender(immediateWake: true)
     }
@@ -919,24 +913,9 @@ import simd
 #if os(macOS)
         pacing.stepBegan(enabled: showFrameRate, target: now, momentum: isMomentumScrollActive)
 #endif
-        if !touchZones.isEmpty && stepTouchZones(now: now) {
-            active = true
-        }
-        if touchScroller.isActive {
-            touchScroller.setExtents(maxOffset: scroll.maxOffset, viewportLength: lastViewportH)
-            let wasMoving = touchScroller.isMoving
-            let moving = touchScroller.advance(to: now)
-            scroll.offset = touchScroller.position
-            if wasMoving {
-                active = true
-                captureScrollAnchor()
-                checkLoadEarlier()
-                if !isAutoFollow && scroll.maxOffset > 0 && touchScroller.velocity(at: now) > 0 && scroll.offset >= scroll.maxOffset - 4.0 {
-                    isAutoFollow = true
-                    anchoredRowID = nil
-                }
-                if !moving { scheduleSaveReadingPosition() }
-            }
+        if isOffsetExternal {
+            // The host's scroll view moves the offset (`setExternalOffset`): frames while it moves.
+            if isExternalScrollMoving { active = true }
         } else if scroll.step(dt: dt) {
             active = true
             clampScrollOverscroll()
@@ -1016,7 +995,7 @@ import simd
                 active = true
             }
         }
-        if isAutoFollow && !touchScroller.isActive && abs(scroll.maxOffset - scroll.offset) > 0.4 {
+        if isAutoFollow && !isOffsetExternal && abs(scroll.maxOffset - scroll.offset) > 0.4 {
             let k = 1.0 - expf(-max(0.001, dt) * 16.0)
             let next = scroll.offset + (scroll.maxOffset - scroll.offset) * k
             scroll.snapTo(abs(scroll.maxOffset - next) < 0.4 ? scroll.maxOffset : next)
@@ -1055,7 +1034,7 @@ import simd
 
         if wasScrollingInMotion && !isScrollingInMotion {
             let s = max(1.0, lastRenderScale)
-            if scroll.offset >= 0 && scroll.offset <= scroll.maxOffset {
+            if !isOffsetExternal && scroll.offset >= 0 && scroll.offset <= scroll.maxOffset {
                 scroll.offset = max(0, min(scroll.maxOffset, (scroll.offset * s).rounded() / s))
             }
             active = true
@@ -1509,270 +1488,111 @@ import simd
 
     // MARK: - Touch
 
-    /// What a touch drag moves (`touchPanShouldBegin`): the conversation, a sideways zone (a wide code block, table
-    /// or formula), or a box inside the conversation that scrolls on its own (tool output, code, reasoning).
-    public enum TouchPanTarget: Equatable, Sendable {
-        case page
-        case sideways(String)
-        case box(String)
-    }
+    // MARK: Externally driven offset
 
-    /// A sideways zone or a box moved by touch: its own scroller while a finger is on it or its motion runs.
-    struct TouchZone {
-        var horizontal: Bool
-        var scroller: ZeroKitTouchScroller
-    }
+    /// On touch a scroll view in the host owns the conversation's vertical offset and its motion (the finger,
+    /// deceleration, rubber band, scroll to the top): `setExternalOffset` gives the controller every offset it shows,
+    /// past an end too, and the controller runs no scroll physics of its own. It still lays out; when a layout moves
+    /// the content under the reader (rows measured or loaded above the view, a row opened or closed, the end held
+    /// while following), it moves its offset with the content, and the host takes that move and the content's height
+    /// (`takeExternalScrollChange`) and applies both to its scroll view.
+    public var isOffsetExternal: Bool { inputIdiom == .touch }
 
-    /// Keep scrolling inside output and code (Settings › Chat); the test's value when set.
-    var keepInnerScrollForTesting: Bool?
-    var keepsInnerScroll: Bool { keepInnerScrollForTesting ?? model?.preferences.keepInnerScroll ?? false }
-
-    /// A finger came down at `point` (nil: not known): a fling, bounce or scroll animation of the conversation stops
-    /// at once, and so does one of a zone or box under the finger; that touch does not tap.
-    public func touchBegan(now: CFTimeInterval, at point: CGPoint? = nil) {
-        swallowsTouchTap = touchScroller.touchDown(now: now, offset: scroll.offset, scale: lastRenderScale)
-        if !swallowsTouchTap && !touchScroller.isActive && scroll.isInMotion {
-            scroll.snapTo(scroll.offset)
-            swallowsTouchTap = true
-        }
-        scroll.offset = touchScroller.isActive ? touchScroller.position : scroll.offset
-        if let point {
-            for (id, var zone) in touchZones where zone.scroller.isMoving && touchZoneRect(id)?.contains(point) == true {
-                if zone.scroller.touchDown(now: now, offset: zone.scroller.position, scale: lastRenderScale) { swallowsTouchTap = true }
-                settleTouchZone(id, zone)
-            }
-        }
-        if swallowsTouchTap { requestRender(immediateWake: true) }
-    }
-
-    /// The finger lifted without dragging (or a gesture took it): a stopped motion past an end springs back.
-    public func touchEnded(now: CFTimeInterval) {
-        var changed = false
-        for (id, var zone) in touchZones where zone.scroller.phase == .held {
-            zone.scroller.liftWithoutTracking(now: now)
-            settleTouchZone(id, zone)
-            changed = true
-        }
-        if touchScroller.phase == .held {
-            touchScroller.liftWithoutTracking(now: now)
-            scroll.offset = touchScroller.position
-            if !touchScroller.isActive { scheduleSaveReadingPosition() }
-            changed = true
-        }
-        if changed { requestRender(immediateWake: true) }
-    }
-
-    /// A tap lifted: false when its touch stopped a moving scroll (the tap is dropped). Each lift asks once.
-    public func takeTouchTap() -> Bool {
-        defer { swallowsTouchTap = false }
-        return !swallowsTouchTap
-    }
-
-    /// What the drag about to begin moves, from the finger's first travel `translation` (past the recogniser's slop)
-    /// and where it came down, `start`; false: nothing here takes it (a sideways drag outside a sideways zone is left
-    /// to what is around the chat). Mostly sideways and begun in a sideways zone that can move: that zone. Otherwise
-    /// up or down: a box under `start` that can move that way (as the Mac's wheel chooses it), else the conversation.
-    public func touchPanShouldBegin(translation: CGSize, from start: CGPoint) -> Bool {
-        touchPanTarget = .page
-        boxDrag = nil
-        if abs(translation.width) > abs(translation.height) {
-            guard let id = horizontalZoneRects.first(where: { $0.value.contains(start) && (horizontalMaxOffsets[$0.key] ?? 0) > 1 })?.key
-            else { return false }
-            touchPanTarget = .sideways(id)
-            return true
-        }
-        if let zone = nestedVerticalZones.last(where: { $0.rectPt.contains(start) && $0.maxOffsetY > 0.5 }) {
-            let cur = touchZones[zone.id]?.scroller.position ?? nestedVerticalOffsets[zone.id] ?? 0
-            // The finger going up shows what is further down in the box.
-            let canMove = translation.height < 0 ? cur < zone.maxOffsetY - 0.5 : cur > 0.5
-            if canMove { touchPanTarget = .box(zone.id) }
-        }
-        return true
-    }
-
-    /// What the drag under way moves.
-    public private(set) var touchPanTarget: TouchPanTarget = .page
-    /// A drag in a box: where the finger and the box began, and what the box could not take (handed to the
-    /// conversation while the keep-inside setting is off).
-    private var boxDrag: (finger: Float, box: Float, handed: Float)?
-    /// The sideways zones and boxes moved by touch.
-    private(set) var touchZones: [String: TouchZone] = [:]
-
-    /// The drag began with the finger at `finger` (its travel since touch-down, past the recogniser's slop), moving
-    /// what `touchPanShouldBegin` chose.
-    public func touchPanBegan(finger: CGPoint, now: CFTimeInterval) {
-        switch touchPanTarget {
-        case .page:
-            touchPanBegan(fingerY: finger.y, now: now)
-        case .sideways(let id), .box(let id):
-            let horizontal = touchPanTarget == .sideways(id)
-            let offset = (horizontal ? horizontalOffsets[id] : nestedVerticalOffsets[id]) ?? 0
-            let length = Float(horizontal ? touchZoneRect(id)?.width ?? 1 : touchZoneRect(id)?.height ?? 1)
-            var zone = touchZones[id] ?? TouchZone(horizontal: horizontal, scroller: ZeroKitTouchScroller(position: offset))
-            zone.scroller.setExtents(maxOffset: touchZoneMaxOffset(id) ?? zone.scroller.maxOffset, viewportLength: length)
-            let f = Float(horizontal ? finger.x : finger.y)
-            zone.scroller.beginTracking(fingerY: f, now: now, offset: offset)
-            if !horizontal { boxDrag = (f, zone.scroller.position, 0) }
-            settleTouchZone(id, zone)
+    /// The host's scroll view moves (a finger on it, decelerating, bouncing back or animating). When it comes to rest
+    /// the reading position is saved, and while following, short of the end, it is sent on to the end.
+    public var isExternalScrollMoving = false {
+        didSet {
+            guard oldValue, !isExternalScrollMoving else { return }
+            if isAutoFollow && scroll.offset < scroll.maxOffset - 0.5 { externalTarget = scroll.maxOffset }
+            scheduleSaveReadingPosition()
             requestRender(immediateWake: true)
         }
     }
 
-    /// The finger moved to `finger`: what the drag moves follows it. In a box with the keep-inside setting off, what
-    /// the box cannot take past its end moves the conversation.
-    public func touchPanChanged(finger: CGPoint) {
-        switch touchPanTarget {
-        case .page:
-            touchPanChanged(fingerY: finger.y)
-        case .sideways(let id):
-            guard var zone = touchZones[id], zone.scroller.phase == .tracking else { return }
-            zone.scroller.track(fingerY: Float(finger.x))
-            settleTouchZone(id, zone)
-            requestRender(immediateWake: true)
-        case .box(let id):
-            guard var zone = touchZones[id], zone.scroller.phase == .tracking, var drag = boxDrag else { return }
-            let f = Float(finger.y)
-            if keepsInnerScroll {
-                zone.scroller.track(fingerY: f)
-            } else {
-                let wanted = drag.box - (f - drag.finger)
-                let taken = min(max(wanted, 0), zone.scroller.maxOffset)
-                zone.scroller.track(fingerY: drag.finger + drag.box - taken)
-                let rest = wanted - taken
-                if rest != 0 || touchScroller.phase == .tracking {
-                    if touchScroller.phase != .tracking { touchPanBegan(fingerY: 0, now: lastStepNow) }
-                    touchPanChanged(fingerY: CGFloat(-rest))
-                }
-                drag.handed = rest
-                boxDrag = drag
+    /// What the host's scroll view is to do: show `offset` (it moved by `shift` with the content since the host last
+    /// set or took it), with a content of `contentHeight`, and then go to `animateTo` by its own animation.
+    public struct ExternalScrollChange: Equatable, Sendable {
+        public let contentHeight: Float
+        public let offset: Float
+        public let shift: Float
+        public let animateTo: Float?
+    }
+
+    /// The offset the host's scroll view showed when it last set or took it.
+    private var externalOffset: Float = 0
+    /// The content's height the host last took (-1: none yet).
+    private var externalContentHeight: Float = -1
+    /// Where the host's scroll view is to go by its own animation (the Latest pill, or the end while following).
+    private var externalTarget: Float?
+    /// The end (`scroll.maxOffset`) before the last layout: how far the end moved, for `holdBottom`.
+    private var endBeforeLayout: Float = 0
+
+    /// The host's scroll view shows `y`. A move the controller has made since the host last took one and the host
+    /// has not applied yet stays on top of it. `byUser`: the finger or the system's motion moved it (not the host
+    /// applying a change): scrolling toward the start, short of the end, leaves following the latest message;
+    /// toward the end, within 8 pt of it, follows it again.
+    public func setExternalOffset(_ y: Float, byUser: Bool) {
+        let moved = y - externalOffset
+        guard moved != 0 else { return }
+        let pending = scroll.offset - externalOffset
+        externalOffset = y
+        scroll.offset = y + pending
+        if byUser {
+            if moved < 0 && scroll.offset < scroll.maxOffset - 0.5 {
+                isAutoFollow = false
+            } else if moved > 0 && scroll.offset >= scroll.maxOffset - 8 {
+                isAutoFollow = true
             }
-            settleTouchZone(id, zone)
-            requestRender(immediateWake: true)
-        }
-    }
-
-    /// The finger lifted moving at `fingerVelocity` (pt/s): what the drag moved decelerates the other way, or springs
-    /// back from past an end. A box whose drag the conversation took over at the end hands it the velocity.
-    public func touchPanEnded(fingerVelocity: CGPoint, now: CFTimeInterval) {
-        defer {
-            touchPanTarget = .page
-            boxDrag = nil
-        }
-        switch touchPanTarget {
-        case .page:
-            touchPanEnded(fingerVelocityY: fingerVelocity.y, now: now)
-        case .sideways(let id), .box(let id):
-            let horizontal = touchPanTarget == .sideways(id)
-            guard var zone = touchZones[id], zone.scroller.phase == .tracking else { return }
-            let v = Float(horizontal ? fingerVelocity.x : fingerVelocity.y)
-            if let drag = boxDrag, drag.handed != 0 {
-                zone.scroller.stop()
-                touchPanEnded(fingerVelocityY: CGFloat(v), now: now)
-            } else {
-                zone.scroller.release(velocity: -v, now: now)
-                if touchScroller.phase == .tracking { touchPanEnded(fingerVelocityY: 0, now: now) }
-            }
-            settleTouchZone(id, zone)
-            requestRender(immediateWake: true)
-        }
-    }
-
-    /// The conversation's drag began with the finger at `fingerY` (its travel since touch-down).
-    public func touchPanBegan(fingerY: CGFloat, now: CFTimeInterval) {
-        if !touchScroller.isActive && scroll.isInMotion { scroll.snapTo(scroll.offset) }
-        touchScroller.setExtents(maxOffset: scroll.maxOffset, viewportLength: lastViewportH)
-        touchScroller.beginTracking(fingerY: Float(fingerY), now: now, offset: scroll.offset)
-        scroll.offset = touchScroller.position
-        requestRender(immediateWake: true)
-    }
-
-    /// The finger moved to `fingerY`: the content follows it, under the same following rules as a trackpad.
-    public func touchPanChanged(fingerY: CGFloat) {
-        guard touchScroller.phase == .tracking else { return }
-        let previous = scroll.offset
-        touchScroller.track(fingerY: Float(fingerY))
-        scroll.offset = touchScroller.position
-        if scroll.offset < previous - 0.0005 {
-            isAutoFollow = false
-        } else if scroll.offset > previous + 0.0005 && scroll.maxOffset > 0 && scroll.offset >= scroll.maxOffset - 8.0 {
-            isAutoFollow = true
-        }
-        flashScrollbar()
-        captureScrollAnchor()
-        checkLoadEarlier()
-        scheduleSaveReadingPosition(coalesceDuringScroll: true)
-        requestRender(immediateWake: true)
-    }
-
-    /// The finger lifted moving at `fingerVelocityY` (pt/s): the content decelerates the other way, or springs back
-    /// from past an end.
-    public func touchPanEnded(fingerVelocityY: CGFloat, now: CFTimeInterval) {
-        guard touchScroller.phase == .tracking else { return }
-        touchScroller.release(velocity: -Float(fingerVelocityY), now: now)
-        scroll.offset = touchScroller.position
-        if !touchScroller.isActive { scheduleSaveReadingPosition() }
-        requestRender(immediateWake: true)
-    }
-
-    /// The status bar was tapped: the conversation goes to its start by itself (`ZeroKitTouchScroller.scroll(to:)`),
-    /// and a finger coming down stops it there. Nothing while a finger holds the conversation.
-    public func touchScrollToTop(now: CFTimeInterval) {
-        guard touchScroller.phase != .tracking, touchScroller.phase != .held, scroll.maxOffset > 0 else { return }
-        if !touchScroller.isActive && scroll.isInMotion { scroll.snapTo(scroll.offset) }
-        touchScroller.setExtents(maxOffset: scroll.maxOffset, viewportLength: lastViewportH)
-        touchScroller.scroll(to: 0, from: scroll.offset, now: now)
-        scroll.offset = touchScroller.position
-        if touchScroller.isActive {
-            isAutoFollow = false
-            flashScrollbar()
+            captureScrollAnchor()
+            checkLoadEarlier()
+            scheduleSaveReadingPosition(coalesceDuringScroll: true)
         }
         requestRender(immediateWake: true)
     }
 
-    /// Ends a touch motion where it is, within the ends (the app left the foreground): the conversation's, and
-    /// every zone's and box's.
-    public func stopTouchMotion() {
-        swallowsTouchTap = false
-        for (id, var zone) in touchZones {
-            zone.scroller.stop()
-            settleTouchZone(id, zone)
-        }
-        guard touchScroller.isActive else { return }
-        touchScroller.stop()
-        scroll.offset = touchScroller.position
-        scheduleSaveReadingPosition()
+    /// What the host's scroll view is to do since the host last asked; nil: nothing. Asked after each frame.
+    public func takeExternalScrollChange() -> ExternalScrollChange? {
+        let shift = scroll.offset - externalOffset
+        guard shift != 0 || totalContentH != externalContentHeight || externalTarget != nil else { return nil }
+        let change = ExternalScrollChange(contentHeight: totalContentH, offset: scroll.offset, shift: shift, animateTo: externalTarget)
+        externalOffset = scroll.offset
+        externalContentHeight = totalContentH
+        externalTarget = nil
+        return change
     }
 
-    /// Moves every zone's and box's running motion to `now`. True while one still moves.
-    private func stepTouchZones(now: CFTimeInterval) -> Bool {
-        var moving = false
-        for (id, var zone) in touchZones {
-            if let m = touchZoneMaxOffset(id) {
-                zone.scroller.setExtents(maxOffset: m, viewportLength: zone.scroller.viewportLength)
-            }
-            if zone.scroller.isMoving {
-                moving = true
-                zone.scroller.advance(to: now)
-            }
-            settleTouchZone(id, zone)
-        }
-        return moving
+    /// A new host's scroll view starts from nothing: the next `takeExternalScrollChange` reports everything.
+    public func resetExternalScroll(to y: Float) {
+        externalOffset = y
+        externalContentHeight = -1
+        externalTarget = nil
     }
 
-    /// Puts `zone`'s position where its content is drawn from; a zone at rest is dropped (its offset within the ends).
-    private func settleTouchZone(_ id: String, _ zone: TouchZone) {
-        let p = zone.scroller.position
-        if zone.horizontal { horizontalOffsets[id] = p } else { nestedVerticalOffsets[id] = p }
-        touchZones[id] = zone.scroller.isActive ? zone : nil
+    /// The row at `y` on screen and its top on screen (nil: nothing laid out).
+    public func rowOnScreen(atY y: Float) -> (id: String, top: Float)? {
+        guard !cachedRows.isEmpty, rowTopY.count == cachedRows.count else { return nil }
+        let i = firstRowIndexIntersecting(docY: scroll.offset + y)
+        return (cachedRows[i].id, rowTopY[i] - scroll.offset)
     }
 
-    /// Where a sideways zone or a box was drawn in the last frame.
-    private func touchZoneRect(_ id: String) -> CGRect? {
-        horizontalZoneRects[id] ?? nestedVerticalZones.first { $0.id == id }?.rectPt
+    /// Row `id`'s top on screen (nil: not laid out).
+    public func screenTop(ofRow id: String) -> Float? {
+        guard rowTopY.count == cachedRows.count, let i = cachedRows.firstIndex(where: { $0.id == id }) else { return nil }
+        return rowTopY[i] - scroll.offset
     }
 
-    private func touchZoneMaxOffset(_ id: String) -> Float? {
-        horizontalMaxOffsets[id] ?? nestedVerticalZones.first { $0.id == id }?.maxOffsetY
+    /// The host's scroll view over a sideways zone (a wide code block, table or formula) shows `x`, or the one over a
+    /// box that scrolls inside the conversation shows `y`.
+    public func setExternalZoneOffset(_ id: String, x: Float) {
+        guard horizontalOffsets[id] != x else { return }
+        horizontalOffsets[id] = x
+        requestRender(immediateWake: true)
+    }
+
+    public func setExternalBoxOffset(_ id: String, y: Float) {
+        guard nestedVerticalOffsets[id] != y else { return }
+        nestedVerticalOffsets[id] = y
+        requestRender(immediateWake: true)
     }
 
     /// A sideways zone of `maxOffset` drawn at `rect`.
@@ -1782,16 +1602,21 @@ import simd
         ctx.registerScrollZone(id: id, rectPt: rect, isHorizontal: true)
     }
 
-    /// A sideways zone's offset to draw: within the ends, but where a touch moves it (past an end while it is
-    /// resisted or springs back).
-    func horizontalDrawOffset(_ id: String, maxOffset: Float) -> Float {
-        let stored = horizontalOffsets[id] ?? 0
-        return touchZones[id] != nil ? stored : min(maxOffset, stored)
+    /// The sideways zones drawn in the last frame: where, and how far each scrolls.
+    public var horizontalZones: [(id: String, rect: CGRect, maxOffset: Float)] {
+        horizontalZoneRects.map { ($0.key, $0.value, horizontalMaxOffsets[$0.key] ?? 0) }
     }
 
-    /// A box's offset to draw, kept within its ends, but where a touch moves it.
+    /// A sideways zone's offset to draw: within the ends, but on touch where the host's scroll view has it (past an
+    /// end while it rubber-bands).
+    func horizontalDrawOffset(_ id: String, maxOffset: Float) -> Float {
+        let stored = horizontalOffsets[id] ?? 0
+        return isOffsetExternal ? stored : min(maxOffset, stored)
+    }
+
+    /// A box's offset to draw: within its ends, but on touch where the host's scroll view has it.
     func nestedDrawOffset(_ id: String, maxOffset: Float) -> Float {
-        if touchZones[id] != nil { return nestedVerticalOffsets[id] ?? 0 }
+        if isOffsetExternal { return nestedVerticalOffsets[id] ?? 0 }
         let cur = max(0, min(maxOffset, nestedVerticalOffsets[id] ?? 0))
         nestedVerticalOffsets[id] = cur
         return cur
@@ -2141,24 +1966,23 @@ import simd
     /// Moves the offset to `desired` (the anchored row's new place) keeping a running motion: a touch motion moves
     /// with the content, past an end too; otherwise the offset stays within the ends.
     private func shiftScrollPreservingMomentum(to desired: Float) {
-        if touchScroller.isActive {
-            touchScroller.shift(by: desired - touchScroller.position)
-            scroll.offset = touchScroller.position
+        if isOffsetExternal {
+            // The host's scroll view takes the same move (`takeExternalScrollChange`), past an end too.
+            scroll.offset = desired
             return
         }
         scroll.shiftPreservingMotion(to: desired)
     }
 
-    /// Keeps the end of the content on screen: at once, or, while touch owns the offset, by moving the touch
-    /// motion with the end.
+    /// Keeps the end of the content on screen: at once, or, while the host's scroll view moves, by moving the offset
+    /// as far as the end moved since the layout before (its motion runs on, as far from the end as it was).
     private func holdBottom() {
-        guard touchScroller.isActive else {
+        if isOffsetExternal && isExternalScrollMoving {
+            scroll.offset += scroll.maxOffset - endBeforeLayout
+        } else {
             scroll.snapTo(scroll.maxOffset)
-            return
         }
-        touchScroller.shift(by: scroll.maxOffset - touchScroller.maxOffset)
-        touchScroller.setExtents(maxOffset: scroll.maxOffset, viewportLength: lastViewportH)
-        scroll.offset = touchScroller.position
+        endBeforeLayout = scroll.maxOffset
     }
 
     private func recomputeLayoutIfNeeded(widthPt: Float, viewportPt: CGSize, palette: ResolvedColors, atlas: GlyphAtlas?) {
@@ -2574,13 +2398,13 @@ import simd
         totalContentH = curY + 24 + contentInsetBottom
         let viewportH = max(40, Float(viewportPt.height))
         let heightChanged = abs(viewportH - scroll.viewportExtent) > 0.5
+        let held = scroll.offset
+        endBeforeLayout = scroll.maxOffset
         scroll.updateExtents(content: totalContentH, viewport: viewportH)
-        if touchScroller.isActive {
-            scroll.offset = touchScroller.position
-        } else if heightChanged && isAutoFollow {
-            // Following, the end stays on screen in the same frame as the view's height changes.
-            scroll.snapTo(scroll.maxOffset)
-        }
+        // The host's scroll view owns the offset, past an end too (`updateExtents` keeps it within the ends).
+        if isOffsetExternal { scroll.offset = held }
+        // Following, the end stays on screen in the same frame as the view's height changes.
+        if heightChanged && isAutoFollow { holdBottom() }
     }
 
     // MARK: - Measurement

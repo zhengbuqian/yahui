@@ -7,7 +7,7 @@ public enum ZeroKitInputIdiom: Sendable, Equatable {
     case touch
 }
 
-/// Tap targets on touch. A region that acts on a tap (`ZeroKitTouchKeyboardRule.acts`) and is drawn smaller than
+/// Tap targets on touch. A region that acts on a tap (`acts`) and is drawn smaller than
 /// `minimumSide` in either direction takes taps over a larger rect: its drawn rect grown around its centre to
 /// `minimumSide`. The control is still drawn at its own size (and its pressed look with it). The grown rect:
 ///
@@ -27,10 +27,20 @@ enum ZeroKitTouchTargets {
     /// What a link in running text takes beyond each end of its drawn rect, inside its line.
     static let inlineSlop: CGFloat = 4
 
+    /// The roles of the regions that act on a tap (a message's body acts on none).
+    static func acts(_ role: AXRole) -> Bool {
+        switch role {
+        case .button, .toggle, .tab, .slider, .popUpButton, .menu, .menuItem, .link, .image, .textField, .textArea, .searchField:
+            true
+        default:
+            false
+        }
+    }
+
     /// `regions` (drawn sizes, in registration order) with touch sizes, in the same order. `inline`: the ids of the
     /// links inside running text.
     static func sized(_ regions: [HitRegion], inline: Set<String> = []) -> [HitRegion] {
-        let acting = regions.indices.filter { regions[$0].isEnabled && regions[$0].isInteractive && ZeroKitTouchKeyboardRule.acts(regions[$0].role) }
+        let acting = regions.indices.filter { regions[$0].isEnabled && regions[$0].isInteractive && acts(regions[$0].role) }
         guard !acting.isEmpty else { return regions }
         let drawn = acting.map { regions[$0].rectPt }
         var rects = acting.map { inline.contains(regions[$0].id) ? slopped(regions[$0]) : grown(regions[$0]) }

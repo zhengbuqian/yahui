@@ -15,7 +15,7 @@ struct ZeroKitTouchTargetsTests {
 
     /// Acting regions of `sized` pairwise apart, each holding its drawn rect and inside its clip.
     private func expectSound(_ drawn: [HitRegion], _ sized: [HitRegion]) {
-        let acting = sized.filter { ZeroKitTouchKeyboardRule.acts($0.role) }
+        let acting = sized.filter { ZeroKitTouchTargets.acts($0.role) }
         for (i, a) in acting.enumerated() {
             for b in acting[(i + 1)...] where !a.rectPt.contains(b.rectPt) && !b.rectPt.contains(a.rectPt) {
                 let overlap = a.rectPt.intersection(b.rectPt)

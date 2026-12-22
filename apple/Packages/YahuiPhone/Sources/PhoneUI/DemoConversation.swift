@@ -20,7 +20,11 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
     private var continuation: AsyncStream<ConversationSignal>.Continuation?
     private var iterator: AsyncStream<ConversationSignal>.AsyncIterator?
     private var items: [String: String] = [:]
+    /// Item revisions other than the first (an item that grows).
+    private var stamps: [String: String] = [:]
     private var order: [String] = []
+    /// Items not loaded yet (`earlier`), oldest first.
+    private var held: [(id: String, json: String)] = []
     /// Turn ids and positions (each just before its first item).
     private var turns: [(id: String, position: Int)] = []
     private var box: [OutboxEntryValue] = []
@@ -52,6 +56,46 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
                 text: "It stopped an hour ago. The bench run in studio:w5:t1:p1 waits on you; studio:w9:t1:p1 is not there any more.")
         }
         if Self.long { addLongTranscript() }
+        if Self.earlier { holdEarlier() }
+        if Self.stream { startStreaming() }
+    }
+
+    /// With `YAHUI_UITEST_DEMO_EARLIER` (the ZeroKit touch chat's tests): forty more items before the first, loaded
+    /// all at once by the first "load earlier".
+    static let earlier = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_EARLIER"] != nil
+
+    private func holdEarlier() {
+        held = (1...40).map { i in
+            let kind = i % 2 == 1 ? "user_message" : "assistant_message"
+            let text = i % 2 == 1 ? "Earlier question \(i / 2 + 1): which partition was compacted first?"
+                : "Earlier answer \(i / 2): the events partition, then the sessions. Each run wrote its groups in order and checked the row counts before the swap."
+            return ("e\(i)", Self.itemJSON(id: "e\(i)", kind: kind, turn: "E", position: i, revision: "1", text: text))
+        }
+    }
+
+    /// With `YAHUI_UITEST_DEMO_STREAM` (the ZeroKit touch chat's tests): the latest answer grows by a sentence four
+    /// times a second for a minute and a half.
+    static let stream = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_STREAM"] != nil
+
+    private func startStreaming() {
+        let id = "streamed"
+        var text = "Writing the groups now."
+        add(id: id, kind: "assistant_message", turn: "S", text: text)
+        let position = order.count * 256
+        Task { [weak self] in
+            for i in 1...360 {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self else { return }
+                text += i % 3 == 0 ? "\n\nGroup \(i) is written." : " Group \(i) is written."
+                let body = text
+                self.lock.withLock {
+                    self.items[id] = Self.itemJSON(id: id, kind: "assistant_message", turn: "S", position: position, revision: "\(i + 1)", text: body)
+                    self.stamps[id] = "\(i + 1)"
+                    self.revision += 1
+                }
+                self.emit(.patched)
+            }
+        }
     }
 
     /// With `YAHUI_UITEST_DEMO_LONG` (the ZeroKit touch chat's tests): several screens more of made-up turns with
@@ -138,12 +182,16 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
 
     private func add(id: String, kind: String, turn: String, text: String) {
         let n = order.count + 1
-        let phase = kind == "assistant_message" ? ",\"phase\":\"answer\"" : ""
-        let body = String(decoding: (try? JSONSerialization.data(withJSONObject: [text])) ?? Data(), as: UTF8.self).dropFirst().dropLast()
-        items[id] = "{\"id\":\"\(id)\",\"kind\":\"\(kind)\",\"turn_id\":\"\(turn)\",\"position\":\"\(n * 256)\",\"revision\":\"1\","
-            + "\"created_at\":\"2026-12-01T10:0\(min(n, 9)):00Z\"\(phase),\"blocks\":[{\"type\":\"text\",\"body\":{\"text\":\(body)}}]}"
+        items[id] = Self.itemJSON(id: id, kind: kind, turn: turn, position: n * 256, revision: "1", text: text, minute: min(n, 9))
         order.append(id)
         if !turns.contains(where: { $0.id == turn }) { turns.append((turn, n * 256 - 1)) }
+    }
+
+    private static func itemJSON(id: String, kind: String, turn: String, position: Int, revision: String, text: String, minute: Int = 0) -> String {
+        let phase = kind == "assistant_message" ? ",\"phase\":\"answer\"" : ""
+        let body = String(decoding: (try? JSONSerialization.data(withJSONObject: [text])) ?? Data(), as: UTF8.self).dropFirst().dropLast()
+        return "{\"id\":\"\(id)\",\"kind\":\"\(kind)\",\"turn_id\":\"\(turn)\",\"position\":\"\(position)\",\"revision\":\"\(revision)\","
+            + "\"created_at\":\"2026-12-01T10:0\(minute):00Z\"\(phase),\"blocks\":[{\"type\":\"text\",\"body\":{\"text\":\(body)}}]}"
     }
 
     private func emit(_ s: ConversationSignal) { _ = lock.withLock { continuation }?.yield(s) }
@@ -159,7 +207,7 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
             return ConversationHeaderValue(
                 conversationId: conversationId, agentKind: "claude", generation: "g1", revision: "\(revision)",
                 title: conversationId == Self.subagentId ? "Review the compaction plan" : "Index build",
-                activity: working ? "working" : "idle", itemCount: order.count,
+                activity: working ? "working" : "idle", hasMore: !held.isEmpty, itemCount: order.count,
                 conversationJSON: "{\"id\":\"\(conversationId)\",\"agent\":{\"kind\":\"claude\"},\"generation\":\"g1\"}", turnsJSON: turnsJSON,
                 infoJSON: "{\"cwd\":\"/Users/example/src/kingfish\",\"settings\":[{\"category\":\"model\",\"value\":\"\(model)\"},{\"category\":\"effort\",\"value\":\"\(effort)\"}],"
                     + "\"context\":{\"used_tokens\":52000,\"window_tokens\":200000}}",
@@ -180,9 +228,20 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         + "{\"id\":\"task-bench\",\"kind\":\"background_shell\",\"title\":\"Benchmark the grouping on machine-a\","
         + "\"state\":\"completed\",\"duration_ms\":125000}]"
 
-    func itemStamps() -> [String: ItemStampValue] { lock.withLock { Dictionary(uniqueKeysWithValues: order.map { ($0, ItemStampValue(revision: "1")) }) } }
+    func itemStamps() -> [String: ItemStampValue] {
+        lock.withLock { Dictionary(uniqueKeysWithValues: order.map { ($0, ItemStampValue(revision: stamps[$0] ?? "1")) }) }
+    }
     func items(ids: [String]) -> [String] { lock.withLock { ids.compactMap { items[$0] } } }
-    func loadEarlier(limit: UInt32?) async throws -> Int { 0 }
+    func loadEarlier(limit: UInt32?) async throws -> Int {
+        lock.withLock {
+            let loaded = held
+            held = []
+            for (id, json) in loaded { items[id] = json }
+            order.insert(contentsOf: loaded.map(\.id), at: 0)
+            if !loaded.isEmpty { turns.insert(("E", 0), at: 0); revision += 1 }
+            return loaded.count
+        }
+    }
     func readContent(id: String, version: String, size: UInt64, offset: UInt64, maxBytes: UInt64) async throws -> ContentChunkValue {
         throw ChatSendError(code: "not_found", message: "")
     }
