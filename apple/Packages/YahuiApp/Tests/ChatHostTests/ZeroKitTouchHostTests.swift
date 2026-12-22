@@ -225,6 +225,28 @@ struct ZeroKitTouchHostTests {
         }
     }
 
+    /// On touch a link inside a paragraph keeps its own line: a tap on the line above or below it is not the link's
+    /// (the text around it keeps its taps), a tap on it or just past its end is.
+    @Test func onTouchALinkInRunningTextKeepsItsOwnLine() throws {
+        let c = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
+        c.inputIdiom = .touch
+        let text = "Read the first part of the notes, then follow [the guide](https://example.com/guide) to its end, where the steps for the index and the segments are listed one by one with what each of them does and why."
+        c.applyPush(.apply(headerJSON: #"{"info":{"title":"Links"}}"#,
+                           upserts: [#"{"id":"a1","position":"100","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":\#(Self.json(text))}}]}"#],
+                           removed: []))
+        let v = try canvas(c, CGSize(width: 390, height: 700))
+        let scene = try v.captureHeadlessSnapshot(scaleOverride: 2.0).scene
+        let links = scene.hitRegions.filter { $0.id.hasPrefix("link:") }
+        let link = try #require(links.first, "\(scene.hitRegions.map(\.id))")
+        #expect(link.rectPt.height < 24, "the link's own line: \(link.rectPt)")
+        let line = link.rectPt.height
+        for l in links {
+            #expect(scene.hitTest(pointPt: CGPoint(x: l.rectPt.midX, y: l.rectPt.minY - line / 2))?.id != l.id, "the line above is not \(l.id)")
+            #expect(scene.hitTest(pointPt: CGPoint(x: l.rectPt.midX, y: l.rectPt.maxY + line / 2))?.id != l.id, "the line below is not \(l.id)")
+            #expect(scene.hitTest(pointPt: CGPoint(x: l.rectPt.midX, y: l.rectPt.midY))?.id == l.id)
+        }
+    }
+
     /// The first travel decides: mostly sideways and begun in a sideways zone moves that zone, sideways elsewhere
     /// nothing here; up or down begun in a box that can move that way moves the box, else the conversation.
     @Test func aDragsFirstTravelChoosesWhatItMoves() throws {

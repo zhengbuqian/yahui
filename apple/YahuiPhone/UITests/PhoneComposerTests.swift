@@ -713,6 +713,23 @@ final class PhoneComposerTests: XCTestCase {
     /// agent's refusal is the page's note above the box, the capsule back on the model it was on. The values, the
     /// choices and the terminal's gate are put into the page (PhoneDebugBridge, YAHUI_CTL); the change's answer is
     /// held in the page and replaced by a refusal.
+    /// With "+" in the row the capsule keeps the model's name whole; the effort gives way first.
+    func test8ModelWholeBesideAttach() {
+        guard env["YAHUI_CTL"] != nil else { return XCTFail("no control directory (YAHUI_CTL): the layout is read from the app") }
+        // The long demo: a task runs, so the tasks button is in the row too.
+        app.launchEnvironment["YAHUI_UITEST_DEMO_LONG"] = "1"
+        launch()
+        openChat()
+        XCTAssertTrue(el("composer.add").exists && el("composer.tasks").exists, "+ and the tasks button in the row")
+        var widths: [Double] = []
+        XCTAssertTrue(waitFor(5) {
+            widths = (self.geometry()?["composer"] as? [String: Any])?["model"] as? [Double] ?? []
+            return widths.count == 2 && widths[1] > 0
+        }, "the model's widths: \(widths)")
+        XCTAssertGreaterThanOrEqual(widths.first ?? 0, (widths.last ?? 1) - 0.5, "the model whole (drawn, whole): \(widths)")
+        shot("composer-18-model-whole-beside-attach-light")
+    }
+
     func test7ModelCapsuleLongValueLineAndRefusal() {
         guard env["YAHUI_CTL"] != nil else { return XCTFail("no control directory (YAHUI_CTL): the values are put into the page") }
         let luna = "alpha/models/codex/gpt-6-luna", terra = "alpha/models/codex/gpt-6-terra", other = "beta/models/codex/gpt-6-terra"

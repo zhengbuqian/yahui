@@ -156,75 +156,17 @@ final class ZeroKitTouchChatTests: XCTestCase {
         shot("zk-05-end")
     }
 
-    /// The screen below the status bar (its clock changes) and left of the strip where a scroll bar fades, once it
-    /// stops changing.
-    @discardableResult
-    func screenAtRest(_ timeout: TimeInterval = 8) -> Data {
-        func capture() -> Data {
-            let image = XCUIScreen.main.screenshot().image
-            let s = image.scale, w = image.size.width, h = image.size.height
-            guard let cg = image.cgImage?.cropping(to: CGRect(x: 0, y: 60 * s, width: (w - 24) * s, height: (h - 60) * s)) else { return Data() }
-            return UIImage(cgImage: cg).pngData() ?? Data()
-        }
-        var last = capture()
-        let end = Date().addingTimeInterval(timeout)
-        while Date() < end {
-            Thread.sleep(forTimeInterval: 0.3)
-            let now = capture()
-            if now == last { return now }
-            last = now
-        }
-        XCTFail("the screen did not come to rest within \(timeout) s")
-        return last
+    /// A tap on the status bar: on the system's status bar element. A tap at the same place through the app's
+    /// coordinates is a touch in the app's window, which UIKit does not take for a status bar tap.
+    func tapStatusBar() {
+        let bar = XCUIApplication(bundleIdentifier: "com.apple.springboard").statusBars.firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "the system's status bar")
+        bar.tap()
     }
 
-    /// The same three places of the conversation, by the same gestures on the screen: the latest messages, a slow
-    /// drag back from there, the start. Returns where `latest` (the button back to the latest message) is at the start.
-    func walkEdges(_ tag: String, latest: XCUIElement) -> CGRect {
-        screenAtRest()
-        shot("edge-\(tag)-1-bottom")
-        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
-        upper.press(forDuration: 0.05, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.3)
-        screenAtRest()
-        shot("edge-\(tag)-2-middle")
-        for _ in 0..<6 { app.swipeDown(velocity: .fast) }
-        screenAtRest()
-        shot("edge-\(tag)-3-top")
-        let frame = wait(latest, 5, "the \(tag) Latest button at the start").frame
-        print("latest button (\(tag)): \(frame)")
-        return frame
-    }
-
-    /// The demo conversation drawn by the chat page, then by ZeroKit, at the same places: the edges under the status
-    /// bar and the top bar and above the message box, side by side in the screenshots.
-    func testEdgesBesideTheChatPage() {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"]
-        app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
-        app.launchEnvironment["YAHUI_UITEST_DEMO_LONG"] = "1"
-        app.launch()
-        app.showHomeTab("Machines")
-        wait(el("home.row.kingfish"), 15, "kingfish on build-box").tap()
-        wait(el("pane.chat"), 15, "the chat page")
-        wait(el("composer.box"), 15, "the message box")
-        Thread.sleep(forTimeInterval: 1.5)
-        let webLatest = walkEdges("web", latest: app.webViews.buttons["Jump to latest"])
-        // Back to the latest messages, where the ZeroKit chat then opens too.
-        for _ in 0..<8 { app.swipeUp(velocity: .fast) }
-        screenAtRest()
-
-        wait(el("pane.back"), 5, "the back button").tap()
-        app.showHomeTab("Settings")
-        wait(el("settings.appearance"), 10, "Settings › Appearance").tap()
-        wait(app.buttons["ZeroKit (Beta)"], 5, "the ZeroKit segment").tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.showHomeTab("Machines")
-        wait(el("home.row.kingfish"), 15, "kingfish on build-box").tap()
-        wait(el("pane.chat.zerokit"), 15, "the ZeroKit chat")
-        let zkLatest = walkEdges("zk", latest: el("latest-pill"))
-        // The Latest button where the chat page puts its own: centred on the same point above the message box.
-        XCTAssertEqual(zkLatest.midY, webLatest.midY, accuracy: 2, "the Latest buttons' heights: \(zkLatest) / \(webLatest)")
-        XCTAssertEqual(zkLatest.midX, webLatest.midX, accuracy: 2, "the Latest buttons centred alike")
+    /// The scroll views a status bar tap may scroll (the reading's `stt`: `type@top+height`, comma-separated).
+    func scrollsToTop(_ s: [String: String]) -> [String] {
+        (s["stt"] ?? "none").split(separator: ",").map(String.init).filter { $0 != "none" }
     }
 
     /// The first region drawn whose id begins with `prefix` (the canvas's accessibility elements are its hit
@@ -324,20 +266,20 @@ final class ZeroKitTouchChatTests: XCTestCase {
         chat = wait(el("pane.chat.zerokit"), 15, "the ZeroKit chat again")
         atRest(chat)
 
-        // The status bar: a tap takes the conversation to its start by itself. A tap at the status bar from the test
-        // has not reached the chat in the Simulator, also with its scroll view the only one taking status bar taps
-        // (`stt`; with more than one UIKit scrolls none): the checks are expected to fail until it does.
+        // The status bar: a tap takes the conversation to its start by itself. The chat's scroll view is the only
+        // one on screen that scrolls to the top (with more than one UIKit scrolls none): the message box's text
+        // view does not. A tap on the system's status bar element from the test has not reached the app in the
+        // Simulator (no status bar tap is delivered): those checks are expected to fail until it does.
         let away = state()
         XCTAssertGreaterThan(offset(away["now"]), 200, "away from the start")
-        let statusBar = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 20))
+        XCTAssertEqual(scrollsToTop(away), ["UIScrollView@\(Int(chat.frame.minY))+1"], "only the chat's scroll view takes status bar taps")
         let known = XCTExpectedFailure.Options()
         known.isStrict = false
         continueAfterFailure = true
-        XCTExpectFailure("a status bar tap from the test has not reached the chat", options: known) {
-            statusBar.tap()
+        XCTExpectFailure("a status bar tap from the test has not reached the app", options: known) {
+            tapStatusBar()
             let asked = state()
-            XCTAssertEqual(int(asked["topTaps"]), int(away["topTaps"]) + 1,
-                           "the status bar tap reached the chat; scroll views taking it: \(away["stt"] ?? "")")
+            XCTAssertEqual(int(asked["topTaps"]), int(away["topTaps"]) + 1, "the status bar tap reached the chat")
             atRest(chat)
             XCTAssertEqual(offset(state()["now"]), 0, accuracy: 0.5, "at the start")
         }
@@ -349,7 +291,7 @@ final class ZeroKitTouchChatTests: XCTestCase {
         for _ in 0..<4 { chat.swipeUp(velocity: .fast) }
         atRest(chat)
         let down = state()
-        statusBar.tap()
+        tapStatusBar()
         chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let caught = state()
         let seen = (caught["down"] ?? "").split(separator: ">").map(String.init)

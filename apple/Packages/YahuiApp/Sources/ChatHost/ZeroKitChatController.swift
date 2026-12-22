@@ -228,6 +228,8 @@ import simd
     public var inputIdiom: ZeroKitInputIdiom = .pointer
     /// On touch, the frame's hit regions until all are known (sized together at the end of `buildScene`).
     private var heldHitRegions: [HitRegion] = []
+    /// On touch, the frame's links inside running text (`ZeroKitTouchTargets.sized`'s `inline`).
+    private var heldInlineHitIDs: Set<String> = []
 
     public var isScrollingInMotion: Bool {
         touchScroller.isActive || isDirectTouchGestureActive || isMomentumScrollActive || momentum.isPending || isDraggingScrollbar
@@ -1122,8 +1124,9 @@ import simd
             drawScrollbarIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette)
         }
         if !heldHitRegions.isEmpty {
-            for region in ZeroKitTouchTargets.sized(heldHitRegions) { ctx.registerHit(region) }
+            for region in ZeroKitTouchTargets.sized(heldHitRegions, inline: heldInlineHitIDs) { ctx.registerHit(region) }
             heldHitRegions.removeAll(keepingCapacity: true)
+            heldInlineHitIDs.removeAll(keepingCapacity: true)
         }
         // Content that moved under a resting pointer changes what is under it.
         updatePointer(at: lastPointerPt, hoveredID: lastPointerPt.flatMap { ctx.currentHitID(at: $0) })
@@ -6030,6 +6033,7 @@ import simd
                         actionHerdr[hitId] = addr
                     }
                     registerHit(ctx, HitRegion(id: hitId, rectPt: linkRect, clipRectPt: clip, zOrder: 6, role: .link, label: str))
+                    if inputIdiom == .touch { heldInlineHitIDs.insert(hitId) }
                     interactiveHitIds.insert(hitId)
                     let isHov = hoveredID == hitId
                     ctx.addRect(CGRect(x: CGFloat(cx), y: CGFloat(yPt + line.heightPt - 2), width: CGFloat(totalW), height: isHov ? 1.15 : 0.8),
@@ -6277,9 +6281,7 @@ import simd
         guard !isAutoFollow && (scroll.maxOffset - scroll.offset) > 24 else { return }
         let label = "↓ Latest"
         let w = Float(ctx.atlas.measureWidth(text: label, role: .semibold, sizePt: 12)) + 24
-        // On touch centred where the chat page in the same pane centres its own button: 49 pt above the bottom.
-        let gapBelow: CGFloat = inputIdiom == .touch ? 35 : 10
-        let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: vpRect.maxY - CGFloat(contentInsetBottom) - 28 - gapBelow,
+        let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: vpRect.maxY - CGFloat(contentInsetBottom) - 28 - 10,
                           width: CGFloat(w), height: 28)
         let isHover = hoveredID == "latest-pill"
         ctx.addSoftShadow(pill, radiusPt: 14, sigmaPt: 6, offsetYPt: 2,

@@ -123,7 +123,8 @@ import UIKit
         // the glass, and the box with the space kept around the glass.
         if shownChat(env) != nil, !ComposerGeometry.box.isNull {
             let r = { (f: CGRect) in [f.minX, f.minY, f.width, f.height] }
-            out["composer"] = ["glass": r(ComposerGeometry.glass), "box": r(ComposerGeometry.box)]
+            out["composer"] = ["glass": r(ComposerGeometry.glass), "box": r(ComposerGeometry.box),
+                               "model": [ComposerGeometry.capsuleModel.shown, ComposerGeometry.capsuleModel.whole]]
         }
         // The tasks sheet's rows as drawn, by task id (a row's accessibility frame is its list cell's, which a row
         // nested beneath another shares with it).

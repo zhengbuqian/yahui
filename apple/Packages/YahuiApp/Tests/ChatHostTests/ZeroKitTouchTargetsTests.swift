@@ -89,6 +89,21 @@ struct ZeroKitTouchTargetsTests {
         expectSound(regions, sized)
     }
 
+    /// A link in running text keeps its line (no growth up or down) and takes 4 pt more at each end; a button beside
+    /// it still grows to 44 pt but leaves the link its rect.
+    @Test func aLinkInRunningTextKeepsItsLine() {
+        let text = CGRect(x: 0, y: 0, width: 390, height: 400)
+        let regions = [button("link", CGRect(x: 120, y: 100, width: 60, height: 19.5), clip: text, role: .link),
+                       button("copy", CGRect(x: 300, y: 130, width: 30, height: 18), clip: text)]
+        let sized = ZeroKitTouchTargets.sized(regions, inline: ["link"])
+        let r = rects(sized)
+        #expect(r["link"] == CGRect(x: 116, y: 100, width: 68, height: 19.5))
+        #expect(abs(r["copy"]!.height - 44) < 0.001 && abs(r["copy"]!.width - 44) < 0.001, "\(r["copy"]!)")
+        expectSound(regions, sized)
+        // Not marked inline, the same link grows as a control does.
+        #expect(rects(ZeroKitTouchTargets.sized(regions))["link"]!.height == 44)
+    }
+
     /// Controls stacked closer than 44 pt split the gap up and down.
     @Test func stackedControlsSplitTheGapUpAndDown() {
         let regions = [button("top", CGRect(x: 100, y: 100, width: 60, height: 20)),

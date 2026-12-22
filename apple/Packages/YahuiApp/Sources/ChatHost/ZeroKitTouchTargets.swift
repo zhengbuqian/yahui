@@ -18,15 +18,22 @@ public enum ZeroKitInputIdiom: Sendable, Equatable {
 ///
 /// Regions that do not act on a tap (a message's body) neither grow nor stop others: a grown control takes the taps
 /// over them.
+///
+/// A link inside running text (`inline`) does not grow to `minimumSide`: grown, it would take taps on the lines above
+/// and below it. It keeps its own line and takes `inlineSlop` more at each end of it, and stops others as a control
+/// does.
 enum ZeroKitTouchTargets {
     static let minimumSide: CGFloat = 44
+    /// What a link in running text takes beyond each end of its drawn rect, inside its line.
+    static let inlineSlop: CGFloat = 4
 
-    /// `regions` (drawn sizes, in registration order) with touch sizes, in the same order.
-    static func sized(_ regions: [HitRegion]) -> [HitRegion] {
+    /// `regions` (drawn sizes, in registration order) with touch sizes, in the same order. `inline`: the ids of the
+    /// links inside running text.
+    static func sized(_ regions: [HitRegion], inline: Set<String> = []) -> [HitRegion] {
         let acting = regions.indices.filter { regions[$0].isEnabled && regions[$0].isInteractive && ZeroKitTouchKeyboardRule.acts(regions[$0].role) }
         guard !acting.isEmpty else { return regions }
         let drawn = acting.map { regions[$0].rectPt }
-        var rects = acting.map { grown(regions[$0]) }
+        var rects = acting.map { inline.contains(regions[$0].id) ? slopped(regions[$0]) : grown(regions[$0]) }
 
         // Containers (the smallest larger control whose drawn rect holds a control's): what a contained control may
         // take is bounded by its container's final rect.
@@ -77,6 +84,14 @@ enum ZeroKitTouchTargets {
         let d = r.rectPt
         let dx = max(0, (minimumSide - d.width) / 2), dy = max(0, (minimumSide - d.height) / 2)
         let g = d.insetBy(dx: -dx, dy: -dy)
+        guard let clip = r.clipRectPt else { return g }
+        return d.intersects(clip) ? g.intersection(clip) : d
+    }
+
+    /// A link in running text: its drawn rect with `inlineSlop` more at each end of its line, inside the clip.
+    private static func slopped(_ r: HitRegion) -> CGRect {
+        let d = r.rectPt
+        let g = d.insetBy(dx: -inlineSlop, dy: 0)
         guard let clip = r.clipRectPt else { return g }
         return d.intersects(clip) ? g.intersection(clip) : d
     }

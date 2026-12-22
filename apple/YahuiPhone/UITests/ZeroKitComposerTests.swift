@@ -323,6 +323,13 @@ final class ZeroKitComposerTests: XCTestCase {
         field.typeText("s")
         let note = wait(el("composer.commands.note"), 5, "the list again, with its note")
         XCTAssertTrue(note.label.hasPrefix("No commands match"), note.label)
+        // Its frame is its words' (a line of the subheadline is about 20 pt).
+        XCTAssertLessThan(note.frame.height, 30, "the note on one line: \(note.frame)")
         shot("zkc-47-command-list-none-match")
+
+        // The top bar keeps its taps while the list is open: one tap on Back goes back.
+        el("pane.back").tap()
+        XCTAssertTrue(el("home.row.kingfish").waitForExistence(timeout: 5), "one tap on Back went back")
+        shot("zkc-48-back-from-the-list")
     }
 }

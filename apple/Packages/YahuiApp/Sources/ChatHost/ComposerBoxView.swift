@@ -203,6 +203,7 @@ public struct ComposerBoxView: View {
             Color.clear.contentShape(Rectangle())
                 .onTapGesture { if interactive, box.mode == "send", !box.asking { focused = true } }
                 .accessibilityHidden(true)
+            NoStatusBarScroll().allowsHitTesting(false).accessibilityHidden(true)
         }
     }
 
@@ -253,12 +254,28 @@ public struct ComposerBoxView: View {
 
     private func capsule(_ c: ComposerBox.Capsule) -> some View {
         Button { model.sheet = true } label: {
-            // Without room for both values, each is offered an even share first: the shorter one stays whole,
-            // the longer one gives way at its `cut` end (as the page's chips do).
+            // Without room for both values the model stays whole and the effort gives way: cut at its end, then
+            // left out. A model too long for the capsule alone is cut at its `cut` end.
             HStack(spacing: 6) {
                 if c.busy { ProgressView().controlSize(.mini) }
-                if let m = c.model { CapsuleValue(value: m).foregroundStyle(.primary) }
-                if let e = c.effort { CapsuleValue(value: e).foregroundStyle(.secondary) }
+                if let m = c.model {
+                    CapsuleValue(value: m).foregroundStyle(.primary).layoutPriority(1)
+                        #if DEBUG
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { ComposerGeometry.capsuleModel.shown = $0 }
+                        .background {
+                            CapsuleValue(value: m).fixedSize().hidden()
+                                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { ComposerGeometry.capsuleModel.whole = $0 }
+                        }
+                        #endif
+                }
+                if let e = c.effort {
+                    ViewThatFits(in: .horizontal) {
+                        CapsuleValue(value: e)
+                        CapsuleValue(value: e).frame(width: CapsuleValue.shortestCut, alignment: .leading)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .foregroundStyle(.secondary)
+                }
             }
             .font(.body)
             .lineLimit(1)
@@ -414,6 +431,8 @@ public struct ComposerBoxView: View {
 @MainActor public enum ComposerGeometry {
     public static var glass = CGRect.null
     public static var box = CGRect.null
+    /// The shown box's model value in the capsule: the width it is drawn and the width it takes whole.
+    public static var capsuleModel: (shown: CGFloat, whole: CGFloat) = (0, 0)
 }
 
 /// Where each row of the tasks sheet was last laid out, by task id, in window points, its indentation outside it.
@@ -482,10 +501,13 @@ private struct CommandList: View {
             if commands.rows.isEmpty {
                 HStack(spacing: 10) {
                     if commands.state == "loading" { ProgressView().controlSize(.small) }
+                    // One line: smaller first, then cut in the middle (the word typed, in quotes there).
                     Text(commands.text ?? "")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .truncationMode(.middle)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 16)
@@ -600,6 +622,8 @@ private struct HintLine: View {
 /// when there is no room for all of it.
 private struct CapsuleValue: View {
     let value: ComposerBox.Capsule.Value
+    /// The narrowest a value is cut to; with less room than this it is left out instead (the effort).
+    static let shortestCut: CGFloat = 44
 
     var body: some View {
         HStack(spacing: 1) {
@@ -1238,6 +1262,62 @@ private struct EffortList: View {
         .listStyle(.insetGrouped)
         .navigationTitle(L10n.t("composer.effort"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+/// Behind the message's field: turns `scrollsToTop` off on the field's text view. A tap on the status bar scrolls the
+/// one scroll view on screen that scrolls to the top (UIKit scrolls none when there are several): the conversation
+/// above (the chat page's web view, the ZeroKit chat's), never the message.
+private struct NoStatusBarScroll: UIViewRepresentable {
+    func makeUIView(context: Context) -> Marker { Marker() }
+    func updateUIView(_ view: Marker, context: Context) { view.setNeedsLayout() }
+
+    final class Marker: UIView {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+            accessibilityElementsHidden = true
+            backgroundColor = .clear
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            turnOffSoon()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            turnOffSoon()
+        }
+
+        /// After this layout pass, when the field's text view is in place.
+        private func turnOffSoon() {
+            DispatchQueue.main.async { [weak self] in self?.turnOff() }
+        }
+
+        /// The text views over this view's rect, in the nearest of its ancestors that holds one.
+        private func turnOff() {
+            guard let window else { return }
+            let rect = convert(bounds, to: window)
+            var ancestor = superview
+            for _ in 0..<6 {
+                guard let a = ancestor else { return }
+                var found = false
+                func walk(_ v: UIView) {
+                    if let t = v as? UITextView, t.convert(t.bounds, to: window).intersects(rect) {
+                        found = true
+                        if t.scrollsToTop { t.scrollsToTop = false }
+                    }
+                    v.subviews.forEach(walk)
+                }
+                walk(a)
+                if found { return }
+                ancestor = a.superview
+            }
+        }
     }
 }
 #endif
