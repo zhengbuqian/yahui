@@ -1,5 +1,6 @@
 import AppState
 import CoreGraphics
+import CoreText
 import DesignSystem
 import Metal
 import QuartzCore
@@ -304,6 +305,13 @@ import simd
         let assetGen: UInt64
     }
 
+    private struct InlineAtomsKey: Hashable {
+        let blockKey: String
+        let sizeTenths: Int
+        let isDark: Bool
+        let assetGen: UInt64
+    }
+
     private struct CachedTextBlock {
         let heightPt: Float
         let lines: [WrappedInlineLine]
@@ -329,6 +337,8 @@ import simd
     private var userBubbleCache: [RowMeasureKey: UserBubbleLayout] = [:]
     private var tableLayoutCache: [TableCacheKey: TableLayout] = [:]
     private var textBlockWrapCache: [TextBlockWrapKey: CachedTextBlock] = [:]
+    /// A text block's inline pieces and their widths, which do not depend on the width lines are broken at.
+    private var inlineAtomsCache: [InlineAtomsKey: [InlineAtom]] = [:]
     private var codeBlockCache: [CodeBlockCacheKey: CachedCodeBlock] = [:]
     private var entryMetaCache: [String: (revision: String, contentSignature: Int, plain: String, markdown: String, timeLabel: String?)] = [:]
     private var cachedRows: [ZeroKitChatTimeline.DisplayRow] = []
@@ -366,6 +376,22 @@ import simd
     public let textSelection = NativeTextSelection()
     var selectableTextZones: [CGRect] = []
     public private(set) var selectableLineRectsByBlockID: [String: [CGRect]] = [:]
+    /// One piece of inline text, a code chip, a formula or a list marker as the last frame drew it.
+    struct DrawnInlinePiece {
+        enum Kind { case text, code, math, marker }
+        let blockID: String
+        let line: Int
+        let kind: Kind
+        let text: String
+        /// Text: its advance over the line; code: the chip; math: the drawn image; marker: its glyph box.
+        let rectPt: CGRect
+        /// The y the text is drawn at (text, code, marker).
+        let textYPt: Float
+        let lineRectPt: CGRect
+        let image: CGImage?
+    }
+    /// The inline pieces of the last frame; recorded only while not nil.
+    var drawnInlinePieces: [DrawnInlinePiece]?
     var isSelectingText = false
     var isDraggingScrollbar = false
     var scrollbarGrabOffsetY: CGFloat = 0
@@ -604,6 +630,7 @@ import simd
         userBubbleCache.removeAll()
         tableLayoutCache.removeAll()
         textBlockWrapCache.removeAll()
+        inlineAtomsCache.removeAll()
         codeBlockCache.removeAll()
         entryMetaCache.removeAll()
         toolLinesWrapCache.removeAll()
@@ -1065,6 +1092,7 @@ import simd
         liveMotion.beginFrame()
         selectableTextZones.removeAll(keepingCapacity: true)
         selectableLineRectsByBlockID.removeAll(keepingCapacity: true)
+        if drawnInlinePieces != nil { drawnInlinePieces = [] }
         actionLinks.removeAll(keepingCapacity: true)
         actionHerdr.removeAll(keepingCapacity: true)
         copyCodeBodies.removeAll(keepingCapacity: true)
@@ -2170,6 +2198,7 @@ import simd
             if userBubbleCache.count > 1000 { userBubbleCache.removeAll(keepingCapacity: true) }
             if tableLayoutCache.count > 600 { tableLayoutCache.removeAll(keepingCapacity: true) }
             if textBlockWrapCache.count > 4000 { textBlockWrapCache.removeAll(keepingCapacity: true) }
+            if inlineAtomsCache.count > 2000 { inlineAtomsCache.removeAll(keepingCapacity: true) }
             if codeBlockCache.count > 600 { codeBlockCache.removeAll(keepingCapacity: true) }
             if entryMetaCache.count > 1000 { entryMetaCache.removeAll(keepingCapacity: true) }
             if selectionTextCache.count > 1000 { selectionTextCache.removeAll(keepingCapacity: true) }
@@ -2473,13 +2502,14 @@ import simd
     /// The rows intersecting the viewport as the last layout placed them.
     func rowsOnScreenForTesting() -> [RowPlacementProbe] {
         guard let palette = lastPaletteSnapshot, rowTopY.count == cachedRows.count, rowHeights.count == cachedRows.count else { return [] }
-        let saved = (textBlockWrapCache, userBubbleCache, tableLayoutCache, codeBlockCache, toolLinesWrapCache)
+        let saved = (textBlockWrapCache, userBubbleCache, tableLayoutCache, codeBlockCache, toolLinesWrapCache, inlineAtomsCache)
         textBlockWrapCache = [:]
+        inlineAtomsCache = [:]
         userBubbleCache = [:]
         tableLayoutCache = [:]
         codeBlockCache = [:]
         toolLinesWrapCache = [:]
-        defer { (textBlockWrapCache, userBubbleCache, tableLayoutCache, codeBlockCache, toolLinesWrapCache) = saved }
+        defer { (textBlockWrapCache, userBubbleCache, tableLayoutCache, codeBlockCache, toolLinesWrapCache, inlineAtomsCache) = saved }
         let drawnWidth = Float(columnRect(in: CGRect(origin: .zero, size: lastViewportPt)).width)
         let zoom = Float(max(70, min(200, zoomPercent))) / 100.0
         let top = scroll.offset
@@ -3075,7 +3105,16 @@ import simd
         if let cached = textBlockWrapCache[key] {
             return cached
         }
-        let lines = wrapInlineNodes(inlines, widthPt: effW, sizePt: sizePt, palette: palette, atlas: atlas, lineHeight: lineHeight)
+        let atomsKey = InlineAtomsKey(blockKey: blockCacheKey, sizeTenths: Int((sizePt * 10).rounded()),
+                                      isDark: !palette.isLight, assetGen: assetGeneration)
+        let atoms: [InlineAtom]
+        if let cachedAtoms = inlineAtomsCache[atomsKey] {
+            atoms = cachedAtoms
+        } else {
+            atoms = inlineAtoms(inlines, sizePt: sizePt, palette: palette, atlas: atlas)
+            inlineAtomsCache[atomsKey] = atoms
+        }
+        let lines = wrapInlineAtoms(atoms, widthPt: effW, sizePt: sizePt, atlas: atlas, lineHeight: lineHeight)
         let h = lines.reduce(Float(0)) { $0 + $1.heightPt } + extraHeight
         let result = CachedTextBlock(heightPt: h, lines: lines)
         textBlockWrapCache[key] = result
@@ -4935,17 +4974,26 @@ import simd
         case .listItem(let indent, let marker, let task, let inlines):
             let sz = CGFloat(13.5 * zoom)
             let ind = Float(min(5, indent)) * 18 + 20
+            let lines = wrappedTextBlock(inlines, blockCacheKey: blockCacheKey, widthPt: max(100, widthPt - ind), sizePt: sz,
+                                         lineHeight: 19.5 * zoom, extraHeight: 3, palette: palette, atlas: ctx.atlas).lines
+            // The marker sits on the first line's text line, also when a formula makes that line taller.
+            let markerTop = yPt + (lines.first?.textTopPt ?? 0)
             if let task {
                 let sym = task == .checked ? "checkmark.square.fill" : "square"
                 let col = task == .checked ? palette.link : palette.textSecondary
-                _ = ctx.drawSymbol(sym, centerXPt: xPt + ind - 10, centerYPt: yPt + 9.5 * zoom, pointSize: 12.5 * CGFloat(zoom),
+                _ = ctx.drawSymbol(sym, centerXPt: xPt + ind - 10, centerYPt: markerTop + 9.5 * zoom, pointSize: 12.5 * CGFloat(zoom),
                                    role: .medium, color: col, opacity: alpha, clipPt: clip, layer: .cards)
             } else {
-                ctx.drawText(marker, xPt: xPt + ind - 15, yPt: yPt + 1, role: .semibold, sizePt: sz,
+                ctx.drawText(marker, xPt: xPt + ind - 15, yPt: markerTop + 1, role: .semibold, sizePt: sz,
                              color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
+                if drawnInlinePieces != nil {
+                    let mw = CGFloat(ctx.atlas.measureWidth(text: marker, role: .semibold, sizePt: sz))
+                    drawnInlinePieces?.append(DrawnInlinePiece(
+                        blockID: blockID, line: lineOrd, kind: .marker, text: marker,
+                        rectPt: CGRect(x: CGFloat(xPt + ind - 15), y: CGFloat(markerTop + 1), width: mw, height: sz),
+                        textYPt: markerTop + 1, lineRectPt: .zero, image: nil))
+                }
             }
-            let lines = wrappedTextBlock(inlines, blockCacheKey: blockCacheKey, widthPt: max(100, widthPt - ind), sizePt: sz,
-                                         lineHeight: 19.5 * zoom, extraHeight: 3, palette: palette, atlas: ctx.atlas).lines
             var cy = yPt
             for line in lines {
                 drawWrappedInlineLine(line, blockID: blockID, blockIndex: blockIndex, lineOrd: &lineOrd,
@@ -5462,7 +5510,7 @@ import simd
                     w += measureInlineTextWidth(s, style: st, sizePt: sz, atlas: atlas, leadingIcon: st.target.flatMap(linkLeadingIcon(for:)))
                 case .inlineMath(let tex, _):
                     let m = measureInlineMath(tex: tex, raw: tex, sizePt: sz, palette: palette)
-                    w += m.width
+                    w += m.widthPt
                 case .inlineLocalImage(_, let alt):
                     w += Float(atlas?.measureWidth(text: alt.isEmpty ? "image" : alt, role: .medium, sizePt: sz) ?? 48)
                 }
@@ -5617,16 +5665,61 @@ import simd
 
     // MARK: - Inline Wrapping & Drawing
 
+    /// An inline formula as a line of text places it: the advance it takes, where its image goes, and how far
+    /// its ink reaches above and below the text baseline.
+    private struct InlineMathBox {
+        let asset: ZeroKitRasterAsset?
+        let widthPt: Float
+        /// The image's left edge from the start of the advance.
+        let imageXPt: Float
+        /// The image's top from the baseline (negative: above it).
+        let imageYPt: Float
+        let ascentPt: Float
+        let descentPt: Float
+    }
+
     private enum InlineSegment {
-        case text(String, ZeroKitMarkdown.InlineStyle, Float, leadingIcon: String?, coalesced: Bool)
-        case math(tex: String, raw: String, asset: ZeroKitRasterAsset?, widthPt: Float, heightPt: Float)
+        case text(String, ZeroKitMarkdown.InlineStyle, Float, leadingIcon: String?)
+        case math(tex: String, raw: String, box: InlineMathBox)
     }
 
     private struct WrappedInlineLine {
         let segments: [InlineSegment]
         let widthPt: Float
         let heightPt: Float
+        /// The text line inside the line. The line is taller only when a formula reaches further above or below
+        /// the baseline than the text line has room for; text, chips, links and list markers keep to the text line.
+        let textTopPt: Float
+        let textHeightPt: Float
+        /// The text baseline from the top of the line.
+        let baselinePt: Float
     }
+
+    /// One piece a line may break before (or must keep with what precedes it): a word with the spaces after
+    /// it, a CJK character, a dash pair, a piece of code, or a formula. Text widths leave out the chip insets.
+    private struct InlineAtom {
+        let segment: InlineSegment
+        let widthPt: Float
+        let canBreakBefore: Bool
+    }
+
+    /// Space a formula keeps from the text on either side, besides the spaces written around it.
+    private static let inlineMathSidePt: Float = 1.5
+    /// Characters a line may not start with: closing brackets and quotes, CJK and Latin punctuation, small kana.
+    static let noLineStart: Set<Character> = Set("、。，．：；！？）］｝〕〉》」』】〗〙〛〞〟’”…‥・ー々ゝゞヽヾぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ,.;:!?)]}%")
+    /// Characters a line may not end with: opening brackets and quotes.
+    static let noLineEnd: Set<Character> = Set("（［｛〔〈《「『【〖〘〚〝‘“([{")
+
+    /// Characters a line may break before or after without a space: CJK ideographs, kana, Hangul, CJK
+    /// punctuation and full-width forms.
+    private static func isWideBreakable(_ ch: Character) -> Bool {
+        guard let v = ch.unicodeScalars.first?.value else { return false }
+        return (0x1100...0x11FF).contains(v) || (0x2E80...0x9FFF).contains(v) || (0xAC00...0xD7AF).contains(v)
+            || (0xF900...0xFAFF).contains(v) || (0xFE30...0xFE4F).contains(v) || (0xFF00...0xFFEF).contains(v)
+            || (0x20000...0x3FFFF).contains(v)
+    }
+
+    private static func isLineSpace(_ ch: Character) -> Bool { ch == " " || ch == "\t" || ch == "\n" }
 
     private func linkLeadingIcon(for target: ZeroKitMarkdown.InlineTarget) -> String {
         switch target {
@@ -5682,46 +5775,6 @@ import simd
         return (.regular, baseSize, 0)
     }
 
-    private func measureInlineMath(tex: String, raw: String, sizePt: CGFloat, palette: ResolvedColors) -> (asset: ZeroKitRasterAsset?, width: Float, height: Float) {
-        let st = ZeroKitRichBlockRasterizer.shared.mathState(
-            tex: tex,
-            display: false,
-            colorHex: palette.textPrimaryHex,
-            fontSizePt: Float(sizePt)
-        ) { [weak self] in
-            self?.notifyAsyncAssetResolved()
-        }
-        if case .ready(let asset) = st {
-            return (asset, Float(asset.pointSize.width) + 4, Float(asset.pointSize.height) + 2)
-        }
-        let fallback = ZeroKitRichBlockRasterizer.prettifyTeXFallback(tex)
-        let w = Float(lastAtlas?.measureWidth(text: fallback, role: .serifMedium, sizePt: sizePt) ?? CGFloat(fallback.count) * 7.2) + 8
-        return (nil, w, Float(sizePt) * 1.4)
-    }
-
-    private func splitWrapUnits(_ text: String, isCode: Bool) -> [String] {
-        var out: [String] = []
-        var cur = ""
-        for ch in text {
-            cur.append(ch)
-            let isCJK = ch.unicodeScalars.first.map {
-                (0x4E00...0x9FFF).contains($0.value) ||
-                (0x3400...0x4DBF).contains($0.value) ||
-                (0x3000...0x303F).contains($0.value) ||
-                (0xFF00...0xFFEF).contains($0.value)
-            } ?? false
-            let isCodeSep = isCode && "/:;,-_?&=\\.".contains(ch)
-            if ch == " " || ch == "\t" || isCJK || isCodeSep {
-                out.append(cur)
-                cur.removeAll(keepingCapacity: true)
-            }
-        }
-        if !cur.isEmpty {
-            out.append(cur)
-        }
-        return out
-    }
-
     private func sliceStringToFit(
         _ str: String,
         style: ZeroKitMarkdown.InlineStyle,
@@ -5765,112 +5818,141 @@ import simd
         return pieces
     }
 
-    private func makeFinalizedLine(segments: [InlineSegment], heightPt: Float, sizePt: CGFloat, atlas: GlyphAtlas?) -> WrappedInlineLine {
-        guard let atlas else {
-            let w = segments.reduce(Float(0)) { acc, seg in
-                switch seg {
-                case .text(_, _, let sw, _, _): return acc + sw
-                case .math(_, _, _, let mw, _): return acc + mw
-                }
-            }
-            return WrappedInlineLine(segments: segments, widthPt: w, heightPt: heightPt)
+    private func measureInlineMath(tex: String, raw: String, sizePt: CGFloat, palette: ResolvedColors) -> InlineMathBox {
+        let st = ZeroKitRichBlockRasterizer.shared.mathState(
+            tex: tex,
+            display: false,
+            colorHex: palette.textPrimaryHex,
+            fontSizePt: Float(sizePt)
+        ) { [weak self] in
+            self?.notifyAsyncAssetResolved()
         }
-        var fixed: [InlineSegment] = []
-        fixed.reserveCapacity(segments.count)
-        var totalW: Float = 0
-        for seg in segments {
-            switch seg {
-            case .text(let str, let st, let sw, let icon, let coalesced):
-                let exactW = coalesced
-                    ? measureInlineTextWidth(str, style: st, sizePt: sizePt, atlas: atlas, leadingIcon: icon)
-                    : sw
-                fixed.append(.text(str, st, exactW, leadingIcon: icon, coalesced: false))
-                totalW += exactW
-            case .math(_, _, _, let mw, _):
-                fixed.append(seg)
-                totalW += mw
-            }
+        let side = Self.inlineMathSidePt
+        if case .ready(let asset) = st {
+            let ink = asset.inkRectPt ?? CGRect(origin: .zero, size: asset.pointSize)
+            // Without a measured baseline, the ink is centred on the middle of lower-case letters.
+            let baseline = asset.baselinePt.map { Float($0) } ?? Float(ink.midY) + Float(sizePt) * 0.27
+            return InlineMathBox(asset: asset, widthPt: Float(ink.width) + side * 2, imageXPt: side - Float(ink.minX),
+                                 imageYPt: -baseline, ascentPt: baseline - Float(ink.minY), descentPt: Float(ink.maxY) - baseline)
         }
-        return WrappedInlineLine(segments: fixed, widthPt: totalW, heightPt: heightPt)
+        // Until the formula is rendered its source stands in, as a chip on the text line.
+        let fallback = ZeroKitRichBlockRasterizer.prettifyTeXFallback(tex)
+        let w = Float(lastAtlas?.measureWidth(text: fallback, role: .serifMedium, sizePt: sizePt) ?? CGFloat(fallback.count) * 7.2) + 8
+        return InlineMathBox(asset: nil, widthPt: w, imageXPt: 0, imageYPt: 0, ascentPt: 0, descentPt: 0)
     }
 
-    private func appendInlinePiece(
-        _ text: String,
-        style: ZeroKitMarkdown.InlineStyle,
-        leadingIcon: String?,
-        width: Float,
-        lineHeight: Float,
-        into curSegs: inout [InlineSegment],
-        curW: inout Float,
-        curH: inout Float,
-        maxW: Float,
+    /// Where text sits in a text line of `textHeight`: the y it is drawn at, from the line's top.
+    private func inlineTextInset(textHeight: Float, sizePt: CGFloat) -> Float {
+        max(1, (textHeight - Float(sizePt) * 1.25) * 0.4)
+    }
+
+    /// The baseline of regular text in a text line of `textHeight`, from the line's top.
+    private func inlineTextBaseline(textHeight: Float, sizePt: CGFloat, atlas: GlyphAtlas?) -> Float {
+        let ascent = atlas.map { Float(CTFontGetAscent($0.font(role: .regular, sizePt: sizePt))) } ?? Float(sizePt) * 0.95
+        return inlineTextInset(textHeight: textHeight, sizePt: sizePt) + ascent
+    }
+
+    /// Splits text into the pieces a line may break between: words with the spaces after them, each CJK
+    /// character, and runs of dashes (a dash pair stays whole).
+    private func splitTextUnits(_ text: String) -> [String] {
+        var out: [String] = []
+        var cur = ""
+        for ch in text {
+            if let last = cur.last, !Self.isLineSpace(ch),
+               Self.isLineSpace(last) || Self.isWideBreakable(last) || Self.isWideBreakable(ch) || (last == "—") != (ch == "—") {
+                out.append(cur)
+                cur.removeAll(keepingCapacity: true)
+            }
+            cur.append(ch)
+        }
+        if !cur.isEmpty {
+            out.append(cur)
+        }
+        return out
+    }
+
+    private func splitWrapUnits(_ text: String, isCode: Bool) -> [String] {
+        var out: [String] = []
+        var cur = ""
+        for ch in text {
+            cur.append(ch)
+            let isCJK = ch.unicodeScalars.first.map {
+                (0x4E00...0x9FFF).contains($0.value) ||
+                (0x3400...0x4DBF).contains($0.value) ||
+                (0x3000...0x303F).contains($0.value) ||
+                (0xFF00...0xFFEF).contains($0.value)
+            } ?? false
+            let isCodeSep = isCode && "/:;,-_?&=\\.".contains(ch)
+            if ch == " " || ch == "\t" || isCJK || isCodeSep {
+                out.append(cur)
+                cur.removeAll(keepingCapacity: true)
+            }
+        }
+        if !cur.isEmpty {
+            out.append(cur)
+        }
+        return out
+    }
+
+    /// The inline nodes as the pieces lines are made of, each with whether a line may break before it.
+    /// A break is allowed after spaces, around CJK characters, dashes and formulas, and between the pieces of
+    /// a code span or link; never before a space or a character that may not start a line, never after one that
+    /// may not end a line, and not inside a word whose parts have different styles.
+    private func inlineAtoms(
+        _ nodes: [ZeroKitMarkdown.InlineNode],
         sizePt: CGFloat,
-        atlas: GlyphAtlas?,
-        lines: inout [WrappedInlineLine]
-    ) {
-        if !curSegs.isEmpty && curW + width > maxW {
-            lines.append(makeFinalizedLine(segments: curSegs, heightPt: curH, sizePt: sizePt, atlas: atlas))
-            curSegs.removeAll(keepingCapacity: true)
-            curW = 0
-            curH = lineHeight
-        }
-        if width > maxW {
-            let sliced = sliceStringToFit(text, style: style, maxWidth: maxW, sizePt: sizePt, atlas: atlas, leadingIcon: leadingIcon)
-            for (sIdx, piece) in sliced.enumerated() {
-                if sIdx > 0 || (!curSegs.isEmpty && curW + piece.1 > maxW) {
-                    if !curSegs.isEmpty {
-                        lines.append(makeFinalizedLine(segments: curSegs, heightPt: curH, sizePt: sizePt, atlas: atlas))
-                    }
-                    curSegs.removeAll(keepingCapacity: true)
-                    curW = 0
-                    curH = lineHeight
-                }
-                curSegs.append(.text(piece.0, style, piece.1, leadingIcon: piece.2, coalesced: false))
-                curW += piece.1
+        palette: ResolvedColors,
+        atlas: GlyphAtlas?
+    ) -> [InlineAtom] {
+        var atoms: [InlineAtom] = []
+        var prevLast: Character?
+        var prevNode = -1
+        func add(_ segment: InlineSegment, width: Float, first: Character?, last: Character?, node: Int) {
+            var canBreak = !atoms.isEmpty
+            if let f = first, Self.isLineSpace(f) || Self.noLineStart.contains(f) {
+                canBreak = false
+            } else if let p = prevLast, Self.noLineEnd.contains(p) {
+                canBreak = false
+            } else if node != prevNode, let p = prevLast, let f = first,
+                      !(Self.isLineSpace(p) || Self.isWideBreakable(p) || Self.isWideBreakable(f) || p == "—" || f == "—") {
+                canBreak = false
             }
-            return
+            atoms.append(InlineAtom(segment: segment, widthPt: width, canBreakBefore: canBreak))
+            prevLast = last
+            prevNode = node
         }
-        // Coalesce consecutive same-style spans in O(1) without O(L^2) CoreText line re-creation.
-        if let last = curSegs.last, case .text(let prevStr, let prevStyle, let prevW, let prevIcon, _) = last,
-           prevStyle == style && leadingIcon == nil {
-            let (_, _, inset) = fontMetrics(for: style, baseSize: sizePt)
-            let estCombW = max(prevW, prevW + width - inset * 2)
-            let lineWWithoutLast = curW - prevW
-            if curSegs.count == 1 || (lineWWithoutLast + estCombW) <= maxW {
-                let bothAsciiCode = style.isCode
-                    && prevStr.utf8.allSatisfy({ $0 < 128 })
-                    && text.utf8.allSatisfy({ $0 < 128 })
-                curSegs[curSegs.count - 1] = .text(prevStr + text, style, estCombW, leadingIcon: prevIcon, coalesced: !bothAsciiCode)
-                curW = lineWWithoutLast + estCombW
-                return
+        func addText(_ s: String, style: ZeroKitMarkdown.InlineStyle, icon: String?, node: Int) {
+            let (role, sz, _) = fontMetrics(for: style, baseSize: sizePt)
+            let units = (style.isCode || style.target != nil) ? splitWrapUnits(s, isCode: true) : splitTextUnits(s)
+            for (u, unit) in units.enumerated() {
+                let unitIcon = u == 0 ? icon : nil
+                let w = Float(atlas?.measureWidth(text: unit, role: role, sizePt: sz) ?? CGFloat(unit.count) * 7.2)
+                    + leadingIconAdvance(icon: unitIcon, fontSize: sz)
+                add(.text(unit, style, w, leadingIcon: unitIcon), width: w, first: unit.first, last: unit.last, node: node)
             }
         }
-        curSegs.append(.text(text, style, width, leadingIcon: leadingIcon, coalesced: false))
-        curW += width
+        for (n, node) in nodes.enumerated() {
+            switch node {
+            case .text(let s, let style):
+                guard !s.isEmpty else { continue }
+                addText(s, style: style, icon: style.target.flatMap(linkLeadingIcon(for:)), node: n)
+            case .inlineMath(let tex, let raw):
+                let box = measureInlineMath(tex: tex, raw: raw, sizePt: sizePt, palette: palette)
+                add(.math(tex: tex, raw: raw, box: box), width: box.widthPt, first: nil, last: nil, node: n)
+            case .inlineLocalImage(let path, let alt):
+                let label = alt.isEmpty ? (path as NSString).lastPathComponent : alt
+                var st = ZeroKitMarkdown.InlineStyle()
+                st.target = .link(url: path)
+                addText(label, style: st, icon: "display", node: n)
+            }
+        }
+        return atoms
     }
 
-    private func fitPrefixUnits(_ units: [String], startIndex: Int, style: ZeroKitMarkdown.InlineStyle, maxWidth: Float, sizePt: CGFloat, atlas: GlyphAtlas?) -> (endIndex: Int, text: String, width: Float) {
-        var lo = startIndex + 1
-        var hi = units.count
-        var bestEnd = startIndex
-        var bestText = ""
-        var bestW: Float = 0
-        while lo <= hi {
-            let mid = (lo + hi) / 2
-            let cand = units[startIndex..<mid].joined()
-            let w = measureInlineTextWidth(cand, style: style, sizePt: sizePt, atlas: atlas, leadingIcon: nil)
-            if w <= maxWidth {
-                bestEnd = mid
-                bestText = cand
-                bestW = w
-                lo = mid + 1
-            } else {
-                hi = mid - 1
-            }
-        }
-        return (bestEnd, bestText, bestW)
-    }
-
+    /// Breaks the inline nodes into lines no wider than `widthPt`. Lines are filled greedily; when a piece
+    /// does not fit, the line ends before it, or before the last piece on the line a break is allowed before,
+    /// so punctuation stays with the word, chip or formula it follows. Every line's width is measured as drawn,
+    /// and a line found too wide gives its last breakable piece to the next line.
     private func wrapInlineNodes(
         _ nodes: [ZeroKitMarkdown.InlineNode],
         widthPt: Float,
@@ -5879,112 +5961,126 @@ import simd
         atlas: GlyphAtlas?,
         lineHeight: Float
     ) -> [WrappedInlineLine] {
+        wrapInlineAtoms(inlineAtoms(nodes, sizePt: sizePt, palette: palette, atlas: atlas),
+                        widthPt: widthPt, sizePt: sizePt, atlas: atlas, lineHeight: lineHeight)
+    }
+
+    private func wrapInlineAtoms(
+        _ pieces: [InlineAtom],
+        widthPt: Float,
+        sizePt: CGFloat,
+        atlas: GlyphAtlas?,
+        lineHeight: Float
+    ) -> [WrappedInlineLine] {
         let maxW = max(80, widthPt)
+        var atoms = pieces
+        let baseline = inlineTextBaseline(textHeight: lineHeight, sizePt: sizePt, atlas: atlas)
         var lines: [WrappedInlineLine] = []
-        var curSegs: [InlineSegment] = []
-        var curW: Float = 0
-        var curH: Float = lineHeight
 
-        for node in nodes {
-            switch node {
-            case .text(let s, let style):
-                guard !s.isEmpty else { continue }
-                let icon = style.target.flatMap(linkLeadingIcon(for:))
-                let minEstW = Float(s.utf16.count) * Float(sizePt) * 0.44
-                let fullW: Float? = (!s.contains("\n") && minEstW <= maxW)
-                    ? measureInlineTextWidth(s, style: style, sizePt: sizePt, atlas: atlas, leadingIcon: icon)
-                    : nil
-                if let fullW, (curW + fullW <= maxW || (curW > 0 && fullW <= maxW * 0.72)) {
-                    appendInlinePiece(s, style: style, leadingIcon: icon, width: fullW, lineHeight: lineHeight,
-                                      into: &curSegs, curW: &curW, curH: &curH, maxW: maxW, sizePt: sizePt, atlas: atlas, lines: &lines)
-                } else if style.isCode || style.target != nil {
-                    let units = splitWrapUnits(s, isCode: true)
-                    var pendingIcon = icon
-                    for u in units {
-                        let uw = measureInlineTextWidth(u, style: style, sizePt: sizePt, atlas: atlas, leadingIcon: pendingIcon)
-                        appendInlinePiece(u, style: style, leadingIcon: pendingIcon, width: uw, lineHeight: lineHeight,
-                                          into: &curSegs, curW: &curW, curH: &curH, maxW: maxW, sizePt: sizePt, atlas: atlas, lines: &lines)
-                        pendingIcon = nil
-                    }
-                } else if let atlas, !s.contains("\n") {
-                    var rest = s
-                    if !curSegs.isEmpty {
-                        let remW = maxW - curW
-                        if remW >= 40 {
-                            let units = splitWrapUnits(s, isCode: false)
-                            let fit = fitPrefixUnits(units, startIndex: 0, style: style, maxWidth: remW, sizePt: sizePt, atlas: atlas)
-                            if fit.endIndex > 0 {
-                                appendInlinePiece(fit.text, style: style, leadingIcon: nil, width: fit.width, lineHeight: lineHeight,
-                                                  into: &curSegs, curW: &curW, curH: &curH, maxW: maxW, sizePt: sizePt, atlas: atlas, lines: &lines)
-                                rest = units[fit.endIndex...].joined()
-                            }
-                        }
-                        if !rest.isEmpty && !curSegs.isEmpty {
-                            lines.append(makeFinalizedLine(segments: curSegs, heightPt: curH, sizePt: sizePt, atlas: atlas))
-                            curSegs.removeAll(keepingCapacity: true)
-                            curW = 0
-                            curH = lineHeight
-                        }
-                    }
-                    if !rest.isEmpty {
-                        let (role, sz, _) = fontMetrics(for: style, baseSize: sizePt)
-                        let wrappedTexts = atlas.wrapLines(text: rest, role: role, sizePt: sz, maxWidthPt: CGFloat(maxW)).map(\.text)
-                        if wrappedTexts.isEmpty {
-                            let rw = Float(atlas.measureWidth(text: rest, role: role, sizePt: sz))
-                            appendInlinePiece(rest, style: style, leadingIcon: nil, width: rw, lineHeight: lineHeight,
-                                              into: &curSegs, curW: &curW, curH: &curH, maxW: maxW, sizePt: sizePt, atlas: atlas, lines: &lines)
+        func joinsRun(_ k: Int, lineStart: Int) -> Bool {
+            guard k > lineStart,
+                  case .text(_, let style, _, let icon) = atoms[k].segment, icon == nil,
+                  case .text(_, let prevStyle, _, _) = atoms[k - 1].segment else { return false }
+            return style == prevStyle
+        }
+        func insets(_ k: Int, lineStart: Int) -> Float {
+            guard case .text(_, let style, _, _) = atoms[k].segment, !joinsRun(k, lineStart: lineStart) else { return 0 }
+            return fontMetrics(for: style, baseSize: sizePt).2 * 2
+        }
+        /// Grows a line by whole points for ink reaching past its text line by more than a point.
+        func growth(_ overshoot: Float) -> Float {
+            overshoot <= 1 ? 0 : (overshoot - 1).rounded(.up)
+        }
+        /// Appends the line of `atoms[lineStart..<end]` and returns where the next line starts.
+        func appendLine(_ lineStart: Int, _ end: Int) -> Int {
+            var end = end
+            while true {
+                var segments: [InlineSegment] = []
+                var total: Float = 0
+                var above: Float = 0
+                var below: Float = 0
+                var run: (text: String, style: ZeroKitMarkdown.InlineStyle, icon: String?)?
+                func flushRun() {
+                    guard let r = run else { return }
+                    let w = measureInlineTextWidth(r.text, style: r.style, sizePt: sizePt, atlas: atlas, leadingIcon: r.icon)
+                    segments.append(.text(r.text, r.style, w, leadingIcon: r.icon))
+                    total += w
+                    run = nil
+                }
+                for k in lineStart..<end {
+                    switch atoms[k].segment {
+                    case .text(let s, let style, _, let icon):
+                        if run != nil, joinsRun(k, lineStart: lineStart) {
+                            run?.text.append(s)
                         } else {
-                            for (wIdx, wText) in wrappedTexts.enumerated() {
-                                let lw = Float(atlas.measureWidth(text: wText, role: role, sizePt: sz))
-                                if wIdx + 1 < wrappedTexts.count {
-                                    lines.append(WrappedInlineLine(segments: [.text(wText, style, lw, leadingIcon: nil, coalesced: false)], widthPt: lw, heightPt: max(curH, lineHeight)))
-                                    curSegs.removeAll(keepingCapacity: true)
-                                    curW = 0
-                                    curH = lineHeight
-                                } else if !wText.isEmpty {
-                                    curSegs.append(.text(wText, style, lw, leadingIcon: nil, coalesced: false))
-                                    curW = lw
-                                }
-                            }
+                            flushRun()
+                            run = (s, style, icon)
+                        }
+                    case .math(_, _, let box):
+                        flushRun()
+                        segments.append(atoms[k].segment)
+                        total += box.widthPt
+                        if box.asset != nil {
+                            above = max(above, box.ascentPt - baseline)
+                            below = max(below, box.descentPt - (lineHeight - baseline))
                         }
                     }
-                } else {
-                    let units = splitWrapUnits(s, isCode: false)
-                    for u in units {
-                        let uw = measureInlineTextWidth(u, style: style, sizePt: sizePt, atlas: atlas, leadingIcon: nil)
-                        appendInlinePiece(u, style: style, leadingIcon: nil, width: uw, lineHeight: lineHeight,
-                                          into: &curSegs, curW: &curW, curH: &curH, maxW: maxW, sizePt: sizePt, atlas: atlas, lines: &lines)
-                    }
                 }
-
-            case .inlineMath(let tex, let raw):
-                let m = measureInlineMath(tex: tex, raw: raw, sizePt: sizePt, palette: palette)
-                let ah = max(lineHeight, m.height + 4)
-                if !curSegs.isEmpty && curW + m.width > maxW {
-                    lines.append(makeFinalizedLine(segments: curSegs, heightPt: curH, sizePt: sizePt, atlas: atlas))
-                    curSegs = []
-                    curW = 0
-                    curH = lineHeight
+                flushRun()
+                if total > maxW + 0.01, let k = (lineStart + 1 ..< end).last(where: { atoms[$0].canBreakBefore }) {
+                    end = k
+                    continue
                 }
-                curSegs.append(.math(tex: tex, raw: raw, asset: m.asset, widthPt: m.width, heightPt: m.height))
-                curW += m.width
-                curH = max(curH, ah)
-
-            case .inlineLocalImage(let path, let alt):
-                let label = alt.isEmpty ? (path as NSString).lastPathComponent : alt
-                var st = ZeroKitMarkdown.InlineStyle()
-                st.target = .link(url: path)
-                let icon = "display"
-                let w = measureInlineTextWidth(label, style: st, sizePt: sizePt, atlas: atlas, leadingIcon: icon)
-                appendInlinePiece(label, style: st, leadingIcon: icon, width: w, lineHeight: lineHeight,
-                                  into: &curSegs, curW: &curW, curH: &curH, maxW: maxW, sizePt: sizePt, atlas: atlas, lines: &lines)
+                let top = growth(above)
+                lines.append(WrappedInlineLine(segments: segments, widthPt: total, heightPt: lineHeight + top + growth(below),
+                                               textTopPt: top, textHeightPt: lineHeight, baselinePt: top + baseline))
+                return end
             }
         }
 
-        if !curSegs.isEmpty {
-            lines.append(makeFinalizedLine(segments: curSegs, heightPt: curH, sizePt: sizePt, atlas: atlas))
+        var lineStart = 0
+        var i = 0
+        var lineW: Float = 0
+        while lineStart < atoms.count {
+            var end = atoms.count
+            if i < atoms.count {
+                let added = atoms[i].widthPt + insets(i, lineStart: lineStart)
+                if lineW + added <= maxW {
+                    lineW += added
+                    i += 1
+                    continue
+                }
+                if i == lineStart {
+                    // A single piece wider than the line: text is cut where it must be, a formula stays whole.
+                    if case .text(let s, let style, _, let icon) = atoms[i].segment, s.count > 1 {
+                        let inset = fontMetrics(for: style, baseSize: sizePt).2
+                        let pieces = sliceStringToFit(s, style: style, maxWidth: maxW, sizePt: sizePt, atlas: atlas, leadingIcon: icon)
+                        if pieces.count > 1 {
+                            let first = atoms[i].canBreakBefore
+                            let cut = pieces.enumerated().map { k, p in
+                                InlineAtom(segment: .text(p.0, style, p.1 - inset * 2, leadingIcon: p.2),
+                                           widthPt: p.1 - inset * 2, canBreakBefore: k == 0 ? first : true)
+                            }
+                            atoms.replaceSubrange(i...i, with: cut)
+                            continue
+                        }
+                    }
+                    lineW += added
+                    i += 1
+                    continue
+                }
+                end = i
+                if !atoms[i].canBreakBefore, let k = (lineStart + 1 ..< i).last(where: { atoms[$0].canBreakBefore }) {
+                    end = k
+                }
+            }
+            lineStart = appendLine(lineStart, end)
+            i = lineStart
+            lineW = 0
         }
-        return lines.isEmpty ? [WrappedInlineLine(segments: [], widthPt: 0, heightPt: lineHeight)] : lines
+        return lines.isEmpty
+            ? [WrappedInlineLine(segments: [], widthPt: 0, heightPt: lineHeight, textTopPt: 0, textHeightPt: lineHeight, baselinePt: baseline)]
+            : lines
     }
 
     private func drawWrappedInlineLine(
@@ -6004,25 +6100,29 @@ import simd
         var cx = xPt
         var selRuns: [SelectableRun] = []
         var fullPlain = ""
+        // Text, chips, links and fallback formulas keep to the text line; only formula images use the room a
+        // taller line has above or below it.
+        let bandTop = yPt + line.textTopPt
+        let bandH = line.textHeightPt
+        let lineRect = CGRect(x: CGFloat(xPt), y: CGFloat(yPt), width: CGFloat(line.widthPt), height: CGFloat(line.heightPt))
 
         for (idx, seg) in line.segments.enumerated() {
             switch seg {
-            case .text(let str, let style, let totalW, let leadingIcon, _):
+            case .text(let str, let style, let totalW, let leadingIcon):
                 let (role, sz, inset) = fontMetrics(for: style, baseSize: sizePt)
                 let col: SIMD4<Float> = style.target != nil ? palette.link : (style.isStrikethrough ? palette.textSecondary : palette.textPrimary)
+                let chipRect = CGRect(x: CGFloat(cx), y: CGFloat(bandTop + 1), width: CGFloat(totalW), height: CGFloat(bandH - 3))
 
                 if style.isCode {
-                    let chipRect = CGRect(x: CGFloat(cx), y: CGFloat(yPt + 1), width: CGFloat(totalW), height: CGFloat(line.heightPt - 3))
                     ctx.addRect(chipRect, radiusPt: Float(DesignTokens.Radius.inlineCode), fill: palette.codeBg,
                                 border: palette.line, borderWidthPt: 0.5, opacity: alpha, clipPt: clip, layer: .cards)
                 } else if case .remoteImage = style.target {
-                    let chipRect = CGRect(x: CGFloat(cx), y: CGFloat(yPt + 1), width: CGFloat(totalW), height: CGFloat(line.heightPt - 3))
                     ctx.addRect(chipRect, radiusPt: 6, fill: palette.codeBg, border: palette.line, borderWidthPt: 0.6,
                                 opacity: alpha, clipPt: clip, layer: .cards)
                 }
 
                 if let target = style.target {
-                    let linkRect = CGRect(x: CGFloat(cx), y: CGFloat(yPt), width: CGFloat(totalW), height: CGFloat(line.heightPt))
+                    let linkRect = CGRect(x: CGFloat(cx), y: CGFloat(bandTop), width: CGFloat(totalW), height: CGFloat(bandH))
                     let hitId: String
                     switch target {
                     case .link(let url), .remoteImage(let url, _, _):
@@ -6036,7 +6136,7 @@ import simd
                     if inputIdiom == .touch { heldInlineHitIDs.insert(hitId) }
                     interactiveHitIds.insert(hitId)
                     let isHov = hoveredID == hitId
-                    ctx.addRect(CGRect(x: CGFloat(cx), y: CGFloat(yPt + line.heightPt - 2), width: CGFloat(totalW), height: isHov ? 1.15 : 0.8),
+                    ctx.addRect(CGRect(x: CGFloat(cx), y: CGFloat(bandTop + bandH - 2), width: CGFloat(totalW), height: isHov ? 1.15 : 0.8),
                                 fill: palette.link.withAlpha(isHov ? 1.0 : 0.55), opacity: alpha, clipPt: clip, layer: .cards)
                 }
 
@@ -6046,7 +6146,7 @@ import simd
                     _ = ctx.drawSymbol(
                         leadingIcon,
                         centerXPt: cx + inset + Float(symSz) * 0.5,
-                        centerYPt: yPt + line.heightPt * 0.48,
+                        centerYPt: bandTop + bandH * 0.48,
                         pointSize: symSz,
                         role: .medium,
                         color: col,
@@ -6056,12 +6156,20 @@ import simd
                     )
                 }
 
-                let textY = yPt + max(1, (line.heightPt - Float(sz) * 1.25) * 0.4)
+                let textY = bandTop + inlineTextInset(textHeight: bandH, sizePt: sz)
                 ctx.drawText(str, xPt: cx + inset + iconAdv, yPt: textY, role: role, sizePt: sz,
                              color: col, opacity: alpha, clipPt: clip, layer: .cards)
+                if drawnInlinePieces != nil {
+                    let pieceRect = style.isCode
+                        ? chipRect
+                        : CGRect(x: CGFloat(cx), y: CGFloat(yPt), width: CGFloat(totalW), height: CGFloat(line.heightPt))
+                    drawnInlinePieces?.append(DrawnInlinePiece(
+                        blockID: blockID, line: lineOrd, kind: style.isCode ? .code : .text, text: str, rectPt: pieceRect,
+                        textYPt: textY, lineRectPt: lineRect, image: nil))
+                }
 
                 if style.isStrikethrough {
-                    ctx.addRect(CGRect(x: CGFloat(cx), y: CGFloat(yPt + line.heightPt * 0.52), width: CGFloat(totalW), height: 1),
+                    ctx.addRect(CGRect(x: CGFloat(cx), y: CGFloat(bandTop + bandH * 0.52), width: CGFloat(totalW), height: 1),
                                 fill: col, opacity: alpha, clipPt: clip, layer: .cards)
                 }
 
@@ -6070,26 +6178,42 @@ import simd
                 fullPlain += str
                 cx += totalW
 
-            case .math(let tex, let raw, let asset, let w, let h):
-                if let asset {
+            case .math(let tex, let raw, let box):
+                if let asset = box.asset {
                     let texKey = "math:I:\(Int(Float(sizePt).rounded())):\(palette.textPrimaryHex):\(tex.hashValue)"
-                    let dest = CGRect(x: CGFloat(cx + 2), y: CGFloat(yPt + max(0, (line.heightPt - Float(asset.pointSize.height)) * 0.5)),
+                    // The formula's baseline on the text baseline, its ink `inlineMathSidePt` from its neighbours.
+                    let dest = CGRect(x: CGFloat(cx + box.imageXPt), y: CGFloat(yPt + line.baselinePt + box.imageYPt),
                                       width: asset.pointSize.width, height: asset.pointSize.height)
                     if let mtlTex = texture(forKey: texKey, asset: asset) {
                         ctx.addIconSprite(dest, texture: mtlTex, opacity: alpha, clipPt: clip, layer: .cards)
                     }
                     let hitId = "latex:\(blockID):\(lineOrd):\(idx)"
                     latexCopyBodies[hitId] = raw
-                    registerHit(ctx, HitRegion(id: hitId, rectPt: dest, clipRectPt: clip, zOrder: 5, role: .group, label: raw))
+                    // The formula's advance, over the text line and whatever of the ink reaches past it.
+                    let hitTop = min(CGFloat(bandTop), dest.minY + (asset.inkRectPt?.minY ?? 0))
+                    let hitBottom = max(CGFloat(bandTop + bandH), dest.minY + (asset.inkRectPt?.maxY ?? dest.height))
+                    let hitRect = CGRect(x: CGFloat(cx), y: hitTop, width: CGFloat(box.widthPt), height: hitBottom - hitTop)
+                    registerHit(ctx, HitRegion(id: hitId, rectPt: hitRect, clipRectPt: clip, zOrder: 5, role: .group, label: raw))
+                    if drawnInlinePieces != nil {
+                        drawnInlinePieces?.append(DrawnInlinePiece(
+                            blockID: blockID, line: lineOrd, kind: .math, text: raw, rectPt: dest, textYPt: 0,
+                            lineRectPt: lineRect, image: asset.cgImage))
+                    }
                 } else {
                     let fallback = ZeroKitRichBlockRasterizer.prettifyTeXFallback(tex)
-                    let chipRect = CGRect(x: CGFloat(cx), y: CGFloat(yPt + 1), width: CGFloat(w), height: CGFloat(h))
+                    let chipRect = CGRect(x: CGFloat(cx), y: CGFloat(bandTop + 1), width: CGFloat(box.widthPt), height: CGFloat(bandH - 3))
+                    let textY = bandTop + inlineTextInset(textHeight: bandH, sizePt: sizePt)
                     ctx.addRect(chipRect, radiusPt: 4, fill: palette.codeBg, opacity: alpha, clipPt: clip, layer: .cards)
-                    ctx.drawText(fallback, xPt: cx + 4, yPt: yPt + 2, role: .serifMedium, sizePt: sizePt,
+                    ctx.drawText(fallback, xPt: cx + 4, yPt: textY, role: .serifMedium, sizePt: sizePt,
                                  color: palette.textPrimary, opacity: alpha, clipPt: clip, layer: .cards)
+                    if drawnInlinePieces != nil {
+                        drawnInlinePieces?.append(DrawnInlinePiece(
+                            blockID: blockID, line: lineOrd, kind: .math, text: raw, rectPt: chipRect, textYPt: textY,
+                            lineRectPt: lineRect, image: nil))
+                    }
                 }
                 fullPlain += raw
-                cx += w
+                cx += box.widthPt
             }
         }
 

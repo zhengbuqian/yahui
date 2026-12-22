@@ -15,6 +15,10 @@ public struct ZeroKitRasterAsset {
     public let rawData: Data?
     public let suggestedName: String
     public let localPath: String?
+    /// Inline formulas: the box of the visible pixels, in points from the image's top left.
+    public var inkRectPt: CGRect? = nil
+    /// Inline formulas: the text baseline, in points from the image's top.
+    public var baselinePt: CGFloat? = nil
 }
 
 /// Single lazy, auto-hibernating offscreen vector rasterizer for LaTeX math (KaTeX),
@@ -168,7 +172,7 @@ public struct ZeroKitRasterAsset {
             "color": colorHex,
             "fontSizePx": Double(fontSizePt)
         ]
-        guard let res = await evalRaster("return await window.ZeroKitRaster.renderMath(args);", args: args),
+        guard let res = await evalRaster(display ? Self.renderMathScript : Self.renderInlineMathScript, args: args),
               res["ok"] as? Bool == true,
               let w = res["width"] as? Double,
               let h = res["height"] as? Double,
@@ -176,8 +180,14 @@ public struct ZeroKitRasterAsset {
             finishJob(key: key, state: .failed("Invalid TeX"))
             return
         }
-        let asset = ZeroKitRasterAsset(cgImage: cg, pointSize: CGSize(width: w, height: h), rawData: nil,
+        var asset = ZeroKitRasterAsset(cgImage: cg, pointSize: CGSize(width: w, height: h), rawData: nil,
                                        suggestedName: "formula.png", localPath: nil)
+        if !display {
+            // The image has padding around the formula; a line of text places the formula by what is drawn and
+            // by its baseline, not by the image's box.
+            asset.inkRectPt = Self.inkRect(of: cg, pointSize: asset.pointSize)
+            asset.baselinePt = (res["baseline"] as? Double).map { CGFloat($0) }
+        }
         finishJob(key: key, state: .ready(asset), byteCost: cg.width * cg.height * 4)
     }
 
@@ -329,6 +339,54 @@ public struct ZeroKitRasterAsset {
     }
 
     // MARK: - Helpers
+
+    private static let renderMathScript = "return await window.ZeroKitRaster.renderMath(args);"
+
+    /// Renders an inline formula and also reports its baseline: a zero-size box set on the baseline of the
+    /// formula's line, measured from the top of the page (the image starts there).
+    private static let renderInlineMathScript = """
+        const r = await window.ZeroKitRaster.renderMath(args);
+        if (r && r.ok) {
+          const stage = document.getElementById('stage');
+          const probe = document.createElement('span');
+          probe.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+          stage.appendChild(probe);
+          r.baseline = probe.getBoundingClientRect().top + window.scrollY;
+          probe.remove();
+        }
+        return r;
+        """
+
+    /// The box of the pixels that are not transparent, in points.
+    static func inkRect(of image: CGImage, pointSize: CGSize) -> CGRect? {
+        let w = image.width
+        let h = image.height
+        guard w > 0, h > 0, pointSize.width > 0, pointSize.height > 0 else { return nil }
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        let box: (Int, Int, Int, Int)? = buf.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let px = raw.bindMemory(to: UInt8.self)
+            var minX = w, minY = h, maxX = -1, maxY = -1
+            for y in 0..<h {
+                let row = y * w * 4
+                for x in 0..<w where px[row + x * 4 + 3] > 16 {
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    if y < minY { minY = y }
+                    maxY = y
+                }
+            }
+            return maxX >= minX ? (minX, minY, maxX, maxY) : nil
+        }
+        guard let (minX, minY, maxX, maxY) = box else { return nil }
+        let sx = pointSize.width / CGFloat(w)
+        let sy = pointSize.height / CGFloat(h)
+        return CGRect(x: CGFloat(minX) * sx, y: CGFloat(minY) * sy,
+                      width: CGFloat(maxX - minX + 1) * sx, height: CGFloat(maxY - minY + 1) * sy)
+    }
 
     public static func encodePNG(_ image: CGImage) -> Data? {
         let out = NSMutableData()
