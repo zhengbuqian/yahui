@@ -49,8 +49,8 @@ import ZeroKitMac
         self.schedulesFlush = schedulesFlush
     }
 
-    /// The display link's step for the frame shown at `target` begins; `momentum` is true while a glide's travel is on
-    /// its way. `enabled` is the setting.
+    /// The display link's step for the frame shown at `target` begins; `momentum` is true while a glide's events
+    /// arrive. `enabled` is the setting.
     func stepBegan(enabled: Bool, target: Double, momentum: Bool) {
         guard enabled else {
             if isOn { turnOff() }
@@ -72,10 +72,11 @@ import ZeroKitMac
     }
 
     /// A frame was handed to the GPU showing scroll position `offset`. `stepMs` and `buildMs` are the step's and the
-    /// scene build's time, `drawableWaitMs` the wait for a drawable; `nominalPeriod` (seconds) is read when the frame
-    /// starts a second.
-    func frame(offset: Float, fingersOn: Bool, stepMs: Double, buildMs: Double, drawableWaitMs: Double, key: Bool,
-               visible: Bool, nominalPeriod: @autoclosure () -> Double) {
+    /// scene build's time, `drawableWaitMs` the wait for a drawable, `drainSkips` and `lateSkips` the canvas's counts
+    /// of skipped frames so far (`ZeroKitDrawablePacing`); `nominalPeriod` (seconds) is read when the frame starts a
+    /// second.
+    func frame(offset: Float, fingersOn: Bool, stepMs: Double, buildMs: Double, drawableWaitMs: Double, drainSkips: Int,
+               lateSkips: Int, key: Bool, visible: Bool, nominalPeriod: @autoclosure () -> Double) {
         guard isOn else { return }
         let now = clock()
         // A frame without a step is placed by its own time, up to a refresh before the step frames' target times.
@@ -90,7 +91,8 @@ import ZeroKitMac
             scheduleFlush(second: second, now: now)
         }
         aggregator.frame(second: second, called: now, offset: offset, fingersOn: fingersOn, stepMs: stepMs,
-                         buildMs: buildMs, drawableWaitMs: drawableWaitMs, key: key, visible: visible)
+                         buildMs: buildMs, drawableWaitMs: drawableWaitMs, drainSkips: drainSkips, lateSkips: lateSkips,
+                         key: key, visible: visible)
     }
 
     /// Writes the line of a second that has ended by `now`.
@@ -234,7 +236,7 @@ struct ZeroKitPacingSummary: Equatable {
 
     /// The keys of a line, in order.
     static let keys = ["id", "vw", "t", "n", "per", "miss", "gx", "lost", "pg", "lat", "wk", "ho", "dw", "nf", "nm", "nn",
-                       "fe", "me", "fd", "md", "fu", "mu", "cv", "key", "vis"]
+                       "fe", "me", "fd", "md", "fu", "mu", "cv", "key", "vis", "sq", "sl"]
     static let prefix = "zk-pacing"
 
     /// Whole seconds of the display link's clock (since the machine started).
@@ -259,6 +261,8 @@ struct ZeroKitPacingSummary: Equatable {
     var momentumUnevenness = 0.0
     var isKey = false
     var isVisible = false
+    var drainSkips = 0
+    var lateSkips = 0
 
     /// One line, numbers only:
     ///
@@ -266,14 +270,19 @@ struct ZeroKitPacingSummary: Equatable {
     /// clock), `n` frames handed to the GPU, `per` the display link's refresh period (ms), `miss` refreshes without a
     /// frame while the canvas asked for frames without pause, `gx` the longest interval between two such frames' target
     /// times (ms; a stalled main thread shows here), `lost` steps that asked for a frame that was not handed to the GPU
-    /// (no drawable, or no free in-flight slot), `pg` presentations later than expected since the last line (the
+    /// (skipped as counted in `sq` `sl`, no drawable, or no free in-flight slot), `pg` presentations later than expected
+    /// since the last line (the
     /// library's frame timing ring), `lat` the step's start after the refresh the link fired for (ms), `wk` step and
     /// scene build (ms), `ho` scene build end to the frame handed to the GPU (ms: the drawable, an in-flight slot, the
     /// encode), `dw` the wait for a drawable alone (ms), `nf` `nm` `nn` frames with fingers on the trackpad, in a glide,
     /// neither, `fe` `me` those frames by the scroll events handled before each (0, 1, 2 or more), `fd` `md` their
     /// travel per frame (pt), `fu` `mu` their unevenness, `cv` canvases of the process that drew in this second, `key`
-    /// `vis` the window is key, the canvas can be seen (at the second's last frame). Three numbers `a/b/c` are p50, p95
-    /// and the maximum; for travel the minimum, the median and the maximum.
+    /// `vis` the window is key, the canvas can be seen (at the second's last frame), `sq` `sl` display-link frames the
+    /// canvas skipped because a frame of the same refresh interval was on its way already (one frame per refresh,
+    /// `ZeroKitDrawablePacing`): after a frame that had to wait for a refresh to get its drawable (the drawable queue
+    /// was full; the skip shortens it), after a frame that got its drawable late (a late display-link callback, or a
+    /// frame drawn outside the display link). Three numbers `a/b/c` are p50, p95 and the maximum; for travel the
+    /// minimum, the median and the maximum.
     func line(id: Int, kind: Int, canvases: Int, presentedGaps: Int) -> String {
         func f(_ v: Double) -> String { String(format: "%.2f", v.isFinite ? v : 0) }
         func spread(_ s: Spread) -> String { "\(f(s.p50))/\(f(s.p95))/\(f(s.max))" }
@@ -286,6 +295,7 @@ struct ZeroKitPacingSummary: Equatable {
             "nm=\(momentumFrames)", "nn=\(stillFrames)", "fe=\(events(fingersEvents))", "me=\(events(momentumEvents))",
             "fd=\(travel(fingersTravel))", "md=\(travel(momentumTravel))", "fu=\(f(fingersUnevenness))",
             "mu=\(f(momentumUnevenness))", "cv=\(canvases)", "key=\(isKey ? 1 : 0)", "vis=\(isVisible ? 1 : 0)",
+            "sq=\(drainSkips)", "sl=\(lateSkips)",
         ]
         return Self.prefix + " " + fields.joined(separator: " ")
     }
@@ -300,8 +310,8 @@ struct ZeroKitPacingSummary: Equatable {
 ///   (the link fires at each refresh while it runs); without two steps, the period of the second before, or the
 ///   screen's.
 /// - The phase of a frame: fingers on when a fingers-on event was handled before it or the gesture is on, a glide when
-///   a glide's travel was on its way at its step or a glide's event was handled before it, else neither.
-/// - Unevenness, as in the momentum tests: v = travel / frame interval; for three consecutive frames of one phase,
+///   a glide was on at its step or a glide's event was handled before it, else neither.
+/// - Unevenness: v = travel / frame interval; for three consecutive frames of one phase,
 ///   |v₂ − (v₁ + v₃) / 2| / (|v₁ + v₂ + v₃| / 3), the largest in the second. Triples whose mean speed is under
 ///   `minimumSpeed` are left out (the last rounding of a scroll at rest is not motion).
 struct ZeroKitPacingAggregator {
@@ -331,6 +341,8 @@ struct ZeroKitPacingAggregator {
     private var momentumEvents = 0
 
     // The last frame.
+    /// The canvas's counts of skipped frames at the last frame.
+    private var skipsAtLastFrame: (drain: Int, late: Int)?
     private var lastFrameTarget: Double?
     private var asksWithoutPause = false
     private var lastOffset: Float?
@@ -403,8 +415,10 @@ struct ZeroKitPacingAggregator {
     }
 
     /// A frame handed off at `called`, in `second` (the open second, or the first frame of a new one after `finish`).
+    /// `drainSkips` and `lateSkips` are the canvas's counts so far: the frames it skipped since the last frame count in
+    /// this frame's second.
     mutating func frame(second: Int, called: Double, offset: Float, fingersOn: Bool, stepMs: Double, buildMs: Double,
-                        drawableWaitMs: Double, key: Bool, visible: Bool) {
+                        drawableWaitMs: Double, drainSkips: Int, lateSkips: Int, key: Bool, visible: Bool) {
         if self.second == nil {
             self.second = second
             summary.second = second
@@ -412,6 +426,11 @@ struct ZeroKitPacingAggregator {
         summary.frames += 1
         summary.lostFrames += lostSinceFrame
         lostSinceFrame = 0
+        if let last = skipsAtLastFrame {
+            summary.drainSkips += max(0, drainSkips - last.drain)
+            summary.lateSkips += max(0, lateSkips - last.late)
+        }
+        skipsAtLastFrame = (drainSkips, lateSkips)
         tickMinMs = min(tickMinMs, tickMinSinceFrame)
         tickMinSinceFrame = .infinity
 
@@ -533,8 +552,9 @@ extension ZeroKitPacingRecorder {
         guard isOn, let canvas else { return }
         if host !== canvas { host = canvas }
         frame(offset: offset, fingersOn: fingersOn, stepMs: canvas.lastStepMs, buildMs: canvas.lastSceneBuildMs,
-              drawableWaitMs: canvas.compositor.lastMetrics.drawableWaitMs, key: canvas.window?.isKeyWindow ?? false,
-              visible: canvas.isOnScreen,
+              drawableWaitMs: canvas.compositor.lastMetrics.drawableWaitMs,
+              drainSkips: canvas.drawablePacing.drainSkips, lateSkips: canvas.drawablePacing.lateSkips,
+              key: canvas.window?.isKeyWindow ?? false, visible: canvas.isOnScreen,
               nominalPeriod: 1.0 / Double(max(1, canvas.window?.screen?.maximumFramesPerSecond ?? 60)))
     }
 }

@@ -215,10 +215,68 @@ index 8e47aa5..70a3398 100644
              offset += velocity * dt
              velocity *= expf(-7.5 * dt)
 diff --git a/Sources/ZeroKitMac/ZeroKitCanvasView.swift b/Sources/ZeroKitMac/ZeroKitCanvasView.swift
-index eb7cfd3..be0fe68 100644
+index eb7cfd3..1b39f44 100644
 --- a/Sources/ZeroKitMac/ZeroKitCanvasView.swift
 +++ b/Sources/ZeroKitMac/ZeroKitCanvasView.swift
-@@ -135,7 +135,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -12,6 +12,48 @@ private final class WeakDisplayLinkProxy: NSObject {
+     @MainActor @objc func tick(_ link: CADisplayLink) { target?.handleDisplayLinkTick(link) }
+ }
+ 
++/// At most one frame per display refresh for a canvas that presents without a transaction.
++///
++/// The layer shows presented frames in order, one per refresh. A frame that gets its drawable in the refresh interval
++/// in which the frame before it got one cannot be shown before that frame's refresh: it waits one refresh longer in
++/// the queue, and so does every frame after it while one frame follows each refresh, so the queue never gets shorter
++/// again. Once the queue holds every drawable, each `nextDrawable()` blocks the main thread until the next refresh and
++/// other canvases' display-link callbacks run late. Such a frame is skipped instead; the next frame shows the motion
++/// at its own refresh. A frame that had to wait for a refresh to get its drawable got it just after that refresh, so
++/// the frame after it is skipped too, which shortens a full queue by one.
++public struct ZeroKitDrawablePacing {
++    /// Display-link frames skipped after a frame that waited for a refresh to get its drawable (the queue was full).
++    public private(set) var drainSkips = 0
++    /// Display-link frames skipped after a frame that got its drawable after a refresh without waiting for it: a
++    /// display-link callback that ran late, or a frame drawn outside the display link.
++    public private(set) var lateSkips = 0
++    private var lastDrawableTime = -CFTimeInterval.infinity
++    private var lastDrawableWaited = false
++
++    public init() {}
++
++    /// The last refresh at or before `time` of a display that refreshed at `refresh` and refreshes every `period`.
++    public static func refresh(atOrBefore time: CFTimeInterval, refresh: CFTimeInterval, period: CFTimeInterval) -> CFTimeInterval {
++        period > 0 ? refresh + ((time - refresh) / period).rounded(.down) * period : refresh
++    }
++
++    /// Whether a display-link frame that asks for a drawable at `time` takes one: `refresh` is the refresh the link
++    /// fired after (`timestamp`), `period` the interval to its target refresh. False, and counted, when the last frame
++    /// got its drawable after the last refresh before `time`.
++    public mutating func mayTakeDrawable(at time: CFTimeInterval, refresh: CFTimeInterval, period: CFTimeInterval) -> Bool {
++        guard lastDrawableTime > Self.refresh(atOrBefore: time, refresh: refresh, period: period) else { return true }
++        if lastDrawableWaited { drainSkips += 1 } else { lateSkips += 1 }
++        return false
++    }
++
++    /// A frame presented without a transaction asked for its drawable at `asked` and got it at `got`; `refresh` and
++    /// `period` as in `mayTakeDrawable` for a display-link frame, `refresh` nil for any other frame.
++    public mutating func tookDrawable(asked: CFTimeInterval, got: CFTimeInterval, refresh: CFTimeInterval?, period: CFTimeInterval) {
++        lastDrawableTime = got
++        lastDrawableWaited = refresh.map { Self.refresh(atOrBefore: got, refresh: $0, period: period) > asked } ?? false
++    }
++}
++
+ /// Thin macOS `CAMetalLayer`-backed host `NSView` powering ZeroKit surfaces with:
+ /// - **Zero AppKit UI controls** (single host view; 0 `NSTextView`, 0 `NSScrollView`, 0 `NSButton`)
+ /// - **Zero-lag synchronous live resize** (parent-driven `updateLayer()` + `presentsWithTransaction` + 8ms dedup)
+@@ -96,6 +138,8 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+         self.hoveredElementID = hoveredID
+     }
+     public private(set) var renderedFrameCount: Int = 0
++    /// One frame per display refresh, and the frames skipped for it.
++    public private(set) var drawablePacing = ZeroKitDrawablePacing()
+     public private(set) var lastStepMs: Double = 0
+     public private(set) var lastSceneBuildMs: Double = 0
+     /// Total main-thread app work for the most recent frame (`step + layout + buildScene + finishScene + Metal encode`).
+@@ -135,7 +179,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
              } else {
                  if !inLiveResize {
                      metalLayer.presentsWithTransaction = false
@@ -227,7 +285,7 @@ index eb7cfd3..be0fe68 100644
                      let scale = currentBackingScale()
                      let pxW = max(4, Int((bounds.width * CGFloat(scale)).rounded()))
                      let pxH = max(4, Int((bounds.height * CGFloat(scale)).rounded()))
-@@ -156,15 +156,13 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -156,9 +200,6 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
      /// Metal sees 0 render passes/s and Apple's GPU driver releases its ~193 MB idle driver heap.
      public var caretBlinkSettleSeconds: CFTimeInterval = 10.6
      private var idleReclaimWorkItem: DispatchWorkItem?
@@ -237,26 +295,20 @@ index eb7cfd3..be0fe68 100644
      private var appNapActivityToken: NSObjectProtocol?
      public private(set) var isCaretBlinkVisible: Bool = true
      private var isDirty: Bool = true
-     private var isRenderingFrame: Bool = false
-     private var syncPresentRestoreGen: UInt64 = 0
-     private var lastTickTime: CFTimeInterval = 0
-+    private var lastTargetTimestamp: CFTimeInterval = 0
-     private var lastPhysicsStepTime: CFTimeInterval = 0
-     private var lastActivityTime: CFTimeInterval = CACurrentMediaTime()
-     private var lastSyncResizeSizePx: (Int, Int) = (0, 0)
-@@ -209,9 +207,8 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -209,9 +250,9 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
          layer.pixelFormat = .bgra8Unorm
          layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
          layer.framebufferOnly = true
 -        // Double-buffered (2 drawables) at rest/normal scrolling saves 15–45 MB of Retina IOSurface memory;
 -        // dynamically bumped to 3 drawables during live resize so `presentsWithTransaction = true` never starves `nextDrawable()`!
 -        layer.maximumDrawableCount = 2
-+        // Triple-buffered (3 drawables) avoids nextDrawable() vsync blocking during 120Hz scrolling and live resize.
++        // Three drawables: a frame that reaches the screen a refresh late does not block the next `nextDrawable()`, and
++        // live resize (`presentsWithTransaction`) needs three. `ZeroKitDrawablePacing` keeps the queue from staying full.
 +        layer.maximumDrawableCount = 3
          layer.isOpaque = true
          layer.zPosition = 10
          layer.actions = Self.disabledLayerActions
-@@ -465,7 +462,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -465,7 +506,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
      public override func viewDidEndLiveResize() {
          super.viewDidEndLiveResize()
          metalLayer.presentsWithTransaction = false
@@ -265,7 +317,7 @@ index eb7cfd3..be0fe68 100644
          let scale = currentBackingScale()
          let pxW = max(4, Int((bounds.width * CGFloat(scale)).rounded()))
          let pxH = max(4, Int((bounds.height * CGFloat(scale)).rounded()))
-@@ -615,7 +612,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -615,7 +656,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
              DispatchQueue.main.async { [weak self] in
                  guard let self, self.syncPresentRestoreGen == gen, !self.effectiveLiveResize else { return }
                  self.metalLayer.presentsWithTransaction = false
@@ -274,31 +326,7 @@ index eb7cfd3..be0fe68 100644
              }
          }
          return submitted
-@@ -635,6 +632,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
-         if let dl = displayLink, dl.isPaused {
-             let wakeNow = CACurrentMediaTime()
-             lastTickTime = wakeNow
-+            lastTargetTimestamp = 0
-             lastPhysicsStepTime = wakeNow
-             compositor.timingRing.resetPresentedBaseline()
-             dl.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-@@ -769,6 +767,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
-                 idleSuspensionCount += 1
-             }
-             liveFPS = 0
-+            lastTargetTimestamp = 0
-             recentFrameTimestamps.removeAll(keepingCapacity: true)
-             let item = DispatchWorkItem { [weak self] in
-                 guard let self, self.isIdleSuspended else { return }
-@@ -804,6 +803,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
-             idleSuspensionCount += 1
-         }
-         liveFPS = 0
-+        lastTargetTimestamp = 0
-         recentFrameTimestamps.removeAll(keepingCapacity: true)
-         // Encode one final quiescent frame so on-screen telemetry visibly reflects "Idle · 0 Hz"
-         // before the display link stays completely asleep.
-@@ -824,17 +824,17 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -824,13 +865,13 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
  
      @objc fileprivate func handleDisplayLinkTick(_ link: CADisplayLink) {
          let now = CACurrentMediaTime()
@@ -309,54 +337,65 @@ index eb7cfd3..be0fe68 100644
 -            pendingDrawableDrainSkip = false
 -            return
 -        }
-+        let targetNow = link.targetTimestamp > 0 ? link.targetTimestamp : now
-+        let nominalDt = (link.targetTimestamp > link.timestamp && link.timestamp > 0)
-+            ? (link.targetTimestamp - link.timestamp)
-+            : (1.0 / 120.0)
-+        let vblankDt = Float(max(1.0 / 240.0, min(1.0 / 20.0, lastTargetTimestamp > 0 ? (targetNow - lastTargetTimestamp) : nominalDt)))
-+        lastTargetTimestamp = targetNow
-+        lastTickTime = targetNow
++        // Motion is stepped to the refresh its frame is shown at, not to when the callback runs, so it advances evenly
++        // however late a callback is.
++        let frameTime = link.targetTimestamp > 0 ? link.targetTimestamp : now
++        let dt = lastTickTime > 0 ? Float(max(1.0 / 240.0, min(1.0 / 20.0, frameTime - lastTickTime))) : (1.0 / 120.0)
++        lastTickTime = frameTime
++        let refresh = link.timestamp > 0 && link.targetTimestamp > link.timestamp
++            ? (time: link.timestamp, period: link.targetTimestamp - link.timestamp) : nil
  
          // Allow vblank-synced programmatic window resize sweeps to present cleanly once per vblank
          // (zero unaligned Timer drift, zero re-entrancy, zero double-render).
--        if controller?.prepareVBlankWindowFrame(now: now) == true {
-+        if controller?.prepareVBlankWindowFrame(now: targetNow) == true {
-             link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-             isDirty = false
-             return
-@@ -847,10 +847,10 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -847,10 +888,10 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
              return
          }
  
 -        let physDt = lastPhysicsStepTime > 0 ? Float(max(1.0 / 240.0, min(1.0 / 20.0, now - lastPhysicsStepTime))) : dt
 -        lastPhysicsStepTime = now
-+        let physDt = vblankDt
-+        lastPhysicsStepTime = targetNow
++        let physDt = lastPhysicsStepTime > 0 ? Float(max(1.0 / 240.0, min(1.0 / 20.0, frameTime - lastPhysicsStepTime))) : dt
++        lastPhysicsStepTime = frameTime
          let tStep0 = CACurrentMediaTime()
 -        let ctrlAnimating = controller?.step(dt: physDt, viewportPt: bounds.size, now: now) ?? false
-+        let ctrlAnimating = controller?.step(dt: physDt, viewportPt: bounds.size, now: targetNow) ?? false
++        let ctrlAnimating = controller?.step(dt: physDt, viewportPt: bounds.size, now: frameTime) ?? false
          lastStepMs = (CACurrentMediaTime() - tStep0) * 1000.0
          let hasVideo = controller?.hasActiveVideo ?? false
          let needsFrame = isDirty || ctrlAnimating || (lastScene?.isAnimating ?? false)
-@@ -861,7 +861,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
-                 link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
-                 if (now - lastVideoDrawTime) < (1.0 / 32.0) { return }
-                 lastVideoDrawTime = now
--                renderSingleFrame(dt: dt, scale: geom.scale, presentsWithTransaction: false)
-+                renderSingleFrame(dt: vblankDt, scale: geom.scale, presentsWithTransaction: false)
-                 return
-             }
-             if (now - lastActivityTime) >= 1.2 {
-@@ -872,7 +872,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -872,11 +913,13 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
  
          link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
          isDirty = false
 -        renderSingleFrame(dt: dt, scale: geom.scale, presentsWithTransaction: false)
-+        renderSingleFrame(dt: vblankDt, scale: geom.scale, presentsWithTransaction: false)
++        renderSingleFrame(dt: dt, scale: geom.scale, presentsWithTransaction: false, refresh: refresh)
      }
  
++    /// `refresh`: the display link's refresh and period for a frame drawn from its callback (`ZeroKitDrawablePacing`).
      @discardableResult
-@@ -931,12 +931,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+-    private func renderSingleFrame(dt: Float, scale: Float, presentsWithTransaction: Bool, isFinalIdleFrame: Bool = false) -> Bool {
++    private func renderSingleFrame(dt: Float, scale: Float, presentsWithTransaction: Bool, isFinalIdleFrame: Bool = false,
++                                   refresh: (time: CFTimeInterval, period: CFTimeInterval)? = nil) -> Bool {
+         guard !isRenderingFrame, let ctrl = controller, bounds.width > 1, bounds.height > 1 else { return false }
+         isRenderingFrame = true
+         defer { isRenderingFrame = false }
+@@ -910,8 +953,16 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+         syncCaretBlinkTimer()
+ 
+         let tDrawable0 = CACurrentMediaTime()
++        if let refresh, !effectiveSyncPresent,
++           !drawablePacing.mayTakeDrawable(at: tDrawable0, refresh: refresh.time, period: refresh.period) {
++            // A frame of this refresh interval is on its way already: this one is drawn at the next refresh.
++            lastScene?.releaseGeometryStorage()
++            isDirty = true
++            return false
++        }
+         guard let drawable = metalLayer.nextDrawable() else { return false }
+-        let drawableWaitMs = (CACurrentMediaTime() - tDrawable0) * 1000.0
++        let tDrawable1 = CACurrentMediaTime()
++        let drawableWaitMs = (tDrawable1 - tDrawable0) * 1000.0
+         let vsyncMs: Double = {
+             if let screen = window?.screen ?? NSScreen.main, screen.maximumFramesPerSecond > 0 {
+                 return 1000.0 / Double(screen.maximumFramesPerSecond)
+@@ -931,11 +982,8 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
          guard m.wasSubmitted else { return false }
          let totalAppWorkMs = lastStepMs + lastSceneBuildMs + m.cpuEncodeMs
          ctrl.didCommitFrame(totalAppWorkMs: totalAppWorkMs, cpuEncodeMs: m.cpuEncodeMs, gpuExecMs: m.gpuTimingValid ? m.gpuExecMs : nil)
@@ -365,12 +404,12 @@ index eb7cfd3..be0fe68 100644
 -        let frameWorkMs = m.cpuEncodeMs + (m.gpuTimingValid ? m.gpuExecMs : 0.0)
 -        if !presentsWithTransaction && !isFinalIdleFrame && drawableWaitMs > (0.5 * vsyncMs) && frameWorkMs < (0.7 * vsyncMs) {
 -            pendingDrawableDrainSkip = true
--        }
-+
++        if !effectiveSyncPresent {
++            drawablePacing.tookDrawable(asked: tDrawable0, got: tDrawable1, refresh: refresh?.time, period: refresh?.period ?? 0)
+         }
          renderedFrameCount += 1
  
-         if isFinalIdleFrame {
-@@ -1216,8 +1211,8 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -1216,8 +1264,8 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
      public override func scrollWheel(with event: NSEvent) {
          let pt = convert(event.locationInWindow, from: nil)
          let isPrecise = event.hasPreciseScrollingDeltas
@@ -381,7 +420,7 @@ index eb7cfd3..be0fe68 100644
          processScrollEvent(
              deltaX: dx,
              deltaY: dy,
-@@ -1280,20 +1275,24 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -1280,20 +1328,24 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
  
              var justLocked = false
              if scrollAxisLock == .undecided {
@@ -418,7 +457,7 @@ index eb7cfd3..be0fe68 100644
                  }
              }
  
-@@ -1334,15 +1333,23 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -1334,15 +1386,23 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
                      }
                  }
              case .vertical, .undecided:
@@ -450,7 +489,7 @@ index eb7cfd3..be0fe68 100644
                  }
                  if momentumEnded || cancelled {
                      scrollAxisLock = .undecided
-@@ -1350,10 +1357,20 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -1350,9 +1410,19 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
                  }
              }
          } else {
@@ -464,17 +503,15 @@ index eb7cfd3..be0fe68 100644
 +                isStatelessPrecise: false,
 +                viewportPt: bounds.size
 +            )
-         }
--        inputContext?.invalidateCharacterCoordinates()
--        requestRender(immediateWake: true)
++        }
 +        if hasMarkedText() || controller?.activeTextInputContext != nil {
 +            inputContext?.invalidateCharacterCoordinates()
-+        }
-+        requestRender()
+         }
+-        inputContext?.invalidateCharacterCoordinates()
+         requestRender(immediateWake: true)
      }
  
-     private func scheduleStatelessScrollEnd() {
-@@ -1379,7 +1396,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
+@@ -1379,7 +1449,7 @@ public final class ZeroKitCanvasView: NSView, @preconcurrency NSTextInputClient,
              }
          case .vertical, .undecided:
              if scrollGestureDispatchedBegan {

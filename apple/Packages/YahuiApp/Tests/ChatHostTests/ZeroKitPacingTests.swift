@@ -17,10 +17,10 @@ import Testing
 
     /// The link fires for the refresh shown at `target`: the scroll events come first, the step starts `lateMs` after
     /// the refresh before `target` and returns `asks`; with an `offset` a frame showing it is handed off `handoffMs`
-    /// after the step (2 ms) and the scene build (1 ms).
+    /// after the step (2 ms) and the scene build (1 ms), when the canvas has skipped `skips` frames so far.
     func tick(_ target: Double, lateMs: Double = 1, asks: Bool = true, events: Int = 0, glideEvents: Int = 0,
               glide: Bool = false, fingersOn: Bool = false, offset: Float? = nil, handoffMs: Double = 0.5,
-              enabled: Bool = true) {
+              skips: (drain: Int, late: Int) = (0, 0), enabled: Bool = true) {
         for _ in 0..<events { recorder.scrollEvent(momentum: false) }
         for _ in 0..<glideEvents { recorder.scrollEvent(momentum: true) }
         now = target - Self.period + lateMs / 1000
@@ -29,8 +29,9 @@ import Testing
         _ = recorder.stepEnded(asks)
         guard let offset else { return }
         now += 0.001 + handoffMs / 1000
-        recorder.frame(offset: offset, fingersOn: fingersOn, stepMs: 2, buildMs: 1, drawableWaitMs: 0.2, key: true,
-                       visible: false, nominalPeriod: Self.period)
+        recorder.frame(offset: offset, fingersOn: fingersOn, stepMs: 2, buildMs: 1, drawableWaitMs: 0.2,
+                       drainSkips: skips.drain, lateSkips: skips.late, key: true, visible: false,
+                       nominalPeriod: Self.period)
     }
 
     static func fields(_ line: String) -> [String: [Double]] {
@@ -94,6 +95,29 @@ struct ZeroKitPacingTests {
         #expect(Self.close(f["fu"], [0]), "the same speed throughout, also across the missing frames")
         #expect(f["me"] == [0, 0, 0] && f["md"] == [0, 0, 0])
         #expect(f["cv"] == [1] && f["key"] == [1] && f["vis"] == [0] && f["pg"] == [0])
+        #expect(f["sq"] == [0] && f["sl"] == [0])
+    }
+
+    /// The canvas's counts of skipped frames become the skips of each second: those before a second's first frame
+    /// count in that second, those before recording began in none.
+    @Test func skippedFramesAreCountedPerSecond() throws {
+        let rig = PacingRig()
+        // Recording begins with 3 + 5 skips counted already.
+        rig.tick(100, offset: 0, skips: (3, 5))
+        for k in 1..<60 {
+            // Frames skipped at refreshes 20 and 21 after late frames, at 40 after a wait for a drawable.
+            if k == 20 || k == 21 || k == 40 { continue }
+            let drain = k > 40 ? 4 : 3
+            let late = k > 21 ? 7 : 5
+            rig.tick(100 + Double(k) / 60, offset: Float(k), skips: (drain, late))
+        }
+        rig.tick(101, offset: 60, skips: (5, 7))
+        rig.recorder.flush(now: 102.3)
+        try #require(rig.lines.count == 2)
+        let a = PacingRig.fields(rig.lines[0]), b = PacingRig.fields(rig.lines[1])
+        #expect(a["sl"] == [2] && a["sq"] == [1])
+        #expect(b["sl"] == [0] && b["sq"] == [1], "skipped before the next second's first frame")
+        #expect(a["n"] == [57])
     }
 
     /// Target times that jitter around the refresh: the period stays the screen's and no refresh reads as missed.
@@ -111,7 +135,7 @@ struct ZeroKitPacingTests {
         #expect(f["miss"] == [0])
     }
 
-    /// Unevenness as the momentum tests define it, apart for fingers on and a glide.
+    /// Unevenness, apart for fingers on and a glide.
     @Test func unevennessIsTheLargestSpeedJumpOfEachPhase() throws {
         let rig = PacingRig()
         var offset: Float = 0

@@ -1296,12 +1296,6 @@ struct ZeroKitViewerSelectionText {
     private var isDirectTouchGestureActive: Bool = false
     private var isMomentumScrollActive: Bool = false
     private var lastMomentumEventTime: CFTimeInterval = 0
-    /// Trackpad momentum on its way to the frames: each frame takes its share by time (`step`).
-    private var momentum = ZeroKitMomentumResampler()
-    /// The frame time the last `step` was for.
-    private var lastStepNow: CFTimeInterval = 0
-    /// The time of the scroll event being handled, in place of the event's own timestamp (tests).
-    var scrollEventTimeForTesting: CFTimeInterval?
     /// Frame pacing, written to the log while the frame rate is shown.
     let pacing = ZeroKitPacingRecorder(kind: .viewer)
 
@@ -1355,8 +1349,7 @@ struct ZeroKitViewerSelectionText {
     }
 
     public var isScrollingInMotion: Bool {
-        isDirectTouchGestureActive || isMomentumScrollActive || momentum.isPending || isDraggingScrollbar || scroll.isInMotion
-            || highlightFlashAlpha > 0.01
+        isDirectTouchGestureActive || isMomentumScrollActive || isDraggingScrollbar || scroll.isInMotion || highlightFlashAlpha > 0.01
     }
 
     public func requestRender(immediateWake: Bool = false) {
@@ -1429,18 +1422,9 @@ struct ZeroKitViewerSelectionText {
     public func step(dt: Float, viewportPt: CGSize, now: CFTimeInterval) -> Bool {
         var active = false
         pacing.stepBegan(enabled: viewer?.model.preferences.showFrameRate == true, target: now,
-                         momentum: momentum.isPending || isMomentumScrollActive)
-        lastStepNow = now
+                         momentum: isMomentumScrollActive)
         if isMomentumScrollActive && (now - lastMomentumEventTime) > 0.10 {
             isMomentumScrollActive = false
-        }
-        if momentum.isPending {
-            let travel = momentum.take(frameTime: now, frameInterval: Double(dt))
-            if travel != 0 {
-                scroll.snapTo(max(0, min(scroll.maxOffset, scroll.offset + travel)))
-                scrollbarHoldRemaining = 0.7
-            }
-            active = true
         }
         if scroll.step(dt: dt) {
             active = true
@@ -2885,14 +2869,9 @@ struct ZeroKitViewerSelectionText {
                                      isStatelessPrecise: Bool, viewportPt: CGSize) {
         _ = viewportPt
         pacing.scrollEvent(momentum: isPrecise && isMomentum)
-        let eventTime = scrollEventTimeForTesting ?? currentScrollEventTimestamp() ?? lastStepNow
         if began {
             isDirectTouchGestureActive = isPrecise && !isMomentum
             isMomentumScrollActive = false
-            if !isMomentum {
-                // A new touch stops a glide at once: the momentum travel still on its way is dropped.
-                momentum.clear()
-            }
         }
         if isPrecise && isMomentum {
             isMomentumScrollActive = !ended
@@ -2900,13 +2879,7 @@ struct ZeroKitViewerSelectionText {
         } else if !isPrecise {
             isMomentumScrollActive = false
         }
-        if isPrecise && isMomentum {
-            // Momentum reaches the view by time: each frame takes its share (`step`).
-            momentum.add(deltaY, at: eventTime)
-        } else if isPrecise {
-            if !isStatelessPrecise {
-                momentum.mark(at: eventTime)
-            }
+        if isPrecise {
             let next = max(0, min(scroll.maxOffset, scroll.offset + deltaY))
             scroll.snapTo(next)
         } else {
