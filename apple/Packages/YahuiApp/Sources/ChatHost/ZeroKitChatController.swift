@@ -392,8 +392,8 @@ import simd
         let text: String
         /// Text: its advance over the line; code: the chip; math: the drawn image; marker: its glyph box.
         let rectPt: CGRect
-        /// The y the text is drawn at (text, code, marker).
-        let textYPt: Float
+        /// The baseline the text is drawn on (text, code, marker, a formula's source); a formula image's baseline.
+        let baselinePt: Float
         let lineRectPt: CGRect
         let image: CGImage?
     }
@@ -3620,7 +3620,7 @@ import simd
             _ = ctx.drawSymbol(kindSym, centerXPt: Float(headerRect.minX) + 23, centerYPt: Float(headerRect.midY),
                                pointSize: 11, role: .medium, color: palette.textSecondary, opacity: alpha, clipPt: rowClip, layer: .cards)
 
-            let nameW = ctx.drawText(tc.name, xPt: Float(headerRect.minX) + 34, yPt: Float(headerRect.midY) - 7.5,
+            let nameW = ctx.drawText(tc.name, xPt: Float(headerRect.minX) + 34, lineTopPt: Float(headerRect.midY) - 7.5,
                                      role: .medium, sizePt: CGFloat(12.5 * zoom), color: palette.textPrimary,
                                      opacity: alpha, clipPt: rowClip, layer: .cards)
 
@@ -3662,7 +3662,7 @@ import simd
                 let durStr = durMs < 1000 ? "<1s" : String(format: "%ds", Int((Double(durMs) / 1000.0).rounded()))
                 let dw = Float(ctx.atlas.measureWidth(text: durStr, role: .mono, sizePt: 11))
                 rightEdge -= dw
-                ctx.drawText(durStr, xPt: rightEdge, yPt: Float(headerRect.midY) - 7,
+                ctx.drawText(durStr, xPt: rightEdge, lineTopPt: Float(headerRect.midY) - 7,
                              role: .mono, sizePt: 11, color: palette.textSecondary, opacity: alpha, clipPt: rowClip, layer: .cards)
                 rightEdge -= 8
             }
@@ -3670,7 +3670,7 @@ import simd
             if let fact = tc.endFact, !fact.isEmpty {
                 let fw = Float(ctx.atlas.measureWidth(text: fact, role: .monoMedium, sizePt: 11))
                 rightEdge -= fw
-                ctx.drawText(fact, xPt: rightEdge, yPt: Float(headerRect.midY) - 7,
+                ctx.drawText(fact, xPt: rightEdge, lineTopPt: Float(headerRect.midY) - 7,
                              role: .monoMedium, sizePt: 11, color: palette.textSecondary, opacity: alpha, clipPt: rowClip, layer: .cards)
                 rightEdge -= 8
             }
@@ -3684,7 +3684,7 @@ import simd
                 let failWord = tc.state == "rejected" ? "Rejected" : (tc.exitCode.map { "Failed · exit \($0)" } ?? "Failed")
                 let fw = Float(ctx.atlas.measureWidth(text: failWord, role: .medium, sizePt: 11))
                 rightEdge -= fw
-                ctx.drawText(failWord, xPt: rightEdge, yPt: Float(headerRect.midY) - 7,
+                ctx.drawText(failWord, xPt: rightEdge, lineTopPt: Float(headerRect.midY) - 7,
                              role: .medium, sizePt: 11, color: palette.danger, opacity: alpha, clipPt: rowClip, layer: .cards)
                 rightEdge -= 8
             default:
@@ -3695,7 +3695,7 @@ import simd
             if !sumText.isEmpty {
                 let sumX = Float(headerRect.minX) + 42 + nameW
                 let availSum = max(30, CGFloat(rightEdge - sumX))
-                ctx.drawText(sumText, xPt: sumX, yPt: Float(headerRect.midY) - 7,
+                ctx.drawText(sumText, xPt: sumX, lineTopPt: Float(headerRect.midY) - 7,
                              role: .mono, sizePt: CGFloat(11.5 * zoom), color: palette.textSecondary, opacity: alpha,
                              maxWidthPt: availSum, clipPt: rowClip, layer: .cards)
             }
@@ -3965,16 +3965,16 @@ import simd
             if let badge = sec.statusBadge, !badge.isEmpty {
                 let bw = Float(ctx.atlas.measureWidth(text: badge, role: .medium, sizePt: 11.5))
                 rightX -= bw
-                ctx.drawText(badge, xPt: rightX, yPt: Float(headRect.midY) - 7, role: .medium, sizePt: 11.5,
+                ctx.drawText(badge, xPt: rightX, lineTopPt: Float(headRect.midY) - 7, role: .medium, sizePt: 11.5,
                              color: sec.isStatusError ? palette.danger : palette.success, opacity: alpha, clipPt: clip, layer: .cards)
                 rightX -= 8
             }
-            let titleW = ctx.drawText(sec.title, xPt: Float(headRect.minX) + 10, yPt: Float(headRect.midY) - 7,
+            let titleW = ctx.drawText(sec.title, xPt: Float(headRect.minX) + 10, lineTopPt: Float(headRect.midY) - 7,
                                       role: .medium, sizePt: CGFloat(11.5 * zoom), color: palette.textSecondary,
                                       opacity: alpha, clipPt: clip, layer: .cards)
             if let cmdLine = sec.headerCode, !cmdLine.isEmpty {
                 let cmdX = Float(headRect.minX) + 18 + titleW
-                ctx.drawText(cmdLine, xPt: cmdX, yPt: Float(headRect.midY) - 7, role: .mono, sizePt: CGFloat(11.5 * zoom),
+                ctx.drawText(cmdLine, xPt: cmdX, lineTopPt: Float(headRect.midY) - 7, role: .mono, sizePt: CGFloat(11.5 * zoom),
                              color: palette.textPrimary, opacity: alpha, maxWidthPt: max(30, CGFloat(rightX - cmdX)),
                              clipPt: clip, layer: .cards)
             }
@@ -4176,7 +4176,7 @@ import simd
                     let s = "−\(rem)"
                     let sw = Float(ctx.atlas.measureWidth(text: s, role: .monoMedium, sizePt: 11))
                     rx -= sw
-                    ctx.drawText(s, xPt: rx, yPt: Float(headRect.midY) - 6.5, role: .monoMedium, sizePt: 11,
+                    ctx.drawText(s, xPt: rx, lineTopPt: Float(headRect.midY) - 6.5, role: .monoMedium, sizePt: 11,
                                  color: palette.diffRemoveText, opacity: alpha, clipPt: clip, layer: .cards)
                     rx -= 6
                 }
@@ -4184,11 +4184,11 @@ import simd
                     let s = "+\(add)"
                     let sw = Float(ctx.atlas.measureWidth(text: s, role: .monoMedium, sizePt: 11))
                     rx -= sw
-                    ctx.drawText(s, xPt: rx, yPt: Float(headRect.midY) - 6.5, role: .monoMedium, sizePt: 11,
+                    ctx.drawText(s, xPt: rx, lineTopPt: Float(headRect.midY) - 6.5, role: .monoMedium, sizePt: 11,
                                  color: palette.diffAddText, opacity: alpha, clipPt: clip, layer: .cards)
                     rx -= 6
                 }
-                ctx.drawText(df.path, xPt: Float(headRect.minX) + 10, yPt: Float(headRect.midY) - 7,
+                ctx.drawText(df.path, xPt: Float(headRect.minX) + 10, lineTopPt: Float(headRect.midY) - 7,
                              role: .mono, sizePt: CGFloat(11.5 * zoom), color: palette.textPrimary, opacity: alpha,
                              maxWidthPt: max(40, CGFloat(rx - Float(headRect.minX) - 14)), clipPt: clip, layer: .cards)
                 ctx.addRect(CGRect(x: xPt, y: headRect.maxY, width: widthPt, height: 0.75),
@@ -4351,14 +4351,14 @@ import simd
         let cy = Float(rect.midY) + yOffset
         _ = ctx.drawSymbol(step.icon, centerXPt: Float(rect.minX) + 8, centerYPt: cy,
                            pointSize: 10.5, role: .medium, color: palette.textSecondary, opacity: opacity, clipPt: clip, layer: .cards)
-        let titleW = ctx.drawText(step.title, xPt: Float(rect.minX) + 20, yPt: cy - 7,
+        let titleW = ctx.drawText(step.title, xPt: Float(rect.minX) + 20, lineTopPt: cy - 7,
                                   role: .medium, sizePt: CGFloat(12 * zoom),
                                   color: step.isThinking ? palette.textSecondary : palette.textPrimary,
                                   opacity: opacity, clipPt: clip, layer: .cards)
         if let detail = step.detail, !detail.isEmpty {
             let dx = Float(rect.minX) + 26 + titleW
             let availW = max(20, Float(rect.maxX) - dx - 8)
-            ctx.drawText(detail, xPt: dx, yPt: cy - 6.5, role: .mono, sizePt: CGFloat(11 * zoom),
+            ctx.drawText(detail, xPt: dx, lineTopPt: cy - 6.5, role: .mono, sizePt: CGFloat(11 * zoom),
                          color: palette.textSecondary, opacity: opacity * 0.88,
                          maxWidthPt: CGFloat(availW), clipPt: clip, layer: .cards)
         }
@@ -4557,15 +4557,15 @@ import simd
         _ = ctx.drawSymbol("pencil.line", centerXPt: Float(headRect.minX) + 14, centerYPt: Float(headRect.midY),
                            pointSize: 11, role: .medium, color: palette.textSecondary, opacity: alpha, clipPt: rowClip, layer: .cards)
         let label = chg.filesChanged == 1 ? "Edited 1 file" : "Edited \(chg.filesChanged) files"
-        let lw = ctx.drawText(label, xPt: Float(headRect.minX) + 26, yPt: Float(headRect.midY) - 7,
+        let lw = ctx.drawText(label, xPt: Float(headRect.minX) + 26, lineTopPt: Float(headRect.midY) - 7,
                               role: .semibold, sizePt: CGFloat(12 * zoom), color: palette.textPrimary,
                               opacity: alpha, clipPt: rowClip, layer: .cards)
         var statX = Float(headRect.minX) + 34 + lw
         let addStr = "+\(chg.addedLines)"
-        statX += ctx.drawText(addStr, xPt: statX, yPt: Float(headRect.midY) - 6.5, role: .monoMedium, sizePt: 11.5,
+        statX += ctx.drawText(addStr, xPt: statX, lineTopPt: Float(headRect.midY) - 6.5, role: .monoMedium, sizePt: 11.5,
                               color: palette.diffAddText, opacity: alpha, clipPt: rowClip, layer: .cards) + 6
         let remStr = "−\(chg.removedLines)"
-        _ = ctx.drawText(remStr, xPt: statX, yPt: Float(headRect.midY) - 6.5, role: .monoMedium, sizePt: 11.5,
+        _ = ctx.drawText(remStr, xPt: statX, lineTopPt: Float(headRect.midY) - 6.5, role: .monoMedium, sizePt: 11.5,
                          color: palette.diffRemoveText, opacity: alpha, clipPt: rowClip, layer: .cards)
 
         if canOpen {
@@ -4608,25 +4608,25 @@ import simd
             ctx.addRect(badgeRect, radiusPt: 4, fill: badgeCol.withAlpha(0.16), border: badgeCol.withAlpha(0.45),
                         borderWidthPt: 0.6, opacity: alpha, clipPt: rowClip, layer: .cards)
             let stW = Float(ctx.atlas.measureWidth(text: file.status, role: .monoMedium, sizePt: 10))
-            ctx.drawText(file.status, xPt: Float(badgeRect.midX) - stW * 0.5, yPt: Float(badgeRect.minY) + 1.5,
+            ctx.drawText(file.status, xPt: Float(badgeRect.midX) - stW * 0.5, lineTopPt: Float(badgeRect.minY) + 1.5,
                          role: .monoMedium, sizePt: 10, color: badgeCol, opacity: alpha, clipPt: rowClip, layer: .cards)
 
             var rx = Float(fileRect.maxX) - 10
             let fRem = "−\(file.removed)"
             let fRemW = Float(ctx.atlas.measureWidth(text: fRem, role: .monoMedium, sizePt: 11))
             rx -= fRemW
-            ctx.drawText(fRem, xPt: rx, yPt: Float(fileRect.midY) - 6.5, role: .monoMedium, sizePt: 11,
+            ctx.drawText(fRem, xPt: rx, lineTopPt: Float(fileRect.midY) - 6.5, role: .monoMedium, sizePt: 11,
                          color: palette.diffRemoveText, opacity: alpha, clipPt: rowClip, layer: .cards)
             rx -= 6
             let fAdd = "+\(file.added)"
             let fAddW = Float(ctx.atlas.measureWidth(text: fAdd, role: .monoMedium, sizePt: 11))
             rx -= fAddW
-            ctx.drawText(fAdd, xPt: rx, yPt: Float(fileRect.midY) - 6.5, role: .monoMedium, sizePt: 11,
+            ctx.drawText(fAdd, xPt: rx, lineTopPt: Float(fileRect.midY) - 6.5, role: .monoMedium, sizePt: 11,
                          color: palette.diffAddText, opacity: alpha, clipPt: rowClip, layer: .cards)
             rx -= 8
 
             let name = displayRelativePath(file.path) + (file.status == "R" && file.moveTo != nil ? " → \(displayRelativePath(file.moveTo!))" : "")
-            ctx.drawText(name, xPt: Float(badgeRect.maxX) + 8, yPt: Float(fileRect.midY) - 7,
+            ctx.drawText(name, xPt: Float(badgeRect.maxX) + 8, lineTopPt: Float(fileRect.midY) - 7,
                          role: .mono, sizePt: CGFloat(11.5 * zoom), color: palette.textPrimary,
                          opacity: alpha, maxWidthPt: max(40, CGFloat(rx) - badgeRect.maxX - 10),
                          clipPt: rowClip, layer: .cards)
@@ -4889,22 +4889,24 @@ import simd
             let ind = Float(min(5, indent)) * 18 + 20
             let lines = wrappedTextBlock(inlines, blockCacheKey: blockCacheKey, widthPt: max(100, widthPt - ind), sizePt: sz,
                                          lineHeight: 19.5 * zoom, extraHeight: 3, palette: palette, atlas: ctx.atlas).lines
-            // The marker sits on the first line's text line, also when a formula makes that line taller.
+            // The marker sits on the first line's text line and baseline, also when a formula makes that line taller.
             let markerTop = yPt + (lines.first?.textTopPt ?? 0)
+            let markerBaseline = yPt + (lines.first?.baselinePt ?? inlineTextBaseline(textHeight: 19.5 * zoom, sizePt: sz, atlas: ctx.atlas))
             if let task {
                 let sym = task == .checked ? "checkmark.square.fill" : "square"
                 let col = task == .checked ? palette.link : palette.textSecondary
                 _ = ctx.drawSymbol(sym, centerXPt: xPt + ind - 10, centerYPt: markerTop + 9.5 * zoom, pointSize: 12.5 * CGFloat(zoom),
                                    role: .medium, color: col, opacity: alpha, clipPt: clip, layer: .cards)
             } else {
-                ctx.drawText(marker, xPt: xPt + ind - 15, yPt: markerTop + 1, role: .semibold, sizePt: sz,
+                ctx.drawText(marker, xPt: xPt + ind - 15, baselinePt: markerBaseline, role: .semibold, sizePt: sz,
                              color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
                 if drawnInlinePieces != nil {
                     let mw = CGFloat(ctx.atlas.measureWidth(text: marker, role: .semibold, sizePt: sz))
+                    let markerY = markerBaseline - Float(CTFontGetAscent(ctx.atlas.font(role: .semibold, sizePt: sz)))
                     drawnInlinePieces?.append(DrawnInlinePiece(
                         blockID: blockID, line: lineOrd, kind: .marker, text: marker,
-                        rectPt: CGRect(x: CGFloat(xPt + ind - 15), y: CGFloat(markerTop + 1), width: mw, height: sz),
-                        textYPt: markerTop + 1, lineRectPt: .zero, image: nil))
+                        rectPt: CGRect(x: CGFloat(xPt + ind - 15), y: CGFloat(markerY), width: mw, height: sz),
+                        baselinePt: markerBaseline, lineRectPt: .zero, image: nil))
                 }
             }
             var cy = yPt
@@ -5604,6 +5606,8 @@ import simd
         let textHeightPt: Float
         /// The text baseline from the top of the line.
         let baselinePt: Float
+        /// Per segment, a text segment's shaped ascent (`GlyphAtlas.shapedAscentPt`); nil for a formula or without an atlas.
+        let textAscentsPt: [Float?]
     }
 
     /// One piece a line may break before (or must keep with what precedes it): a word with the spaces after
@@ -5907,6 +5911,7 @@ import simd
             var end = end
             while true {
                 var segments: [InlineSegment] = []
+                var ascents: [Float?] = []
                 var total: Float = 0
                 var above: Float = 0
                 var below: Float = 0
@@ -5915,6 +5920,8 @@ import simd
                     guard let r = run else { return }
                     let w = measureInlineTextWidth(r.text, style: r.style, sizePt: sizePt, atlas: atlas, leadingIcon: r.icon)
                     segments.append(.text(r.text, r.style, w, leadingIcon: r.icon))
+                    let (role, sz, _) = fontMetrics(for: r.style, baseSize: sizePt)
+                    ascents.append(atlas?.shapedAscentPt(r.text, role: role, sizePt: sz))
                     total += w
                     run = nil
                 }
@@ -5930,6 +5937,7 @@ import simd
                     case .math(_, _, let box):
                         flushRun()
                         segments.append(atoms[k].segment)
+                        ascents.append(nil)
                         total += box.widthPt
                         if box.asset != nil {
                             above = max(above, box.ascentPt - baseline)
@@ -5944,7 +5952,8 @@ import simd
                 }
                 let top = growth(above)
                 lines.append(WrappedInlineLine(segments: segments, widthPt: total, heightPt: lineHeight + top + growth(below),
-                                               textTopPt: top, textHeightPt: lineHeight, baselinePt: top + baseline))
+                                               textTopPt: top, textHeightPt: lineHeight, baselinePt: top + baseline,
+                                               textAscentsPt: ascents))
                 return end
             }
         }
@@ -5990,7 +5999,8 @@ import simd
             lineW = 0
         }
         return lines.isEmpty
-            ? [WrappedInlineLine(segments: [], widthPt: 0, heightPt: lineHeight, textTopPt: 0, textHeightPt: lineHeight, baselinePt: baseline)]
+            ? [WrappedInlineLine(segments: [], widthPt: 0, heightPt: lineHeight, textTopPt: 0, textHeightPt: lineHeight, baselinePt: baseline,
+                                 textAscentsPt: [])]
             : lines
     }
 
@@ -6016,6 +6026,7 @@ import simd
         let bandTop = yPt + line.textTopPt
         let bandH = line.textHeightPt
         let lineRect = CGRect(x: CGFloat(xPt), y: CGFloat(yPt), width: CGFloat(line.widthPt), height: CGFloat(line.heightPt))
+        let baseline = yPt + line.baselinePt
 
         for (idx, seg) in line.segments.enumerated() {
             switch seg {
@@ -6067,8 +6078,8 @@ import simd
                     )
                 }
 
-                let textY = bandTop + inlineTextInset(textHeight: bandH, sizePt: sz)
-                ctx.drawText(str, xPt: cx + inset + iconAdv, yPt: textY, role: role, sizePt: sz,
+                // Every piece, a chip's text too, on the line's baseline.
+                ctx.drawText(str, xPt: cx + inset + iconAdv, baselinePt: baseline, ascentPt: line.textAscentsPt[idx], role: role, sizePt: sz,
                              color: col, opacity: alpha, clipPt: clip, layer: .cards)
                 if drawnInlinePieces != nil {
                     let pieceRect = style.isCode
@@ -6076,7 +6087,7 @@ import simd
                         : CGRect(x: CGFloat(cx), y: CGFloat(yPt), width: CGFloat(totalW), height: CGFloat(line.heightPt))
                     drawnInlinePieces?.append(DrawnInlinePiece(
                         blockID: blockID, line: lineOrd, kind: style.isCode ? .code : .text, text: str, rectPt: pieceRect,
-                        textYPt: textY, lineRectPt: lineRect, image: nil))
+                        baselinePt: baseline, lineRectPt: lineRect, image: nil))
                 }
 
                 if style.isStrikethrough {
@@ -6093,7 +6104,7 @@ import simd
                 if let asset = box.asset {
                     let texKey = "math:I:\(Int(Float(sizePt).rounded())):\(palette.textPrimaryHex):\(tex.hashValue)"
                     // The formula's baseline on the text baseline, its ink `inlineMathSidePt` from its neighbours.
-                    let dest = CGRect(x: CGFloat(cx + box.imageXPt), y: CGFloat(yPt + line.baselinePt + box.imageYPt),
+                    let dest = CGRect(x: CGFloat(cx + box.imageXPt), y: CGFloat(baseline + box.imageYPt),
                                       width: asset.pointSize.width, height: asset.pointSize.height)
                     if let mtlTex = texture(forKey: texKey, asset: asset) {
                         ctx.addIconSprite(dest, texture: mtlTex, opacity: alpha, clipPt: clip, layer: .cards)
@@ -6107,19 +6118,18 @@ import simd
                     registerHit(ctx, HitRegion(id: hitId, rectPt: hitRect, clipRectPt: clip, zOrder: 5, role: .group, label: raw))
                     if drawnInlinePieces != nil {
                         drawnInlinePieces?.append(DrawnInlinePiece(
-                            blockID: blockID, line: lineOrd, kind: .math, text: raw, rectPt: dest, textYPt: 0,
+                            blockID: blockID, line: lineOrd, kind: .math, text: raw, rectPt: dest, baselinePt: baseline,
                             lineRectPt: lineRect, image: asset.cgImage))
                     }
                 } else {
                     let fallback = ZeroKitRichBlockRasterizer.prettifyTeXFallback(tex)
                     let chipRect = CGRect(x: CGFloat(cx), y: CGFloat(bandTop + 1), width: CGFloat(box.widthPt), height: CGFloat(bandH - 3))
-                    let textY = bandTop + inlineTextInset(textHeight: bandH, sizePt: sizePt)
                     ctx.addRect(chipRect, radiusPt: 4, fill: palette.codeBg, opacity: alpha, clipPt: clip, layer: .cards)
-                    ctx.drawText(fallback, xPt: cx + 4, yPt: textY, role: .serifMedium, sizePt: sizePt,
+                    ctx.drawText(fallback, xPt: cx + 4, baselinePt: baseline, role: .serifMedium, sizePt: sizePt,
                                  color: palette.textPrimary, opacity: alpha, clipPt: clip, layer: .cards)
                     if drawnInlinePieces != nil {
                         drawnInlinePieces?.append(DrawnInlinePiece(
-                            blockID: blockID, line: lineOrd, kind: .math, text: raw, rectPt: chipRect, textYPt: textY,
+                            blockID: blockID, line: lineOrd, kind: .math, text: raw, rectPt: chipRect, baselinePt: baseline,
                             lineRectPt: lineRect, image: nil))
                     }
                 }

@@ -143,8 +143,8 @@ struct ZeroKitInlineLayoutTests {
                     continue
                 }
                 let plainH = plain.pieces[0].lineRectPt.height
-                let plainChipTop = plainChip.rectPt.minY - CGFloat(plainFirstText.textYPt)
-                let plainMarkerOffset = plainMarker.textYPt - plainFirstText.textYPt
+                let plainChipTop = plainChip.rectPt.minY - CGFloat(plainFirstText.baselinePt)
+                let plainMarkerOffset = plainMarker.baselinePt - plainFirstText.baselinePt
                 let spaceW = CGFloat(controller.lastAtlas?.measureWidth(text: " ", role: .regular, sizePt: 13.5) ?? 4)
 
                 for chipName in ["math_chip", "sub_chip", "neq_chip", "set_chip"] {
@@ -165,11 +165,11 @@ struct ZeroKitInlineLayoutTests {
                     // A2: chips keep their height and their place on the text line.
                     #expect(abs(chip.rectPt.height - plainChip.rectPt.height) <= 0.5,
                             "\(chipName): chip \(chip.rectPt.height) pt tall, plain chip \(plainChip.rectPt.height) pt")
-                    #expect(abs((chip.rectPt.minY - CGFloat(firstText.textYPt)) - plainChipTop) <= 0.5,
-                            "\(chipName): chip top \(chip.rectPt.minY - CGFloat(firstText.textYPt)) pt from the text, plain \(plainChipTop) pt")
+                    #expect(abs((chip.rectPt.minY - CGFloat(firstText.baselinePt)) - plainChipTop) <= 0.5,
+                            "\(chipName): chip top \(chip.rectPt.minY - CGFloat(firstText.baselinePt)) pt from the text, plain \(plainChipTop) pt")
                     // A3: the marker sits where it sits on a plain item, relative to the first line's text.
-                    #expect(abs((marker.textYPt - firstText.textYPt) - plainMarkerOffset) <= 0.5,
-                            "\(chipName): marker \(marker.textYPt - firstText.textYPt) pt from the text, plain \(plainMarkerOffset) pt")
+                    #expect(abs((marker.baselinePt - firstText.baselinePt) - plainMarkerOffset) <= 0.5,
+                            "\(chipName): marker \(marker.baselinePt - firstText.baselinePt) pt from the text, plain \(plainMarkerOffset) pt")
                     #expect(abs(marker.rectPt.height - plainMarker.rectPt.height) <= 0.01)
                     // A4: a formula leaves no more than the source space (plus a hair) on either side.
                     for (i, p) in ml.pieces.enumerated() where p.kind == .math {
