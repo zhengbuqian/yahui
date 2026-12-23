@@ -15,14 +15,12 @@ extension RenderContext {
         topPt + Float(CTFontGetAscent(atlas.font(role: role, sizePt: sizePt)))
     }
 
-    /// Draws `text` with its baseline at `baselinePt` and returns its advance. `ascentPt`: the text's shaped ascent
-    /// when the caller keeps it (`GlyphAtlas.shapedAscentPt`), so a cached layout does not shape the text twice a frame.
+    /// Draws `text` with its baseline at `baselinePt` and returns its advance.
     @discardableResult
     func drawText(
         _ text: String,
         xPt: Float,
         baselinePt: Float,
-        ascentPt: Float? = nil,
         role: FontRole,
         sizePt: CGFloat,
         color: SIMD4<Float>,
@@ -32,7 +30,11 @@ extension RenderContext {
         layer: RenderLayer
     ) -> Float {
         guard !text.isEmpty else { return 0 }
-        let ascent = ascentPt ?? atlas.shapeLine(text: text, role: role, sizePt: sizePt, scale: scale).ascentPt
+        // Text that may fall back to another font takes the ascent of the line the draw shapes (and caches) anyway.
+        let ascent = atlas.ownFontAscentPt(text, role: role, sizePt: sizePt) ?? {
+            GlyphAtlas.ascentShapings += 1
+            return atlas.shapeLine(text: text, role: role, sizePt: sizePt, scale: scale).ascentPt
+        }()
         return drawText(text, xPt: xPt, yPt: baselinePt - ascent, role: role, sizePt: sizePt, color: color,
                         opacity: opacity, maxWidthPt: maxWidthPt, clipPt: clipPt, layer: layer)
     }
@@ -79,15 +81,13 @@ extension RenderContext {
 }
 
 extension GlyphAtlas {
-    /// The ascent `shapeLine` gives `text` (left to right) in `role` at `sizePt`: that of the tallest font its glyphs
-    /// come from. Independent of the drawing scale.
-    func shapedAscentPt(_ text: String, role: FontRole, sizePt: CGFloat) -> Float {
-        guard !text.isEmpty else { return Float(sizePt * 0.8) }
-        let attr = NSAttributedString(string: text, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): font(role: role, sizePt: sizePt)
-        ])
-        var ascent: CGFloat = 0
-        _ = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(attr), &ascent, nil, nil)
-        return Float(ascent)
+    /// How many pieces `drawText(_:xPt:baselinePt:…)` shaped to learn their ascent.
+    nonisolated(unsafe) static var ascentShapings = 0
+
+    /// The ascent of `role`'s font at `sizePt` when every glyph of `text` comes from that font, nil when one may fall
+    /// back to another. Every role's font holds all of printable ASCII, so such text needs no shaping to know it.
+    func ownFontAscentPt(_ text: String, role: FontRole, sizePt: CGFloat) -> Float? {
+        guard text.utf8.allSatisfy({ (0x20...0x7E).contains($0) }) else { return nil }
+        return Float(CTFontGetAscent(font(role: role, sizePt: sizePt)))
     }
 }

@@ -5610,8 +5610,6 @@ import simd
         let textHeightPt: Float
         /// The text baseline from the top of the line.
         let baselinePt: Float
-        /// Per segment, a text segment's shaped ascent (`GlyphAtlas.shapedAscentPt`); nil for a formula or without an atlas.
-        let textAscentsPt: [Float?]
     }
 
     /// One piece a line may break before (or must keep with what precedes it): a word with the spaces after
@@ -5915,7 +5913,6 @@ import simd
             var end = end
             while true {
                 var segments: [InlineSegment] = []
-                var ascents: [Float?] = []
                 var total: Float = 0
                 var above: Float = 0
                 var below: Float = 0
@@ -5924,8 +5921,6 @@ import simd
                     guard let r = run else { return }
                     let w = measureInlineTextWidth(r.text, style: r.style, sizePt: sizePt, atlas: atlas, leadingIcon: r.icon)
                     segments.append(.text(r.text, r.style, w, leadingIcon: r.icon))
-                    let (role, sz, _) = fontMetrics(for: r.style, baseSize: sizePt)
-                    ascents.append(atlas?.shapedAscentPt(r.text, role: role, sizePt: sz))
                     total += w
                     run = nil
                 }
@@ -5941,7 +5936,6 @@ import simd
                     case .math(_, _, let box):
                         flushRun()
                         segments.append(atoms[k].segment)
-                        ascents.append(nil)
                         total += box.widthPt
                         if box.asset != nil {
                             above = max(above, box.ascentPt - baseline)
@@ -5956,8 +5950,7 @@ import simd
                 }
                 let top = growth(above)
                 lines.append(WrappedInlineLine(segments: segments, widthPt: total, heightPt: lineHeight + top + growth(below),
-                                               textTopPt: top, textHeightPt: lineHeight, baselinePt: top + baseline,
-                                               textAscentsPt: ascents))
+                                               textTopPt: top, textHeightPt: lineHeight, baselinePt: top + baseline))
                 return end
             }
         }
@@ -6003,8 +5996,7 @@ import simd
             lineW = 0
         }
         return lines.isEmpty
-            ? [WrappedInlineLine(segments: [], widthPt: 0, heightPt: lineHeight, textTopPt: 0, textHeightPt: lineHeight, baselinePt: baseline,
-                                 textAscentsPt: [])]
+            ? [WrappedInlineLine(segments: [], widthPt: 0, heightPt: lineHeight, textTopPt: 0, textHeightPt: lineHeight, baselinePt: baseline)]
             : lines
     }
 
@@ -6083,7 +6075,7 @@ import simd
                 }
 
                 // Every piece, a chip's text too, on the line's baseline.
-                ctx.drawText(str, xPt: cx + inset + iconAdv, baselinePt: baseline, ascentPt: line.textAscentsPt[idx], role: role, sizePt: sz,
+                ctx.drawText(str, xPt: cx + inset + iconAdv, baselinePt: baseline, role: role, sizePt: sz,
                              color: col, opacity: alpha, clipPt: clip, layer: .cards)
                 if drawnInlinePieces != nil {
                     let pieceRect = style.isCode
