@@ -22,10 +22,10 @@ struct PaneBackgroundTests {
 
     private func close(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-9 }
 
-    @Test func aFreshInstallIsTranslucentAtEightyPercent() {
+    @Test func aFreshInstallIsTranslucentAtFiftyPercent() {
         #expect(Option.default == .translucent)
-        #expect(PaneBackground.defaultOpacity == 0.8)
-        #expect(PaneBackground.default == mac(.translucent, 0.8), "the Mac, where these tests run")
+        #expect(PaneBackground.defaultOpacity == 0.5)
+        #expect(PaneBackground.default == mac(.translucent, 0.5), "the Mac, where these tests run")
     }
 
     @Test func theOpacityIsFiftyToOneHundredPercent() {

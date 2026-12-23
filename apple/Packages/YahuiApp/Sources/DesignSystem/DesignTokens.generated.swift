@@ -792,7 +792,7 @@ public enum DesignTokens {
         /// Translucent pane background: the Opacity slider's lowest value (its highest is 1).
         public static let paneBackgroundMin: Double = 0.5
         /// Translucent pane background: the Opacity of a fresh install.
-        public static let paneBackgroundDefault: Double = 0.8
+        public static let paneBackgroundDefault: Double = 0.5
         /// Flat pane background: the focused plate's fill is this much more opaque than the unfocused plates' (at most 1).
         public static let plateFocusedLift: Double = 0.08
         /// Touch: the grabber in the middle of a gap between plates, `text` at 30%.
