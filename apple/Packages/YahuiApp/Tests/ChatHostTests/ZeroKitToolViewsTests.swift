@@ -222,21 +222,23 @@ struct ZeroKitToolViewsTests {
         let viewport: CGSize
         private var now = 10.0
 
-        init(items: [(String, String)], light: Bool = true, width: CGFloat = 760, height: CGFloat = 900) throws {
+        /// `prompts`: each item in a turn of its own after a prompt; else the items as given. `capabilities`: the header's.
+        init(items: [(String, String)], light: Bool = true, width: CGFloat = 760, height: CGFloat = 900, prompts: Bool = true,
+             capabilities: String = "{}") throws {
             viewport = CGSize(width: width, height: height)
             let header = ConversationHeaderValue(conversationId: "c1", agentKind: "example", agentName: "Example", generation: "g1", revision: "2",
                                                  title: "Tools", turnsJSON: "[" + items.indices.map { #"{"id":"t\#($0 + 1)","position":"\#(100 * ($0 + 1))","revision":"2","state":"ended","outcome":"completed"}"# }.joined(separator: ",") + "]",
                                                  infoJSON: #"{"title":"Tools","cwd":"/Users/example/project"}"#,
-                                                 liveJSON: #"{"activity":{"state":"idle"}}"#)
+                                                 liveJSON: #"{"activity":{"state":"idle"}}"#, capabilitiesJSON: capabilities)
             // Each tool call in a turn of its own, after the prompt: several calls of one turn would fold into one work row.
             var all: [(String, String)] = []
-            for (i, item) in items.enumerated() {
+            for (i, item) in items.enumerated() where prompts {
                 let t = "t\(i + 1)", pos = 100 * (i + 1)
                 all.append(("u\(i + 1)", #"{"id":"u\#(i + 1)","position":"\#(pos)","revision":"2","turn_id":"\#(t)","kind":"user_message","blocks":[{"type":"text","body":{"text":"Look at the model"}}]}"#))
                 all.append((item.0, item.1.replacingOccurrences(of: #""turn_id":"t1""#, with: #""turn_id":"\#(t)""#)
                     .replacingOccurrences(of: #""position":"\#(Self.position(item.1))""#, with: #""position":"\#(pos + 10)""#)))
             }
-            session = ChatSession(machineId: "m1", conversationId: "c1", handle: ToolViewConversation(header: header, items: all))
+            session = ChatSession(machineId: "m1", conversationId: "c1", handle: ToolViewConversation(header: header, items: prompts ? all : items))
             controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: model)
             controller.theme = Theme.system(for: light ? .light : .dark)
             canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: viewport))

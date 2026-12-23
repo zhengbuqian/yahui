@@ -23,6 +23,10 @@ extension ZeroKitChatTimeline {
             case question
             /// One of a question's choices (`detail`: its description), or an answer given in words; `picked`: chosen.
             case choice
+            /// A fact of an opened event (`detail`: what it is, "From"; `text`: its value).
+            case field
+            /// An earlier event of a run folded into one row (`detail`: its quiet words; `picked`: it went well).
+            case event
         }
 
         public let kind: Kind
@@ -82,6 +86,8 @@ extension ZeroKitChatTimeline {
         /// The body the view shows held by reference (a `content` view's rows, a plan's document): drawn as far as
         /// it is read (`LoadedContent`).
         public var content: ContentBody? = nil
+        /// A document carried as Markdown (a `plan` view's, drawn like a plan's).
+        public var markdown: String? = nil
 
         public var hasHeader: Bool { path != nil || title != nil || count != nil || copyText?.isEmpty == false }
     }

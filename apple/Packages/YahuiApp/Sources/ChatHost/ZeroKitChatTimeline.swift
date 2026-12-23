@@ -14,9 +14,12 @@ public final class ZeroKitChatTimeline {
         public let moveTo: String?
         /// The whole diff as the opened tool row draws it (`diffRows`); `diffLines` is its text for the turn's changes.
         public let rows: [ToolViewRow]
+        /// The diff's text held by reference: `rows` and `diffLines` are its preview's until it is read whole.
+        public let content: ContentBody?
 
         public init(path: String, op: String, added: Int?, removed: Int?, diffLines: [String], moveTo: String? = nil,
-                    rows: [ToolViewRow] = []) {
+                    rows: [ToolViewRow] = [], content: ContentBody? = nil) {
+            self.content = content
             self.path = path
             self.op = op
             self.added = added
@@ -312,7 +315,7 @@ public final class ZeroKitChatTimeline {
         )
         case toolCall(ToolCallData)
         case reasoning(subject: String?, visibility: String, lines: [String], durationMs: Int?, streaming: Bool, head: Bool)
-        case statusEvent(badge: String, title: String, detail: String?, isError: Bool)
+        case statusEvent(StatusEvent)
         case turnChanges(TurnChangesData)
         case workingStatus(label: String, isWaitingDots: Bool, startedAt: String?)
         case turnStatus(TurnStatusLine)
@@ -427,6 +430,7 @@ public final class ZeroKitChatTimeline {
                     h.combine(df.path)
                     h.combine(df.diffLines.count)
                     h.combine(df.rows.count)
+                h.combine(df.content)
                 }
                 h.combine(tc.view?.rows.count)
                 h.combine(tc.view?.rows.first?.text)
@@ -447,12 +451,9 @@ public final class ZeroKitChatTimeline {
                 h.combine(durMs)
                 h.combine(lines.count)
                 h.combine(lines.last)
-            case .statusEvent(let badge, let title, let detail, let isError):
+            case .statusEvent(let ev):
                 h.combine(5)
-                h.combine(badge)
-                h.combine(title)
-                h.combine(detail)
-                h.combine(isError)
+                h.combine(ev)
             case .turnChanges(let chg):
                 h.combine(6)
                 h.combine(chg.turnId)
@@ -491,7 +492,7 @@ public final class ZeroKitChatTimeline {
         public var isWorkMember: Bool {
             switch kind {
             case .toolCall, .reasoning: return true
-            case .statusEvent(let badge, _, _, _): return badge == "Peer"
+            case .statusEvent(let ev): return ev.badge == "Peer"
             default: return false
             }
         }
@@ -838,8 +839,11 @@ public final class ZeroKitChatTimeline {
         public var dimmed = false
         /// The usage of the ended turn this row closes: its last Worked line, else, without one, its answer.
         public var usage: UsageSummary?
+        /// A run of one task's notices drawn as one row (`entry` the latest): the earlier ones, in their order. The row
+        /// keeps the first notice's id, so it stays open as notices join it.
+        public var earlier: [Entry] = []
 
-        public var id: String { entry.id }
+        public var id: String { earlier.first?.id ?? entry.id }
 
         public init(
             entry: Entry,
@@ -1265,6 +1269,19 @@ public final class ZeroKitChatTimeline {
         var i = 0
         while i < entries.count {
             let entry = entries[i]
+            if !entry.isWorkFoldElement, case .statusEvent(let ev) = entry.kind, let task = ev.taskId {
+                // Notices of one task next to each other: one row, the latest drawn, the earlier ones opened to.
+                var end = i + 1
+                while end < entries.count, case .statusEvent(let next) = entries[end].kind, next.taskId == task { end += 1 }
+                if end - i > 1 {
+                    var row = DisplayRow(entry: entries[end - 1], indented: false, isExpanded: expandedItemIds.contains(entry.id), isLoading: false)
+                    row.earlier = Array(entries[i..<(end - 1)])
+                    rows.append(row)
+                    appendTurnChangesIfAnchored(forTurn: entry.turnId, matchingEntryIds: Set(entries[i..<end].map(\.id)), into: &rows)
+                    i = end
+                    continue
+                }
+            }
             if !entry.isWorkFoldElement {
                 rows.append(DisplayRow(
                     entry: entry,
@@ -1360,7 +1377,7 @@ public final class ZeroKitChatTimeline {
                     }
                 case .reasoning:
                     totalReasoning += 1
-                case .statusEvent(let badge, _, _, _) where badge == "Peer":
+                case .statusEvent(let ev) where ev.badge == "Peer":
                     totalMessages += 1
                 default:
                     break
@@ -1753,8 +1770,8 @@ public final class ZeroKitChatTimeline {
         case .reasoning(let subject, _, let lines, _, _, _):
             let head = subject.map { "Thinking: \($0)" } ?? "Thinking"
             return ([head] + lines).joined(separator: "\n")
-        case .statusEvent(let badge, let title, let detail, _):
-            return [badge, title, detail].compactMap { $0 }.joined(separator: " · ")
+        case .statusEvent(let ev):
+            return [ev.badge, ev.title, ev.detail].compactMap { $0 }.joined(separator: " · ")
         case .turnChanges(let chg):
             let header = "Edited \(chg.filesChanged) \(chg.filesChanged == 1 ? "file" : "files") +\(chg.addedLines) −\(chg.removedLines)"
             return ([header] + chg.files.map { "\($0.status) \($0.path) +\($0.added) −\($0.removed)" }).joined(separator: "\n")
@@ -2211,37 +2228,30 @@ public final class ZeroKitChatTimeline {
             let before = obj["tokens_before"] as? Int
             let after = obj["tokens_after"] as? Int
             let detail = (before != nil && after != nil) ? "\(before!) → \(after!) tokens" : st
-            bodyKind = .statusEvent(badge: "Compaction", title: "Context compacted (\(st))", detail: detail, isError: st == "failed")
+            bodyKind = .statusEvent(StatusEvent(badge: "Compaction", title: "Context compacted (\(st))", detail: detail, isError: st == "failed"))
 
         case "command":
-            let name = (obj["name"] as? String) ?? ""
-            let args = (obj["args"] as? String) ?? ""
-            let title = [name, args].filter { !$0.isEmpty }.joined(separator: " ")
-            bodyKind = .statusEvent(badge: "Command", title: title.isEmpty ? "Command" : title, detail: bodyText(obj["output"]), isError: false)
+            bodyKind = .statusEvent(Self.commandEvent(obj))
 
         case "hook":
-            let name = (obj["name"] as? String) ?? (obj["event"] as? String) ?? "Hook"
-            let outcome = (obj["outcome"] as? String) ?? "passed"
-            bodyKind = .statusEvent(badge: "Hook", title: "\(name) · \(outcome)", detail: bodyText(obj["output"]), isError: outcome == "failed" || outcome == "blocked")
+            bodyKind = .statusEvent(Self.hookEvent(obj))
 
         case "config_change":
             let cat = (obj["category"] as? String) ?? "setting"
             let val = (obj["value"] as? String) ?? ""
-            bodyKind = .statusEvent(badge: "Config", title: "\(cat): \(val)", detail: obj["reason"] as? String, isError: false)
+            bodyKind = .statusEvent(StatusEvent(badge: "Config", title: "\(cat): \(val)", detail: obj["reason"] as? String, isError: false))
 
         case "notice":
             let level = (obj["level"] as? String) ?? "info"
             let text = (obj["text"] as? String) ?? ""
-            bodyKind = .statusEvent(badge: level.capitalized, title: text, detail: obj["source_label"] as? String, isError: level == "error")
+            bodyKind = .statusEvent(StatusEvent(badge: level.capitalized, title: text, detail: obj["source_label"] as? String, isError: level == "error"))
 
         case "recap":
-            let text = bodyText(obj["body"]) ?? "Session recap"
-            bodyKind = .statusEvent(badge: "Recap", title: text, detail: nil, isError: false)
+            bodyKind = .statusEvent(Self.recapEvent(obj))
 
         case "peer_message":
             let fromObj = obj["from"] as? [String: Any]
             let from = (fromObj?["name"] as? String) ?? "Agent"
-            let detail = bodyText(obj["body"]) ?? (obj["summary"] as? String)
             let cid = (obj["child_conversation"] as? String)
                 ?? (obj["child_conversation_id"] as? String)
                 ?? (fromObj?["conversation_id"] as? String)
@@ -2253,7 +2263,7 @@ public final class ZeroKitChatTimeline {
                     title: from
                 )
             }
-            bodyKind = .statusEvent(badge: "Peer", title: "From \(from)", detail: detail, isError: false)
+            bodyKind = .statusEvent(Self.peerEvent(obj))
 
         case "task_notice":
             let sum = bodyText(obj["summary"]) ?? (obj["summary"] as? String)
@@ -2267,24 +2277,25 @@ public final class ZeroKitChatTimeline {
                 childConversationId: cid,
                 title: taskTitle
             )
-            bodyKind = .statusEvent(badge: "Task", title: taskTitle, detail: detail, isError: stateWord == "failed")
+            var notice = StatusEvent(badge: "Task", title: taskTitle, detail: detail, isError: stateWord == "failed")
+            notice.taskId = (obj["task_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            bodyKind = .statusEvent(notice)
 
         case "request_record":
             let title = (obj["title"] as? String) ?? "Request"
             let decision = ((obj["decision"] as? [String: Any])?["kind"] as? String) ?? (obj["outcome"] as? String)
-            bodyKind = .statusEvent(badge: "Decision", title: title, detail: decision, isError: false)
+            bodyKind = .statusEvent(StatusEvent(badge: "Decision", title: title, detail: decision, isError: false))
 
         case "boundary":
             let title = (obj["label"] as? String) ?? (obj["reason"] as? String) ?? "Session boundary"
-            bodyKind = .statusEvent(badge: "Boundary", title: title, detail: nil, isError: false)
+            bodyKind = .statusEvent(StatusEvent(badge: "Boundary", title: title, detail: nil, isError: false))
 
         case "gap":
-            let title = (obj["reason"] as? String) ?? "History gap"
-            bodyKind = .statusEvent(badge: "Gap", title: title, detail: nil, isError: true)
+            bodyKind = .statusEvent(Self.gapEvent(obj))
 
         default:
             let title = (obj["label"] as? String) ?? kind
-            bodyKind = .statusEvent(badge: "Item", title: title, detail: nil, isError: false)
+            bodyKind = .statusEvent(StatusEvent(badge: "Item", title: title, detail: nil, isError: false))
         }
 
         return Entry(
@@ -2391,7 +2402,7 @@ public final class ZeroKitChatTimeline {
                     let dText = bodyText(f["diff"]) ?? ""
                     let dLines = dText.isEmpty ? [] : Self.cappedLines(dText, limit: 1000)
                     return DiffFileEntry(path: path, op: op, added: added, removed: removed, diffLines: dLines, moveTo: moveTo,
-                                         rows: dText.isEmpty ? [] : Self.diffRows(dText, op: op))
+                                         rows: dText.isEmpty ? [] : Self.diffRows(dText, op: op), content: contentBody(f["diff"]))
                 }
             }
             if let first = diffFiles.first {
@@ -2630,7 +2641,7 @@ public final class ZeroKitChatTimeline {
         orderedEntries.reversed().compactMap(\.prompt)
     }
 
-    private static func bodyText(_ raw: Any?) -> String? {
+    static func bodyText(_ raw: Any?) -> String? {
         guard let b = raw as? [String: Any] else { return nil }
         if let t = b["text"] as? String { return t }
         return b["preview"] as? String

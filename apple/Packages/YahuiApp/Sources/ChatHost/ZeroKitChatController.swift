@@ -515,6 +515,14 @@ import simd
     /// Reads a part of a body held by reference (`ref`, `offset`, `maxBytes`); nil: the session's `agent.content.read`.
     typealias ContentReader = @MainActor (ZeroKitChatTimeline.ContentRef, UInt64, UInt64) async throws -> (data: Data, nextOffset: UInt64, eof: Bool)
     var contentReader: ContentReader?
+    /// Retry on a gap (`agent.reread` as JSON, nil when it could not be asked); nil: the session's.
+    typealias Rereader = @MainActor (String) async -> String?
+    var rereader: Rereader?
+    /// Retry on a gap, by the gap's id: asked, recovered (until the reset replaces the gap), or recovered nothing.
+    enum GapRetry: Equatable { case busy, recovered, failed(String) }
+    private var gapRetries: [String: GapRetry] = [:]
+    private var resolvedDiffCache: [String: ZeroKitChatTimeline.DiffFileEntry] = [:]
+    private var markdownBlocksCache: [String: [ZeroKitMarkdown.Block]] = [:]
     private var actionHerdr: [String: String] = [:]
     private var copyCodeBodies: [String: String] = [:]
     private var codeCollapseToggleKeys: [String: String] = [:]
@@ -1510,6 +1518,18 @@ import simd
             }
             return
         }
+        if id.hasPrefix("ev:") {
+            // An event row opened or closed: its output, a peer message's payload, a run's earlier notices, a whole recap.
+            let rowId = String(id.dropFirst("ev:".count))
+            pinRowForToggle(rowId, collapsing: timeline.expandedItemIds.contains(rowId))
+            _ = timeline.toggleItemExpanded(rowId)
+            requestRender(immediateWake: true)
+            return
+        }
+        if id.hasPrefix("gap-retry:") {
+            retryGap(String(id.dropFirst("gap-retry:".count)))
+            return
+        }
         if id.hasPrefix("tool:") || id.hasPrefix("reason:") {
             let itemId = id.hasPrefix("tool:") ? String(id.dropFirst("tool:".count)) : String(id.dropFirst("reason:".count))
             let wasExpanded = timeline.expandedItemIds.contains(itemId)
@@ -1604,6 +1624,26 @@ import simd
         }
     }
 
+    /// Retry on a gap: the source reads the record again (`agent.reread`). Recovered, the reset that follows replaces
+    /// the gap, so it stays Loading until then; otherwise Retry comes back with the reason in words.
+    private func retryGap(_ itemId: String) {
+        guard gapRetries[itemId] != .busy, gapRetries[itemId] != .recovered else { return }
+        gapRetries[itemId] = .busy
+        requestRender(immediateWake: true)
+        let reread: Rereader = rereader ?? { [weak self] id in await self?.session?.rereadJSON(itemId: id) }
+        Task { @MainActor [weak self] in
+            let json = await reread(itemId)
+            guard let self else { return }
+            let obj = json.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            if obj?["outcome"] as? String == "recovered" {
+                self.gapRetries[itemId] = .recovered
+            } else {
+                self.gapRetries[itemId] = .failed(ZeroKitChatTimeline.rereadWords(json == nil ? nil : (obj?["reason"] as? String ?? "")))
+            }
+            self.requestRender(immediateWake: true)
+        }
+    }
+
     /// Reads the next part of a body held by reference, from where what is read of it ends; `whole`: on to its end (a
     /// body drawn at once, a plan's document). Tracked like an item's read: Loading while it is in flight, Retry after
     /// it failed. A read in flight is left to itself; a row reads at most `contentRowLimit` of a body.
@@ -1671,7 +1711,15 @@ import simd
 
     /// A plan's document: its Markdown as carried, else as read of its reference once it is read whole.
     private func planBlocks(_ view: ZeroKitChatTimeline.ToolView, _ tc: ZeroKitChatTimeline.ToolCallData?) -> [ZeroKitMarkdown.Block] {
-        guard let body = view.content else { return tc?.planBlocks ?? [] }
+        guard let body = view.content else {
+            guard let md = view.markdown else { return tc?.planBlocks ?? [] }
+            let key = "\(md.count)#\(md.hashValue)"
+            if let b = markdownBlocksCache[key] { return b }
+            let b = ZeroKitMarkdown.parse(md, allowHerdr: true)
+            if markdownBlocksCache.count > 32 { markdownBlocksCache.removeAll(keepingCapacity: true) }
+            markdownBlocksCache[key] = b
+            return b
+        }
         guard let loaded = timeline.loadedContent[body.content.key], loaded.eof else { return [] }
         let key = "\(body.content.key)#\(loaded.bytes)"
         if let b = contentBlocksCache[key] { return b }
@@ -1679,6 +1727,26 @@ import simd
         if contentBlocksCache.count > 32 { contentBlocksCache.removeAll(keepingCapacity: true) }
         contentBlocksCache[key] = b
         return b
+    }
+
+    /// A diff as far as its text held by reference is read: its preview's rows until it is read whole, then the
+    /// whole diff's.
+    private func resolvedDiff(_ df: ZeroKitChatTimeline.DiffFileEntry) -> ZeroKitChatTimeline.DiffFileEntry {
+        guard let body = df.content, let loaded = timeline.loadedContent[body.content.key], loaded.eof else { return df }
+        let key = "\(body.content.key)#\(loaded.bytes)#\(df.op)"
+        if let d = resolvedDiffCache[key] { return d }
+        let d = ZeroKitChatTimeline.DiffFileEntry(path: df.path, op: df.op, added: df.added, removed: df.removed,
+                                                  diffLines: loaded.text.components(separatedBy: "\n"), moveTo: df.moveTo,
+                                                  rows: ZeroKitChatTimeline.diffRows(loaded.text, op: df.op), content: body)
+        if resolvedDiffCache.count > 32 { resolvedDiffCache.removeAll(keepingCapacity: true) }
+        resolvedDiffCache[key] = d
+        return d
+    }
+
+    /// The tail line under a diff held by reference while it is not read whole.
+    private func diffTailH(_ df: ZeroKitChatTimeline.DiffFileEntry) -> Float {
+        guard let body = df.content, timeline.contentTail(body.content) != nil else { return 0 }
+        return Self.readWaitLineH + 2
     }
 
     /// A message's blocks as selecting them copies: a body held by reference as the lines its card shows.
@@ -2325,8 +2393,10 @@ import simd
 
     private func isCheapFixedHeightRow(_ row: ZeroKitChatTimeline.DisplayRow) -> Bool {
         switch row.entry.kind {
-        case .workRun, .statusEvent, .workingStatus:
+        case .workRun, .workingStatus:
             return true
+        case .statusEvent(let ev):
+            return ev.recap == nil && !row.isExpanded
         case .toolCall, .reasoning, .turnChanges:
             return !row.isExpanded
         case .turnStatus(let line):
@@ -3171,12 +3241,8 @@ import simd
             }
             return h
 
-        case .statusEvent(let badge, _, let detail, let isError):
-            let showCard = isError || badge == "Gap"
-            if showCard {
-                return detail?.isEmpty == false ? 42 : 28
-            }
-            return detail?.isEmpty == false ? 36 : 24
+        case .statusEvent(let ev):
+            return eventRowHeight(row, ev, widthPt: innerW, zoom: zoom, palette: palette, atlas: atlas)
         }
     }
 
@@ -3238,9 +3304,10 @@ import simd
         }
 
         if !tc.diffFiles.isEmpty {
-            for (fIdx, df) in tc.diffFiles.enumerated() {
+            for (fIdx, raw) in tc.diffFiles.enumerated() {
+                let df = resolvedDiff(raw)
                 if fIdx > 0 { h += 6 }
-                h += 26
+                h += 26 + diffTailH(df)
                 h += df.rows.isEmpty ? 22 : diffBodyHeight(df, key: "\(entryId):\(fIdx)", zoom: zoom)
             }
         }
@@ -4268,76 +4335,8 @@ import simd
                 }
             }
 
-        case .statusEvent(let badge, let title, let detail, let isError):
-            let showCard = isError || badge == "Gap"
-            if showCard {
-                ctx.addRect(rect, radiusPt: 8, fill: palette.codeBg.withAlpha(0.5), border: palette.line, borderWidthPt: 0.5,
-                            opacity: alpha, clipPt: clip, layer: .cards)
-                let badgeColor = isError ? palette.danger : palette.textSecondary
-                let bw = ctx.drawText(badge, xPt: Float(rect.minX) + 10, yPt: Float(rect.minY) + 6, role: .semibold,
-                                      sizePt: CGFloat(11 * zoom), color: badgeColor, opacity: alpha, clipPt: clip, layer: .cards)
-                var trailingReserve: CGFloat = 28
-                let subTarget: (conversationId: String, title: String)? = (entry.subagentTarget != nil || !timeline.header.tasks.isEmpty)
-                    ? timeline.childConversation(for: entry)
-                    : nil
-                if let sub = subTarget {
-                    let subHitId = "subagent:\(entry.id)"
-                    let pillLabel = "Open ↗"
-                    let pw = Float(ctx.atlas.measureWidth(text: pillLabel, role: .medium, sizePt: 11)) + 14
-                    let pillRect = CGRect(x: rect.maxX - CGFloat(pw) - 10, y: rect.minY + 4, width: CGFloat(pw), height: 20)
-                    let fill = hoveredID == subHitId ? palette.codeHover : palette.link.withAlpha(0.14)
-                    ctx.addRect(pillRect, radiusPt: 6, fill: fill, border: palette.link.withAlpha(0.55), borderWidthPt: 0.75,
-                                opacity: alpha, clipPt: clip, layer: .cards)
-                    ctx.drawText(pillLabel, xPt: Float(pillRect.minX) + 7, yPt: Float(pillRect.minY) + 3.5,
-                                 role: .medium, sizePt: 11, color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
-                    subagentActions[subHitId] = sub
-                    registerButton(ctx, HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
-                                       radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
-                    interactiveHitIds.insert(subHitId)
-                    trailingReserve += CGFloat(pw) + 12
-                }
-                ctx.drawText(title, xPt: Float(rect.minX) + 18 + bw, yPt: Float(rect.minY) + 6, role: .regular,
-                             sizePt: CGFloat(11.5 * zoom), color: isError ? palette.danger : palette.textPrimary,
-                             opacity: alpha, maxWidthPt: max(60, rect.width - CGFloat(bw) - trailingReserve), clipPt: clip, layer: .cards)
-                if let detail, !detail.isEmpty {
-                    ctx.drawText(detail, xPt: Float(rect.minX) + 10, yPt: Float(rect.minY) + 22, role: .mono,
-                                 sizePt: CGFloat(10.5 * zoom), color: palette.textSecondary, opacity: alpha,
-                                 maxWidthPt: max(60, rect.width - trailingReserve), clipPt: clip, layer: .cards)
-                }
-            } else {
-                let sym = (badge == "Peer") ? "bubble.left.and.bubble.right" : "checkmark.circle.fill"
-                let symCol = (badge == "Peer") ? palette.link : palette.success
-                _ = ctx.drawSymbol(sym, centerXPt: Float(rect.minX) + 9, centerYPt: Float(rect.minY) + 12,
-                                   pointSize: 11, role: .medium, color: symCol, opacity: alpha, clipPt: clip, layer: .cards)
-                var trailingReserve: CGFloat = 28
-                let subTarget: (conversationId: String, title: String)? = (entry.subagentTarget != nil || !timeline.header.tasks.isEmpty)
-                    ? timeline.childConversation(for: entry)
-                    : nil
-                if let sub = subTarget {
-                    let subHitId = "subagent:\(entry.id)"
-                    let pillLabel = "Open ↗"
-                    let pw = Float(ctx.atlas.measureWidth(text: pillLabel, role: .medium, sizePt: 11)) + 12
-                    let pillRect = CGRect(x: rect.maxX - CGFloat(pw) - 6, y: rect.minY + 2.5, width: CGFloat(pw), height: 19)
-                    let fill = hoveredID == subHitId ? palette.codeHover : palette.link.withAlpha(0.14)
-                    ctx.addRect(pillRect, radiusPt: 6, fill: fill, border: palette.link.withAlpha(0.55), borderWidthPt: 0.75,
-                                opacity: alpha, clipPt: clip, layer: .cards)
-                    ctx.drawText(pillLabel, xPt: Float(pillRect.minX) + 6, yPt: Float(pillRect.minY) + 3,
-                                 role: .medium, sizePt: 11, color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
-                    subagentActions[subHitId] = sub
-                    registerButton(ctx, HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
-                                       radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
-                    interactiveHitIds.insert(subHitId)
-                    trailingReserve += CGFloat(pw) + 10
-                }
-                ctx.drawText(title, xPt: Float(rect.minX) + 22, yPt: Float(rect.minY) + 5, role: .regular,
-                             sizePt: CGFloat(12 * zoom), color: palette.textPrimary, opacity: alpha,
-                             maxWidthPt: max(60, rect.width - trailingReserve), clipPt: clip, layer: .cards)
-                if let detail, !detail.isEmpty {
-                    ctx.drawText(detail, xPt: Float(rect.minX) + 22, yPt: Float(rect.minY) + 21, role: .regular,
-                                 sizePt: CGFloat(11 * zoom), color: palette.textSecondary, opacity: alpha,
-                                 maxWidthPt: max(60, rect.width - trailingReserve), clipPt: clip, layer: .cards)
-                }
-            }
+        case .statusEvent(let ev):
+            drawEventRow(row, ev, index: index, rect: rect, alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
         }
     }
 
@@ -4614,11 +4613,18 @@ import simd
 
         if !tc.diffFiles.isEmpty {
             var lineOrd = 0
-            for (fIdx, df) in tc.diffFiles.enumerated() {
+            for (fIdx, raw) in tc.diffFiles.enumerated() {
+                let df = resolvedDiff(raw)
                 if fIdx > 0 { curY += 6 }
                 let diffKey = "\(entryId):\(fIdx)"
                 let bodyH = df.rows.isEmpty ? Float(22) : diffBodyHeight(df, key: diffKey, zoom: zoom)
-                let cardRect = CGRect(x: xPt, y: curY, width: widthPt, height: CGFloat(26 + bodyH))
+                let cardRect = CGRect(x: xPt, y: curY, width: widthPt, height: CGFloat(26 + bodyH + diffTailH(df)))
+                if let body = df.content {
+                    // Read whole on open, then drawn as any diff.
+                    wantContent(body.content, whole: true, atEnd: true)
+                    drawContentTail(body, whole: true, what: "the diff", retryId: "content-retry:\(entryId):diff\(fIdx)", xPt: Float(xPt) + 10,
+                                    yPt: Float(cardRect.maxY) - Self.readWaitLineH - 1, alpha: alpha, ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
+                }
                 ctx.addRect(cardRect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.line,
                             borderWidthPt: 0.75, opacity: alpha, continuous: true, clipPt: clip, layer: .cards)
                 let headRect = CGRect(x: xPt, y: curY, width: widthPt, height: 26)
@@ -4725,6 +4731,261 @@ import simd
         }
     }
 
+    // MARK: - Event rows
+
+    /// An event row's line; one that opens is as tall as a tool row's header.
+    static let eventRowH: Float = 26
+    /// A gap's card: its line, then the Retry line or what the gap is.
+    static let gapCardH: Float = 50
+
+    /// The cards an opened event row shows: a run's earlier notices, else the event's own.
+    private func eventCards(_ row: ZeroKitChatTimeline.DisplayRow, _ ev: ZeroKitChatTimeline.StatusEvent) -> [ZeroKitChatTimeline.ToolView] {
+        row.earlier.isEmpty ? ev.opened : [ZeroKitChatTimeline.noticeRunView(row.earlier)]
+    }
+
+    private func eventCardsHeight(_ cards: [ZeroKitChatTimeline.ToolView], rowId: String, revision: String, widthPt: Float, zoom: Float,
+                                  palette: ResolvedColors, atlas: GlyphAtlas?) -> Float {
+        cards.enumerated().reduce(Float(0)) { h, c in
+            h + (c.offset > 0 ? Self.toolCardGap : 0)
+                + toolViewCardHeight(c.element, nil, entryId: rowId, revision: revision, widthPt: widthPt, zoom: zoom, palette: palette, atlas: atlas)
+        }
+    }
+
+    /// A recap's text as far as its body held by reference is read (its preview before).
+    private func recapText(_ recap: ZeroKitChatTimeline.Recap) -> String {
+        guard let body = recap.content, let loaded = timeline.loadedContent[body.content.key] else { return recap.text }
+        return loaded.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func recapLines(_ row: ZeroKitChatTimeline.DisplayRow, _ recap: ZeroKitChatTimeline.Recap, widthPt: Float, zoom: Float, atlas: GlyphAtlas?) -> [String] {
+        let text = recapText(recap)
+        let w = max(60, widthPt - 20)
+        return wrappedToolLines(cacheKey: "recap:\(row.id)#\(text.count)#\(text.hashValue)#\(Int(w.rounded()))#\(zoomPercent)",
+                                rawLines: text.isEmpty ? [] : text.components(separatedBy: "\n"), widthPt: w, role: .regular,
+                                sizePt: CGFloat(12 * zoom), atlas: atlas)
+    }
+
+    private func recapTailH(_ recap: ZeroKitChatTimeline.Recap) -> Float {
+        guard let body = recap.content, timeline.contentTail(body.content) != nil else { return 0 }
+        return Self.readWaitLineH
+    }
+
+    private func eventRowHeight(_ row: ZeroKitChatTimeline.DisplayRow, _ ev: ZeroKitChatTimeline.StatusEvent, widthPt: Float, zoom: Float,
+                                palette: ResolvedColors, atlas: GlyphAtlas?) -> Float {
+        if let recap = ev.recap {
+            let lines = recapLines(row, recap, widthPt: widthPt, zoom: zoom, atlas: atlas)
+            let cut = lines.count > ZeroKitChatTimeline.recapLines
+            let shown = cut && !row.isExpanded ? ZeroKitChatTimeline.recapLines : lines.count
+            return 24 + Float(shown) * 17 * zoom + (cut ? 22 : 0) + recapTailH(recap) + 8
+        }
+        if ev.gap != nil { return Self.gapCardH }
+        if ev.isCard { return ev.detail?.isEmpty == false ? 42 : 28 }
+        let cards = eventCards(row, ev)
+        guard !cards.isEmpty else { return ev.detail?.isEmpty == false ? 36 : 24 }
+        guard row.isExpanded else { return Self.eventRowH }
+        return Self.eventRowH + 3 + eventCardsHeight(cards, rowId: row.id, revision: row.entry.revision, widthPt: max(120, widthPt - 19),
+                                                     zoom: zoom, palette: palette, atlas: atlas) + 6
+    }
+
+    /// A title cut in the middle to fit `maxW`; a route ("a → b") keeps its arrow, each side cut in its middle.
+    private func routeTruncated(_ text: String, maxW: Float, role: FontRole, sizePt: CGFloat, atlas: GlyphAtlas) -> String {
+        let parts = text.components(separatedBy: " → ")
+        guard parts.count == 2, Float(atlas.measureWidth(text: text, role: role, sizePt: sizePt)) > maxW else {
+            return middleTruncated(text, maxW: maxW, role: role, sizePt: sizePt, atlas: atlas)
+        }
+        let side = (maxW - Float(atlas.measureWidth(text: " → ", role: role, sizePt: sizePt))) / 2
+        return middleTruncated(parts[0], maxW: side, role: role, sizePt: sizePt, atlas: atlas) + " → "
+            + middleTruncated(parts[1], maxW: side, role: role, sizePt: sizePt, atlas: atlas)
+    }
+
+    /// A sub-agent's Open ↗ pill ending at `rightX`: its width, 0 when the row leads to no sub-agent's conversation.
+    private func drawEventSubagentPill(_ entry: ZeroKitChatTimeline.Entry, rightX: CGFloat, midY: CGFloat, ctx: RenderContext, clip: CGRect,
+                                       palette: ResolvedColors, alpha: Float, hoveredID: String?) -> CGFloat {
+        guard entry.subagentTarget != nil || !timeline.header.tasks.isEmpty, let sub = timeline.childConversation(for: entry) else { return 0 }
+        let subHitId = "subagent:\(entry.id)"
+        let pillLabel = "Open ↗"
+        let pw = CGFloat(ctx.atlas.measureWidth(text: pillLabel, role: .medium, sizePt: 11)) + 12
+        let pillRect = CGRect(x: rightX - pw, y: midY - 9.5, width: pw, height: 19)
+        let fill = hoveredID == subHitId ? palette.codeHover : palette.link.withAlpha(0.14)
+        ctx.addRect(pillRect, radiusPt: 6, fill: fill, border: palette.link.withAlpha(0.55), borderWidthPt: 0.75,
+                    opacity: alpha, clipPt: clip, layer: .cards)
+        ctx.drawText(pillLabel, xPt: Float(pillRect.minX) + 6, yPt: Float(pillRect.minY) + 3,
+                     role: .medium, sizePt: 11, color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
+        subagentActions[subHitId] = sub
+        registerButton(ctx, HitRegion(id: subHitId, rectPt: pillRect, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
+                       radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
+        interactiveHitIds.insert(subHitId)
+        return pw
+    }
+
+    /// An event row: a recap's card cut to its first lines, a gap's card with Retry, an error's card, a line that
+    /// opens to its cards (a command's output, a peer message's fields and payload, a run's earlier notices), or a
+    /// plain line.
+    private func drawEventRow(_ row: ZeroKitChatTimeline.DisplayRow, _ ev: ZeroKitChatTimeline.StatusEvent, index: Int, rect: CGRect, alpha: Float,
+                              ctx: RenderContext, clip: CGRect, palette: ResolvedColors, zoom: Float, hoveredID: String?) {
+        let entry = row.entry
+        let rowClip = (rowAnimById[row.id].map { rect.height < CGFloat($0.measuredHeight - 0.5) } ?? false) ? rect.intersection(clip) : clip
+
+        if let recap = ev.recap {
+            ctx.addRect(rect, radiusPt: 8, fill: palette.codeBg.withAlpha(0.5), border: palette.line, borderWidthPt: 0.5,
+                        opacity: alpha, clipPt: rowClip, layer: .cards)
+            ctx.drawText("Recap", xPt: Float(rect.minX) + 10, yPt: Float(rect.minY) + 6, role: .semibold, sizePt: CGFloat(11 * zoom),
+                         color: palette.textSecondary, opacity: alpha, clipPt: rowClip, layer: .cards)
+            if let body = recap.content { wantContent(body.content, whole: true, atEnd: true) }
+            let lines = recapLines(row, recap, widthPt: Float(rect.width), zoom: zoom, atlas: ctx.atlas)
+            let cut = lines.count > ZeroKitChatTimeline.recapLines
+            let lineH = 17 * zoom
+            var y = Float(rect.minY) + 24
+            for (k, line) in lines.prefix(cut && !row.isExpanded ? ZeroKitChatTimeline.recapLines : lines.count).enumerated() {
+                let w = ctx.drawText(line, xPt: Float(rect.minX) + 10, lineTopPt: y, role: .regular, sizePt: CGFloat(12 * zoom),
+                                     color: palette.textPrimary, opacity: alpha, clipPt: rowClip, layer: .cards)
+                registerSelectableLine(SelectableLine(blockID: row.id, blockIndex: index, lineOrdinal: k, text: line,
+                                                      rectPt: CGRect(x: rect.minX + 10, y: CGFloat(y), width: CGFloat(w), height: CGFloat(lineH)),
+                                                      role: .regular, sizePt: CGFloat(12 * zoom)))
+                y += lineH
+            }
+            if cut {
+                let label = row.isExpanded ? "Show less" : "Show more"
+                let hitId = "ev:\(row.id)"
+                let lw = ctx.drawText(label, xPt: Float(rect.minX) + 10, lineTopPt: y + 3, role: .medium, sizePt: 11.5,
+                                      color: palette.link, opacity: alpha, clipPt: rowClip, layer: .cards)
+                let r = CGRect(x: rect.minX + 6, y: CGFloat(y), width: CGFloat(lw) + 8, height: 22)
+                if hoveredID == hitId {
+                    ctx.addRect(CGRect(x: rect.minX + 10, y: CGFloat(y + 18), width: CGFloat(lw), height: 1), fill: palette.link,
+                                opacity: alpha, clipPt: rowClip, layer: .cards)
+                }
+                registerHit(ctx, HitRegion(id: hitId, rectPt: r, clipRectPt: rowClip, zOrder: 8, role: .button, label: label, isSelected: row.isExpanded))
+                interactiveHitIds.insert(hitId)
+                y += 22
+            }
+            if let body = recap.content {
+                drawContentTail(body, whole: true, what: "the recap", retryId: "content-retry:\(row.id):recap", xPt: Float(rect.minX) + 10,
+                                yPt: y, alpha: alpha, ctx: ctx, clip: rowClip, palette: palette, hoveredID: hoveredID)
+            }
+            return
+        }
+
+        if ev.isCard {
+            ctx.addRect(rect, radiusPt: 8, fill: palette.codeBg.withAlpha(0.5), border: palette.line, borderWidthPt: 0.5,
+                        opacity: alpha, clipPt: rowClip, layer: .cards)
+            let badgeColor = ev.isError ? palette.danger : palette.textSecondary
+            let bw = ctx.drawText(ev.badge, xPt: Float(rect.minX) + 10, yPt: Float(rect.minY) + 6, role: .semibold,
+                                  sizePt: CGFloat(11 * zoom), color: badgeColor, opacity: alpha, clipPt: rowClip, layer: .cards)
+            let pw = drawEventSubagentPill(entry, rightX: rect.maxX - 10, midY: rect.minY + 14, ctx: ctx, clip: rowClip, palette: palette,
+                                           alpha: alpha, hoveredID: hoveredID)
+            let rightX = Float(rect.maxX) - 10 - Float(pw) - (pw > 0 ? 8 : 0)
+            let titleX = Float(rect.minX) + 18 + bw
+            let tw = ctx.drawText(ev.title, xPt: titleX, yPt: Float(rect.minY) + 6, role: .regular,
+                                  sizePt: CGFloat(11.5 * zoom), color: ev.isError ? palette.danger : palette.textPrimary,
+                                  opacity: alpha, maxWidthPt: CGFloat(max(60, rightX - titleX)), clipPt: rowClip, layer: .cards)
+            guard let gap = ev.gap else {
+                if let detail = ev.detail, !detail.isEmpty {
+                    ctx.drawText(detail, xPt: Float(rect.minX) + 10, yPt: Float(rect.minY) + 22, role: .mono,
+                                 sizePt: CGFloat(10.5 * zoom), color: palette.textSecondary, opacity: alpha,
+                                 maxWidthPt: CGFloat(max(60, rightX - Float(rect.minX) - 10)), clipPt: rowClip, layer: .cards)
+                }
+                return
+            }
+            if let detail = ev.detail, !detail.isEmpty, rightX - (titleX + tw) > 40 {
+                ctx.drawText("· " + detail, xPt: titleX + tw + 6, yPt: Float(rect.minY) + 6, role: .regular, sizePt: CGFloat(11.5 * zoom),
+                             color: palette.textSecondary, opacity: alpha, maxWidthPt: CGFloat(rightX - titleX - tw - 6), clipPt: rowClip, layer: .cards)
+            }
+            let lineX = Float(rect.minX) + 10, lineY = Float(rect.minY) + 22
+            guard gap.retryable && timeline.header.capabilities.canReread else {
+                ctx.drawText(gap.note, xPt: lineX, yPt: lineY + 4, role: .regular, sizePt: 11.5, color: palette.textSecondary, opacity: alpha,
+                             maxWidthPt: CGFloat(max(60, Float(rect.maxX) - 10 - lineX)), clipPt: rowClip, layer: .cards)
+                return
+            }
+            let retryId = "gap-retry:\(entry.id)"
+            switch gapRetries[entry.id] {
+            case .busy?, .recovered?:
+                drawReadWaitLine(.loading, what: "", retryId: retryId, xPt: lineX, yPt: lineY, alpha: alpha, ctx: ctx, clip: rowClip,
+                                 palette: palette, hoveredID: hoveredID)
+            case .failed(let why)?:
+                drawReadWaitLine(.failed, what: "", prefix: why, retryId: retryId, xPt: lineX, yPt: lineY, alpha: alpha, ctx: ctx, clip: rowClip,
+                                 palette: palette, hoveredID: hoveredID)
+            case nil:
+                drawReadWaitLine(.failed, what: "these records", retryId: retryId, xPt: lineX, yPt: lineY, alpha: alpha, ctx: ctx, clip: rowClip,
+                                 palette: palette, hoveredID: hoveredID)
+            }
+            return
+        }
+
+        let cards = eventCards(row, ev)
+        let opens = !cards.isEmpty
+        let lineH: CGFloat = opens ? CGFloat(Self.eventRowH) : 24
+        let headerRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: min(lineH, rect.height))
+        let hitId = "ev:\(row.id)"
+        if opens && hoveredID == hitId {
+            ctx.addRect(headerRect, radiusPt: 6, fill: palette.codeHover.withAlpha(0.45), opacity: alpha, clipPt: rowClip, layer: .cards)
+        }
+        let sym = ev.symbol ?? (ev.isError ? "xmark.circle.fill" : "checkmark.circle.fill")
+        let symColor: SIMD4<Float> = ev.badge == "Peer" ? palette.link : ev.symbol == nil ? (ev.isError ? palette.danger : palette.success)
+            : ev.words != nil && ev.badge == "Hook" ? palette.danger : palette.textSecondary
+        let textX: Float
+        if opens {
+            _ = ctx.drawSymbol(row.isExpanded ? "chevron.down" : "chevron.right", centerXPt: Float(headerRect.minX) + 8, centerYPt: Float(headerRect.midY),
+                               pointSize: 10, role: .semibold, color: palette.textSecondary, opacity: alpha, clipPt: rowClip, layer: .cards)
+            _ = ctx.drawSymbol(sym, centerXPt: Float(headerRect.minX) + 23, centerYPt: Float(headerRect.midY),
+                               pointSize: 11, role: .medium, color: symColor, opacity: alpha, clipPt: rowClip, layer: .cards)
+            textX = Float(headerRect.minX) + 34
+        } else {
+            _ = ctx.drawSymbol(sym, centerXPt: Float(rect.minX) + 9, centerYPt: Float(rect.minY) + 12,
+                               pointSize: 11, role: .medium, color: symColor, opacity: alpha, clipPt: rowClip, layer: .cards)
+            textX = Float(rect.minX) + 22
+        }
+        let midY = opens ? headerRect.midY : rect.minY + 12
+        let pw = drawEventSubagentPill(entry, rightX: rect.maxX - 6, midY: midY, ctx: ctx, clip: rowClip, palette: palette, alpha: alpha, hoveredID: hoveredID)
+        var rightX = Float(rect.maxX) - 6 - Float(pw) - (pw > 0 ? 8 : 0)
+        let words = row.earlier.isEmpty ? ev.words : "\(row.earlier.count + 1) notices"
+        if let words, !words.isEmpty {
+            let ww = Float(ctx.atlas.measureWidth(text: words, role: .regular, sizePt: CGFloat(11.5 * zoom)))
+            if rightX - ww - textX > 80 {
+                rightX -= ww
+                ctx.drawText(words, xPt: rightX, lineTopPt: Float(midY) - 7.5 * zoom, role: .regular, sizePt: CGFloat(11.5 * zoom),
+                             color: ev.badge == "Hook" ? palette.danger : palette.textSecondary, opacity: alpha, clipPt: rowClip, layer: .cards)
+                rightX -= 8
+            }
+        }
+        let titleSz = CGFloat(12.5 * zoom)
+        let hasDetail = ev.detail?.isEmpty == false
+        if opens {
+            // One line: the title (a route cut in the middle) and the quiet first line of what it opens to.
+            let titleMax = (rightX - textX) * (hasDetail ? 0.6 : 1)
+            let shown = routeTruncated(ev.title, maxW: titleMax, role: .medium, sizePt: titleSz, atlas: ctx.atlas)
+            let tw = ctx.drawText(shown, xPt: textX, lineTopPt: Float(midY) - 7.5 * zoom, role: .medium, sizePt: titleSz,
+                                  color: palette.textPrimary, opacity: alpha, clipPt: rowClip, layer: .cards)
+            if let detail = ev.detail, hasDetail, rightX - (textX + tw + 8) > 30 {
+                ctx.drawText(detail, xPt: textX + tw + 8, lineTopPt: Float(midY) - 7 * zoom, role: .regular, sizePt: CGFloat(11.5 * zoom),
+                             color: palette.textSecondary, opacity: alpha, maxWidthPt: CGFloat(rightX - textX - tw - 8), clipPt: rowClip, layer: .cards)
+            }
+            registerButton(ctx, HitRegion(id: hitId, rectPt: headerRect, clipRectPt: rowClip, zOrder: 5, role: .toggle,
+                                          label: ev.title, isSelected: row.isExpanded),
+                           radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
+            interactiveHitIds.insert(hitId)
+            guard row.isExpanded, rect.height > headerRect.height + 6 else { return }
+            var y = headerRect.maxY + 3
+            let cardW = max(120, rect.width - 19)
+            var lineOrd = 0
+            for (i, card) in cards.enumerated() {
+                if i > 0 { y += CGFloat(Self.toolCardGap) }
+                let h = toolViewCardHeight(card, nil, entryId: row.id, revision: entry.revision, widthPt: Float(cardW), zoom: zoom,
+                                           palette: palette, atlas: ctx.atlas)
+                drawToolView(card, nil, key: "ev\(i)", entryId: row.id, revision: entry.revision, blockIndex: index, lineOrd: &lineOrd,
+                             rect: CGRect(x: rect.minX + 19, y: y, width: cardW, height: CGFloat(h)),
+                             alpha: alpha, ctx: ctx, clip: rowClip, palette: palette, zoom: zoom, hoveredID: hoveredID)
+                y += CGFloat(h)
+            }
+            return
+        }
+        ctx.drawText(ev.title, xPt: textX, yPt: Float(rect.minY) + 5, role: .regular, sizePt: CGFloat(12 * zoom), color: palette.textPrimary,
+                     opacity: alpha, maxWidthPt: CGFloat(max(60, rightX - textX)), clipPt: rowClip, layer: .cards)
+        if let detail = ev.detail, hasDetail {
+            ctx.drawText(detail, xPt: textX, yPt: Float(rect.minY) + 21, role: .regular, sizePt: CGFloat(11 * zoom), color: palette.textSecondary,
+                         opacity: alpha, maxWidthPt: CGFloat(max(60, rightX - textX)), clipPt: rowClip, layer: .cards)
+        }
+    }
+
     // MARK: - Tool views (read, search, web search, diff)
 
     /// A tool view's header line: the read's path, else the count line.
@@ -4737,7 +4998,8 @@ import simd
         case .file: return (prev != nil && prev?.kind != .file ? 6 * zoom : 0, 21 * zoom)
         case .citation: return (prev != nil ? 4 * zoom : 0, (row.detail == nil ? 18 : 34) * zoom)
         case .question: return (prev != nil ? 8 * zoom : 0, 20 * zoom)
-        case .choice: return (0, 19 * zoom)
+        case .choice, .field: return (0, 19 * zoom)
+        case .event: return (0, 21 * zoom)
         default: return (0, 17 * zoom)
         }
     }
@@ -4813,7 +5075,7 @@ import simd
         }
         out += tc.sections.flatMap(\.lines)
         for cv in tc.contentViews { out += resolvedView(cv).rows.filter(\.isSelectable).map(toolRowText) }
-        for (i, df) in tc.diffFiles.enumerated() where !df.rows.isEmpty {
+        for (i, df) in tc.diffFiles.map(resolvedDiff).enumerated() where !df.rows.isEmpty {
             let n = ZeroKitChatTimeline.diffShownRows(df.rows.count, extra: timeline.toolExtraRows["\(entryId):\(i)"] ?? 0)
             out += df.rows.prefix(n).filter(\.isSelectable).map(\.text)
         }
@@ -4929,7 +5191,7 @@ import simd
         if view.kind == .plan {
             if let body = view.content {
                 wantContent(body.content, whole: true, atEnd: true)
-                drawContentTail(body, whole: true, retryId: "content-retry:\(entryId):\(key)", xPt: Float(rect.minX) + 10,
+                drawContentTail(body, whole: true, what: tc == nil ? "the payload" : nil, retryId: "content-retry:\(entryId):\(key)", xPt: Float(rect.minX) + 10,
                                 yPt: Float(rect.maxY) - Self.readWaitLineH - 1, alpha: alpha, ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
             }
             let blocks = planBlocks(view, tc)
@@ -5171,16 +5433,34 @@ import simd
                                                       role: .medium, sizePt: qSz))
                 lineOrd += 1
 
-            case .choice:
+            case .field:
+                let fSz = CGFloat(12 * zoom)
+                let fTop = rowTop + (m.h - 17 * zoom) * 0.5 + 1 * zoom
+                ctx.drawText(row.detail ?? "", xPt: minX + 10, lineTopPt: fTop, role: .regular, sizePt: CGFloat(11.5 * zoom),
+                             color: palette.textSecondary, opacity: alpha, clipPt: bodyClip, layer: .cards)
+                let vx = minX + 10 + 46 * zoom
+                let shown = middleTruncated(row.text, maxW: Float(bodyRect.maxX) - 10 - vx, role: .regular, sizePt: fSz, atlas: ctx.atlas)
+                let w = ctx.drawText(shown, xPt: vx, lineTopPt: fTop, role: .regular, sizePt: fSz, color: palette.textPrimary,
+                                     opacity: alpha, clipPt: bodyClip, layer: .cards)
+                registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd, text: row.text,
+                                                      rectPt: CGRect(x: CGFloat(vx), y: CGFloat(fTop), width: CGFloat(w), height: CGFloat(16 * zoom)),
+                                                      role: .regular, sizePt: fSz))
+                lineOrd += 1
+
+            case .choice, .event:
                 let cSz = CGFloat(12 * zoom)
                 let cTop = rowTop + (m.h - 17 * zoom) * 0.5 + 1 * zoom
-                _ = ctx.drawSymbol(row.picked ? "checkmark.circle.fill" : "circle", centerXPt: minX + 18 * zoom, centerYPt: rowTop + m.h * 0.5,
-                                   pointSize: CGFloat(10.5 * zoom), role: .medium, color: row.picked ? palette.success : palette.textSecondary.withAlpha(0.6),
+                let isEvent = row.kind == .event
+                let sym = row.picked ? "checkmark.circle.fill" : (isEvent ? "xmark.circle.fill" : "circle")
+                let symColor = row.picked ? palette.success : (isEvent ? palette.danger : palette.textSecondary.withAlpha(0.6))
+                _ = ctx.drawSymbol(sym, centerXPt: minX + 18 * zoom, centerYPt: rowTop + m.h * 0.5,
+                                   pointSize: CGFloat(10.5 * zoom), role: .medium, color: symColor,
                                    opacity: alpha, clipPt: bodyClip, layer: .cards)
                 let cx = minX + 30 * zoom
                 let maxW = Float(bodyRect.maxX) - 10 - cx
-                let w = ctx.drawText(row.text, xPt: cx, lineTopPt: cTop, role: row.picked ? .medium : .regular, sizePt: cSz,
-                                     color: row.picked ? palette.textPrimary : palette.textSecondary, opacity: alpha,
+                let strong = row.picked && !isEvent
+                let w = ctx.drawText(row.text, xPt: cx, lineTopPt: cTop, role: strong ? .medium : .regular, sizePt: cSz,
+                                     color: row.picked || isEvent ? palette.textPrimary : palette.textSecondary, opacity: alpha,
                                      maxWidthPt: CGFloat(maxW), clipPt: bodyClip, layer: .cards)
                 if let about = row.detail, maxW - w > 40 {
                     ctx.drawText(about, xPt: cx + w + 8, lineTopPt: cTop + 0.5 * zoom, role: .regular, sizePt: CGFloat(11 * zoom),
@@ -5189,7 +5469,7 @@ import simd
                 }
                 registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd, text: row.text,
                                                       rectPt: CGRect(x: CGFloat(cx), y: CGFloat(cTop), width: CGFloat(w), height: CGFloat(16 * zoom)),
-                                                      role: row.picked ? .medium : .regular, sizePt: cSz))
+                                                      role: strong ? .medium : .regular, sizePt: cSz))
                 lineOrd += 1
 
             case .citation:
@@ -5458,6 +5738,12 @@ import simd
             return Self.waitTag(itemDetailWait(row)) + extra.joined(separator: ",") + "|" + bodies
         case .reasoning:
             return Self.waitTag(itemDetailWait(row))
+        case .statusEvent(let ev):
+            // A run's notices, the opened cards' and the recap's bodies as they are read, a gap's Retry.
+            let run = row.earlier.map { "\($0.id)#\($0.revision)" }.joined(separator: ",")
+            let bodies = timeline.contentStateTag(ZeroKitChatTimeline.referencedBodies(ev, opened: row.isExpanded))
+            let gap = ev.gap == nil ? "" : gapRetries[row.entry.id].map { "\($0)" } ?? "-"
+            return run + "|" + bodies + "|" + gap
         case .workRun:
             return Self.waitTag(foldWait(row))
         case .assistantMessage(let blocks, _, _, _, _):
@@ -5836,7 +6122,7 @@ import simd
     /// "Loading…" while a read is in flight; failed, "Couldn't load <what> · Retry", Retry being `retryId`.
     /// The line under a body's card while it is not read whole: Loading… while a read is in flight, Couldn't load ·
     /// Retry after one failed, else how much of it is read (the rest comes as the reader scrolls on) or shown.
-    private func drawContentTail(_ body: ZeroKitChatTimeline.ContentBody, whole: Bool, retryId: String, xPt: Float, yPt: Float,
+    private func drawContentTail(_ body: ZeroKitChatTimeline.ContentBody, whole: Bool, what: String? = nil, retryId: String, xPt: Float, yPt: Float,
                                  alpha: Float, ctx: RenderContext, clip: CGRect, palette: ResolvedColors, hoveredID: String?) {
         guard let tail = timeline.contentTail(body.content) else { return }
         switch tail {
@@ -5845,7 +6131,7 @@ import simd
                              palette: palette, hoveredID: hoveredID)
         case .failed:
             contentRetries[retryId] = (body.content, whole)
-            let what = timeline.loadedContent[body.content.key] == nil ? (whole ? "the plan" : "the content") : "the rest"
+            let what = timeline.loadedContent[body.content.key] == nil ? (what ?? (whole ? "the plan" : "the content")) : "the rest"
             drawReadWaitLine(.failed, what: what, retryId: retryId, xPt: xPt, yPt: yPt, alpha: alpha, ctx: ctx, clip: clip,
                              palette: palette, hoveredID: hoveredID)
         case .partial(let read, let size, let atLimit):
@@ -5858,6 +6144,7 @@ import simd
     private func drawReadWaitLine(
         _ wait: ReadWait,
         what: String,
+        prefix said: String? = nil,
         retryId: String,
         xPt: Float,
         yPt: Float,
@@ -5868,7 +6155,7 @@ import simd
         hoveredID: String?
     ) {
         if wait == .failed {
-            let prefix = "Couldn't load \(what) · "
+            let prefix = (said ?? "Couldn't load \(what)") + " · "
             let pw = ctx.drawText(prefix, xPt: xPt, yPt: yPt + 4, role: .regular, sizePt: 11.5,
                                   color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
             let rw = ctx.drawText("Retry", xPt: xPt + pw, yPt: yPt + 4, role: .medium, sizePt: 11.5,

@@ -110,11 +110,11 @@ extension ZeroKitChatTimeline {
         blocks.compactMap { if case .referenced(let b) = $0 { return b }; return nil }
     }
 
-    /// The referenced bodies an item draws: a call's input, output and plan; a message's text and pasted blocks.
+    /// The referenced bodies an item draws: a call's input, output, plan and diffs; a message's text and pasted blocks.
     static func referencedBodies(_ kind: EntryKind) -> [ContentBody] {
         switch kind {
         case .toolCall(let tc):
-            return tc.contentViews.compactMap(\.content) + (tc.view?.content.map { [$0] } ?? [])
+            return tc.contentViews.compactMap(\.content) + (tc.view?.content.map { [$0] } ?? []) + tc.diffFiles.compactMap(\.content)
         case .userMessage(let blocks, _, _, _, _), .assistantMessage(let blocks, _, _, _, _):
             return referencedBodies(blocks)
         default:
