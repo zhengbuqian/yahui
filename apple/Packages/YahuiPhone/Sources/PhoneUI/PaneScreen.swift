@@ -791,6 +791,8 @@ struct PaneBody: View {
     @Environment(\.theme) private var theme
     /// The ZeroKit chat's message box's height.
     @State private var composerHeight: CGFloat = 0
+    /// The ZeroKit chat's find bar's height, while it is open.
+    @State private var findBarHeight: CGFloat = 0
     /// A text entry of the request dock holds the keyboard: the message box steps aside.
     @State private var requestEditing = false
 
@@ -816,21 +818,34 @@ struct PaneBody: View {
                 // Below the top bar, as the chat page is: nothing of it is drawn under the status bar or the bar. The
                 // keyboard does not resize it: the message box and the keyboard lie over its bottom, which the chat
                 // insets by their height as they move.
+                // Find (the pane menu's Find in Chat) puts its bar where the box is; the box stays laid out under
+                // it, hidden, so its draft and its state are as they were when find closes.
+                let finding = active && zk.touchFind.isOpen
                 ZStack(alignment: .bottom) {
                     ZeroKitTouchChatView(controller: zk, session: model.chatSession(machineId, paneId),
                                          launchJSON: model.paneLaunch(machineId, paneId)?.json, theme: theme,
                                          settings: ZeroKitChatSettings(model.preferences),
                                          showFrameRate: model.preferences.showFrameRate, interactive: active,
-                                         bottomOverlay: composerHeight)
+                                         bottomOverlay: finding ? findBarHeight : composerHeight)
                         .ignoresSafeArea(.keyboard, edges: .bottom)
                     // The pending request's dock right over the message box; both move with the keyboard.
                     VStack(spacing: 6) {
                         ZeroKitTouchRequestDock(requests: zk.requests, theme: theme, editing: $requestEditing)
                         if !requestEditing || zk.requests.pending.isEmpty {
-                            ComposerBoxView(app: model, link: zk.composerLink, interactive: active)
+                            // While find is open the box is drawn as a neighbour page's (never focused, hidden
+                            // from accessibility); its draft is its own state, kept.
+                            ComposerBoxView(app: model, link: zk.composerLink, interactive: active && !finding)
                         }
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+                    .opacity(finding ? 0 : 1)
+                    .allowsHitTesting(!finding)
+                    .accessibilityHidden(finding)
+                    if finding {
+                        ZeroKitTouchFindBar(controller: zk)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { findBarHeight = $0 }
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
             } else if model.paneMode(machineId, paneId) == .chat {
                 // A bound conversation, or an agent being started (the page draws its launch):

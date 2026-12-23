@@ -127,8 +127,16 @@ extension ZeroKitTouchChatTests {
         let link = region("link:/Users/example/compaction/plan.swift")!
         point(CGPoint(x: link.minX - 30, y: link.midY)).press(forDuration: 1.0)
         XCTAssertTrue(waitFor(3) { self.state()["sel"] != "none" }, "a word selected")
+        wait(menuItem("Copy as Plain Text"), 4, "the selection's menu")
         Thread.sleep(forTimeInterval: 0.6)
         shot("selection-menu-first")
+        // Copy Message is on the edit menu's next page: its forward chevron first.
+        if !menuItem("Copy Message").exists {
+            let forward = app.descendants(matching: .any).matching(NSPredicate(
+                format: "label IN %@ OR identifier CONTAINS[c] 'forward'", ["Forward", "Show more items", "More", "Next"])).firstMatch
+            if !forward.exists { print(app.debugDescription) }
+            wait(forward, 2, "the edit menu's forward chevron").tap()
+        }
         wait(menuItem("Copy Message"), 4, "Copy Message in the selection's menu")
         Thread.sleep(forTimeInterval: 0.4)
         shot("selection-menu")
@@ -152,24 +160,26 @@ extension ZeroKitTouchChatTests {
     func testSubagentRowOpensItsSheet() { subagentPass("light") }
     func testSubagentSheetDark() { subagentPass("dark") }
 
+    /// Show message times switched while the chat stays open (the debug bridge's `pref.set`: Settings is a tab of
+    /// the home screen, which the pane screen covers): the open chat draws the times, and stops on switching back.
     private func timesPass(_ theme: String) {
-        let chat = openChat(theme: theme)
+        guard let dir = env["YAHUI_CTL"] else { return XCTFail("the setting is switched by the debug bridge: YAHUI_CTL") }
+        let chat = openChat(["YAHUI_CTL": dir], theme: theme)
         let before = atRest(chat)
+        let frames = num(state(), "frames")
         shot("times-off-\(theme)")
-        // Settings is a tab of the home screen: back to it from the chat, then the chat again (its controller kept).
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.showHomeTab("Settings")
-        wait(el("settings.appearance"), 10, "Settings › Appearance").tap()
-        let toggle = el("settings.showMessageTimes")
-        for _ in 0..<4 where !toggle.isHittable { app.swipeUp() }
-        wait(toggle, 5, "Show message times").tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.showHomeTab("Machines")
-        wait(el("home.row.kingfish"), 10, "kingfish").tap()
-        wait(el("pane.chat.zerokit"), 10, "the chat")
+        func set(_ on: Bool) {
+            FileManager.default.createFile(atPath: dir + "/pref.set", contents: Data("showMessageTimes=\(on ? 1 : 0)".utf8))
+        }
+        set(true)
+        XCTAssertTrue(waitFor(5) { self.content(chat) != before }, "message times drawn in the open chat")
         let after = atRest(chat)
-        XCTAssertNotEqual(before, after, "message times drawn")
+        XCTAssertNotEqual(before, after)
+        XCTAssertTrue(chat.exists, "the same chat on screen")
+        XCTAssertGreaterThan(num(state(), "frames"), frames, "the same chat's controller drew it")
         shot("times-on-\(theme)")
+        set(false)
+        XCTAssertTrue(waitFor(5) { self.content(chat) != after }, "the times gone again")
     }
 
     func testMessageTimesReachTheOpenChat() { timesPass("light") }

@@ -695,6 +695,12 @@ struct PaneMenu: View {
                         icon: chat ? MenuSymbol.showTerminal : MenuSymbol.showChat, availability: toggle, group: 1) { [env] in
             env.setMode(chat ? .terminal : .chat, mid, pane)
         })
+        // A chat drawn by ZeroKit: find in it (its bar takes the message box's place).
+        if chat, m.chatRenderer(mid, pane) == .zerokit {
+            out.append(Item(id: "find", title: PL10n.t("pane.menu.find"), icon: "magnifyingglass", availability: .enabled, group: 1) {
+                ZeroKitChatRegistry.shared.controller(machineId: mid, paneId: pane, model: m).touchFind.open()
+            })
+        }
         // Changes…: when the workspace is a repository with changes (uncommitted or on the branch).
         if let c = m.changesModel(machineId: mid, workspaceId: ref.workspaceId), let s = c.status,
            s.counts.uncommitted > 0 || (s.counts.branch ?? 0) > 0 {

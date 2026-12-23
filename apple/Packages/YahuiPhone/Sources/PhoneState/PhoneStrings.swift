@@ -147,6 +147,7 @@ public enum PL10n {
         "pane.menu.toGUI": "Switch to GUI",
         "pane.menu.toTUI": "Switch to TUI",
         "pane.menu.switchPane": "Switch Pane…",
+        "pane.menu.find": "Find in Chat",
         "pane.menu.closePane": "Close Pane",
         "pane.menu.renamePane": "Rename Pane…",
         "pane.menu.renameTab": "Rename Tab…",

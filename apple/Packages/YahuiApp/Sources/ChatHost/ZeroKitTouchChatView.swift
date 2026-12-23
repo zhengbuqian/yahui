@@ -796,7 +796,15 @@ final class ZeroKitChatScrollView: UIScrollView {
             + "fdown=\(fingerDownAt == nil ? 0 : 1) dragFrames=\(dragFrames) dragHl=\(dragHighlights) dragMoves=\(dragMoves) "
             + "drag=\(dragLog.isEmpty ? "-" : dragLog.joined(separator: ";")) "
             + "regions=\(menuRegions) "
+            + "find=\(chat.searchMatches.isEmpty ? 0 : chat.currentSearchMatchIndex + 1)/\(chat.searchMatches.count) findRect=\(findRect) "
             + (textView?.debugState ?? "sel=none")
+    }
+
+    /// The current match's highlight as the last frame drew it, in the window (`none`: not drawn).
+    var findRect: String {
+        guard let canvas, let r = chat?.drawnSearchMatchRect else { return "none" }
+        let w = canvas.convert(r, to: nil)
+        return String(format: "%.0f,%.0f,%.0f,%.0f", w.minX, w.minY, w.width, w.height)
     }
 
     /// The drawn regions the UI tests tap or press: pictures, messages, sub-agents' Open (by id) and links (`link:` and

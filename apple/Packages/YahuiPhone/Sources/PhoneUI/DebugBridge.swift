@@ -36,6 +36,11 @@ import UIKit
                     let data = (try? JSONSerialization.data(withJSONObject: m, options: [.sortedKeys])) ?? Data()
                     write(String(decoding: data, as: UTF8.self), dir, name: "media.out")
                 }
+                // A setting switched while the chat stays open (`pref.set` holds `name=1` or `name=0`).
+                if let line = try? String(contentsOfFile: dir + "/pref.set", encoding: .utf8) {
+                    try? FileManager.default.removeItem(atPath: dir + "/pref.set")
+                    setPreference(line, env.model.preferences)
+                }
                 let req = dir + "/eval.js"
                 guard let js = try? String(contentsOfFile: req, encoding: .utf8) else { continue }
                 try? FileManager.default.removeItem(atPath: req)
@@ -47,6 +52,15 @@ import UIKit
                 }
             }
         }
+    }
+
+    /// The switches `pref.set` can name.
+    static let preferences: [String: ReferenceWritableKeyPath<AppPreferences, Bool>] = ["showMessageTimes": \.showMessageTimes]
+
+    static func setPreference(_ line: String, _ p: AppPreferences) {
+        let kv = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "=", maxSplits: 1).map(String.init)
+        guard kv.count == 2, let key = preferences[kv[0]] else { return }
+        p[keyPath: key] = kv[1] == "1"
     }
 
     static func shownChat(_ env: PhoneEnvironment) -> ChatWebController? {

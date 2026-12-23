@@ -167,6 +167,15 @@ import simd
     public private(set) var searchQuery: String = ""
     public private(set) var searchMatches: [SearchMatch] = []
     public private(set) var currentSearchMatchIndex: Int = 0
+    /// The current match as the last frame drew it (viewport points); nil: not drawn.
+    private(set) var drawnSearchMatchRect: CGRect?
+    /// The current match was brought on screen by where its text is in its row, its line not drawn: the frames
+    /// left in which to bring it by its line once drawn (`revealSearchMatch`).
+    private var pendingSearchReveal = 0
+#if os(iOS)
+    /// Find on touch: open or not, the text searched for and the count (the pane menu opens it, the find bar draws it).
+    public let touchFind = ZeroKitTouchFind()
+#endif
 
     public struct SavedReadingPosition: Equatable, Sendable {
         public let following: Bool
@@ -2123,27 +2132,101 @@ import simd
         requestRender(immediateWake: true)
     }
 
+    /// Typing moves to the first match with an animation; a step, and touch (whose scroll view owns its motion),
+    /// without.
     private func revealCurrentSearchMatch(immediate: Bool) {
+        revealSearchMatch(animated: !immediate && !isOffsetExternal)
+    }
+
+    /// Brings the current match into the reading band (`searchReadingBand`) when it is not in it: a quarter down
+    /// the band. A match on a drawn line goes by its line. One whose line is not drawn (its row off screen, or a
+    /// long row's part off screen) goes by where its text is in its row's text, as a share of the row's height,
+    /// and again, by its line once drawn, in the next frames (`pendingSearchReveal`: how many more). On touch an
+    /// animated move is the host scroll view's own.
+    public func revealSearchMatch(animated: Bool) {
+        revealSearchMatch(animated: animated, passesLeft: 2)
+    }
+
+    private func revealSearchMatch(animated: Bool, passesLeft: Int) {
         guard currentSearchMatchIndex >= 0 && currentSearchMatchIndex < searchMatches.count else { return }
-        let targetId = searchMatches[currentSearchMatchIndex].rowId
-        guard let idx = cachedRows.firstIndex(where: { $0.id == targetId }),
-              idx < rowTopY.count else { return }
-        let top = rowTopY[idx]
-        let h = max(0, rowAnimById[targetId]?.animatedHeight ?? 40)
-        let cur = scroll.offset
-        let visTop = cur + 24
-        let visBot = cur + max(60, lastViewportH - 24)
-        if top < visTop || (top + h) > visBot {
-            isAutoFollow = false
-            anchoredRowID = nil
-            let desired = max(0, min(scroll.maxOffset, top - lastViewportH * 0.25))
-            if immediate {
-                scroll.snapTo(desired)
-            } else {
-                scroll.animateTo(desired)
-            }
-            scheduleSaveReadingPosition()
+        let target = searchMatches[currentSearchMatchIndex]
+        let span: (top: Float, bottom: Float)
+        if let line = drawnSearchOccurrence(target) {
+            span = (Float(line.minY) + lastDrawnScrollOffset, Float(line.maxY) + lastDrawnScrollOffset)
+            pendingSearchReveal = 0
+        } else {
+            guard let idx = cachedRows.firstIndex(where: { $0.id == target.rowId }), idx < rowTopY.count else { return }
+            let top = rowTopY[idx]
+            let height = idx + 1 < rowTopY.count ? rowTopY[idx + 1] - top : max(0, rowAnimById[target.rowId]?.animatedHeight ?? 40)
+            let y = top + height * searchMatchShare(target, in: cachedRows[idx].entry)
+            span = (max(top, y - 20), y + 20)
+            pendingSearchReveal = animated ? 0 : passesLeft
         }
+        let band = searchReadingBand
+        let cur = scroll.offset
+        guard span.top < cur + band.top || span.bottom > cur + band.bottom else { return }
+        isAutoFollow = false
+        anchoredRowID = nil
+        let desired = max(0, min(scroll.maxOffset, span.top - band.top - (band.bottom - band.top) * 0.25))
+        if !animated {
+            scroll.snapTo(desired)
+        } else if isOffsetExternal {
+            externalTarget = desired
+        } else {
+            scroll.animateTo(desired)
+        }
+        scheduleSaveReadingPosition()
+        requestRender(immediateWake: true)
+    }
+
+    /// The part of the view the conversation is read in (viewport points from its top): below what lies over the
+    /// top (bars, the banner) and above what lies over the bottom (the message box or the find bar, the keyboard).
+    private var searchReadingBand: (top: Float, bottom: Float) {
+        let top = contentInsetTop + bannerSpaceAtLayout + 12
+        return (top, max(top + 40, lastViewportH - contentInsetBottom - 12))
+    }
+
+    /// How far into its row's text `match` is (0 at its start, 1 at its end).
+    private func searchMatchShare(_ match: SearchMatch, in entry: ZeroKitChatTimeline.Entry) -> Float {
+        let ns = cachedEntryMeta(entry).plain as NSString
+        guard ns.length > 0 else { return 0 }
+        var range = NSRange(location: 0, length: ns.length)
+        var occ = 0
+        while range.length > 0 {
+            let found = ns.range(of: searchQuery, options: [.caseInsensitive], range: range)
+            if found.location == NSNotFound { break }
+            if occ == match.occurrenceInRow { return Float(found.location) / Float(ns.length) }
+            occ += 1
+            let nextLoc = found.location + max(1, found.length)
+            range = NSRange(location: nextLoc, length: max(0, ns.length - nextLoc))
+        }
+        return 0
+    }
+
+    /// The query's occurrences on the lines of `rowId` the last frame drew, in order.
+    private func drawnSearchOccurrences(inRow rowId: String) -> [(line: SelectableLine, range: NSRange)] {
+        var out: [(line: SelectableLine, range: NSRange)] = []
+        guard !searchQuery.isEmpty else { return out }
+        for line in textSelection.lines where line.blockID == rowId {
+            let ns = line.text as NSString
+            var range = NSRange(location: 0, length: ns.length)
+            while range.length > 0 {
+                let found = ns.range(of: searchQuery, options: [.caseInsensitive], range: range)
+                if found.location == NSNotFound { break }
+                out.append((line, found))
+                let nextLoc = found.location + max(1, found.length)
+                range = NSRange(location: nextLoc, length: max(0, ns.length - nextLoc))
+            }
+        }
+        return out
+    }
+
+    /// The line `match` is drawn on (viewport points; the row's last drawn occurrence when its text has more than
+    /// its drawn lines show, as the highlight takes it); nil: its row is not drawn.
+    private func drawnSearchOccurrence(_ match: SearchMatch) -> CGRect? {
+        let found = drawnSearchOccurrences(inRow: match.rowId)
+        guard !found.isEmpty else { return nil }
+        return found[min(match.occurrenceInRow, found.count - 1)].line.rectPt
     }
 
 #if os(macOS)
@@ -3496,6 +3579,7 @@ import simd
             )
         }
 
+        drawnSearchMatchRect = nil
         if !searchQuery.isEmpty {
             let matchFill = SIMD4<Float>(0.96, 0.78, 0.18, 0.30)
             for mRect in textSelection.searchMatchRects(atlas: ctx.atlas) {
@@ -3504,7 +3588,15 @@ import simd
                     ctx.addRect(clipped, radiusPt: 2, fill: matchFill, clipPt: rowClip, layer: .cardOverlays)
                 }
             }
+            // A match brought on screen by where its text is in its row: by its line once drawn (the next frame
+            // shows it in the band).
+            if pendingSearchReveal > 0 {
+                let left = pendingSearchReveal - 1
+                pendingSearchReveal = 0
+                revealSearchMatch(animated: false, passesLeft: left)
+            }
             if let activeRect = activeSearchMatchHighlightRect(atlas: ctx.atlas) {
+                drawnSearchMatchRect = activeRect
                 let clipped = activeRect.intersection(rowClip)
                 if !clipped.isEmpty {
                     ctx.addRect(
@@ -7389,34 +7481,14 @@ import simd
     }
 
     private func activeSearchMatchHighlightRect(atlas: GlyphAtlas) -> CGRect? {
-        guard !searchQuery.isEmpty,
-              currentSearchMatchIndex >= 0,
-              currentSearchMatchIndex < searchMatches.count else { return nil }
+        guard currentSearchMatchIndex >= 0, currentSearchMatchIndex < searchMatches.count else { return nil }
         let target = searchMatches[currentSearchMatchIndex]
-        let rowLines = textSelection.lines.filter { $0.blockID == target.rowId }
-        guard !rowLines.isEmpty else { return nil }
-
-        var rectsInRow: [CGRect] = []
-        for line in rowLines {
-            let ns = line.text as NSString
-            var range = NSRange(location: 0, length: ns.length)
-            while range.length > 0 {
-                let found = ns.range(of: searchQuery, options: [.caseInsensitive], range: range)
-                if found.location == NSNotFound { break }
-                let x0 = xOffsetInSelectableLine(line, utf16Index: found.location, atlas: atlas)
-                let x1 = xOffsetInSelectableLine(line, utf16Index: found.location + found.length, atlas: atlas)
-                rectsInRow.append(CGRect(
-                    x: line.rectPt.minX + min(x0, x1),
-                    y: line.rectPt.minY,
-                    width: max(4, abs(x1 - x0)),
-                    height: line.rectPt.height
-                ))
-                let nextLoc = found.location + max(1, found.length)
-                range = NSRange(location: nextLoc, length: max(0, ns.length - nextLoc))
-            }
-        }
-        guard !rectsInRow.isEmpty else { return nil }
-        return rectsInRow[min(target.occurrenceInRow, rectsInRow.count - 1)]
+        let found = drawnSearchOccurrences(inRow: target.rowId)
+        guard !found.isEmpty else { return nil }
+        let (line, range) = found[min(target.occurrenceInRow, found.count - 1)]
+        let x0 = xOffsetInSelectableLine(line, utf16Index: range.location, atlas: atlas)
+        let x1 = xOffsetInSelectableLine(line, utf16Index: range.location + range.length, atlas: atlas)
+        return CGRect(x: line.rectPt.minX + min(x0, x1), y: line.rectPt.minY, width: max(4, abs(x1 - x0)), height: line.rectPt.height)
     }
 
     func xOffsetInSelectableLine(_ line: SelectableLine, utf16Index: Int, atlas: GlyphAtlas) -> CGFloat {
