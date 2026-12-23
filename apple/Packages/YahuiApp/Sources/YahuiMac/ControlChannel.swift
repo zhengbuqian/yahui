@@ -989,7 +989,8 @@ extension StateDump {
         let settingsWindow = NSApp.windows.first(where: { $0 !== shell.window && $0 !== shell.toastWindow && $0.isVisible
             && $0.contentView != nil && $0.frame.width > 300 && !$0.isSheet })
         let settingsKeys = ["hub-", "devices-", "device-", "device:", "machine-direct:", "machine-direct-note:", "machine-sync:", "add-device-",
-                            "rename-field", "rename-confirm", "revoke-", "relay-", "machine-relay:", "app-icon:", "machine-row:", "machine-menu:"]
+                            "rename-field", "rename-confirm", "revoke-", "relay-", "machine-relay:", "app-icon:", "machine-row:", "machine-menu:",
+                            "machines-"]
         if settingsKeys.contains(where: { key.hasPrefix($0) }), let w = settingsWindow {
             if ["add-device-", "rename-", "revoke-"].contains(where: { key.hasPrefix($0) }), let sheet = w.attachedSheet { return sheet }
             return w
