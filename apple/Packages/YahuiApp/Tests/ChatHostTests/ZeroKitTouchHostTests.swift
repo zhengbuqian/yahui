@@ -153,6 +153,43 @@ struct ZeroKitTouchHostTests {
         #expect(change.animateTo == nil)
     }
 
+    /// The banner coming or going while the reader is in the middle of the transcript, the scroll view decelerating:
+    /// the row at the top of the view stays where it is on screen in the same frame, and the host takes exactly the
+    /// banner's space as a shift of its offset. At the very start the banner pushes the content down instead.
+    @Test func theBannerComingOrGoingMidTranscriptMovesNothingOnScreen() throws {
+        let (c, v, _) = try touchPane()
+        let at = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
+        let withBanner = #"{"info":{"title":"Touch"},"live":{"activity":{"state":"idle"},"limit":{"window":"five_hour","resets_at":"\#(at)"}}}"#
+        let without = #"{"info":{"title":"Touch"},"live":{"activity":{"state":"idle"}}}"#
+        c.applyPush(.apply(headerJSON: without, upserts: [], removed: []))
+        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+        c.isExternalScrollMoving = true
+        c.setExternalOffset(c.scroll.maxOffset / 2, byUser: true)
+        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+        _ = c.takeExternalScrollChange()
+        let space = ZeroKitChatController.bannerShownSpace
+        #expect(space > 20)
+        for (header, shift) in [(withBanner, space), (without, -space)] {
+            let top = try #require(c.rowOnScreen(atY: 4))
+            let before = c.scroll.offset
+            c.applyPush(.apply(headerJSON: header, upserts: [], removed: []))
+            _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+            #expect(abs((c.screenTop(ofRow: top.id) ?? 0) - top.top) < 0.01, "the top row stays on screen")
+            let change = try #require(c.takeExternalScrollChange())
+            #expect(abs(change.shift - shift) < 0.01 && abs(change.offset - (before + shift)) < 0.01, "\(change)")
+        }
+
+        // At the start the banner takes its space above the first row: the content moves down.
+        c.setExternalOffset(0, byUser: true)
+        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+        _ = c.takeExternalScrollChange()
+        let first = try #require(c.rowOnScreen(atY: 4))
+        c.applyPush(.apply(headerJSON: withBanner, upserts: [], removed: []))
+        _ = try v.captureHeadlessSnapshot(scaleOverride: 2.0)
+        #expect(c.scroll.offset == 0)
+        #expect(abs((c.screenTop(ofRow: first.id) ?? 0) - (first.top + space)) < 0.01)
+    }
+
     /// Following at the end, the content growing keeps the end on screen: at rest the offset goes to the new end;
     /// while the scroll view moves (a finger past the end) it moves as far as the end did, so the motion runs on. When
     /// a motion comes to rest short of the end while following, the host is asked to go on to the end; the Latest pill

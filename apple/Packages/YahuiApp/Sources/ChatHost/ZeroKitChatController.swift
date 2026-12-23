@@ -141,6 +141,12 @@ import simd
     public var onComposerEvent: ((ZeroKitChatTimeline.HeaderState, [OutboxEntryValue], ComposerState) -> Void)?
     public var onPresentMediaModal: (([ZeroKitMediaModalItem], Int) -> Void)?
     public var onTakeBackToComposer: (([String], [String]) -> Void)?
+    /// The Mac's box: Send anyway asked from the chat (a launch's card, a held message's row), its question to show.
+    public var onAskAnyway: ((ZeroKitAnywayAsk) -> Void)?
+    /// The Mac's box: a send of its text made here (a held message) was refused; it says why.
+    public var onSendRefused: ((ZeroKitComposerModel.Refusal) -> Void)?
+    /// The Mac's box: the shown conversation's saved draft is now this (what was typed for a launch, handed over).
+    public var onComposerDraftMoved: ((String) -> Void)?
     public var onOpenSubagent: ((String, String) -> Void)?
     public var onRequestFindBar: (() -> Void)?
     public var onDismissFindBar: (() -> Void)?
@@ -578,6 +584,8 @@ import simd
         }
 
         if newSession !== session {
+            if handedOver, let conv = newSession?.conversationId { carryLaunchDraft(to: conv) }
+            else if launch == nil { keepHeld() }
             taskDoneSeen.removeAll()
             positionSaveWorkItem?.cancel()
             positionSaveWorkItem = nil
@@ -586,7 +594,7 @@ import simd
             }
             observerId = nil
             session = newSession
-            if !handedOver && launch == nil { heldMessages = []; launchCarried = false }
+            if !handedOver && launch == nil { launchCarried = false }
             composerSessionChanged()
             rowAnimById.removeAll()
             animatingRowIds.removeAll()
@@ -617,6 +625,30 @@ import simd
                 requestRender()
             }
         }
+    }
+
+    /// A launch's hand-over: what was typed for the launch is the conversation's draft now, after the conversation's
+    /// own saved draft (both kept, neither overwrites the other); the pane's own key keeps nothing.
+    private func carryLaunchDraft(to conversationId: String) {
+        guard let model else { return }
+        let paneKey = "\(machineId)/\(paneId)", key = "\(machineId)/\(conversationId)"
+        let typed = model.chats.draft(key: paneKey)
+        guard !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let saved = model.chats.draft(key: key)
+        let draft = saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saved == typed ? typed : saved + "\n" + typed
+        model.chats.setDraft(draft, key: key)
+        model.chats.setDraft("", key: paneKey)
+        onComposerDraftMoved?(draft)
+    }
+
+    /// Another conversation: the messages still waiting here stay with the one they were typed for, as its saved
+    /// draft (above what it holds); none of them is shown or sent here.
+    private func keepHeld() {
+        let held = heldMessages.filter { $0.state == nil }.map(\.text)
+        heldMessages = []
+        guard !held.isEmpty, let model else { return }
+        let key = composerDraftKey, saved = model.chats.draft(key: key)
+        model.chats.setDraft((held + [saved]).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n"), key: key)
     }
 
     public func detach() {
@@ -890,7 +922,9 @@ import simd
             guard let self, let model = self.model else { return }
             model.chats.setDraft(text, key: self.composerDraftKey)
         }
-        composer.onHold = { [weak self] text in self?.holdForLaunch(text) ?? false }
+        composer.onHold = { [weak self] text, until in self?.hold(text, until: until) ?? false }
+        composer.onLaunchAnyway = { [weak self] text in self?.sendLaunchAnyway(text) ?? false }
+        composer.onSendHeld = { [weak self] id, force in self?.sendHeld(id, force: force) }
         composer.onOpenTerminal = { [weak self] in
             guard let self, let model = self.model else { return }
             model.showTerminal(self.machineId, self.paneId)
@@ -1468,7 +1502,7 @@ import simd
 
     /// Messages back into the composer (Edit of a refused or held one): the Mac's view takes them when it is there,
     /// else the composer model (the touch message box).
-    private func takeBackToComposer(_ texts: [String], _ attachmentIds: [String]) {
+    func takeBackToComposer(_ texts: [String], _ attachmentIds: [String]) {
         if let cb = onTakeBackToComposer { cb(texts, attachmentIds) } else { composer.takeBack(texts) }
     }
 
@@ -2176,6 +2210,9 @@ import simd
                 }
             } else if isAutoFollow {
                 hold = .bottom
+            } else if bannerSpace != bannerSpaceAtLayout && scroll.offset <= 0.5 {
+                // At the very start the banner takes its space above the first row: the rows move down.
+                hold = .none
             } else if let aid = oldAnchorID, let prevY = oldScreenY,
                       let newIdx = cachedRows.firstIndex(where: { $0.id == aid }) {
                 hold = .row(index: newIdx, screenY: prevY, keepsMotion: true)
@@ -2465,8 +2502,11 @@ import simd
         scroll.updateExtents(content: totalContentH, viewport: viewportH)
         // The host's scroll view owns the offset, past an end too (`updateExtents` keeps it within the ends).
         if isOffsetExternal { scroll.offset = held }
-        // The banner came or went while reading above the end: what is read stays where it is on screen.
-        else if bannerDelta != 0 && !isAutoFollow && held > 0.5 { scroll.offset = min(scroll.maxOffset, max(0, held + bannerDelta)) }
+        // The banner came or went while reading below the start: what is read stays where it is on screen, in this
+        // frame. On touch the host takes the move as a shift of its offset (a deceleration runs on from there).
+        if bannerDelta != 0 && !isAutoFollow && held > 0.5 {
+            scroll.offset = isOffsetExternal ? max(0, held + bannerDelta) : min(scroll.maxOffset, max(0, held + bannerDelta))
+        }
         // Following, the end stays on screen in the same frame as the view's height or its bottom inset changes.
         let insetChanged = contentInsetBottom != insetBottomAtLayout
         insetBottomAtLayout = contentInsetBottom

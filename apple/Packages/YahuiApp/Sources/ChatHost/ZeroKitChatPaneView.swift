@@ -110,7 +110,10 @@ public struct ZeroKitChatPaneContent: View {
     @State private var showContextPopover = false
     @State private var showLinksPopover = false
     @State private var queuedSendAfterUpload = false
-    @State private var pendingSendAnyway = false
+    /// Send anyway asked, waiting for the user's yes (the question shown above the box).
+    @State private var anywayAsk: ZeroKitAnywayAsk?
+    /// The refusal `sendError` says, when it may be sent anyway: its words and its reason.
+    @State private var overridableRefusal: (text: String, reason: String?)?
     @State private var verifyingSession = false
     @State private var verifyNote: String?
     @State private var isDropTargeted = false
@@ -176,9 +179,12 @@ public struct ZeroKitChatPaneContent: View {
         headerState.agentName ?? ZeroKitLaunch.parse(launchJSON)?.name ?? "The agent"
     }
 
-    /// The pane's launch holds a message sent now until the agent takes it (the controller holds it).
-    private var launchHolds: Bool {
-        ZeroKitLaunch.parse(launchJSON)?.holds == true && !(session?.viewOnly ?? false)
+    /// The box as Send finds it: the rule (`ZeroKitSend`) is the touch box's too.
+    private var sendBox: ZeroKitSend.Box {
+        ZeroKitSend.Box(text: draftText, hasFiles: !attachmentManager.chips.isEmpty, busy: sending, readOnly: session?.viewOnly ?? false,
+                        dialogOpen: headerState.capabilities.unavailable["prompt.submit"] == "request_pending",
+                        launch: ZeroKitLaunch.parse(launchJSON), composer: composerState, hasSession: session != nil,
+                        agentName: agentDisplayName)
     }
 
     private var activeSlashQuery: (sigil: Character, word: String)? {
@@ -294,7 +300,7 @@ public struct ZeroKitChatPaneContent: View {
             draftText = model.chats.draft(key: newKey)
             attachmentManager.sync(draftKey: newKey)
             queuedSendAfterUpload = false
-            pendingSendAnyway = false
+            anywayAsk = nil
             verifyNote = nil
             slashClosedFor = nil
             mentionClosedFor = nil
@@ -357,6 +363,14 @@ public struct ZeroKitChatPaneContent: View {
             attachmentManager.restoreTakenBack(attIds)
             ctrl.focusComposer()
         }
+        ctrl.onAskAnyway = { ask in askAnyway(ask, controller: ctrl) }
+        ctrl.onSendRefused = { r in
+            let text = ZeroKitSend.refusalWords(reason: r.reason, message: r.message, agentVersion: r.diagnosis?.agentVersion,
+                                                agentName: ctrl.agentName)
+            sendError = text
+            overridableRefusal = r.overridable ? (text, r.reason) : nil
+        }
+        ctrl.onComposerDraftMoved = { draft in draftText = draft }
         ctrl.onPresentMediaModal = { items, index in
             guard !items.isEmpty else { return }
             mediaModal = (items, max(0, min(items.count - 1, index)))
@@ -842,9 +856,17 @@ public struct ZeroKitChatPaneContent: View {
                         .foregroundStyle(theme.color(.danger))
                         .lineLimit(2)
                     Spacer(minLength: 0)
-                    if composerState.sendReason != nil, headerState.capabilities.overridable.contains("prompt.submit") {
+                    if let o = overridableRefusal, o.text == sendError {
                         Button("Send anyway") {
-                            pendingSendAnyway = true
+                            askAnyway(ZeroKitAnywayAsk(target: .box, question: ZeroKitSend.anywayQuestion(reason: o.reason, agentName: agentDisplayName)),
+                                      controller: ctrl)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(theme.color(.link))
+                    } else if composerState.sendReason != nil, headerState.capabilities.overridable.contains("prompt.submit") {
+                        Button("Send anyway") {
+                            askAnyway(boxAnyway, controller: ctrl)
                         }
                         .buttonStyle(.plain)
                         .font(.caption.weight(.medium))
@@ -859,22 +881,23 @@ public struct ZeroKitChatPaneContent: View {
                 .padding(.top, 8)
             }
 
-            if pendingSendAnyway {
+            if let ask = anywayAsk {
                 HStack(spacing: 8) {
-                    Text("Send this message anyway? It bypasses the terminal readiness check.")
+                    Text(ask.question)
                         .font(.caption)
                         .foregroundStyle(theme.color(.text))
+                        .lineLimit(3)
                     Spacer(minLength: 0)
                     Button("Cancel") {
-                        pendingSendAnyway = false
+                        anywayAsk = nil
                         ctrl.focusComposer()
                     }
                     .buttonStyle(.plain)
                     .font(.caption)
                     .foregroundStyle(theme.color(.secondary))
                     Button("Send anyway") {
-                        pendingSendAnyway = false
-                        submitPrompt(controller: ctrl, force: true)
+                        anywayAsk = nil
+                        if case .held(let id) = ask.target { ctrl.sendHeld(id, force: true) } else { submitPrompt(controller: ctrl, force: true) }
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.mini)
@@ -906,7 +929,8 @@ public struct ZeroKitChatPaneContent: View {
                 .padding(.top, 8)
             }
 
-            if composerState.mode == "send", !composerState.canSend,
+            // Signed out, the sign-in's card and the held rows say it.
+            if composerState.mode == "send", !composerState.canSend, !ZeroKitSend.holdsForSignIn(composerState),
                let reason = composerState.sendReason, reason != "request_pending" {
                 let desc = ZeroKitCommandCatalog.reasonDescription(reason, agentName: agentDisplayName)
                 HStack(spacing: 8) {
@@ -945,7 +969,7 @@ public struct ZeroKitChatPaneContent: View {
                     }
                     if headerState.capabilities.overridable.contains("prompt.submit") {
                         Button("Send anyway") {
-                            pendingSendAnyway = true
+                            askAnyway(boxAnyway, controller: ctrl)
                         }
                         .buttonStyle(.plain)
                         .font(.caption.weight(.medium))
@@ -1207,7 +1231,7 @@ public struct ZeroKitChatPaneContent: View {
     private var primaryButton: ComposerPrimaryButton {
         ComposerPrimaryButton.of(
             mode: composerState.mode,
-            canSend: (composerState.canSend && session != nil) || (launchHolds && attachmentManager.chips.isEmpty),
+            canSend: ZeroKitSend.takes(sendBox),
             canInterrupt: composerState.mode == "send" && headerState.capabilities.canStop && session != nil,
             hasText: !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             hasFiles: !attachmentManager.chips.isEmpty,
@@ -1692,27 +1716,45 @@ public struct ZeroKitChatPaneContent: View {
         return accepted
     }
 
+    /// Send anyway with the box's text as the box's line asks it.
+    private var boxAnyway: ZeroKitAnywayAsk {
+        ZeroKitAnywayAsk(target: .box, question: ZeroKitSend.anywayQuestion(reason: composerState.sendReason, agentName: agentDisplayName))
+    }
+
+    /// Send anyway asked: the question above the box until it is answered; for the box's text with nothing in the
+    /// box, the box takes the keyboard instead.
+    private func askAnyway(_ ask: ZeroKitAnywayAsk, controller ctrl: ZeroKitChatController) {
+        guard !(session?.viewOnly ?? false), composerState.mode != "readonly", !sending else { return }
+        if ask.target == .box && draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachmentManager.chips.isEmpty {
+            ctrl.focusComposer()
+            return
+        }
+        anywayAsk = ask
+    }
+
     private func submitPrompt(controller ctrl: ZeroKitChatController, force: Bool) {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasChips = !attachmentManager.chips.isEmpty
-        if !force && launchHolds {
-            guard !text.isEmpty, !sending else { return }
-            if hasChips {
-                sendError = "Attachments can't wait for \(agentDisplayName) to start"
-                return
-            }
-            guard ctrl.holdForLaunch(draftText) else { return }
+        let decision = ZeroKitSend.of(sendBox, force: force)
+        switch decision {
+        case .nothing:
+            return
+        case .refuse(let why):
+            if let why { sendError = why }
+            return
+        case .holdForLaunch, .holdForSignIn, .launchAnyway:
+            let taken = decision == .launchAnyway ? ctrl.sendLaunchAnyway(draftText)
+                : ctrl.hold(draftText, until: decision == .holdForLaunch ? .launch : .signIn)
+            guard taken else { return }
             sendError = nil
             draftText = ""
             model.chats.setDraft("", key: draftKey)
             if model.preferences.scrollToBottomOnSend { ctrl.snapToLatest() }
             return
+        case .submit:
+            break
         }
-        guard ( !text.isEmpty || hasChips ), !sending, let session else { return }
-        if !force && !composerState.canSend {
-            sendError = ZeroKitCommandCatalog.reasonDescription(composerState.sendReason, agentName: agentDisplayName).text
-            return
-        }
+        guard let session else { return }
         if attachmentManager.hasFailed {
             sendError = "Remove or retry the attachment that failed"
             return

@@ -16,7 +16,10 @@ enum SessionAction: Equatable {
     case openTerminal
     case launchAnswer(requestId: String, optionId: String, inTerminal: Bool)
     case launchDetails
+    case launchAnyway
     case heldEdit(String)
+    case heldSend(String)
+    case heldAnyway(String)
     case heldDismiss(String)
     case heldUnblock(String)
     case queuedEdit(String)
@@ -27,21 +30,78 @@ enum SessionAction: Equatable {
 /// conversation and the messages held for it, the banner above the transcript, the sign-in card and the messages
 /// queued at the agent at the transcript's end. Shared by the Mac and the touch host; taps come through `handleAction`.
 extension ZeroKitChatController {
-    // MARK: - The launch and its held messages
+    // MARK: - The launch and the held messages
 
     /// A message the composer sends now waits for the agent (the launch is starting, asking or ready).
     public var launchHoldsSends: Bool { launch?.holds == true && !(session?.viewOnly ?? false) }
 
-    /// The composer's text, sent while the launch holds: it waits here and goes by itself, in order, one at a time.
-    /// False when nothing holds it.
+    /// The agent's name as the views say it.
+    var agentName: String { timeline.header.agentName ?? launch?.name ?? "The agent" }
+
+    /// A held message signed out can be sent now: the conversation takes messages and no dialog waits.
+    var canSendHeld: Bool {
+        let c = timeline.composer
+        return c.mode == "send" && c.canSend && timeline.header.capabilities.unavailable["prompt.submit"] != "request_pending"
+    }
+
+    /// The composer's text, sent while the launch holds or while the agent is signed out: it waits here, never typed
+    /// into the terminal. For the launch it goes by itself, in order, one at a time; for the sign-in only its Send
+    /// sends it. False when nothing holds it.
     @discardableResult
-    public func holdForLaunch(_ text: String) -> Bool {
-        guard launchHoldsSends, let launch, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        heldSeq += 1
-        heldMessages.append(ZeroKitHeldMessage(id: "h\(heldSeq)", text: text, state: nil, launchId: launch.id))
-        pumpLaunch()
+    public func hold(_ text: String, until: ZeroKitHeldMessage.Until) -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        switch until {
+        case .launch:
+            guard launchHoldsSends, let launch else { return false }
+            heldSeq += 1
+            heldMessages.append(ZeroKitHeldMessage(id: "h\(heldSeq)", text: text, state: nil, launchId: launch.id))
+            pumpLaunch()
+        case .signIn:
+            guard launch == nil, let session, !session.viewOnly, ZeroKitSend.holdsForSignIn(timeline.composer) else { return false }
+            heldSeq += 1
+            heldMessages.append(ZeroKitHeldMessage(id: "h\(heldSeq)", text: text, state: nil, launchId: "", until: .signIn))
+        }
         requestRender(immediateWake: true)
         return true
+    }
+
+    /// The box's text sent anyway to the launch (`launch.send` with `force`, confirmed): its row says Sending…, then
+    /// Sent or what became of it; it is never sent again by itself. Not while a message of the launch is on its way or
+    /// its result is unknown.
+    @discardableResult
+    public func sendLaunchAnyway(_ text: String) -> Bool {
+        guard let l = launch, !(session?.viewOnly ?? false), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !heldMessages.contains(where: { $0.state == "sending" || $0.state == "unknown" }) else { return false }
+        heldSeq += 1
+        let id = "h\(heldSeq)"
+        heldMessages.append(ZeroKitHeldMessage(id: id, text: text, state: "sending", launchId: l.id, force: true))
+        submitLaunchSend(id: id, launchId: l.id, text: text, force: true)
+        requestRender(immediateWake: true)
+        return true
+    }
+
+    /// A message held for the sign-in sent (its Send once signed in; `force`: Send anyway, confirmed, while still
+    /// signed out).
+    public func sendHeld(_ id: String, force: Bool) {
+        guard heldMessages.contains(where: { $0.id == id && $0.until == .signIn && $0.state == nil }),
+              !heldMessages.contains(where: { $0.state == "sending" }) else { return }
+        let c = timeline.composer
+        guard c.mode == "send", timeline.header.capabilities.unavailable["prompt.submit"] != "request_pending",
+              force || c.canSend else { return }
+        submitHeld(id, force: force)
+    }
+
+    /// Send anyway asked from a launch's card (`box`: the box's text) or a held message's row: the question goes to
+    /// the box that asks it (the Mac's view when it is there, else the composer model).
+    func askAnyway(_ target: ZeroKitAnywayAsk.Target) {
+        let reason = target == .box ? launch?.reason : timeline.composer.sendReason
+        let ask = ZeroKitAnywayAsk(target: target, question: ZeroKitSend.anywayQuestion(reason: reason, agentName: agentName))
+        if let cb = onAskAnyway { cb(ask) } else { composer.ask(ask) }
+    }
+
+    /// A send of the box's text made here, refused: said where the box says its own send's refusal.
+    func reportRefusal(_ r: ZeroKitComposerModel.Refusal) {
+        if let cb = onSendRefused { cb(r) } else { composer.refused(r) }
     }
 
     /// The launch changed (`attach`). A new one: the placeholder's messages are this launch's, messages typed for
@@ -57,85 +117,110 @@ extension ZeroKitChatController {
         if let l = next {
             launchCarried = false
             if was?.id.isEmpty == true {
-                for i in heldMessages.indices where heldMessages[i].launchId.isEmpty { heldMessages[i].launchId = l.id }
+                for i in heldMessages.indices where heldMessages[i].until == .launch && heldMessages[i].launchId.isEmpty {
+                    heldMessages[i].launchId = l.id
+                }
             }
-            heldMessages.removeAll { $0.launchId != l.id && $0.state == "sent" }
+            heldMessages.removeAll { $0.until == .launch && $0.launchId != l.id && $0.state == "sent" }
             returnWaiting { $0.launchId != l.id }
             if !l.holds { returnWaiting() }
         } else if handedOver {
             launchStall = nil
             launchCarried = true
-            heldMessages.removeAll { $0.state == "sent" }
+            heldMessages.removeAll { $0.until == .launch && $0.state == "sent" }
         } else {
             launchStall = nil
             launchCarried = false
             returnWaiting()
-            heldMessages.removeAll()
+            heldMessages.removeAll { $0.until == .launch }
         }
         pumpLaunch()
     }
 
-    /// Waiting messages (those `of` keeps, else all) back into the composer, in their order, above its text.
+    /// Waiting launch messages (those `of` keeps, else all) back into the composer, in their order, above its text.
     func returnWaiting(_ of: (ZeroKitHeldMessage) -> Bool = { _ in true }) {
-        let back = heldMessages.filter { $0.state == nil && of($0) }
+        let back = heldMessages.filter { $0.until == .launch && $0.state == nil && of($0) }
         guard !back.isEmpty else { return }
         heldMessages.removeAll { m in back.contains { $0.id == m.id } }
-        if let cb = onTakeBackToComposer { cb(back.map(\.text), []) } else { composer.takeBack(back.map(\.text)) }
+        takeBackToComposer(back.map(\.text), [])
     }
 
-    /// The first waiting message goes when it can: with `launch.send` while the launch is ready, with `prompt.submit`
-    /// once the conversation it was handed over to lists it; never while one is on its way or one's result is unknown.
+    /// The first waiting launch message goes when it can: with `launch.send` while the launch is ready, with
+    /// `prompt.submit` once the conversation it was handed over to lists it; never while a held message is on its way
+    /// or one's result is unknown.
     func pumpLaunch() {
-        guard let next = heldMessages.first(where: { $0.state == nil }),
+        guard let next = heldMessages.first(where: { $0.until == .launch && $0.state == nil }),
               !heldMessages.contains(where: { $0.state == "sending" || $0.state == "unknown" }) else { return }
         if let l = launch {
-            guard l.ready, launchStall != launchJSON, let model else { return }
+            guard l.ready, launchStall != launchJSON else { return }
             setHeld(next.id) { $0.state = "sending" }
-            let mid = machineId, pid = paneId, id = next.id
-            let input: [String: JSONValue] = ["launch_id": .string(l.id), "text": .string(next.text)]
-            Task { @MainActor [weak self] in
-                let r = await model.submitLaunchCommand("launch.send", machineId: mid, paneId: pid, input: input,
-                                                        done: { [weak self] final in self?.launchSent(id, final) })
-                self?.launchSent(id, r)
-            }
-        } else if launchCarried, let session {
+            submitLaunchSend(id: next.id, launchId: l.id, text: next.text, force: false)
+        } else if launchCarried {
             guard timeline.header.capabilities.canSubmitPrompt, composer.own == nil,
                   !timeline.outbox.contains(where: { $0.kind == "prompt.submit" && $0.unconfirmed == nil
                       && ($0.receipt == "pending" || ($0.receipt == "unknown" && !$0.resolved)) }) else { return }
-            setHeld(next.id) { $0.state = "sending" }
-            let id = next.id, text = next.text
-            Task { @MainActor [weak self] in
-                let r = await session.send(text, attachments: [], force: false)
-                guard let self else { return }
-                // Taken: the outbox follows it from here. Refused: the text is the user's again.
-                self.heldMessages.removeAll { $0.id == id }
-                if r.receipt == "refused" {
-                    if let cb = self.onTakeBackToComposer { cb([text], []) } else { self.composer.takeBack([text]) }
-                }
-                if self.heldMessages.isEmpty { self.launchCarried = false }
-                self.pumpLaunch()
-                self.requestRender(immediateWake: true)
-            }
+            submitHeld(next.id, force: false)
         }
         requestRender(immediateWake: true)
     }
 
-    /// A `launch.send`'s receipt: delivered, sent; on its way, its result unknown until it resolves; refused, it and
-    /// the messages after it go back into the composer, and nothing goes again until the launch changes.
+    /// `launch.send` of a held message; its receipt comes to `launchSent` (again once a followed outcome resolves).
+    private func submitLaunchSend(id: String, launchId: String, text: String, force: Bool) {
+        guard let model else { return }
+        let mid = machineId, pid = paneId
+        var input: [String: JSONValue] = ["launch_id": .string(launchId), "text": .string(text)]
+        if force { input["force"] = .bool(true) }
+        Task { @MainActor [weak self] in
+            let r = await model.submitLaunchCommand("launch.send", machineId: mid, paneId: pid, input: input,
+                                                    done: { [weak self] final in self?.launchSent(id, final) })
+            self?.launchSent(id, r)
+        }
+    }
+
+    /// A held message sent to the conversation with `prompt.submit` (`force`: anyway). Taken, the outbox follows it
+    /// from here; refused, its text is the user's again with the refusal's words.
+    func submitHeld(_ id: String, force: Bool) {
+        guard let session, let m = heldMessages.first(where: { $0.id == id && $0.state == nil }) else { return }
+        setHeld(id) { $0.state = "sending" }
+        Task { @MainActor [weak self] in
+            let r = await session.send(m.text, attachments: [], force: force)
+            guard let self else { return }
+            self.heldMessages.removeAll { $0.id == id }
+            if r.receipt == "refused" {
+                self.takeBackToComposer([m.text], [])
+                self.reportRefusal(.init(reason: r.reason, message: r.message, overridable: r.overridable, diagnosis: r.diagnosis))
+            }
+            if !self.heldMessages.contains(where: { $0.until == .launch }) { self.launchCarried = false }
+            self.pumpLaunch()
+            self.requestRender(immediateWake: true)
+        }
+    }
+
+    /// A `launch.send`'s receipt. Delivered: sent (after a hand-over the conversation's record shows it: the row goes).
+    /// On its way: its result unknown until it resolves, and the messages waiting after it are the user's again.
+    /// Refused not ready or the launch ended (this launch's, not sent anyway): it waits again, not sent again until
+    /// the launch changes. Refused otherwise: it and the messages after it are the user's again, with the refusal's
+    /// words.
     func launchSent(_ id: String, _ r: AppModel.LaunchReceipt) {
-        guard heldMessages.contains(where: { $0.id == id }) else { return }
+        guard let m = heldMessages.first(where: { $0.id == id }) else { return }
         switch r.receipt {
         case "delivered":
-            setHeld(id) { $0.state = "sent"; $0.commandId = r.commandId }
+            if launch != nil { setHeld(id) { $0.state = "sent"; $0.commandId = r.commandId } } else { heldMessages.removeAll { $0.id == id } }
         case "refused":
-            if let m = heldMessages.first(where: { $0.id == id }) {
+            let ours = launch.map { m.launchId == $0.id } ?? launchCarried
+            if (r.reason == "not_ready" || r.reason == "launch_ended") && ours && !m.force {
+                setHeld(id) { $0.state = nil; $0.commandId = nil }
+                launchStall = launchJSON
+            } else {
                 heldMessages.removeAll { $0.id == id }
-                heldMessages.insert(ZeroKitHeldMessage(id: m.id, text: m.text, state: nil, launchId: m.launchId), at: 0)
+                let after = heldMessages.filter { $0.until == .launch && $0.state == nil }
+                heldMessages.removeAll { h in after.contains { $0.id == h.id } }
+                takeBackToComposer([m.text] + after.map(\.text), [])
+                reportRefusal(.init(reason: r.reason, message: r.message, overridable: r.overridable, diagnosis: r.diagnosis))
             }
-            launchStall = launchJSON
-            returnWaiting()
         default:
             setHeld(id) { $0.state = "unknown"; $0.commandId = r.commandId }
+            returnWaiting()
         }
         pumpLaunch()
         requestRender(immediateWake: true)
@@ -186,12 +271,21 @@ extension ZeroKitChatController {
             }
         case .launchDetails:
             launchDetailsOpen.toggle()
+        case .launchAnyway:
+            guard launch?.overridable == true, !(session?.viewOnly ?? false),
+                  !heldMessages.contains(where: { $0.state == "sending" || $0.state == "unknown" }) else { return }
+            askAnyway(.box)
         case .heldEdit(let hid):
             guard let m = heldMessages.first(where: { $0.id == hid && $0.state == nil }) else { return }
             heldMessages.removeAll { $0.id == hid }
-            if let cb = onTakeBackToComposer { cb([m.text], []) } else { composer.takeBack([m.text]) }
+            takeBackToComposer([m.text], [])
         case .heldDismiss(let hid):
             heldMessages.removeAll { $0.id == hid && $0.state == nil }
+        case .heldSend(let hid):
+            sendHeld(hid, force: false)
+        case .heldAnyway(let hid):
+            guard heldMessages.contains(where: { $0.id == hid && $0.state == nil }) else { return }
+            askAnyway(.held(hid))
         case .heldUnblock(let hid):
             // Let go: never sent again; the terminal takes input again once its command is resolved.
             guard let m = heldMessages.first(where: { $0.id == hid && $0.state == "unknown" }) else { return }
@@ -224,8 +318,8 @@ extension ZeroKitChatController {
         let clip = vpRect
         let cardW = min(colRect.width, 480)
         let cardX = colRect.midX - cardW / 2
-        let rows = heldMessages.count
-        let heldH = CGFloat(rows) * 48
+        let held = heldMessages.filter { $0.until == .launch }
+        let heldH = CGFloat(held.reduce(Float(0)) { $0 + heldRowHeight($1, width: Float(colRect.width), zoom: zoom) + 8 })
         let bottom = vpRect.maxY - CGFloat(contentInsetBottom) - 12
         // The middle of the space above the held messages.
         let midY = (vpRect.minY + CGFloat(contentInsetTop) + bottom - heldH) / 2
@@ -259,10 +353,11 @@ extension ZeroKitChatController {
                            ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
         }
         var y = bottom - heldH + 8
-        for m in heldMessages {
-            drawHeldRow(m, rect: CGRect(x: colRect.minX, y: y, width: colRect.width, height: 40), ctx: ctx, clip: clip,
+        for m in held {
+            let h = CGFloat(heldRowHeight(m, width: Float(colRect.width), zoom: zoom))
+            drawHeldRow(m, rect: CGRect(x: colRect.minX, y: y, width: colRect.width, height: h), ctx: ctx, clip: clip,
                         palette: palette, zoom: zoom, hoveredID: hoveredID)
-            y += 48
+            y += h + 8
         }
     }
 
@@ -294,6 +389,8 @@ extension ZeroKitChatController {
         }
         var buttons: [(id: String, label: String, action: SessionAction)] = []
         if composer.canOpenTerminal { buttons.append(("launch-terminal", "Open terminal", .openTerminal)) }
+        // Yahui holds the message back on its own reading of the screen: the user may send it anyway.
+        if l.overridable && !(session?.viewOnly ?? false) { buttons.append(("launch-anyway", "Send anyway", .launchAnyway)) }
         if diag != nil { buttons.append(("launch-details", launchDetailsOpen ? "Hide details" : "Details", .launchDetails)) }
         return NoticeCard(mark: .bad, kicker: l.name, title: l.terminalText, detail: l.detail,
                           diagnosis: launchDetailsOpen ? diag : nil, buttons: buttons)
@@ -393,15 +490,30 @@ extension ZeroKitChatController {
 
     // MARK: - Rows: held here, queued at the agent
 
-    /// A row in the look of an outbox row: its badge, its text, its buttons at the trailing edge. `frame`: draws its card.
+    /// The height of a queue row: one line, or with its buttons on a line of their own below the text where beside
+    /// its badge and buttons the text would keep too little room (`queueTextRoom`).
+    func queueRowHeight(badge: String, buttons: [QueueRowButton], width: Float, zoom: Float) -> Float {
+        guard !buttons.isEmpty, let atlas = lastAtlas else { return 40 }
+        let badgeW = Float(atlas.measureWidth(text: badge, role: .semibold, sizePt: CGFloat(11.5 * zoom)))
+        let buttonsW = buttons.reduce(Float(10)) { $0 + Float(atlas.measureWidth(text: $1.label, role: .medium, sizePt: 11.5)) + 22 }
+        return width - (20 + badgeW) - buttonsW < Self.queueTextRoom ? 70 : 40
+    }
+
+    /// The least room a queue row's text keeps beside its badge and buttons.
+    private static let queueTextRoom: Float = 96
+
+    /// A row in the look of an outbox row: its badge, its text, its buttons at the trailing edge; in a row taller than
+    /// one line (`queueRowHeight`) the buttons are on the line below the text. `frame`: draws its card.
     func drawQueueRow(badge: String, badgeColor: SIMD4<Float>, body: String, buttons: [QueueRowButton], rect: CGRect,
                       ctx: RenderContext, clip: CGRect, zoom: Float, hoveredID: String?, palette: ResolvedColors,
                       frame: Bool = true, border: SIMD4<Float>? = nil) {
         if frame {
             ctx.addRect(rect, radiusPt: 10, fill: palette.codeBg, border: border ?? palette.line, borderWidthPt: 0.75, clipPt: clip, layer: .cards)
         }
+        let stacked = rect.height > 48
+        let lineMidY = stacked ? Float(rect.minY) + 20 : Float(rect.midY)
         var btnX = Float(rect.maxX) - 10
-        let btnY = Float(rect.midY) - 11
+        let btnY = stacked ? Float(rect.maxY) - 10 - 22 : lineMidY - 11
         for btn in buttons.reversed() {
             let bw = Float(ctx.atlas.measureWidth(text: btn.label, role: .medium, sizePt: 11.5)) + 16
             btnX -= bw
@@ -416,32 +528,54 @@ extension ZeroKitChatController {
             interactiveHitIds.insert(btn.hitId)
             btnX -= 6
         }
-        let badgeW = ctx.drawText(badge, xPt: Float(rect.minX) + 12, yPt: Float(rect.midY) - 7, role: .semibold,
+        let badgeW = ctx.drawText(badge, xPt: Float(rect.minX) + 12, yPt: lineMidY - 7, role: .semibold,
                                   sizePt: CGFloat(11.5 * zoom), color: badgeColor, clipPt: clip, layer: .cards)
         let textX = Float(rect.minX) + 20 + badgeW
-        ctx.drawText(body, xPt: textX, yPt: Float(rect.midY) - 7, role: .regular, sizePt: CGFloat(12 * zoom), color: palette.textPrimary,
-                     maxWidthPt: max(32, CGFloat(btnX - textX - 6)), clipPt: clip, layer: .cards)
+        let textEnd = stacked ? Float(rect.maxX) - 12 : btnX - 6
+        ctx.drawText(body, xPt: textX, yPt: lineMidY - 7, role: .regular, sizePt: CGFloat(12 * zoom), color: palette.textPrimary,
+                     maxWidthPt: max(32, CGFloat(textEnd - textX)), clipPt: clip, layer: .cards)
     }
 
     /// A message held here: waiting, with Edit and Dismiss (it was never typed); on its way; sent; or its result
-    /// unknown, with Unblock (never sent again).
+    /// unknown, with Unblock (never sent again). Held for the sign-in, once signed in it has Send (only that sends
+    /// it); still signed out, Send anyway where the capabilities let it be overridden.
     func drawHeldRow(_ m: ZeroKitHeldMessage, rect: CGRect, ctx: RenderContext, clip: CGRect, palette: ResolvedColors,
                      zoom: Float, hoveredID: String?) {
-        var buttons: [QueueRowButton] = []
+        let signedIn = m.until == .signIn && canSendHeld
+        let controls = heldRowButtons(m)
+        for c in controls { sessionActions[c.button.hitId] = c.action }
+        let color = m.state == "sent" || (signedIn && m.state == nil) ? palette.success : m.state == "unknown" ? palette.danger : palette.link
+        drawQueueRow(badge: m.badge(signedIn: signedIn), badgeColor: color, body: m.text, buttons: controls.map(\.button), rect: rect,
+                     ctx: ctx, clip: clip, zoom: zoom, hoveredID: hoveredID, palette: palette, border: palette.link.withAlpha(0.45))
+    }
+
+    func heldRowHeight(_ m: ZeroKitHeldMessage, width: Float, zoom: Float) -> Float {
+        queueRowHeight(badge: m.badge(signedIn: m.until == .signIn && canSendHeld), buttons: heldRowButtons(m).map(\.button),
+                       width: width, zoom: zoom)
+    }
+
+    /// A held message's buttons and what each does.
+    func heldRowButtons(_ m: ZeroKitHeldMessage) -> [(button: QueueRowButton, action: SessionAction)] {
+        var buttons: [(button: QueueRowButton, action: SessionAction)] = []
+        let signedIn = m.until == .signIn && canSendHeld
+        func add(_ kind: String, _ label: String, primary: Bool, _ act: SessionAction) {
+            buttons.append((QueueRowButton(hitId: "held-\(kind):\(m.id)", label: label, primary: primary), act))
+        }
         switch m.state {
         case nil:
-            buttons = [QueueRowButton(hitId: "held-edit:\(m.id)", label: "Edit", primary: false),
-                       QueueRowButton(hitId: "held-dismiss:\(m.id)", label: "Dismiss", primary: false)]
-            sessionActions["held-edit:\(m.id)"] = .heldEdit(m.id)
-            sessionActions["held-dismiss:\(m.id)"] = .heldDismiss(m.id)
+            let busy = heldMessages.contains { $0.state == "sending" }
+            if signedIn && !busy { add("send", "Send", primary: true, .heldSend(m.id)) }
+            if m.until == .signIn && !signedIn && !busy && !(session?.viewOnly ?? false)
+                && timeline.header.capabilities.overridable.contains("prompt.submit") {
+                add("anyway", "Send anyway", primary: false, .heldAnyway(m.id))
+            }
+            add("edit", "Edit", primary: false, .heldEdit(m.id))
+            add("dismiss", "Dismiss", primary: false, .heldDismiss(m.id))
         case "unknown":
-            buttons = [QueueRowButton(hitId: "held-unblock:\(m.id)", label: "Unblock", primary: true)]
-            sessionActions["held-unblock:\(m.id)"] = .heldUnblock(m.id)
+            add("unblock", "Unblock", primary: true, .heldUnblock(m.id))
         default: break
         }
-        let color = m.state == "sent" ? palette.success : m.state == "unknown" ? palette.danger : palette.link
-        drawQueueRow(badge: m.badge, badgeColor: color, body: m.text, buttons: buttons, rect: rect, ctx: ctx, clip: clip,
-                     zoom: zoom, hoveredID: hoveredID, palette: palette, border: palette.link.withAlpha(0.45))
+        return buttons
     }
 
     /// A message the agent holds in its own queue: "At agent" with Edit and Send now where the capabilities offer
@@ -479,7 +613,9 @@ extension ZeroKitChatController {
     func sessionFooterHeight(widthPt: Float) -> Float {
         guard launch == nil else { return 0 }
         let zoom = Float(max(70, min(200, zoomPercent))) / 100.0
-        var h = Float(heldMessages.count + queuedAtAgent.count) * 48
+        let width = max(180, widthPt)
+        var h = Float(queuedAtAgent.count) * 48
+        for m in heldMessages { h += heldRowHeight(m, width: width, zoom: zoom) + 8 }
         if let auth = timeline.header.auth {
             h += noticeCardHeight(signInCard(name: timeline.header.agentName ?? "The agent", auth: auth), width: max(180, widthPt), zoom: zoom) + 8
         }
@@ -493,9 +629,10 @@ extension ZeroKitChatController {
         var y = start
         func shown(_ r: CGRect) -> Bool { r.maxY >= CGFloat(cull.0) && r.minY <= CGFloat(cull.1) }
         for m in heldMessages {
-            let r = CGRect(x: colRect.minX, y: CGFloat(y), width: colRect.width, height: 40)
+            let h = heldRowHeight(m, width: max(180, Float(colRect.width)), zoom: zoom)
+            let r = CGRect(x: colRect.minX, y: CGFloat(y), width: colRect.width, height: CGFloat(h))
             if shown(r) { drawHeldRow(m, rect: r, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID) }
-            y += 48
+            y += h + 8
         }
         for q in queuedAtAgent {
             let r = CGRect(x: colRect.minX, y: CGFloat(y), width: colRect.width, height: 40)
@@ -516,8 +653,11 @@ extension ZeroKitChatController {
 
     private static let bannerHeight: Float = 30
 
+    /// The space a shown banner takes above the first row.
+    static var bannerShownSpace: Float { bannerHeight + 2 }
+
     /// The space the banner takes above the first row (none while a launch is drawn or no banner is shown).
-    var bannerSpace: Float { launch == nil && timeline.header.banner != nil ? Self.bannerHeight + 2 : 0 }
+    var bannerSpace: Float { launch == nil && timeline.header.banner != nil ? Self.bannerShownSpace : 0 }
 
     /// Where rows show while the banner is drawn: below it.
     func bannerRowClip(_ vpRect: CGRect) -> CGRect {

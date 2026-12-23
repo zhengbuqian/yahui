@@ -98,8 +98,8 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     public private(set) var own: Own?
     /// Its own send refused ("Not sent" with what can be done), until dismissed or sent again.
     public private(set) var receipt: Refusal?
-    /// Send anyway asked: the one sentence of the question; nil: nothing asked.
-    public private(set) var anyway: String?
+    /// Send anyway asked: what goes and the one sentence of the question; nil: nothing asked.
+    public private(set) var anyway: ZeroKitAnywayAsk?
     public private(set) var settingBusy: SettingAsk?
     public private(set) var settingFailed: String?
     public private(set) var settingUnconfirmed: SettingAsk?
@@ -121,8 +121,12 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     @ObservationIgnored public var dismissedOf: (() -> [String])? { didSet { watchDismissed() } }
     /// The pane's launch while the agent starts: a message sent now waits for it (`onHold`) instead of being sent.
     public var launch: ZeroKitLaunch? { didSet { if launch != oldValue { publish() } } }
-    /// Takes a message to wait for the launch; false when the launch does not hold it.
-    @ObservationIgnored public var onHold: ((String) -> Bool)?
+    /// Takes a message to wait for the launch or the sign-in; false when nothing holds it.
+    @ObservationIgnored public var onHold: ((String, ZeroKitHeldMessage.Until) -> Bool)?
+    /// The text sent anyway to the launch (`launch.send` with `force`); false when it was not taken.
+    @ObservationIgnored public var onLaunchAnyway: ((String) -> Bool)?
+    /// A held message sent (`force`: anyway, confirmed).
+    @ObservationIgnored public var onSendHeld: ((String, Bool) -> Void)?
     /// The short name of the call that launched a task (`launched_by`), for a task without a title.
     @ObservationIgnored public var launchName: ((String) -> String?)?
     /// A sub-agent row of the tasks sheet: its conversation, its name and its state, to be shown.
@@ -231,6 +235,13 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     private var agentName: String { header.agentName ?? launch?.name ?? "" }
     /// A message sent now waits for the launch (never with attachments, never from a device that only views).
     var holdsForLaunch: Bool { launch?.holds == true && !readOnly && composer.mode == "send" }
+    /// A message sent now waits for the agent's sign-in (not with attachments).
+    var holdsForSignIn: Bool { launch == nil && !readOnly && ZeroKitSend.holdsForSignIn(composer) }
+    /// The box as Send finds it (`ZeroKitSend`).
+    var sendBox: ZeroKitSend.Box {
+        ZeroKitSend.Box(text: draft, hasFiles: hasFiles, busy: own != nil, readOnly: readOnly, dialogOpen: dialogOpen,
+                        launch: launch, composer: composer, hasSession: session != nil, agentName: agentName)
+    }
     private var caps: ZeroKitChatTimeline.CapabilitiesState { header.capabilities }
     private func words(_ code: String?, _ fallback: String? = nil) -> String {
         ZeroKitCommandCatalog.reasonDescription(code, agentName: agentName, fallback: fallback).text
@@ -275,7 +286,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     }
 
     func sendState() -> SendState {
-        let button = ComposerPrimaryButton.of(mode: composer.mode, canSend: composer.canSend || (holdsForLaunch && !hasFiles), canInterrupt: canInterrupt,
+        let button = ComposerPrimaryButton.of(mode: composer.mode, canSend: ZeroKitSend.takes(sendBox), canInterrupt: canInterrupt,
                                               hasText: !blank, hasFiles: hasFiles, failedFile: attachments.hasFailed,
                                               ownSend: locked, dialogOpen: dialogOpen)
         let stopping = button.kind == .stop
@@ -291,6 +302,8 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         else if dialogOpen { why = words("request_pending") }
         else if holdsForLaunch, let l = launch {
             why = hasFiles ? "Attachments can't wait for \(agentName) to start" : l.ready ? "Send (↩)" : "Sends when ready (↩)"
+        } else if holdsForSignIn {
+            why = hasFiles ? words("signed_out") : "Held until you sign in (↩)"
         } else {
             let bad = attachments.hasFailed
             up = attachments.hasUploading
@@ -327,7 +340,8 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
 
     /// Why Send is off now, or (Send on) why the button is not Stop; nil while something else says it.
     func sendHint() -> Hint? {
-        guard composer.mode == "send", !locked else { return nil }
+        // The sign-in's card and its held rows say it while the agent is signed out.
+        guard composer.mode == "send", !locked, !holdsForSignIn else { return nil }
         if composer.canSend {
             guard let why = caps.unavailable["agent.interrupt"], header.isWorking else { return nil }
             return composerHint(why)
@@ -374,7 +388,8 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
             s = StatusLine(bad: false, head: "Couldn't confirm delivery", words: "\(n) may not have it",
                            acts: (readOnly ? [] : [Act(act: "retry", label: "Retry")]) + [Act(act: "dismiss", label: "Dismiss")])
         } else if let r = receipt, !(hint?.reason == r.reason && r.reason != nil) {
-            s = StatusLine(bad: true, head: "Not sent", words: refusalWords(r),
+            s = StatusLine(bad: true, head: "Not sent",
+                           words: ZeroKitSend.refusalWords(reason: r.reason, message: r.message, agentVersion: r.diagnosis?.agentVersion, agentName: agentName),
                            acts: (helpsInTerminal(r.reason) && canOpenTerminal ? [Act(act: "open-terminal", label: "Open terminal")] : [])
                                + (receiptAnyway ? [Act(act: "anyway", label: "Send anyway")] : [])
                                + [Act(act: "dismiss-receipt", label: "Dismiss")],
@@ -385,27 +400,11 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         return line
     }
 
-    /// A refusal in one sentence: with the agent's version, that it isn't supported yet; else its reason's words.
-    func refusalWords(_ r: Refusal) -> String {
-        if let v = r.diagnosis?.agentVersion, !v.isEmpty {
-            let short = v.replacingOccurrences(of: #"^(\d+\.\d+)\.0$"#, with: "$1", options: .regularExpression)
-            return "Yahui doesn't support \(agentName.isEmpty ? "the agent" : agentName) \(short) yet"
-        }
-        return words(r.reason, r.message)
-    }
-
-    /// The question before sending anyway: the screen not checked; for a draft in the terminal, added to it.
-    func anywayWords(_ reason: String?) -> String {
-        let n = agentName.isEmpty ? "the agent" : agentName
-        return reason == "draft_present"
-            ? "Yahui can't check \(n)'s screen, so the text is typed as is, added to what is already in the terminal's input box."
-            : "Yahui can't check \(n)'s screen, so the text is typed into the terminal as is."
-    }
-
     private func placeholder() -> String {
         if composer.mode == "disabled" { return composer.reason }
         if asking { return words("request_pending") }
         if moved { return words(composer.sendReason) }
+        if holdsForSignIn { return "Message \(agentName.isEmpty ? "the agent" : agentName) · held until you sign in" }
         return "Message \(agentName.isEmpty ? "the agent" : agentName)"
     }
 
@@ -703,7 +702,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
             "editable": mode == "send" && !asking, "locked": locked, "asking": asking, "moved": moved,
             "send": ["kind": s.kind, "busy": s.busy, "halting": s.halting, "uploading": s.uploading, "progress": s.progress,
                      "enabled": !s.disabled, "label": s.label, "why": nul(s.disabled ? s.off : nil)] as [String: Any],
-            "confirm": nul(anyway.map { ["text": $0] }),
+            "confirm": nul(anyway.map { ["text": $0.question] }),
             "attach": ["can": policy != nil && mode == "send", "queued": queued != nil],
             "commands": nul(menu().map(menuJSON)),
             "warning": nul(warningState()),
@@ -780,16 +779,24 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     /// attachment failed. While one uploads the send waits for it (`queued`; sent once the uploads are done, never
     /// with `force`).
     @discardableResult public func send(force: Bool) -> Task<Void, Never>? {
-        if !force && holdsForLaunch {
-            guard own == nil, !blank, !hasFiles, onHold?(draft) == true else { return nil }
+        let decision = ZeroKitSend.of(sendBox, force: force)
+        switch decision {
+        // What is on screen says why (the hint, the button's state, the launch's card).
+        case .nothing, .refuse: return nil
+        case .submit: break
+        case .holdForLaunch, .holdForSignIn, .launchAnyway:
+            let taken = decision == .launchAnyway ? onLaunchAnyway?(draft) == true
+                : onHold?(draft, decision == .holdForLaunch ? .launch : .signIn) == true
+            guard taken else { return nil }
+            // Held here, or on its way to the launch: its row says what becomes of it.
             draft = ""
+            receipt = nil
             onDraft?(draft)
             publish()
             onSent?()
             return nil
         }
-        guard composer.mode == "send", composer.canSend || force, own == nil, !blank || hasFiles, !dialogOpen, let session,
-              !attachments.hasFailed else { return nil }
+        guard let session, !attachments.hasFailed else { return nil }
         if attachments.hasUploading {
             if !force { queued = attachments.chips.map(\.id); publish() }
             return nil
@@ -864,6 +871,20 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
 
     /// A status line's or the hint's action, or the answer to Send anyway.
     @discardableResult public func act(_ kind: String) -> Task<Void, Never>? {
+        // What the box itself does, also while a launch is shown (no conversation yet).
+        switch kind {
+        case "dismiss-receipt": receipt = nil; publish(); return nil
+        case "open-terminal": onOpenTerminal?(); publish(); return nil
+        case "anyway": askAnyway(); return nil
+        case "anyway-go":
+            let a = anyway
+            anyway = nil
+            publish()
+            if case .held(let id) = a?.target { onSendHeld?(id, true); return nil }
+            return send(force: true)
+        case "anyway-cancel": anyway = nil; focusRev += 1; publish(); return nil
+        default: break
+        }
         guard let session else { return nil }
         var task: Task<Void, Never>?
         switch kind {
@@ -894,23 +915,31 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
                 letGo.insert(id); ownDone()
                 task = Task { @MainActor in _ = await session.retry(id) }
             }
-        case "dismiss-receipt": receipt = nil
-        case "open-terminal": onOpenTerminal?()
-        case "anyway": askAnyway()
-        case "anyway-go": anyway = nil; publish(); return send(force: true)
-        case "anyway-cancel": anyway = nil; focusRev += 1
         default: return nil
         }
         publish()
         return task
     }
 
-    /// Send anyway pressed: asked once before anything is sent; an empty draft takes the keyboard instead.
+    /// Send anyway pressed on the box's line: asked once before anything is sent.
     private func askAnyway() {
-        guard !readOnly, composer.mode != "readonly", own == nil else { return }
-        if blank { focusRev += 1; return }
         let reason = (receipt?.overridable ?? false) ? receipt?.reason : composer.sendReason
-        anyway = anywayWords(reason)
+        ask(ZeroKitAnywayAsk(target: .box, question: ZeroKitSend.anywayQuestion(reason: reason, agentName: agentName)))
+    }
+
+    /// Send anyway asked (the box's line, a launch's card, a held message's row): the question until it is answered;
+    /// for the box's text with nothing in the box, the field takes the keyboard instead.
+    public func ask(_ a: ZeroKitAnywayAsk) {
+        guard !readOnly, composer.mode != "readonly", own == nil else { return }
+        if a.target == .box && blank { focusRev += 1; publish(); return }
+        anyway = a
+        publish()
+    }
+
+    /// A send made for this box, refused (a launch's message given back): said as its own send's refusal is.
+    public func refused(_ r: Refusal) {
+        receipt = r
+        publish()
     }
 
     /// A model or effort chosen in the sheet (`setting.set`); a model whose efforts leave out the current one moves

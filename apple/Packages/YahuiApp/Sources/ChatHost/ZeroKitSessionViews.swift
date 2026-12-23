@@ -60,32 +60,146 @@ public struct ZeroKitLaunch: Equatable, Sendable {
     /// What needs the terminal, in one sentence: with the agent's version, that Yahui doesn't support it yet; else the
     /// reason's words, or that the agent needs the user in the terminal.
     public var terminalText: String {
-        if let v = agentVersion, !v.isEmpty {
-            let short = v.replacingOccurrences(of: #"^(\d+\.\d+)\.0$"#, with: "$1", options: .regularExpression)
-            return "Yahui doesn't support \(name) \(short) yet"
-        }
-        return ZeroKitCommandCatalog.reasonDescription(reason, agentName: name, fallback: "\(name) needs you in the terminal").text
+        ZeroKitSend.refusalWords(reason: reason, message: "\(name) needs you in the terminal", agentVersion: agentVersion, agentName: name)
     }
 }
 
-/// A message sent while the agent starts, held by Yahui until the agent takes it: with `launch.send` once the launch
-/// is ready, with `prompt.submit` once the conversation the launch hands over to takes messages.
+/// A message held by Yahui, never typed into the terminal. Sent while the agent starts (`launch`): it goes by itself,
+/// with `launch.send` once the launch is ready, with `prompt.submit` once the conversation the launch hands over to
+/// takes messages. Sent while the agent is signed out (`signIn`): it waits until sending is possible again, and only
+/// the user's Send sends it.
 public struct ZeroKitHeldMessage: Equatable, Sendable {
+    public enum Until: Equatable, Sendable { case launch, signIn }
+
     public let id: String
     public let text: String
     /// nil: waiting; `sending`; `sent`; `unknown` (never sent again, and nothing after it goes until it is let go).
     public var state: String?
-    /// The launch it was typed for ("" while the placeholder has no id).
+    /// The launch it was typed for ("" while the placeholder has no id; "" for a sign-in).
     public var launchId: String
     public var commandId: String?
+    public var until: Until = .launch
+    /// Sent anyway: never sent again by itself.
+    public var force = false
 
-    public var badge: String {
+    /// `signedIn`: a message held for the sign-in can be sent now.
+    public func badge(signedIn: Bool) -> String {
         switch state {
         case "sending": "Sending…"
         case "sent": "Sent"
         case "unknown": "Result unknown"
-        default: "Sends when ready"
+        default: until == .signIn ? (signedIn ? "Signed in" : "Held until sign-in") : "Sends when ready"
         }
+    }
+}
+
+/// What the message box's Send does with its text: one rule for the Mac's box and the touch box.
+public enum ZeroKitSend: Equatable, Sendable {
+    /// `prompt.submit`; `force`: Send anyway, confirmed.
+    case submit(force: Bool)
+    /// Waits for the launch (starting, asking or ready).
+    case holdForLaunch
+    /// Waits for the agent's sign-in (sending is off for `signed_out`).
+    case holdForSignIn
+    /// `launch.send` with `force`: Send anyway to a launch, confirmed.
+    case launchAnyway
+    /// Not sent; `why` in words where the box says a refusal (nil: what is on screen says it already).
+    case refuse(why: String?)
+    /// Nothing to send, its own send still open, or a dialog to answer first.
+    case nothing
+
+    /// The box as Send finds it.
+    public struct Box: Equatable, Sendable {
+        public var text: String
+        public var hasFiles: Bool
+        /// Its own send is on its way or its result is not known.
+        public var busy: Bool
+        /// This device only views the conversation.
+        public var readOnly: Bool
+        /// A dialog of the agent waits for its answer.
+        public var dialogOpen: Bool
+        public var launch: ZeroKitLaunch?
+        public var composer: ComposerState
+        public var hasSession: Bool
+        public var agentName: String
+
+        public init(text: String, hasFiles: Bool, busy: Bool, readOnly: Bool, dialogOpen: Bool, launch: ZeroKitLaunch?,
+                    composer: ComposerState, hasSession: Bool, agentName: String) {
+            self.text = text; self.hasFiles = hasFiles; self.busy = busy; self.readOnly = readOnly; self.dialogOpen = dialogOpen
+            self.launch = launch; self.composer = composer; self.hasSession = hasSession; self.agentName = agentName
+        }
+    }
+
+    /// Send pressed (`force`: Send anyway, answered yes). A launch takes the text only: it waits while the launch
+    /// holds, goes with `launch.send` sent anyway, and is refused with attachments or while the terminal is needed
+    /// (its card says why). In a conversation, sending off for `signed_out` holds the text (not with attachments);
+    /// off for another reason refuses it with that reason's words; Send anyway sends it whatever the gate says.
+    public static func of(_ b: Box, force: Bool) -> ZeroKitSend {
+        guard !b.readOnly, b.composer.mode == "send", !b.busy else { return .nothing }
+        let blank = b.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let l = b.launch {
+            guard !blank else { return .nothing }
+            if b.hasFiles { return .refuse(why: "Attachments can't wait for \(b.agentName.isEmpty ? l.name : b.agentName) to start") }
+            if force { return .launchAnyway }
+            return l.holds ? .holdForLaunch : .refuse(why: nil)
+        }
+        guard !blank || b.hasFiles, b.hasSession, !b.dialogOpen else { return .nothing }
+        if force { return .submit(force: true) }
+        if holdsForSignIn(b.composer) && !b.hasFiles { return .holdForSignIn }
+        if !b.composer.canSend {
+            return .refuse(why: ZeroKitCommandCatalog.reasonDescription(b.composer.sendReason, agentName: b.agentName,
+                                                                        fallback: "Can't send from here right now").text)
+        }
+        return .submit(force: false)
+    }
+
+    /// The box takes a message now: Send is on once there is something to send.
+    public static func takes(_ b: Box) -> Bool {
+        var probe = b
+        probe.text = "x"
+        probe.busy = false
+        switch of(probe, force: false) {
+        case .submit, .holdForLaunch, .holdForSignIn: return true
+        default: return false
+        }
+    }
+
+    /// Sending is off because the agent is signed out: a message sent now is held until the sign-in.
+    public static func holdsForSignIn(_ c: ComposerState) -> Bool {
+        c.mode == "send" && !c.canSend && c.sendReason == "signed_out"
+    }
+
+    /// The question before sending anyway, one sentence: the screen is not checked; for a draft in the terminal's
+    /// input box, the text is added to it.
+    public static func anywayQuestion(reason: String?, agentName: String) -> String {
+        let n = agentName.isEmpty ? "the agent" : agentName
+        return reason == "draft_present"
+            ? "Yahui can't check \(n)'s screen, so the text is typed as is, added to what is already in the terminal's input box."
+            : "Yahui can't check \(n)'s screen, so the text is typed into the terminal as is."
+    }
+
+    /// A refusal in one sentence: with the agent's version, that Yahui doesn't support it yet; else its reason's words.
+    public static func refusalWords(reason: String?, message: String?, agentVersion: String?, agentName: String) -> String {
+        if let v = agentVersion, !v.isEmpty {
+            let short = v.replacingOccurrences(of: #"^(\d+\.\d+)\.0$"#, with: "$1", options: .regularExpression)
+            return "Yahui doesn't support \(agentName.isEmpty ? "the agent" : agentName) \(short) yet"
+        }
+        return ZeroKitCommandCatalog.reasonDescription(reason, agentName: agentName, fallback: message).text
+    }
+}
+
+/// Send anyway asked, waiting for the user's yes: what goes (the box's text, or a held message) and the question.
+public struct ZeroKitAnywayAsk: Equatable, Sendable {
+    public enum Target: Equatable, Sendable {
+        case box
+        case held(String)
+    }
+    public var target: Target
+    public var question: String
+
+    public init(target: Target, question: String) {
+        self.target = target
+        self.question = question
     }
 }
 

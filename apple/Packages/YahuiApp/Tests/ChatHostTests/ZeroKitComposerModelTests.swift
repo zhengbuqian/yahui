@@ -97,7 +97,9 @@ struct ZeroKitComposerModelTests {
     // MARK: - Mode, placeholder, Send and Stop
 
     @Test func idleWithAnEmptyDraftOffersSendOffAndTheAgentsPlaceholder() {
-        let (m, _) = make(header())
+        let (m, s) = make(header())
+        // Send needs the conversation the box sends to.
+        defer { withExtendedLifetime(s) {} }
         let b = box(m)
         #expect(b.mode == "send")
         #expect(b.placeholder == "Message Agent")

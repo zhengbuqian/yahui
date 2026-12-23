@@ -17,6 +17,7 @@ private final class SessionConversation: ConversationHandle, @unchecked Sendable
     private let order: [String]
     private var outboxValue: [OutboxEntryValue] = []
     private var sentTexts: [String] = []
+    private var forcedTexts: [String] = []
     private var steers = 0
 
     init(header: ConversationHeaderValue, items: [(String, String)]) {
@@ -27,8 +28,11 @@ private final class SessionConversation: ConversationHandle, @unchecked Sendable
 
     private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
     var sent: [String] { locked { sentTexts } }
+    /// Those of `sent` sent with `force`.
+    var forced: [String] { locked { forcedTexts } }
     var steered: Int { locked { steers } }
     func setLive(_ live: String?) { locked { headerValue.liveJSON = live; headerValue.revision = UUID().uuidString } }
+    func setCapabilities(_ c: String) { locked { headerValue.capabilitiesJSON = c; headerValue.revision = UUID().uuidString } }
     func setOutbox(_ o: [OutboxEntryValue]) { locked { outboxValue = o } }
 
     func next() async -> ConversationSignal? { nil }
@@ -47,6 +51,10 @@ private final class SessionConversation: ConversationHandle, @unchecked Sendable
         locked { sentTexts.append(text) }
         return SentValue(commandId: "c\(locked { sentTexts.count })", receipt: "delivered")
     }
+    func sendPrompt(_ text: String, attachments: [String], force: Bool) async throws -> SentValue {
+        if force { locked { forcedTexts.append(text) } }
+        return try await sendPrompt(text)
+    }
     func stop() async throws -> SentValue { SentValue(commandId: "s1", receipt: "delivered") }
     func steer() async throws -> SentValue { locked { steers += 1 }; return SentValue(commandId: "st1", receipt: "delivered") }
     func answer(requestId: String, optionId: String, text: String?, answers: [QuestionAnswerValue]) async throws -> SentValue {
@@ -56,6 +64,60 @@ private final class SessionConversation: ConversationHandle, @unchecked Sendable
     func resolve(commandId: String) async throws {}
     func dismiss(commandId: String) {}
     func close() {}
+}
+
+/// Machine m1 as its catalog shows it (pane p1 on terminal x1, with or without a launch), answering the launch
+/// commands with `answer`; records what is submitted.
+private final class LaunchClient: ClientAPI, @unchecked Sendable {
+    private let lock = NSLock()
+    private var snapshot: CatalogSnapshot
+    private var submitted: [(kind: String, input: String)] = []
+    private let answer: @Sendable (String) -> SubmitOutcome
+
+    init(launch: Bool = true, answer: @escaping @Sendable (String) -> SubmitOutcome = { _ in SubmitOutcome(commandId: "c-l", status: .accepted) }) {
+        self.answer = answer
+        var t = TerminalInfo(id: "x1", runtimeId: "r1", label: "example", paneIds: ["p1"])
+        if launch { t.launch = TerminalLaunchInfo(id: "l1", agent: "example", name: "Example", state: .starting, isFinal: false, json: #"{"id":"l1"}"#) }
+        snapshot = CatalogSnapshot(
+            machineId: "m1", runtimes: [RuntimeInfo(id: "r1", backend: "herdr", live: true, capabilities: ["agent.launch", "launch.answer", "launch.send"])],
+            workspaces: [WorkspaceInfo(id: "w1", runtimeId: "r1", label: "one", order: 0, tabIds: ["t1"], activeTabId: "t1")],
+            tabs: [TabInfo(id: "t1", workspaceId: "w1", runtimeId: "r1", label: "1", order: 0, paneIds: ["p1"], layout: .pane("p1"))],
+            panes: [PaneInfo(id: "p1", runtimeId: "r1", workspaceId: "w1", tabId: "t1", content: .terminal("x1"))],
+            terminals: [t])
+    }
+
+    var submits: [(kind: String, input: String)] { lock.withLock { submitted } }
+
+    func edit(_ change: (inout CatalogSnapshot) -> Void) {
+        lock.withLock {
+            change(&snapshot)
+            snapshot.revision = String((Int(snapshot.revision) ?? 0) + 1)
+        }
+    }
+
+    func signals() -> AsyncStream<ClientSignal> { AsyncStream { _ in } }
+    func hubs() -> [HubInfo] { [HubInfo(index: 0, gatewayId: "g", connected: true)] }
+    func machines() -> [MachineInfo] { [MachineInfo(id: "m1", label: "Machine A", reachable: true, link: "online")] }
+    func discoverySettled() -> Bool { true }
+    func catalog(machineId: String) -> CatalogSnapshot? { machineId == "m1" ? lock.withLock { snapshot } : nil }
+    func watchCatalog(machineId: String) {}
+    func unwatchCatalog(machineId: String) {}
+    func sidebar(preferences: SidebarPreferences) -> SidebarTree { SidebarTree(machines: []) }
+    func submit(machineId: String, kind: String, inputJSON: String, runtimeId: String?, timeoutMs: UInt32) async throws -> SubmitOutcome {
+        lock.withLock { submitted.append((kind, inputJSON)) }
+        return answer(kind)
+    }
+    func worktrees(machineId: String, runtimeId: String, workspaceId: String) async throws -> [WorktreeEntry] { [] }
+    func command(machineId: String, commandId: String) async throws -> CommandRecordInfo {
+        CommandRecordInfo(id: commandId, kind: "", state: .accepted)
+    }
+    func openView(machineId: String, tabId: String, cols: UInt16, rows: UInt16, terminals: [String: TerminalCells]) async throws -> any TerminalViewHandle {
+        throw ViewInputError.closed(code: "unreachable")
+    }
+    func openTerminalView(machineId: String, terminalId: String, cols: UInt16, rows: UInt16) async throws -> any TerminalViewHandle {
+        throw ViewInputError.closed(code: "unreachable")
+    }
+    func shutdown() {}
 }
 
 /// The session's state around the transcript in the ZeroKit chat: the launch drawn in place of the conversation (its
@@ -69,6 +131,11 @@ struct ZeroKitSessionViewsTests {
     static let asking = #"{"id":"l1","agent":"example","name":"Example","state":"asking","ask":{"id":"ask1","kind":"question","title":"Trust the files in this folder?","options":[{"id":"yes","label":"Yes, continue","kind":"allow_once"},{"id":"no","label":"No, exit","kind":"deny"}]}}"#
     static let signedOut = #"{"id":"l1","agent":"example","name":"Example","state":"needs_terminal","reason":"signed_out","detail":"Run the login command in the terminal"}"#
     static let needsTerminal = #"{"id":"l1","agent":"example","name":"Example","state":"needs_terminal","reason":"command_not_found","detail":"example: command not found","diagnosis":{"screen_shape":"$ example\nexample: command not found\n$ _"}}"#
+    /// Needs the terminal on Yahui's own reading of the screen: a message may be sent anyway.
+    static let overridable = #"{"id":"l1","agent":"example","name":"Example","state":"needs_terminal","reason":"screen_unknown","overridable":true,"detail":"An unfamiliar prompt","diagnosis":{"screen_shape":"rule(─,full)\nprompt(›,bold)"}}"#
+    /// Sending is off while the agent is signed out; the capabilities let a message be sent anyway.
+    static let signedOutCapabilities = #"{"available":[],"unavailable":{"prompt.submit":"signed_out"},"overridable":["prompt.submit"]}"#
+    static let signedOutLive = #"{"activity":{"state":"idle"},"auth":{"state":"signed_out","detail":"Session expired"}}"#
 
     static let capabilities = #"{"available":["prompt.submit","agent.steer","agent.edit_queued"]}"#
     /// A five-hour limit that resets in about two hours.
@@ -90,7 +157,7 @@ struct ZeroKitSessionViewsTests {
         private var now = 10.0
 
         init(light: Bool = true, width: CGFloat = 760, height: CGFloat = 620, live: String? = #"{"activity":{"state":"idle"}}"#,
-             launch: String? = nil, attached: Bool = true, rows: Int = 6) throws {
+             capabilities: String = ZeroKitSessionViewsTests.capabilities, launch: String? = nil, attached: Bool = true, rows: Int = 6) throws {
             self.light = light
             viewport = CGSize(width: width, height: height)
             var items: [(String, String)] = []
@@ -101,7 +168,7 @@ struct ZeroKitSessionViewsTests {
             }
             let header = ConversationHeaderValue(conversationId: "c1", agentKind: "example", agentName: "Example", generation: "g1", revision: "2",
                                                  title: "Session", infoJSON: #"{"title":"Session","cwd":"/Users/example/project"}"#,
-                                                 liveJSON: live, capabilitiesJSON: ZeroKitSessionViewsTests.capabilities)
+                                                 liveJSON: live, capabilitiesJSON: capabilities)
             conversation = SessionConversation(header: header, items: items)
             session = ChatSession(machineId: "m1", conversationId: "c1", handle: conversation)
             controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: model)
@@ -135,6 +202,19 @@ struct ZeroKitSessionViewsTests {
         }
 
         func click(_ id: String) { controller.handleAction(id: id, pointPt: .zero, modifiers: [], clickCount: 1) }
+
+        /// The machine's catalog and its launch commands from `client`.
+        fileprivate func connect(_ client: LaunchClient) async {
+            model.attach(client)
+            await wait("the catalog") { model.catalog.catalog("m1") != nil }
+        }
+
+        /// The conversation's send gate has come, and the composer model has taken it (once per turn of the main queue).
+        func composerSettled() async {
+            await wait("the composer's state") {
+                controller.timeline.composer.sendReason != nil && controller.composer.composer == controller.timeline.composer
+            }
+        }
 
         /// Pushes a new live state the way the source does.
         func setLive(_ live: String?) {
@@ -231,7 +311,7 @@ struct ZeroKitSessionViewsTests {
         #expect(f.controller.composer.sendState().disabled == false)
         f.controller.composer.send(force: false)
         #expect(f.controller.composer.draft.isEmpty)
-        #expect(f.controller.holdForLaunch("Then run the build"))
+        #expect(f.controller.hold("Then run the build", until: .launch))
         #expect(f.controller.heldMessages.map(\.text) == ["Fix the failing test", "Then run the build"])
         for light in [true, false] {
             f.controller.theme = Theme.system(for: light ? .light : .dark)
@@ -251,25 +331,227 @@ struct ZeroKitSessionViewsTests {
     /// A launch that needs the terminal does not hold: what waited goes back into the composer.
     @Test func launchThatNeedsTheTerminalGivesTheWaitingMessagesBack() async throws {
         let f = try Fixture(launch: Self.starting, attached: false)
-        #expect(f.controller.holdForLaunch("Fix it"))
+        #expect(f.controller.hold("Fix it", until: .launch))
         f.controller.attach(session: nil, launchJSON: Self.needsTerminal)
         #expect(f.controller.heldMessages.isEmpty)
         await f.wait("the draft back") { f.controller.composer.draft == "Fix it" }
-        #expect(!f.controller.holdForLaunch("Another"))
+        #expect(!f.controller.hold("Another", until: .launch))
     }
 
     /// Handed over (the conversation bound as the launch goes), the held messages go with prompt.submit, one at a
     /// time; the launch's view gives way to the transcript.
     @Test func heldMessagesGoToTheConversationTheLaunchHandsOverTo() async throws {
         let f = try Fixture(launch: Self.starting, attached: false)
-        #expect(f.controller.holdForLaunch("First message"))
-        #expect(f.controller.holdForLaunch("Second message"))
+        #expect(f.controller.hold("First message", until: .launch))
+        #expect(f.controller.hold("Second message", until: .launch))
         f.controller.attach(session: f.session, launchJSON: nil)
         await f.wait("both sent") { f.conversation.sent == ["First message", "Second message"] }
         await f.wait("rows gone") { f.controller.heldMessages.isEmpty }
         let hits = try f.settle()
         #expect(!Self.ids(hits).contains { $0.hasPrefix("held-") || $0.hasPrefix("launch-") })
         #expect(f.controller.launch == nil && f.firstLineTop != nil)
+    }
+
+    // MARK: - What Send does
+
+    /// One rule decides what the box's Send does with its text, for the Mac's box and the touch box alike: sent, held
+    /// for the launch or the sign-in, sent anyway to the launch, or refused with its words; and whether Send is on.
+    @Test func theSendRuleIsOneForBothBoxes() throws {
+        let open = ComposerState(mode: "send", canSend: true)
+        let signedOut = ComposerState(mode: "send", canSend: false, sendReason: "signed_out")
+        let gated = ComposerState(mode: "send", canSend: false, sendReason: "draft_present")
+        func box(_ text: String = "Fix it", files: Bool = false, busy: Bool = false, readOnly: Bool = false, dialog: Bool = false,
+                 launch: String? = nil, composer: ComposerState = open) -> ZeroKitSend.Box {
+            ZeroKitSend.Box(text: text, hasFiles: files, busy: busy, readOnly: readOnly, dialogOpen: dialog, launch: ZeroKitLaunch.parse(launch),
+                            composer: composer, hasSession: launch == nil, agentName: "Example")
+        }
+        func of(_ b: ZeroKitSend.Box, force: Bool = false) -> ZeroKitSend { ZeroKitSend.of(b, force: force) }
+        func words(_ code: String) -> String { ZeroKitCommandCatalog.reasonDescription(code, agentName: "Example").text }
+
+        #expect(of(box()) == .submit(force: false))
+        #expect(of(box(""), force: true) == .nothing && of(box(busy: true)) == .nothing && of(box(readOnly: true)) == .nothing)
+        #expect(of(box(dialog: true), force: true) == .nothing, "a dialog is answered first")
+        #expect(of(box("", files: true)) == .submit(force: false), "attachments alone")
+        // A launch takes the text: it waits while the launch holds; sent anyway it goes with launch.send.
+        #expect(of(box(launch: Self.starting)) == .holdForLaunch && of(box(launch: Self.ready)) == .holdForLaunch)
+        #expect(of(box(launch: Self.overridable)) == .refuse(why: nil), "the card says why")
+        #expect(of(box(launch: Self.overridable), force: true) == .launchAnyway)
+        #expect(of(box(files: true, launch: Self.starting)) == .refuse(why: "Attachments can't wait for Example to start"))
+        #expect(of(box(launch: Self.signedOut)) == .refuse(why: nil), "a launch's sign-in holds nothing")
+        // Signed out: held (not with attachments); sent anyway it goes with force.
+        #expect(of(box(composer: signedOut)) == .holdForSignIn)
+        #expect(of(box(files: true, composer: signedOut)) == .refuse(why: words("signed_out")))
+        #expect(of(box(composer: signedOut), force: true) == .submit(force: true))
+        // Off for another reason: refused with that reason's words; sent anyway with force.
+        #expect(of(box(composer: gated)) == .refuse(why: words("draft_present")))
+        #expect(of(box(composer: gated), force: true) == .submit(force: true))
+        // Send is on while the box takes a message.
+        #expect(ZeroKitSend.takes(box("")) && ZeroKitSend.takes(box(launch: Self.starting)) && ZeroKitSend.takes(box(composer: signedOut)))
+        #expect(!ZeroKitSend.takes(box(composer: gated)) && !ZeroKitSend.takes(box(launch: Self.overridable))
+                && !ZeroKitSend.takes(box(files: true, launch: Self.starting)))
+    }
+
+    // MARK: - Send anyway, held messages
+
+    /// A launch that needs the terminal on Yahui's own reading of the screen offers Send anyway on its card: the box's
+    /// text goes with launch.send and `force` after one question, and its row says what became of it. An empty box is
+    /// asked nothing; the Mac's box gets the question itself; a launch that may not be overridden offers nothing.
+    @Test func aLaunchThatNeedsTheTerminalOffersSendAnywayAfterOneQuestion() async throws {
+        for light in [true, false] {
+            for narrow in [false, true] {
+                let g = try Fixture(light: light, width: narrow ? 390 : 760, launch: Self.overridable, attached: false)
+                g.controller.composer.input("Run it anyway")
+                let hits = try g.settle(shot: "launch-anyway-\(light ? "light" : "dark")\(narrow ? "-narrow" : "")")
+                let btn = try #require(hits.first { $0.id == "launch-anyway" }).rectPt
+                #expect(btn.minX >= 0 && btn.maxX <= g.viewport.width, "\(btn)")
+                #expect(g.controller.sessionActions["launch-anyway"] == .launchAnyway)
+            }
+        }
+        let client = LaunchClient()
+        let f = try Fixture(launch: Self.overridable, attached: false)
+        await f.connect(client)
+        f.controller.composer.input("Run it anyway")
+        _ = try f.settle()
+        f.click("launch-anyway")
+        #expect(f.controller.composer.anyway == ZeroKitAnywayAsk(target: .box, question: ZeroKitSend.anywayQuestion(reason: "screen_unknown", agentName: "Example")))
+        #expect(client.submits.isEmpty, "nothing goes before the answer")
+        f.controller.composer.act("anyway-go")
+        #expect(f.controller.composer.draft.isEmpty && f.controller.composer.anyway == nil)
+        await f.wait("launch.send") { client.submits.count == 1 }
+        #expect(client.submits.first?.kind == "launch.send")
+        #expect(client.submits.first?.input == #"{"force":true,"launch_id":"l1","terminal_id":"x1","text":"Run it anyway"}"#)
+        await f.wait("its row says sent") { f.controller.heldMessages.first?.state == "sent" }
+        let shown = try f.settle(shot: "launch-anyway-sent-light")
+        #expect(!Self.ids(shown).contains { $0.hasPrefix("held-") }, "a message on its way has no Edit")
+        // An empty box is asked nothing.
+        f.click("launch-anyway")
+        #expect(f.controller.composer.anyway == nil)
+        // The Mac's box asks it itself.
+        var asked: ZeroKitAnywayAsk?
+        f.controller.onAskAnyway = { asked = $0 }
+        f.click("launch-anyway")
+        #expect(asked?.target == .box)
+        // Not on Yahui's own reading: no Send anyway.
+        let plain = try Fixture(launch: Self.needsTerminal, attached: false)
+        #expect(!Self.ids(try plain.settle()).contains("launch-anyway"))
+    }
+
+    /// Sent while the agent is signed out, a message is held (never typed into the terminal): its row says so, with
+    /// Send anyway, Edit and Dismiss. Signed in, the row says so and offers Send; nothing goes by itself, only Send
+    /// sends it.
+    @Test func aMessageSentWhileSignedOutIsHeldAndOnlyItsSendSendsIt() async throws {
+        for light in [true, false] {
+            for narrow in [false, true] {
+                let g = try Fixture(light: light, width: narrow ? 390 : 760, live: Self.signedOutLive, capabilities: Self.signedOutCapabilities, rows: 2)
+                await g.composerSettled()
+                #expect(g.controller.hold("Run the tests again", until: .signIn))
+                _ = try g.settle(shot: "signin-held-\(light ? "light" : "dark")\(narrow ? "-narrow" : "")", top: false)
+            }
+        }
+        let f = try Fixture(live: Self.signedOutLive, capabilities: Self.signedOutCapabilities, rows: 2)
+        await f.composerSettled()
+        f.controller.composer.input("Run the tests again")
+        #expect(f.controller.composer.sendState().disabled == false)
+        f.controller.composer.send(force: false)
+        #expect(f.controller.heldMessages.map(\.text) == ["Run the tests again"] && f.controller.heldMessages.first?.until == .signIn)
+        #expect(f.controller.composer.draft.isEmpty && f.conversation.sent.isEmpty)
+        let held = Self.ids(try f.settle(top: false))
+        #expect(held.isSuperset(of: ["held-anyway:h1", "held-edit:h1", "held-dismiss:h1"]) && !held.contains("held-send:h1"))
+        // Signed in: Send.
+        f.conversation.setCapabilities(Self.capabilities)
+        f.setLive(#"{"activity":{"state":"idle"}}"#)
+        let ready = Self.ids(try f.settle(shot: "signin-held-ready-light", top: false))
+        #expect(ready.contains("held-send:h1") && !ready.contains("held-anyway:h1"))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(f.conversation.sent.isEmpty, "nothing is sent by itself")
+        f.click("held-send:h1")
+        await f.wait("sent") { f.conversation.sent == ["Run the tests again"] }
+        await f.wait("its row gone") { f.controller.heldMessages.isEmpty }
+    }
+
+    /// A message held for the sign-in may be sent anyway after one question; one left waiting when the pane shows
+    /// another conversation is that conversation's draft again, not lost.
+    @Test func aMessageHeldForTheSignInGoesAnywayOrStaysAsTheDraft() async throws {
+        let f = try Fixture(live: Self.signedOutLive, capabilities: Self.signedOutCapabilities, rows: 2)
+        await f.composerSettled()
+        #expect(f.controller.hold("Check the logs", until: .signIn))
+        _ = try f.settle(top: false)
+        f.click("held-anyway:h1")
+        #expect(f.controller.composer.anyway?.target == .held("h1"))
+        #expect(f.conversation.sent.isEmpty)
+        f.controller.composer.act("anyway-go")
+        await f.wait("sent anyway") { f.conversation.forced == ["Check the logs"] }
+        await f.wait("its row gone") { f.controller.heldMessages.isEmpty }
+        #expect(f.controller.hold("Then the metrics", until: .signIn))
+        f.model.chats.setDraft("A draft", key: "m1/c1")
+        f.controller.attach(session: nil, launchJSON: nil)
+        #expect(f.controller.heldMessages.isEmpty)
+        #expect(f.model.chats.draft(key: "m1/c1") == "Then the metrics\nA draft")
+    }
+
+    /// A launch.send refused gives the message (and those waiting after it) back to the box, which says why in the
+    /// words of its own refused send, with Send anyway where the refusal may be overridden; the Mac's box is told the
+    /// refusal instead. Refused as not ready, a message waits again and says nothing.
+    @Test func aRefusedLaunchSendGivesTheMessageBackAndSaysWhy() async throws {
+        let client = LaunchClient { _ in
+            var o = SubmitOutcome(commandId: "c-l", status: .rejected, errorCode: "capability_unavailable", errorMessage: "not recognised",
+                                  errorReason: "screen_unknown")
+            o.errorOverridable = true
+            return o
+        }
+        let f = try Fixture(launch: Self.ready, attached: false)
+        await f.connect(client)
+        #expect(f.controller.hold("Fix the build", until: .launch))
+        await f.wait("given back") { f.controller.composer.draft == "Fix the build" }
+        #expect(f.controller.heldMessages.isEmpty)
+        let status = f.controller.composer.boxState()["status"] as? [String: Any]
+        #expect(status?["head"] as? String == "Not sent")
+        #expect(status?["words"] as? String == ZeroKitCommandCatalog.reasonDescription("screen_unknown", agentName: "Example").text)
+        #expect(((status?["acts"] as? [[String: Any]]) ?? []).contains { $0["act"] as? String == "anyway" })
+        // The Mac's box.
+        var said: ZeroKitComposerModel.Refusal?
+        var back: [String] = []
+        f.controller.onSendRefused = { said = $0 }
+        f.controller.onTakeBackToComposer = { texts, _ in back += texts }
+        #expect(f.controller.hold("Again", until: .launch))
+        await f.wait("told") { said != nil }
+        #expect(said?.reason == "screen_unknown" && said?.overridable == true && back == ["Again"])
+
+        let notReady = LaunchClient { _ in SubmitOutcome(commandId: "c-n", status: .rejected, errorCode: "rejected", errorMessage: "x", errorReason: "not_ready") }
+        let g = try Fixture(launch: Self.ready, attached: false)
+        await g.connect(notReady)
+        #expect(g.controller.hold("Wait for it", until: .launch))
+        await g.wait("refused") { notReady.submits.count == 1 && g.controller.heldMessages.first?.state == nil }
+        #expect(g.controller.composer.receipt == nil && g.controller.composer.draft.isEmpty)
+    }
+
+    /// A conversation taking over from a launch keeps what was typed in the box and not sent: it is that
+    /// conversation's draft now (the Mac's box is told), and the pane's own key keeps nothing.
+    @Test func takingOverFromALaunchKeepsWhatWasTypedInTheBox() async throws {
+        let f = try Fixture(launch: Self.starting, attached: false)
+        f.controller.composer.input("Half a thought")
+        #expect(f.model.chats.draft(key: "m1/p1") == "Half a thought")
+        var moved: String?
+        f.controller.onComposerDraftMoved = { moved = $0 }
+        f.controller.attach(session: f.session, launchJSON: nil)
+        #expect(f.controller.composer.draft == "Half a thought")
+        #expect(moved == "Half a thought")
+        #expect(f.model.chats.draft(key: "m1/c1") == "Half a thought" && f.model.chats.draft(key: "m1/p1").isEmpty)
+    }
+
+    /// A launch that ends while the pane shows its terminal (no view updates the controller): the catalog's change
+    /// is followed, and the waiting messages are a draft again, never sent by a later launch.
+    @Test func aLaunchThatEndsWhileThePaneShowsItsTerminalGivesTheWaitingMessagesBack() async throws {
+        let client = LaunchClient()
+        let f = try Fixture(launch: Self.starting, attached: false)
+        await f.connect(client)
+        #expect(f.model.paneHasChatPage("m1", "p1"))
+        #expect(f.controller.hold("Fix it", until: .launch))
+        client.edit { $0.terminals[0].launch = nil }
+        f.model.refreshAll()
+        await f.wait("the draft back") { f.controller.composer.draft == "Fix it" }
+        #expect(f.controller.heldMessages.isEmpty && f.controller.launch == nil)
+        #expect(client.submits.isEmpty)
     }
 
     // MARK: - Banner
