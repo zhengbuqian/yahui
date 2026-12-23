@@ -837,7 +837,7 @@ public final class ZeroKitChatTimeline {
     }
 
     public struct DisplayRow: Identifiable, Equatable, Sendable {
-        public let entry: Entry
+        public internal(set) var entry: Entry
         public let indented: Bool
         public let isExpanded: Bool
         public let isLoading: Bool
@@ -878,6 +878,11 @@ public final class ZeroKitChatTimeline {
     public private(set) var orderedEntries: [Entry] = []
     private var entryIndexById: [String: Int] = [:]
     private var cachedVisibleRows: [DisplayRow]? = nil
+    /// Where the last build of the rows placed each recorded message's row, by the message's id: an update that
+    /// changes only what a message says replaces its row's entry there (`keepsRows`).
+    private var messageRowIndex: [String: Int] = [:]
+    /// How many times the rows were built from the items.
+    private(set) var rowBuilds = 0
     public private(set) var outbox: [OutboxEntryValue] = []
     /// The bubbles drawn at the conversation's end (`ZeroKitOutboxRows.bubbles`), in the order sent.
     public private(set) var sent: [ZeroKitSentBubble] = []
@@ -960,6 +965,33 @@ public final class ZeroKitChatTimeline {
         cachedVisibleRows = nil
     }
 
+    /// An update of a recorded message that changes only what it says (the same kind of message, in the same turn and
+    /// class, streaming or not as before, delivered the same way): no row but its own depends on that, so the rows
+    /// stay as they are.
+    static func keepsRows(_ old: Entry, _ new: Entry) -> Bool {
+        guard old.turnId == new.turnId, old.displayClass == new.displayClass else { return false }
+        switch (old.kind, new.kind) {
+        case let (.assistantMessage(_, phase0, streaming0, author0, ending0), .assistantMessage(_, phase1, streaming1, author1, ending1)):
+            return phase0 == phase1 && streaming0 == streaming1 && author0 == author1 && ending0 == ending1
+        case let (.userMessage(_, _, _, _, delivery0), .userMessage(_, _, _, _, delivery1)):
+            return delivery0 == delivery1
+        default:
+            return false
+        }
+    }
+
+    /// Puts `entries` (each `keepsRows` of the one before it) into the rows already built, each into its own row.
+    /// False when the rows are not built or one has no row of its own.
+    private func replaceMessageRows(_ entries: [Entry]) -> Bool {
+        guard var rows = cachedVisibleRows else { return false }
+        for e in entries {
+            guard let k = messageRowIndex[e.id], k < rows.count, rows[k].entry.id == e.id else { return false }
+            rows[k].entry = e
+        }
+        cachedVisibleRows = rows
+        return true
+    }
+
     /// The bubbles at the conversation's end and the places recorded messages took (a change draws again).
     public func setSent(_ bubbles: [ZeroKitSentBubble], replaced: [String: String], lineCarriedFrom: String? = nil) {
         guard bubbles != sent || replaced != sentReplaced || lineCarriedFrom != self.lineCarriedFrom else { return }
@@ -1009,12 +1041,15 @@ public final class ZeroKitChatTimeline {
         case let .apply(headerJSON, upserts, removed):
             revisionCounter &+= 1
             closedReason = nil
+            let headerBefore = header
             parseHeader(headerJSON)
             var needsFullSort = !removed.isEmpty
             for id in removed {
                 itemsById.removeValue(forKey: id)
                 failedLoadIds.remove(id)
             }
+            // Messages whose update changes only what they say; nil once an update changes more than that.
+            var textOnly: [Entry]? = removed.isEmpty && header == headerBefore ? [] : nil
             for raw in upserts {
                 if let entry = Self.parseItem(raw) {
                     let old = itemsById[entry.id]
@@ -1026,6 +1061,7 @@ public final class ZeroKitChatTimeline {
                        idx < orderedEntries.count,
                        orderedEntries[idx].id == entry.id {
                         orderedEntries[idx] = entry
+                        if Self.keepsRows(old, entry) { textOnly?.append(entry) } else { textOnly = nil }
                     } else {
                         needsFullSort = true
                     }
@@ -1035,7 +1071,10 @@ public final class ZeroKitChatTimeline {
                 rebuildOrder()
             }
             if !removed.isEmpty || !upserts.isEmpty {
-                invalidateVisibleRows()
+                // A streaming message grows by many updates: its row takes each in place; the rows are built
+                // again only when an update changes where or how rows are grouped.
+                let kept = !needsFullSort && textOnly.map(replaceMessageRows) == true
+                if !kept { invalidateVisibleRows() }
             }
 
         case let .loading(on, error):
@@ -1677,6 +1716,14 @@ public final class ZeroKitChatTimeline {
             for k in 0..<compactionRow { rows[k].dimmed = true }
         }
 
+        messageRowIndex = [:]
+        for (k, row) in rows.enumerated() where row.sent == nil && row.earlier.isEmpty {
+            switch row.entry.kind {
+            case .userMessage, .assistantMessage: messageRowIndex[row.entry.id] = k
+            default: break
+            }
+        }
+        rowBuilds += 1
         cachedVisibleRows = rows
         return rows
     }
