@@ -782,9 +782,10 @@ import simd
         case .userMessage(let blocks, _, _, _), .assistantMessage(let blocks, _, _, _):
             built = RowSelectionText(blocks: ZeroKitMarkdown.SelectionText(blocks: blocks), markdown: cachedEntryMeta(entry).markdown)
         case .toolCall(let tc):
-            built = RowSelectionText(lines: row.isExpanded ? tc.sections.flatMap(\.lines) + tc.diffFiles.flatMap(\.diffLines) : [])
+            let shown = row.isExpanded && itemDetailWait(row) == nil
+            built = RowSelectionText(lines: shown ? tc.sections.flatMap(\.lines) + tc.diffFiles.flatMap(\.diffLines) : [])
         case .reasoning(_, _, let lines, _, _, _):
-            built = RowSelectionText(lines: row.isExpanded ? lines : [])
+            built = RowSelectionText(lines: row.isExpanded && itemDetailWait(row) == nil ? lines : [])
         case .turnChanges(let chg):
             built = RowSelectionText(lines: row.isExpanded ? openTurnChangeFiles(chg).flatMap(turnChangeDiffLines) : [])
         default:
@@ -1323,14 +1324,7 @@ import simd
             if nowExpanded {
                 pendingFoldRevealWorkId = workId
                 pendingFoldRevealUntil = CACurrentMediaTime() + 0.5
-                if !runsToLoad.isEmpty {
-                    timeline.setLoading(workId, loading: true)
-                    Task { @MainActor [weak self] in
-                        _ = await self?.session?.loadItems(ids: [], runs: runsToLoad, head: true, since: nil)
-                        self?.timeline.setLoading(workId, loading: false)
-                        self?.requestRender(immediateWake: true)
-                    }
-                }
+                readOnOpen(runsToLoad, runs: true)
             } else {
                 pendingFoldRevealWorkId = nil
             }
@@ -1363,7 +1357,6 @@ import simd
         }
         if id.hasPrefix("chg-retry:") {
             let turnId = String(id.dropFirst("chg-retry:".count))
-            timeline.setLoadFailed("chg:\(turnId)", failed: false)
             loadTurnChangesNeeds(turnId: turnId, retryAllOpenFiles: true)
             requestRender(immediateWake: true)
             return
@@ -1391,12 +1384,15 @@ import simd
             pinRowForToggle(itemId, collapsing: wasExpanded)
             let nowExpanded = timeline.toggleItemExpanded(itemId)
             if nowExpanded, let entry = timeline.itemsById[itemId], isHeadItem(entry) {
-                timeline.setLoading(itemId, loading: true)
-                Task { @MainActor [weak self] in
-                    _ = await self?.session?.loadItems(ids: [itemId], runs: [], head: false, since: nil)
-                    self?.timeline.setLoading(itemId, loading: false)
-                    self?.requestRender(immediateWake: true)
-                }
+                readOnOpen([itemId])
+            }
+            requestRender(immediateWake: true)
+            return
+        }
+        if id.hasPrefix("head-retry:") {
+            let itemId = String(id.dropFirst("head-retry:".count))
+            if let entry = timeline.itemsById[itemId], isHeadItem(entry) {
+                readOnOpen([itemId])
             }
             requestRender(immediateWake: true)
             return
@@ -1452,22 +1448,28 @@ import simd
         }
     }
 
-    private func loadTurnChangesNeeds(turnId: String, filePath: String? = nil, retryAllOpenFiles: Bool = false) {
+    /// Reads what an opened row needs: whole items (`ids`), or the members of runs as heads (`runs`). Ids a read in
+    /// flight already asks for are left to that read. Each read is tracked from its start to its end: the row says
+    /// Loading… while it is in flight, and anything still missing after it ended offers Retry.
+    private func readOnOpen(_ ids: [String], runs: Bool = false) {
         guard let session else { return }
+        let ids = ids.filter { !timeline.loadingItemIds.contains($0) }
+        guard !ids.isEmpty else { return }
+        let read = timeline.beginRead(ids)
+        Task { @MainActor [weak self] in
+            let err = await session.loadItems(ids: runs ? [] : ids, runs: runs ? ids : [], head: runs, since: nil)
+            guard let self else { return }
+            self.timeline.endRead(read, failed: err != nil)
+            self.requestRender(immediateWake: true)
+        }
+    }
+
+    private func loadTurnChangesNeeds(turnId: String, filePath: String? = nil, retryAllOpenFiles: Bool = false) {
         guard let row = cachedRows.first(where: { $0.id == "changes:\(turnId)" }),
               case .turnChanges(let chg) = row.entry.kind else { return }
 
         if filePath == nil || retryAllOpenFiles {
-            if !chg.editWorkRunIds.isEmpty {
-                for rid in chg.editWorkRunIds { timeline.setLoading(rid, loading: true) }
-                Task { @MainActor [weak self] in
-                    let err = await session.loadItems(ids: [], runs: chg.editWorkRunIds, head: true, since: nil)
-                    guard let self else { return }
-                    for rid in chg.editWorkRunIds { self.timeline.setLoading(rid, loading: false) }
-                    self.timeline.setLoadFailed("chg:\(turnId)", failed: err != nil)
-                    self.requestRender()
-                }
-            }
+            readOnOpen(chg.editWorkRunIds, runs: true)
         }
 
         let targetFiles: [ZeroKitChatTimeline.TurnChangesFile]
@@ -1494,18 +1496,7 @@ import simd
                 }
             }
         }
-        if !headIds.isEmpty {
-            for id in headIds { timeline.setLoading(id, loading: true) }
-            Task { @MainActor [weak self] in
-                let err = await session.loadItems(ids: headIds, runs: [], head: false, since: nil)
-                guard let self else { return }
-                for id in headIds {
-                    self.timeline.setLoading(id, loading: false)
-                    self.timeline.setLoadFailed(id, failed: err != nil)
-                }
-                self.requestRender()
-            }
-        }
+        readOnOpen(headIds)
     }
 
     private func openLink(_ raw: String) {
@@ -2766,15 +2757,19 @@ import simd
 
         case .toolCall(let tc):
             var h: Float = 26
-            if row.isExpanded {
+            if itemDetailWait(row) != nil {
+                h += 3 + Self.readWaitLineH + 4
+            } else if row.isExpanded {
                 let detailW = max(120, innerW - 19)
-                h += 3 + measureToolDetailHeight(tc, entryId: row.entry.id, revision: row.entry.revision, signature: row.entry.contentSignature, isLoading: row.isLoading, detailW: detailW, zoom: zoom, palette: palette, atlas: atlas) + 6
+                h += 3 + measureToolDetailHeight(tc, entryId: row.entry.id, revision: row.entry.revision, signature: row.entry.contentSignature, detailW: detailW, zoom: zoom, palette: palette, atlas: atlas) + 6
             }
             return h
 
         case .reasoning(_, _, let lines, _, _, _):
             var h: Float = 24
-            if row.isExpanded && !lines.isEmpty {
+            if itemDetailWait(row) != nil {
+                h += 2 + Self.readWaitLineH + 4
+            } else if row.isExpanded && !lines.isEmpty {
                 let textW = max(120, innerW - 22)
                 let wrapped = wrappedToolLines(
                     cacheKey: "reason:\(row.entry.id)#\(row.entry.revision)#\(row.entry.contentSignature)#\(Int(textW.rounded()))#\(zoomPercent)",
@@ -2805,7 +2800,6 @@ import simd
         entryId: String,
         revision: String,
         signature: Int,
-        isLoading: Bool,
         detailW: Float,
         zoom: Float,
         palette: ResolvedColors,
@@ -2878,8 +2872,7 @@ import simd
             h += measureImageHeight(source: imgSrc, maxWidthPt: detailW - 12) + 8
         }
 
-        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty,
-           (isLoading || (tc.error?.isEmpty == false)) {
+        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty, tc.error?.isEmpty == false {
             h += 30
         }
         return max(26, h)
@@ -3697,13 +3690,18 @@ import simd
                                radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(hitId)
 
-            if row.isExpanded && rect.height > headerRect.height + 6 {
+            if let wait = itemDetailWait(row) {
+                if rect.height > headerRect.height + 6 {
+                    drawReadWaitLine(wait, what: "the details", retryId: "head-retry:\(entry.id)",
+                                     xPt: Float(rect.minX) + 19, yPt: Float(headerRect.maxY) + 3, alpha: alpha, ctx: ctx, clip: rowClip,
+                                     palette: palette, hoveredID: hoveredID)
+                }
+            } else if row.isExpanded && rect.height > headerRect.height + 6 {
                 drawToolCallDetail(
                     tc,
                     entryId: entry.id,
                     revision: entry.revision,
                     signature: entry.contentSignature,
-                    isLoading: row.isLoading,
                     blockIndex: index,
                     xPt: rect.minX + 19,
                     yPt: headerRect.maxY + 3,
@@ -3748,7 +3746,13 @@ import simd
                                radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(hitId)
 
-            if row.isExpanded && !lines.isEmpty && rect.height > headerRect.height + 6 {
+            if let wait = itemDetailWait(row) {
+                if rect.height > headerRect.height + 6 {
+                    drawReadWaitLine(wait, what: "the details", retryId: "head-retry:\(entry.id)",
+                                     xPt: Float(rect.minX) + 19, yPt: Float(headerRect.maxY) + 2, alpha: alpha, ctx: ctx, clip: rowClip,
+                                     palette: palette, hoveredID: hoveredID)
+                }
+            } else if row.isExpanded && !lines.isEmpty && rect.height > headerRect.height + 6 {
                 let rx = Float(rect.minX) + 19
                 let rw = max(120, Float(rect.width) - 22)
                 let wrapped = wrappedToolLines(
@@ -3888,7 +3892,6 @@ import simd
         entryId: String,
         revision: String,
         signature: Int,
-        isLoading: Bool,
         blockIndex: Int,
         xPt: CGFloat,
         yPt: CGFloat,
@@ -4257,22 +4260,13 @@ import simd
             curY += CGFloat(ih) + 4
         }
 
-        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty {
-            if let err = tc.error, !err.isEmpty {
-                let errRect = CGRect(x: xPt, y: curY, width: widthPt, height: 30)
-                ctx.addRect(errRect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.danger.withAlpha(0.5),
-                            borderWidthPt: 0.75, opacity: alpha, clipPt: clip, layer: .cards)
-                ctx.drawText(err, xPt: Float(errRect.minX) + 10, yPt: Float(errRect.minY) + 8,
-                             role: .monoMedium, sizePt: CGFloat(11 * zoom), color: palette.danger, opacity: alpha,
-                             maxWidthPt: max(40, widthPt - 20), clipPt: clip, layer: .cards)
-            } else if isLoading {
-                let loadRect = CGRect(x: xPt, y: curY, width: widthPt, height: 30)
-                ctx.addRect(loadRect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.line,
-                            borderWidthPt: 0.75, opacity: alpha, clipPt: clip, layer: .cards)
-                ctx.drawText("Loading…", xPt: Float(loadRect.minX) + 10, yPt: Float(loadRect.minY) + 8,
-                             role: .regular, sizePt: CGFloat(11.5 * zoom), color: palette.textSecondary, opacity: alpha,
-                             clipPt: clip, layer: .cards)
-            }
+        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty, let err = tc.error, !err.isEmpty {
+            let errRect = CGRect(x: xPt, y: curY, width: widthPt, height: 30)
+            ctx.addRect(errRect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.danger.withAlpha(0.5),
+                        borderWidthPt: 0.75, opacity: alpha, clipPt: clip, layer: .cards)
+            ctx.drawText(err, xPt: Float(errRect.minX) + 10, yPt: Float(errRect.minY) + 8,
+                         role: .monoMedium, sizePt: CGFloat(11 * zoom), color: palette.danger, opacity: alpha,
+                         maxWidthPt: max(40, widthPt - 20), clipPt: clip, layer: .cards)
         }
     }
 
@@ -4369,12 +4363,15 @@ import simd
         return path
     }
 
-    /// Where a read for a changes card stands for something the card still misses: being read, or missing with
-    /// nothing reading it (a read that failed, or one that ended and left it missing), which offers Retry.
-    enum TurnChangesWait: Equatable {
+    /// Where the read stands for something an opened row still misses: being read, or missing with nothing reading
+    /// it (a read that failed, or one that ended and left it missing), which offers Retry.
+    enum ReadWait: Equatable {
         case loading
         case failed
     }
+
+    /// The height of the line that says a read is on its way or could not be done.
+    static let readWaitLineH: Float = 24
 
     /// The key of a changes card's open file: the turn and the path apart by a character neither holds.
     static func turnChangeFileKey(turnId: String, path: String) -> String { "\(turnId)\u{1F}\(path)" }
@@ -4384,44 +4381,60 @@ import simd
         chg.files.filter { timeline.expandedTurnChangeFileKeys.contains(Self.turnChangeFileKey(turnId: chg.turnId, path: $0.path)) }
     }
 
-    /// The wait under an open file: its edits not held whole (absent, or heads) are being read, or could not be.
-    private func turnChangeDiffWait(_ file: ZeroKitChatTimeline.TurnChangesFile) -> TurnChangesWait? {
+    /// The wait for items an opened row shows whole: nil when all are held whole; else those absent or heads are
+    /// being read, or could not be.
+    private func readWait(_ itemIds: [String]) -> ReadWait? {
         var missing = false
         var busy = false
         var failed = false
-        for p in file.parts {
-            if let item = timeline.itemsById[p.itemId], !isHeadItem(item) { continue }
+        for id in itemIds {
+            if let item = timeline.itemsById[id], !isHeadItem(item) { continue }
             missing = true
-            if timeline.loadingItemIds.contains(p.itemId) { busy = true }
-            if timeline.failedLoadIds.contains(p.itemId) { failed = true }
+            if timeline.loadingItemIds.contains(id) { busy = true }
+            if timeline.failedLoadIds.contains(id) { failed = true }
         }
         guard missing else { return nil }
         return failed || !busy ? .failed : .loading
     }
 
+    /// The wait under an open file: its edits not held whole.
+    private func turnChangeDiffWait(_ file: ZeroKitChatTimeline.TurnChangesFile) -> ReadWait? {
+        readWait(file.parts.map(\.itemId))
+    }
+
+    /// The wait under an opened tool or reasoning row held only as its head: its whole item.
+    private func itemDetailWait(_ row: ZeroKitChatTimeline.DisplayRow) -> ReadWait? {
+        guard row.isExpanded, isHeadItem(row.entry) else { return nil }
+        return readWait([row.entry.id])
+    }
+
     /// The wait under an open card's file list, read from the turn's runs with edits: being read, failed, or ended
     /// with no file to list.
-    private func turnChangesFilesWait(_ chg: ZeroKitChatTimeline.TurnChangesData) -> TurnChangesWait? {
+    private func turnChangesFilesWait(_ chg: ZeroKitChatTimeline.TurnChangesData) -> ReadWait? {
         let runs = chg.editWorkRunIds
         guard !runs.isEmpty else { return nil }
-        if timeline.failedLoadIds.contains("chg:\(chg.turnId)") || runs.contains(where: { timeline.failedLoadIds.contains($0) }) {
-            return .failed
-        }
+        if runs.contains(where: { timeline.failedLoadIds.contains($0) }) { return .failed }
         if runs.contains(where: { timeline.loadingItemIds.contains($0) }) { return .loading }
         return chg.files.isEmpty ? .failed : nil
     }
 
     /// What a row's layout depends on beyond its entry and its own open state: for an open changes card, which files
-    /// are open, what their edits hold, and where their reads stand.
+    /// are open, what their edits hold, and where their reads stand; for an opened head, where its read stands.
     private func rowStateTag(_ row: ZeroKitChatTimeline.DisplayRow) -> String {
-        guard case .turnChanges(let chg) = row.entry.kind, row.isExpanded else { return "" }
-        let files = openTurnChangeFiles(chg).map { f in
-            "\(f.path)#\(turnChangePartsTag(f))#\(Self.waitTag(turnChangeDiffWait(f)))"
+        switch row.entry.kind {
+        case .toolCall, .reasoning:
+            return Self.waitTag(itemDetailWait(row))
+        case .turnChanges(let chg) where row.isExpanded:
+            let files = openTurnChangeFiles(chg).map { f in
+                "\(f.path)#\(turnChangePartsTag(f))#\(Self.waitTag(turnChangeDiffWait(f)))"
+            }
+            return files.joined(separator: ",") + "|" + Self.waitTag(turnChangesFilesWait(chg))
+        default:
+            return ""
         }
-        return files.joined(separator: ",") + "|" + Self.waitTag(turnChangesFilesWait(chg))
     }
 
-    private static func waitTag(_ wait: TurnChangesWait?) -> String {
+    private static func waitTag(_ wait: ReadWait?) -> String {
         switch wait {
         case nil: return "-"
         case .loading: return "l"
@@ -4482,7 +4495,7 @@ import simd
                 let contentH = Float(wrapped.count) * diffLineH + 10
                 h += min(contentH, 210 * zoom)
             }
-            if turnChangeDiffWait(file) != nil { h += 24 }
+            if turnChangeDiffWait(file) != nil { h += Self.readWaitLineH }
             if model != nil { h += 24 }
         }
         if turnChangesFilesWait(chg) != nil {
@@ -4652,9 +4665,9 @@ import simd
                 }
 
                 if let wait = turnChangeDiffWait(file) {
-                    drawTurnChangesWaitRow(turnId: chg.turnId, what: "the diff", failed: wait == .failed,
-                                           xPt: Float(cardRect.minX) + 14, yPt: curY, alpha: alpha, ctx: ctx, clip: rowClip, palette: palette, hoveredID: hoveredID)
-                    curY += 24
+                    drawReadWaitLine(wait, what: "the diff", retryId: "chg-retry:\(chg.turnId)",
+                                     xPt: Float(cardRect.minX) + 14, yPt: curY, alpha: alpha, ctx: ctx, clip: rowClip, palette: palette, hoveredID: hoveredID)
+                    curY += Self.readWaitLineH
                 }
 
                 if model != nil {
@@ -4677,15 +4690,16 @@ import simd
         }
 
         if let wait = turnChangesFilesWait(chg) {
-            drawTurnChangesWaitRow(turnId: chg.turnId, what: "the files", failed: wait == .failed,
-                                   xPt: Float(cardRect.minX) + 14, yPt: curY, alpha: alpha, ctx: ctx, clip: rowClip, palette: palette, hoveredID: hoveredID)
+            drawReadWaitLine(wait, what: "the files", retryId: "chg-retry:\(chg.turnId)",
+                             xPt: Float(cardRect.minX) + 14, yPt: curY, alpha: alpha, ctx: ctx, clip: rowClip, palette: palette, hoveredID: hoveredID)
         }
     }
 
-    private func drawTurnChangesWaitRow(
-        turnId: String,
+    /// "Loading…" while a read is in flight; failed, "Couldn't load <what> · Retry", Retry being `retryId`.
+    private func drawReadWaitLine(
+        _ wait: ReadWait,
         what: String,
-        failed: Bool,
+        retryId: String,
         xPt: Float,
         yPt: Float,
         alpha: Float,
@@ -4694,11 +4708,10 @@ import simd
         palette: ResolvedColors,
         hoveredID: String?
     ) {
-        if failed {
+        if wait == .failed {
             let prefix = "Couldn't load \(what) · "
             let pw = ctx.drawText(prefix, xPt: xPt, yPt: yPt + 4, role: .regular, sizePt: 11.5,
                                   color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
-            let retryId = "chg-retry:\(turnId)"
             let rw = ctx.drawText("Retry", xPt: xPt + pw, yPt: yPt + 4, role: .medium, sizePt: 11.5,
                                   color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
             let retryRect = CGRect(x: CGFloat(xPt + pw - 2), y: CGFloat(yPt), width: CGFloat(rw + 4), height: 22)

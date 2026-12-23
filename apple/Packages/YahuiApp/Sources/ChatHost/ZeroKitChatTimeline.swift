@@ -672,7 +672,17 @@ public final class ZeroKitChatTimeline {
     public private(set) var expandedCodeBlockKeys: Set<String> = []
     public private(set) var expandedTurnChangesIds: Set<String> = []
     public private(set) var expandedTurnChangeFileKeys: Set<String> = []
+    /// A read the view asked for (a row opened, its Retry): in flight from `beginRead` to `endRead`.
+    public struct ItemRead: Hashable, Sendable {
+        fileprivate let seq: UInt64
+    }
+    /// Reads in flight and the ids each asked for. Only a read's end takes it out (a reset forgets them all), so an
+    /// update that delivers an item while a read of it is in flight does not end its wait.
+    private var readsInFlight: [UInt64: [String]] = [:]
+    private var readSeq: UInt64 = 0
+    /// The ids a read in flight asked for.
     public private(set) var loadingItemIds: Set<String> = []
+    /// The ids a read that failed asked for, until a new read of them begins.
     public private(set) var failedLoadIds: Set<String> = []
     public private(set) var mermaidShowSourceIds: Set<String> = []
     public private(set) var revisionCounter: UInt64 = 0
@@ -732,6 +742,7 @@ public final class ZeroKitChatTimeline {
             outbox.removeAll()
             loadError = nil
             closedReason = nil
+            readsInFlight.removeAll()
             loadingItemIds.removeAll()
             failedLoadIds.removeAll()
 
@@ -742,15 +753,12 @@ public final class ZeroKitChatTimeline {
             var needsFullSort = !removed.isEmpty
             for id in removed {
                 itemsById.removeValue(forKey: id)
-                loadingItemIds.remove(id)
                 failedLoadIds.remove(id)
             }
             for raw in upserts {
                 if let entry = Self.parseItem(raw) {
                     let old = itemsById[entry.id]
                     itemsById[entry.id] = entry
-                    loadingItemIds.remove(entry.id)
-                    failedLoadIds.remove(entry.id)
                     if !needsFullSort,
                        let old,
                        old.position == entry.position,
@@ -794,23 +802,24 @@ public final class ZeroKitChatTimeline {
         }
     }
 
-    public func setLoading(_ id: String, loading: Bool) {
-        if loading {
-            failedLoadIds.remove(id)
-            guard loadingItemIds.insert(id).inserted else { return }
-        } else {
-            guard loadingItemIds.remove(id) != nil else { return }
-        }
-        invalidateVisibleRows()
-        revisionCounter &+= 1
+    /// A read of `ids` begins: they are loading until it ends, and no longer failed.
+    public func beginRead(_ ids: [String]) -> ItemRead {
+        readSeq &+= 1
+        readsInFlight[readSeq] = ids
+        failedLoadIds.subtract(ids)
+        readsChanged()
+        return ItemRead(seq: readSeq)
     }
 
-    public func setLoadFailed(_ id: String, failed: Bool) {
-        if failed {
-            guard failedLoadIds.insert(id).inserted else { return }
-        } else {
-            guard failedLoadIds.remove(id) != nil else { return }
-        }
+    /// A read ended; `failed`: its ids are failed. The end of a read begun before a reset is ignored.
+    public func endRead(_ read: ItemRead, failed: Bool) {
+        guard let ids = readsInFlight.removeValue(forKey: read.seq) else { return }
+        if failed { failedLoadIds.formUnion(ids) }
+        readsChanged()
+    }
+
+    private func readsChanged() {
+        loadingItemIds = Set(readsInFlight.values.joined())
         invalidateVisibleRows()
         revisionCounter &+= 1
     }

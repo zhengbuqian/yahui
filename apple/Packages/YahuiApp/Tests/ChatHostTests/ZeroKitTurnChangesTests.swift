@@ -9,8 +9,8 @@ import Testing
 import ZeroKitCore
 import ZeroKitMac
 
-/// A conversation whose edits are held as heads until read: `agent.items` by ids answers each edit as asked
-/// (its whole item, nothing, a failure, or the whole item once released).
+/// A conversation whose edits (and a reasoning item) are held as heads until read: `agent.items` by ids answers each
+/// as asked (its whole item, nothing, a failure, or, once released, what the release says).
 private final class EditsConversation: ConversationHandle, @unchecked Sendable {
     enum Answer { case whole, nothing, fail, hold }
 
@@ -24,6 +24,7 @@ private final class EditsConversation: ConversationHandle, @unchecked Sendable {
     private var reads: [String] = []
     private var ended = 0
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var afterHold: Answer = .whole
 
     /// `items`: id → JSON; `edits`: id → (head JSON, whole JSON), held as heads unless in `whole`.
     init(header: ConversationHeaderValue, items: [(String, String)], edits: [String: (head: String, whole: String)], whole: Set<String>) {
@@ -40,12 +41,15 @@ private final class EditsConversation: ConversationHandle, @unchecked Sendable {
     private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
 
     func answer(_ id: String, with a: Answer) { locked { answers[id] = a } }
+    /// The item as held now (its head until read whole).
+    func held(_ id: String) -> String? { items(ids: [id]).first }
     var readsAsked: [String] { locked { reads } }
     /// How many reads have ended (answered or failed).
     var readsEnded: Int { locked { ended } }
     var holding: Bool { locked { !waiting.isEmpty } }
-    func release() {
-        let w: [CheckedContinuation<Void, Never>] = locked { let w = waiting; waiting = []; return w }
+    /// Ends the held reads with `answer` (the whole item, nothing, or a failure).
+    func release(as answer: Answer = .whole) {
+        let w: [CheckedContinuation<Void, Never>] = locked { afterHold = answer; let w = waiting; waiting = []; return w }
         for c in w { c.resume() }
     }
 
@@ -75,7 +79,11 @@ private final class EditsConversation: ConversationHandle, @unchecked Sendable {
             case .fail: throw ChatSendError(code: "not_found", message: "no such item")
             case .hold:
                 await withCheckedContinuation { c in locked { waiting.append(c) } }
-                locked { _ = held.remove(id) }
+                switch locked({ afterHold }) {
+                case .fail: throw ChatSendError(code: "not_found", message: "no such item")
+                case .nothing, .hold: break
+                case .whole: locked { _ = held.remove(id) }
+                }
             }
         }
         return ids.count
@@ -131,12 +139,14 @@ struct ZeroKitTurnChangesTests {
             let items: [(String, String)] = [
                 ("u1", #"{"id":"u1","position":"100","revision":"2","turn_id":"\#(turnId)","kind":"user_message","blocks":[{"type":"text","body":{"text":"Change the settings and the app"}}]}"#),
                 ("w:e1", #"{"id":"w:e1","position":"200","revision":"2","turn_id":"\#(turnId)","kind":"work","last_position":"230","tool_calls":3,"files_changed":3,"added_lines":6,"removed_lines":6}"#),
-                ("tc-a", ""), ("tc-b", ""), ("tc-c", ""),
+                ("r1", ""), ("tc-a", ""), ("tc-b", ""), ("tc-c", ""),
                 ("a1", #"{"id":"a1","position":"300","revision":"2","turn_id":"\#(turnId)","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"The edits are done."}}]}"#),
                 ("u2", #"{"id":"u2","position":"400","revision":"2","turn_id":"\#(next)","kind":"user_message","blocks":[{"type":"text","body":{"text":"Next question"}}]}"#),
                 ("a2", #"{"id":"a2","position":"500","revision":"2","turn_id":"\#(next)","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Next answer."}}]}"#)
             ]
+            let thought = #"{"id":"r1","position":"205","revision":"2","turn_id":"\#(turnId)","kind":"reasoning","visibility":"summary","duration_ms":3000"#
             let edits: [String: (head: String, whole: String)] = [
+                "r1": (thought + #","head":true}"#, thought + #","body":{"text":"Read the settings first.\nThen the app."}}"#),
                 "tc-a": (edit("tc-a", "210", ZeroKitTurnChangesTests.outsidePath, diffA, head: true), edit("tc-a", "210", ZeroKitTurnChangesTests.outsidePath, diffA, head: false)),
                 "tc-b": (edit("tc-b", "220", ZeroKitTurnChangesTests.repoPath, diffB, head: true), edit("tc-b", "220", ZeroKitTurnChangesTests.repoPath, diffB, head: false)),
                 "tc-c": (edit("tc-c", "230", ZeroKitTurnChangesTests.heldPath, diffC, head: true), edit("tc-c", "230", ZeroKitTurnChangesTests.heldPath, diffC, head: false))
@@ -162,9 +172,10 @@ struct ZeroKitTurnChangesTests {
         }
 
         /// Draws until every motion has ended, at the top; the hit regions of the last frame. `shot`: also writes
-        /// the frame when `YAHUI_CHANGES_SHOTS_DIR` is set.
+        /// the frame when `YAHUI_CHANGES_SHOTS_DIR` is set, cut to the hit regions `crop` picks (and what lies
+        /// between them) when it is given.
         @discardableResult
-        func settle(shot: String? = nil) throws -> [HitRegion] {
+        func settle(shot: String? = nil, crop: ((String) -> Bool)? = nil) throws -> [HitRegion] {
             _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
             for _ in 0..<90 {
                 _ = controller.step(dt: 1.0 / 60.0, viewportPt: viewport, now: now)
@@ -173,7 +184,18 @@ struct ZeroKitTurnChangesTests {
             controller.isAutoFollow = false
             controller.scroll.snapTo(0)
             let snap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
-            if let shot { Self.saveShot(snap.image, name: shot) }
+            if let shot {
+                var image = snap.image
+                if let crop {
+                    let rects = snap.scene.hitRegions.filter { crop($0.id) }.map(\.rectPt)
+                    if let first = rects.first {
+                        let r = rects.dropFirst().reduce(first) { $0.union($1) }.insetBy(dx: -12, dy: -10)
+                        let px = CGRect(x: r.minX * 2, y: r.minY * 2, width: r.width * 2, height: r.height * 2).integral
+                        image = image.cropping(to: px) ?? image
+                    }
+                }
+                Self.saveShot(image, name: shot)
+            }
             return snap.scene.hitRegions
         }
 
@@ -331,6 +353,105 @@ struct ZeroKitTurnChangesTests {
         #expect(f.cardLines.contains("+new one"))
         #expect(!hits.contains { $0.id == "chg-retry:t1" })
         f.expectNothingOverlapsTheNextRow(hits, "read again")
+    }
+
+    /// An opened tool or reasoning row held only as its head reads its whole item: Loading… while the read is on its
+    /// way; a read that fails, or ends and leaves it a head, says it could not load the details and offers Retry;
+    /// Retry reads it again and the details come. The row is laid out again at every stage and the row under it moves
+    /// with it, never overlapped.
+    @Test(arguments: ["tool:tc-a", "reason:r1"], ["fail", "nothing"])
+    func openedHeadOffersRetryWhenItsReadEndsWithoutIt(hit: String, ending: String) async throws {
+        let id = String(hit.split(separator: ":", maxSplits: 1)[1])
+        let below = id == "r1" ? "tool:tc-a" : "tool:tc-b"
+        let shot: (String) -> String? = { ending == "fail" ? "\(id)-\($0)" : nil }
+        let crop: (String) -> Bool = { $0 == hit || $0 == below || $0 == "head-retry:\(id)" }
+        let f = try Fixture(turnId: "t1")
+        f.click("work:w:e1")
+        await f.readsSettled("the fold's runs")
+        var hits = try f.settle()
+        func gap(_ hits: [HitRegion], sourceLocation: SourceLocation = #_sourceLocation) throws -> CGFloat {
+            let row = try #require(hits.first { $0.id == hit }, "\(hit) drawn", sourceLocation: sourceLocation)
+            let next = try #require(hits.first { $0.id == below }, "\(below) drawn", sourceLocation: sourceLocation)
+            return next.rectPt.minY - row.rectPt.minY
+        }
+        let closedGap = try gap(hits)
+
+        // Opened: Loading… while the read is on its way.
+        f.conversation.answer(id, with: .hold)
+        f.click(hit)
+        await f.wait("the read of \(id) held") { f.conversation.holding }
+        hits = try f.settle(shot: shot("1-loading"), crop: crop)
+        #expect(f.controller.timeline.loadingItemIds.contains(id))
+        #expect(!hits.contains { $0.id == "head-retry:\(id)" }, "no Retry while the read is on its way")
+        let loadingGap = try gap(hits)
+        #expect(loadingGap > closedGap + 20, "the row grows by the loading line")
+
+        // The read ends without the details: the failure line with Retry, in the loading line's place.
+        f.conversation.release(as: ending == "fail" ? .fail : .nothing)
+        await f.readsSettled("the read of \(id) ended")
+        hits = try f.settle(shot: shot("2-failed"), crop: crop)
+        let retry = try #require(hits.first { $0.id == "head-retry:\(id)" }, "the read that ended without the details offers Retry")
+        let next = try #require(hits.first { $0.id == below })
+        #expect(retry.rectPt.maxY <= next.rectPt.minY, "Retry ends at \(retry.rectPt.maxY), the row below starts at \(next.rectPt.minY)")
+        let failedGap = try gap(hits)
+        #expect(abs(failedGap - loadingGap) < 0.5, "the failure line takes the loading line's place")
+
+        // Retry reads it again: Loading… again, then the details.
+        f.conversation.answer(id, with: .hold)
+        let asked = f.conversation.readsAsked.filter { $0 == "ids \(id)" }.count
+        f.click("head-retry:\(id)")
+        await f.wait("\(id) read again") { f.conversation.holding }
+        hits = try f.settle(shot: shot("3-retry-loading"), crop: crop)
+        #expect(f.conversation.readsAsked.filter { $0 == "ids \(id)" }.count == asked + 1)
+        #expect(!hits.contains { $0.id == "head-retry:\(id)" }, "Loading… while the read is on its way, no Retry")
+        let retryGap = try gap(hits)
+        #expect(abs(retryGap - loadingGap) < 0.5)
+
+        f.conversation.release()
+        await f.readsSettled("\(id) held whole")
+        hits = try f.settle(shot: shot("4-retry-loaded"), crop: crop)
+        #expect(!hits.contains { $0.id == "head-retry:\(id)" })
+        let detail = f.controller.textSelection.lines.filter { $0.blockID == id }
+        #expect(detail.contains { $0.text == (id == "r1" ? "Then the app." : "+new one") }, "the details are drawn")
+        let lowest = try #require(detail.map(\.rectPt.maxY).max())
+        let nextTop = try #require(hits.first { $0.id == below }).rectPt.minY
+        #expect(lowest <= nextTop, "the details end at \(lowest), the row below starts at \(nextTop)")
+    }
+
+    /// A read is in flight until it ends: an update that delivers the item meanwhile (still a head) leaves it
+    /// Loading…, under an open file of the changes card and under its opened row, not the failure line. Opening the
+    /// row leaves the item to the read already on its way.
+    @Test func anUpdateDuringAReadKeepsItLoadingUntilTheReadEnds() async throws {
+        let f = try Fixture(turnId: "t1")
+        f.click("chg:t1")
+        await f.readsSettled("the card's runs")
+        f.click("work:w:e1")
+        await f.readsSettled("the fold's runs")
+        try f.settle()
+        f.conversation.answer("tc-a", with: .hold)
+        f.click(f.fileHit(Self.outsidePath))
+        await f.wait("the read of tc-a held") { f.conversation.holding }
+        f.click("tool:tc-a")
+        let cardCrop: (String) -> Bool = { $0.hasPrefix("chg") }
+        var hits = try f.settle(shot: "card-1-loading", crop: cardCrop)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(f.conversation.readsAsked.filter { $0 == "ids tc-a" }.count == 1, "the row's read is the one on its way")
+
+        let head = try #require(f.conversation.held("tc-a"))
+        f.controller.applyPush(.apply(headerJSON: "", upserts: [head], removed: []))
+        hits = try f.settle(shot: "card-2-update-during-read", crop: cardCrop)
+        #expect(f.controller.timeline.loadingItemIds.contains("tc-a"), "the read has not ended")
+        #expect(!hits.contains { $0.id == "chg-retry:t1" }, "the card's file still says Loading…")
+        #expect(!hits.contains { $0.id == "head-retry:tc-a" }, "the row still says Loading…")
+        f.expectNothingOverlapsTheNextRow(hits, "update during the read")
+
+        f.conversation.release()
+        await f.readsSettled("tc-a held whole")
+        hits = try f.settle(shot: "card-3-read-ended", crop: cardCrop)
+        #expect(f.cardLines.contains("+new one"))
+        #expect(f.controller.textSelection.lines.contains { $0.blockID == "tc-a" && $0.text == "+new one" })
+        #expect(!hits.contains { $0.id == "chg-retry:t1" || $0.id == "head-retry:tc-a" })
+        f.expectNothingOverlapsTheNextRow(hits, "read ended")
     }
 }
 #endif
