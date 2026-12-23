@@ -464,6 +464,7 @@ fn drive(walk: &mut dyn Walk, f: &mut Form) -> Result<(), (NotSentReason, &'stat
         match walk.next(&f.state()) {
             Move::Keys(keys) => keys.into_iter().for_each(|k| f.press(k)),
             Move::Type(t) => f.paste(&t),
+            Move::Sends(k) => f.press(k),
             Move::Submit(k) => {
                 f.press(k);
                 return Ok(());

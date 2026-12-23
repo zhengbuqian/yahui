@@ -34,12 +34,13 @@ struct ZeroKitChatTests {
         #expect(tl.header.requests.count == 1)
         #expect(tl.orderedEntries.map(\.id) == ["i1", "w:i2", "i4", "i45", "i5"])
 
+        // The live state says working: its line stays at the end, after the answer.
         let collapsedIds = tl.visibleRows().map(\.id)
-        #expect(collapsedIds == ["i1", "w:i2", "i45", "i5"])
+        #expect(collapsedIds == ["i1", "w:i2", "i45", "i5", "working"])
 
         #expect(tl.toggleWorkExpanded("w:i2"))
         let expandedRows = tl.visibleRows()
-        #expect(expandedRows.map(\.id) == ["i1", "w:i2", "i4", "i45", "i5"])
+        #expect(expandedRows.map(\.id) == ["i1", "w:i2", "i4", "i45", "i5", "working"])
         #expect(expandedRows[2].indented)
     }
 

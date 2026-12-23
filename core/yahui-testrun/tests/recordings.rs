@@ -454,6 +454,11 @@ fn act(run: &mut Run, f: &mut Follower, d: &AgentDef, rec: &Recording, path: &Pa
                         run.player.settle(&mut run.term).unwrap();
                         played = false;
                     }
+                    Move::Sends(k) => {
+                        last = Some(key(run, k));
+                        run.player.settle(&mut run.term).unwrap();
+                        played = false;
+                    }
                     Move::Submit(k) => break Some(key(run, k)),
                     Move::Again if !played => {
                         run.player.run(&mut run.term).unwrap();
