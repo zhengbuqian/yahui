@@ -239,7 +239,7 @@ struct ZeroKitRequestFormTests {
     @Test func planDocumentIsAChatOfOneMessage() throws {
         let c = Self.chat([Self.plan])
         let doc = try #require(c.requests.planDocument(try Self.request(c, "r4")))
-        guard case .assistantMessage(let blocks, _, _, _)? = doc.timeline.itemsById["plan"]?.kind else {
+        guard case .assistantMessage(let blocks, _, _, _, _)? = doc.timeline.itemsById["plan"]?.kind else {
             Issue.record("the plan is an assistant message"); return
         }
         #expect(!blocks.isEmpty)

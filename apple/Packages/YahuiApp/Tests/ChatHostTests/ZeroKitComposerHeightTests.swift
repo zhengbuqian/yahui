@@ -17,6 +17,7 @@ struct ZeroKitComposerHeightTests {
         var text = ""
         var height: CGFloat = 22
         var width: CGFloat
+        var recalled: [String] = []
         init(width: CGFloat) { self.width = width }
     }
 
@@ -36,6 +37,7 @@ struct ZeroKitComposerHeightTests {
                 isDisabled: false,
                 canAttach: false,
                 hasPopup: false,
+                hasMenu: false,
                 hasActiveFind: false,
                 controller: controller,
                 onActivatePane: {},
@@ -46,6 +48,7 @@ struct ZeroKitComposerHeightTests {
                 onAttachImageData: { _, _, _ in },
                 onRequestFindBar: {},
                 onStepFindMatch: { _ in },
+                onHistoryText: { state.recalled.append($0) },
                 onSubmit: {}
             )
             .frame(width: state.width, height: state.height)
@@ -197,6 +200,33 @@ struct ZeroKitComposerHeightTests {
         h.state.text = ""
         let empty = await h.settle { h.state.height == 22 }
         #expect(empty, "empty: one line, \(h.state.height)")
+    }
+
+    /// A prompt recalled with Up is the draft, the caret at its end, and the box grows to it; Esc brings back the
+    /// empty box at one line.
+    @Test func aRecalledPromptIsTheDraftAndSetsTheHeight() async throws {
+        let h = try Host()
+        let prompt = "first line\nsecond line\nthird line"
+        let json = #"{"type":"text","body":{"text":"first line\nsecond line\nthird line"}}"#
+        h.controller.timeline.apply(.apply(headerJSON: "{}", upserts: [
+            #"{"id":"u1","position":"1","revision":"1","kind":"user_message","blocks":[\#(json)]}"#
+        ], removed: []))
+        let up = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
+                                               windowNumber: 0, context: nil, characters: "\u{F700}", charactersIgnoringModifiers: "\u{F700}",
+                                               isARepeat: false, keyCode: 126))
+        h.textView.keyDown(with: up)
+        #expect(h.textView.string == prompt)
+        #expect(h.state.recalled == [prompt])
+        let grew = await h.settle { h.state.text == prompt && h.state.height > 50 }
+        #expect(grew, "the draft and the height follow: \(h.state.height)")
+        #expect(h.textView.selectedRange() == NSRange(location: (prompt as NSString).length, length: 0))
+
+        let esc = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                                context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
+                                                isARepeat: false, keyCode: 53))
+        h.textView.keyDown(with: esc)
+        let empty = await h.settle { h.state.text.isEmpty && h.state.height == 22 }
+        #expect(empty, "Esc: the empty box again, \(h.state.height)")
     }
 }
 #endif

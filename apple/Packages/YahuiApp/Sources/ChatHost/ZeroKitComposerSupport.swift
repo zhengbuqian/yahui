@@ -645,6 +645,79 @@ public enum ZeroKitPopupSelection {
     }
 }
 
+/// Up and Down in the message box walk the prompts already sent in the conversation (`ZeroKitChatTimeline.promptHistory`,
+/// newest first, taken once when browsing starts). Browsing starts with Up in an empty box with no selection; Up goes
+/// older, Down newer, Down past the newest brings back what the box held and ends browsing, Up at the oldest stays
+/// there. Esc while browsing brings back what the box held. While browsing, a text of several lines moves through
+/// history only from the caret at its very start (Up) or end (Down); elsewhere the arrow keys move the caret. Any
+/// edit ends browsing and keeps the text. Keys with a modifier never browse, nor any key while `blocked` (an input
+/// method composing, the box disabled or locked by a send, a list or popup open that owns the arrow keys).
+public struct ZeroKitPromptHistory: Equatable, Sendable {
+    public enum Key: Equatable, Sendable { case up, down, escape }
+
+    public enum Outcome: Equatable, Sendable {
+        /// Not history's: the key does what it does in the box.
+        case pass
+        /// Taken, the box unchanged (Up at the oldest prompt).
+        case consumed
+        /// Taken: the box shows `text`, the caret at its end.
+        case show(String)
+    }
+
+    private struct Walk: Equatable, Sendable {
+        var texts: [String]
+        /// -1: the box's own text; 0: the newest prompt.
+        var index: Int
+        var original: String
+        var shown: String
+    }
+
+    private var walk: Walk?
+
+    public init() {}
+
+    public var isBrowsing: Bool { walk != nil }
+
+    /// The box's text changed other than by browsing: browsing ends, the text stays.
+    public mutating func edited() {
+        walk = nil
+    }
+
+    /// `selection`: the box's selection in UTF-16 units; `isMultiline`: the box shows more than one line (a text
+    /// with a line break always counts); `modified`: Command, Control, Option or Shift is held; `prompts`: the
+    /// conversation's prompts, newest first, read only when browsing starts.
+    public mutating func key(_ key: Key, text: String, selection: NSRange, isMultiline: Bool, modified: Bool,
+                             blocked: Bool, prompts: () -> [String]) -> Outcome {
+        guard !blocked, !modified else { return .pass }
+        if let w = walk, w.shown != text { walk = nil }
+        if key == .escape {
+            guard let w = walk else { return .pass }
+            walk = nil
+            return .show(w.original)
+        }
+        guard selection.length == 0 else { return .pass }
+        let older = key == .up
+        if var w = walk {
+            if isMultiline || text.contains("\n") {
+                let atEdge = older ? selection.location == 0 : selection.location >= (text as NSString).length
+                guard atEdge else { return .pass }
+            }
+            let next = w.index + (older ? 1 : -1)
+            guard next < w.texts.count else { return .consumed }
+            let shown = next < 0 ? w.original : w.texts[next]
+            w.index = next
+            w.shown = shown
+            walk = next < 0 ? nil : w
+            return .show(shown)
+        }
+        guard older, text.isEmpty else { return .pass }
+        let texts = prompts()
+        guard let newest = texts.first else { return .pass }
+        walk = Walk(texts: texts, index: 0, original: text, shown: newest)
+        return .show(newest)
+    }
+}
+
 /// What attaching files asks of a conversation (`ChatSession`): its limits (nil: it takes no attachments) and the
 /// uploads.
 @MainActor public protocol ZeroKitAttachmentSession: AnyObject {

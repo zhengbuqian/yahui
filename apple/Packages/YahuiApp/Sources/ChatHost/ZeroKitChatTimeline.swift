@@ -35,6 +35,55 @@ public final class ZeroKitChatTimeline {
         public let summaryFilesChanged: Int?
         public let summaryAddedLines: Int?
         public let summaryRemovedLines: Int?
+        /// What started the turn (`origin.kind`, its `label`).
+        public var originKind: String? = nil
+        public var originLabel: String? = nil
+        /// Why a failed turn failed (`error`: `category`, the source's `code` and `message`).
+        public var errorCategory: String? = nil
+        public var errorCode: String? = nil
+        public var errorMessage: String? = nil
+        public var usage: UsageSummary? = nil
+    }
+
+    /// A line of a turn that is not one of its items: what started it without the user (above its first row), or how it
+    /// ended when that is not an answer's own ending (under its last row).
+    public struct TurnStatusLine: Equatable, Sendable {
+        public enum Tone: Equatable, Sendable {
+            case quiet
+            case warning
+            case danger
+        }
+
+        public let turnId: String
+        public let isOrigin: Bool
+        public let symbol: String
+        /// The line's words ("Interrupted by you · 12s", "Failed · Rate limited", "Scheduled run").
+        public let head: String
+        /// Said after the head on its line: the source's label of an origin.
+        public let label: String?
+        /// A failure's details (its code and message), drawn whole under the head and copied by its button.
+        public let details: String?
+        /// The turn's start (ISO 8601), drawn at the end of an origin's line.
+        public let time: String?
+        public let tone: Tone
+    }
+
+    /// The sub-agent that wrote a message shown inline in its parent's (`author`).
+    public struct MessageAuthor: Equatable, Sendable {
+        public let name: String?
+        public let agentType: String?
+
+        public init(name: String?, agentType: String?) {
+            self.name = name
+            self.agentType = agentType
+        }
+
+        /// The name drawn above the message, and the type after it when it says something more.
+        public var title: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? "Subagent" }
+        public var typeShown: String? {
+            guard let t = agentType, !t.isEmpty, t != title else { return nil }
+            return t
+        }
     }
 
     public struct TurnChangePart: Equatable, Sendable {
@@ -233,9 +282,12 @@ public final class ZeroKitChatTimeline {
             blocks: [ZeroKitMarkdown.Block],
             previewBlocks: [ZeroKitMarkdown.Block]?,
             totalLines: Int,
-            attachments: [UserAttachment]
+            attachments: [UserAttachment],
+            /// How the agent took it (`delivery`: queued, steer).
+            delivery: String?
         )
-        case assistantMessage(blocks: [ZeroKitMarkdown.Block], phase: String?, streaming: Bool, authorName: String?)
+        /// `ending`: how an answer ended other than whole (stopped, max_tokens, refusal, superseded, or the source's word).
+        case assistantMessage(blocks: [ZeroKitMarkdown.Block], phase: String?, streaming: Bool, author: MessageAuthor?, ending: String?)
         case workRun(
             lastPosition: String,
             toolCalls: Int,
@@ -250,6 +302,7 @@ public final class ZeroKitChatTimeline {
         case statusEvent(badge: String, title: String, detail: String?, isError: Bool)
         case turnChanges(TurnChangesData)
         case workingStatus(label: String, isWaitingDots: Bool, startedAt: String?)
+        case turnStatus(TurnStatusLine)
     }
 
     public struct PositionKey: Comparable, Equatable, Sendable {
@@ -283,6 +336,9 @@ public final class ZeroKitChatTimeline {
         public let createdAt: String?
         public let kind: EntryKind
         public let rawMarkdown: String?
+        /// A user message that is a whole prompt: its text and paste blocks, all held in full, joined by a blank
+        /// line (`promptText`); nil for any other item.
+        public let prompt: String?
         public let subagentTarget: SubagentTarget?
         public let contentSignature: Int
         /// The item's class for the display settings (`visibleRows`), from its protocol kind.
@@ -296,6 +352,7 @@ public final class ZeroKitChatTimeline {
             createdAt: String?,
             kind: EntryKind,
             rawMarkdown: String? = nil,
+            prompt: String? = nil,
             subagentTarget: SubagentTarget? = nil,
             contentSignature: Int? = nil,
             displayClass: DisplayClass = .plain
@@ -308,6 +365,7 @@ public final class ZeroKitChatTimeline {
             self.createdAt = createdAt
             self.kind = kind
             self.rawMarkdown = rawMarkdown
+            self.prompt = prompt
             self.subagentTarget = subagentTarget
             self.contentSignature = contentSignature ?? Self.computeContentSignature(kind)
             self.displayClass = displayClass
@@ -316,17 +374,20 @@ public final class ZeroKitChatTimeline {
         private static func computeContentSignature(_ kind: EntryKind) -> Int {
             var h = Hasher()
             switch kind {
-            case .userMessage(let blocks, _, let totalLines, let attachments):
+            case .userMessage(let blocks, _, let totalLines, let attachments, let delivery):
                 h.combine(0)
                 h.combine(blocks.count)
                 h.combine(totalLines)
                 h.combine(attachments.count)
-            case .assistantMessage(let blocks, let phase, let streaming, let authorName):
+                h.combine(delivery)
+            case .assistantMessage(let blocks, let phase, let streaming, let author, let ending):
                 h.combine(1)
                 h.combine(blocks.count)
                 h.combine(phase)
                 h.combine(streaming)
-                h.combine(authorName)
+                h.combine(author?.name)
+                h.combine(author?.agentType)
+                h.combine(ending)
             case .workRun(let lastPos, let tools, let reasoning, let messages, let files, let add, let rem):
                 h.combine(2)
                 h.combine(lastPos)
@@ -390,6 +451,13 @@ public final class ZeroKitChatTimeline {
                 h.combine(label)
                 h.combine(dots)
                 h.combine(startedAt)
+            case .turnStatus(let line):
+                h.combine(8)
+                h.combine(line.isOrigin)
+                h.combine(line.head)
+                h.combine(line.label)
+                h.combine(line.details)
+                h.combine(line.time)
             }
             return h.finalize()
         }
@@ -458,12 +526,74 @@ public final class ZeroKitChatTimeline {
         public let kind: String?
     }
 
+    public struct UsageCost: Equatable, Sendable {
+        public let amount: Double
+        public let currency: String
+    }
+
+    /// Token usage (`Usage`: the source's own counters, each only when known).
     public struct UsageSummary: Equatable, Sendable {
-        public let inputTokens: Int?
-        public let outputTokens: Int?
-        public let cacheReadTokens: Int?
-        public let cacheWriteTokens: Int?
-        public let totalTokens: Int?
+        public var inputTokens: Int? = nil
+        public var outputTokens: Int? = nil
+        public var cacheReadTokens: Int? = nil
+        public var cacheWriteTokens: Int? = nil
+        public var reasoningTokens: Int? = nil
+        public var totalTokens: Int? = nil
+        public var cost: UsageCost? = nil
+
+        static func parse(_ raw: Any?) -> UsageSummary? {
+            guard let u = raw as? [String: Any] else { return nil }
+            func int(_ k: String) -> Int? { (u[k] as? NSNumber)?.intValue }
+            var cost: UsageCost?
+            if let c = u["cost"] as? [String: Any], let a = (c["amount"] as? NSNumber)?.doubleValue ?? Double(c["amount"] as? String ?? "") {
+                cost = UsageCost(amount: a, currency: (c["currency"] as? String) ?? "")
+            }
+            return UsageSummary(inputTokens: int("input_tokens"), outputTokens: int("output_tokens"),
+                                cacheReadTokens: int("cache_read_tokens"), cacheWriteTokens: int("cache_write_tokens"),
+                                reasoningTokens: int("reasoning_tokens"), totalTokens: int("total_tokens"), cost: cost)
+        }
+
+        /// The one line drawn ("10k tokens · $0.21"): the source's total, else its input and output added, then the
+        /// cost; nil when neither is known.
+        public var words: String? {
+            let n = totalTokens ?? inputTokens.flatMap { i in outputTokens.map { i + $0 } }
+            let parts = [n.map { Self.formatTokens($0) + " tokens" }, cost.flatMap(Self.formatCost)].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
+
+        /// "950", "12k", "1.2M".
+        public static func formatTokens(_ n: Int) -> String {
+            if n >= 999_500 {
+                let m = (Double(n) / 1e6 * 10).rounded() / 10
+                return (m == m.rounded() ? String(Int(m)) : String(format: "%.1f", m)) + "M"
+            }
+            if n >= 1000 { return "\(Int((Double(n) / 1000).rounded()))k" }
+            return String(n)
+        }
+
+        /// A currency code in its currency's form ("$4.86"; under its smallest unit "<$0.01", never "$0.00"); any other
+        /// unit after the number as the source names it ("12.5 credits").
+        public static func formatCost(_ c: UsageCost) -> String? {
+            guard c.amount.isFinite else { return nil }
+            let cur = c.currency
+            if cur.count == 3, cur.allSatisfy({ $0.isASCII && $0.isLetter }) {
+                let f = NumberFormatter()
+                f.locale = Locale(identifier: "en_US")
+                f.numberStyle = .currency
+                f.currencyCode = cur.uppercased()
+                let unit = pow(10, -Double(f.maximumFractionDigits))
+                if c.amount > 0 && c.amount < unit / 2 {
+                    return "<" + (f.string(from: NSNumber(value: unit)) ?? "")
+                }
+                return f.string(from: NSNumber(value: c.amount))
+            }
+            let f = NumberFormatter()
+            f.locale = Locale(identifier: "en_US")
+            f.numberStyle = .decimal
+            f.maximumFractionDigits = 2
+            let n = f.string(from: NSNumber(value: (c.amount * 100).rounded() / 100)) ?? String(c.amount)
+            return cur.isEmpty ? n : n + " " + cur
+        }
     }
 
     public struct LiveTaskItem: Equatable, Sendable, Identifiable {
@@ -680,6 +810,8 @@ public final class ZeroKitChatTimeline {
         public let workStatus: WorkFoldStatus?
         /// Drawn before the newest compaction: greyed while "Grey out compacted messages" is on.
         public var dimmed = false
+        /// The usage of the ended turn this row closes: its last Worked line, else, without one, its answer.
+        public var usage: UsageSummary?
 
         public var id: String { entry.id }
 
@@ -1345,7 +1477,7 @@ public final class ZeroKitChatTimeline {
                 guard let last = entries.last else { return false }
                 if isLiveToolCall(last, lastTurnId: lastTurnId) { return true }
                 switch last.kind {
-                case .assistantMessage(_, _, let streaming, _): return streaming
+                case .assistantMessage(_, _, let streaming, _, _): return streaming
                 case .reasoning(_, _, _, _, let streaming, _): return streaming
                 default: return false
                 }
@@ -1359,7 +1491,7 @@ public final class ZeroKitChatTimeline {
                 let hasActiveTurn = lastTurnId.flatMap { turnsById[$0]?.state == "active" } ?? false
                 let isCompacting = header.activityLabel == "compacting"
                 let lastIsCompletedAssistant: Bool = {
-                    if case .assistantMessage(_, _, let streaming, _) = entries.last?.kind {
+                    if case .assistantMessage(_, _, let streaming, _, _) = entries.last?.kind {
                         return !streaming
                     }
                     return false
@@ -1387,6 +1519,8 @@ public final class ZeroKitChatTimeline {
             }
         }
 
+        rows = withTurnLines(rows, entriesByTurn: entriesByTurn, answerIdByTurn: answerIdByTurn, lastTurnId: lastTurnId)
+
         // The newest compaction marks every row drawn before it.
         if let compactionId = entries.last(where: { $0.displayClass == .compaction })?.id,
            let compactionRow = rows.firstIndex(where: { $0.entry.id == compactionId }) {
@@ -1397,11 +1531,150 @@ public final class ZeroKitChatTimeline {
         return rows
     }
 
+    /// `rows` with the lines of their turns: an origin line above a turn's first row, an outcome line under its last
+    /// (a working row is not the turn's); and an ended turn's usage on its last Worked line, else on its answer.
+    private func withTurnLines(
+        _ rows: [DisplayRow],
+        entriesByTurn: [String: [Entry]],
+        answerIdByTurn: [String: String],
+        lastTurnId: String?
+    ) -> [DisplayRow] {
+        guard !turnsById.isEmpty else { return rows }
+        var first: [String: Int] = [:]
+        var last: [String: Int] = [:]
+        var lastFold: [String: Int] = [:]
+        var answerRow: [String: Int] = [:]
+        for (i, r) in rows.enumerated() {
+            guard let tid = r.entry.turnId, turnsById[tid] != nil else { continue }
+            if case .workingStatus = r.entry.kind { continue }
+            if first[tid] == nil { first[tid] = i }
+            last[tid] = i
+            if r.workStatus != nil && !r.indented { lastFold[tid] = i }
+            if r.entry.id == answerIdByTurn[tid] { answerRow[tid] = i }
+        }
+        var out = rows
+        var before: [Int: DisplayRow] = [:]
+        var after: [Int: DisplayRow] = [:]
+        for (tid, lastIdx) in last {
+            guard let turn = turnsById[tid] else { continue }
+            if let firstIdx = first[tid], let line = Self.originLine(turn) {
+                before[firstIdx] = statusRow(line, turn: turn)
+            }
+            guard turn.state == "ended",
+                  !(entriesByTurn[tid] ?? []).contains(where: { isLiveToolCall($0, lastTurnId: lastTurnId) }) else { continue }
+            if let u = turn.usage, u.words != nil {
+                if let i = lastFold[tid] {
+                    if out[i].workStatus?.isRunning != true { out[i].usage = u }
+                } else if let i = answerRow[tid] {
+                    out[i].usage = u
+                }
+            }
+            var answerEnding: String?
+            if let aid = answerIdByTurn[tid], case .assistantMessage(_, _, _, _, let ending) = itemsById[aid]?.kind { answerEnding = ending }
+            if let line = Self.outcomeLine(turn, answerEnding: answerEnding) {
+                after[lastIdx] = statusRow(line, turn: turn)
+            }
+        }
+        guard !before.isEmpty || !after.isEmpty else { return out }
+        var result: [DisplayRow] = []
+        result.reserveCapacity(out.count + before.count + after.count)
+        for (i, r) in out.enumerated() {
+            if let o = before[i] { result.append(o) }
+            result.append(r)
+            if let o = after[i] { result.append(o) }
+        }
+        return result
+    }
+
+    private func statusRow(_ line: TurnStatusLine, turn: TurnRecord) -> DisplayRow {
+        let entry = Entry(
+            id: (line.isOrigin ? "origin:" : "outcome:") + turn.id,
+            position: turn.position,
+            revision: turn.revision,
+            turnId: turn.id,
+            createdAt: line.time,
+            kind: .turnStatus(line)
+        )
+        return DisplayRow(entry: entry, indented: false, isExpanded: false, isLoading: false)
+    }
+
+    /// The line of a turn that started without the user (`origin`): its mark and words, the source's label after them.
+    /// A prompt, a queued message or an unknown start shows itself (the user's message, or nothing to say); another
+    /// word only with its label, which is then the line.
+    static func originLine(_ turn: TurnRecord) -> TurnStatusLine? {
+        guard let kind = turn.originKind, !["prompt", "queued", "unknown"].contains(kind) else { return nil }
+        let words: [String: (String, String)] = [
+            "schedule": ("clock", "Scheduled run"),
+            "background_task": ("arrow.turn.down.right", "Started by a background task"),
+            "peer": ("envelope", "Message from another session"),
+            "hook": ("arrow.triangle.2.circlepath", "Started by a hook"),
+            "goal": ("target", "Continuing the goal"),
+            "limit_reset": ("arrow.clockwise", "Continued after the limit reset"),
+            "shell": ("terminal", "You ran a shell command"),
+        ]
+        let label = turn.originLabel.flatMap { $0.isEmpty ? nil : $0 }
+        if let (symbol, head) = words[kind] {
+            return TurnStatusLine(turnId: turn.id, isOrigin: true, symbol: symbol, head: head, label: label, details: nil,
+                                  time: turn.startedAt, tone: .quiet)
+        }
+        guard let label else { return nil }
+        return TurnStatusLine(turnId: turn.id, isOrigin: true, symbol: "play.circle", head: label, label: nil, details: nil,
+                              time: turn.startedAt, tone: .quiet)
+    }
+
+    /// How an ended turn ended when that is not completed and not the answer's own ending (a cut-off or declined answer
+    /// says it under itself).
+    static func outcomeLine(_ turn: TurnRecord, answerEnding: String?) -> TurnStatusLine? {
+        guard turn.state == "ended", let outcome = turn.outcome, !outcome.isEmpty, outcome != "completed" else { return nil }
+        if answerEnding != nil && (outcome == "truncated" || outcome == "refused") { return nil }
+        let dur = turn.durationMs.map { " · " + Self.formatDuration($0) } ?? ""
+        func line(_ symbol: String, _ head: String, _ tone: TurnStatusLine.Tone = .quiet, details: String? = nil) -> TurnStatusLine {
+            TurnStatusLine(turnId: turn.id, isOrigin: false, symbol: symbol, head: head, label: nil, details: details, time: nil, tone: tone)
+        }
+        switch outcome {
+        case "interrupted":
+            return line("stop.circle", "Interrupted by you" + dur)
+        case "failed":
+            let reasons = [
+                "transient": "Connection lost", "rate_limit": "Rate limited", "usage_limit": "Usage limit reached",
+                "context_too_long": "Context too long", "compaction_failed": "Compaction failed", "auth": "Signed out",
+                "policy": "Declined by policy", "invalid_request": "Invalid request",
+            ]
+            var reason = turn.errorCategory.flatMap { reasons[$0] } ?? "Error"
+            if turn.errorCategory == "provider" {
+                reason = (turn.errorCode?.range(of: "overload", options: .caseInsensitive) != nil) ? "Overloaded" : "Provider error"
+            }
+            let details = [turn.errorCode, turn.errorMessage].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+            return line("xmark.octagon", "Failed · " + reason, .danger, details: details.isEmpty ? nil : details)
+        case "replaced":
+            return line("arrow.uturn.backward", "Replaced by a new prompt")
+        case "budget_limited":
+            return line("hourglass", "Stopped: budget reached")
+        case "truncated":
+            return line("exclamationmark.triangle", "Cut off at the output limit", .warning)
+        case "refused":
+            return line("hand.raised", "The model declined to answer", .danger)
+        default:
+            return line("circle", outcome + dur)
+        }
+    }
+
+    /// "<1s", "42s", "3m 05s", "2h 07m".
+    static func formatDuration(_ ms: Int) -> String {
+        if ms < 1000 { return "<1s" }
+        let s = Int((Double(ms) / 1000.0).rounded())
+        if s < 60 { return "\(s)s" }
+        let m = s / 60
+        let r = s % 60
+        if m < 60 { return String(format: "%dm %02ds", m, r) }
+        return String(format: "%dh %02dm", m / 60, m % 60)
+    }
+
     public static func plainText(for entry: Entry) -> String {
         switch entry.kind {
-        case .userMessage(let blocks, _, _, _):
+        case .userMessage(let blocks, _, _, _, _):
             return blocks.map(\.plainText).joined(separator: "\n\n")
-        case .assistantMessage(let blocks, _, _, _):
+        case .assistantMessage(let blocks, _, _, _, _):
             return blocks.map(\.plainText).joined(separator: "\n\n")
         case .workRun(_, let tools, let reasoning, _, let files, let add, let rem):
             var parts = ["\(tools) tool \(tools == 1 ? "call" : "calls")"]
@@ -1434,6 +1707,8 @@ public final class ZeroKitChatTimeline {
             return ([header] + chg.files.map { "\($0.status) \($0.path) +\($0.added) −\($0.removed)" }).joined(separator: "\n")
         case .workingStatus(let label, _, _):
             return label
+        case .turnStatus(let line):
+            return [line.head, line.label, line.details].compactMap { $0 }.joined(separator: " · ")
         }
     }
 
@@ -1531,14 +1806,8 @@ public final class ZeroKitChatTimeline {
                     header.breakdown = nil
                 }
             }
-            if let u = info["usage"] as? [String: Any] {
-                header.usage = UsageSummary(
-                    inputTokens: u["input_tokens"] as? Int,
-                    outputTokens: u["output_tokens"] as? Int,
-                    cacheReadTokens: u["cache_read_tokens"] as? Int,
-                    cacheWriteTokens: u["cache_write_tokens"] as? Int,
-                    totalTokens: u["total_tokens"] as? Int
-                )
+            if let u = UsageSummary.parse(info["usage"]) {
+                header.usage = u
             }
             if let links = info["links"] as? [[String: Any]] {
                 header.links = links.compactMap { l in
@@ -1555,7 +1824,9 @@ public final class ZeroKitChatTimeline {
             for t in rawTurns {
                 guard let id = t["id"] as? String else { continue }
                 let summary = t["summary"] as? [String: Any]
-                nextTurns[id] = TurnRecord(
+                let origin = t["origin"] as? [String: Any]
+                let error = t["error"] as? [String: Any]
+                var turn = TurnRecord(
                     id: id,
                     position: (t["position"] as? String) ?? "",
                     revision: (t["revision"] as? String) ?? "0",
@@ -1568,6 +1839,13 @@ public final class ZeroKitChatTimeline {
                     summaryAddedLines: summary?["added_lines"] as? Int,
                     summaryRemovedLines: summary?["removed_lines"] as? Int
                 )
+                turn.originKind = origin?["kind"] as? String
+                turn.originLabel = origin?["label"] as? String
+                turn.errorCategory = error?["category"] as? String
+                turn.errorCode = error?["code"] as? String
+                turn.errorMessage = Self.bodyText(error?["message"]) ?? (error?["message"] as? String)
+                turn.usage = UsageSummary.parse(t["usage"])
+                nextTurns[id] = turn
             }
             if turnsById != nextTurns {
                 turnsById = nextTurns
@@ -1784,6 +2062,7 @@ public final class ZeroKitChatTimeline {
         let isHead = (obj["head"] as? Bool) ?? false
 
         var rawMarkdown: String? = nil
+        var prompt: String? = nil
         var subagentTarget: SubagentTarget? = nil
 
         let bodyKind: EntryKind
@@ -1795,6 +2074,7 @@ public final class ZeroKitChatTimeline {
                 .compactMap { bodyText($0["body"]) }
                 .joined(separator: "\n\n")
             if !joinedText.isEmpty { rawMarkdown = joinedText }
+            prompt = promptText(rawBlocks)
             let lines = joinedText.isEmpty ? [] : joinedText.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
             let totalLines = lines.count
             let isLong = totalLines > Self.userLongLines
@@ -1815,7 +2095,8 @@ public final class ZeroKitChatTimeline {
                 blocks: parsed.blocks,
                 previewBlocks: previewBlocks,
                 totalLines: totalLines,
-                attachments: parsed.attachments
+                attachments: parsed.attachments,
+                delivery: obj["delivery"] as? String
             )
 
         case "assistant_message":
@@ -1828,8 +2109,11 @@ public final class ZeroKitChatTimeline {
             let parsed = parseMessageBlocks(rawBlocks, asMarkdown: true)
             let phase = obj["phase"] as? String
             let streaming = (obj["streaming"] as? Bool) ?? false
-            let authorName = (obj["author"] as? [String: Any])?["name"] as? String
-            bodyKind = .assistantMessage(blocks: parsed.blocks, phase: phase, streaming: streaming, authorName: authorName)
+            let author = (obj["author"] as? [String: Any]).map {
+                MessageAuthor(name: $0["name"] as? String, agentType: $0["agent_type"] as? String)
+            }
+            let ending = (obj["ending"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            bodyKind = .assistantMessage(blocks: parsed.blocks, phase: phase, streaming: streaming, author: author, ending: ending)
 
         case "work":
             bodyKind = .workRun(
@@ -1958,6 +2242,7 @@ public final class ZeroKitChatTimeline {
             createdAt: createdAt,
             kind: bodyKind,
             rawMarkdown: rawMarkdown,
+            prompt: prompt,
             subagentTarget: subagentTarget,
             displayClass: displayClass(kind: kind, visibility: obj["visibility"] as? String)
         )
@@ -2209,6 +2494,28 @@ public final class ZeroKitChatTimeline {
             return .contentRef(id: id, version: version, size: size, mime: (content["mime"] as? String) ?? mime, name: name)
         }
         return nil
+    }
+
+    /// A user message's blocks as the prompt that was sent (`Entry.prompt`): every block text or paste with its
+    /// whole text present (not cut short, not held by reference), joined by a blank line; nil when a block is
+    /// not, or the text is blank.
+    static func promptText(_ rawBlocks: [[String: Any]]) -> String? {
+        guard !rawBlocks.isEmpty else { return nil }
+        var texts: [String] = []
+        for b in rawBlocks {
+            let type = b["type"] as? String
+            guard type == "text" || type == "paste", let body = b["body"] as? [String: Any],
+                  let text = body["text"] as? String, body["truncated"] as? Bool != true,
+                  body["content"] == nil || body["content"] is NSNull else { return nil }
+            texts.append(text)
+        }
+        let joined = texts.joined(separator: "\n\n")
+        return joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : joined
+    }
+
+    /// The conversation's prompts as loaded, newest first: the message box's history (`ZeroKitPromptHistory`).
+    public func promptHistory() -> [String] {
+        orderedEntries.reversed().compactMap(\.prompt)
     }
 
     private static func bodyText(_ raw: Any?) -> String? {

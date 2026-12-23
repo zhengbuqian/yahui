@@ -1013,6 +1013,7 @@ public struct ZeroKitChatPaneContent: View {
                     isDisabled: sending,
                     canAttach: session?.attachmentPolicy != nil,
                     hasPopup: hasSelectablePopupRows,
+                    hasMenu: isSlashPopupShowing || activeMentionPopup || activeChipPopover != nil,
                     hasActiveFind: isFindBarVisible && findTotal > 0,
                     controller: ctrl,
                     onActivatePane: { onActivatePane?() },
@@ -1027,6 +1028,7 @@ public struct ZeroKitChatPaneContent: View {
                     },
                     onRequestFindBar: { openFindBar(controller: ctrl) },
                     onStepFindMatch: { delta in ctrl.stepSearchMatch(delta: delta) },
+                    onHistoryText: { text in showHistoryText(text) },
                     onSubmit: { submitPrompt(controller: ctrl, force: false) }
                 )
                 .frame(height: composerHeight)
@@ -1602,6 +1604,16 @@ public struct ZeroKitChatPaneContent: View {
         }
     }
 
+    /// A prompt recalled from history is in the box: it is text until edited, so neither the `/` list nor the `@`
+    /// list opens for it.
+    private func showHistoryText(_ text: String) {
+        slashClosedFor = text
+        let end = (text as NSString).length
+        mentionClosedFor = ZeroKitMentionCompleter.activeMentionRange(in: text, cursorUTF16: end)?.token
+        cursorUTF16Offset = end
+        draftText = text
+    }
+
     private func cancelPopupOrQueuedSend() {
         if isSlashPopupShowing {
             slashClosedFor = draftText
@@ -1924,6 +1936,8 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
     let isDisabled: Bool
     let canAttach: Bool
     let hasPopup: Bool
+    /// A list or popup that keeps the arrow keys is open (the `/`, `$`, `@` list, the model or effort popup).
+    let hasMenu: Bool
     let hasActiveFind: Bool
     weak var controller: ZeroKitChatController?
     let onActivatePane: () -> Void
@@ -1934,6 +1948,8 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
     let onAttachImageData: (Data, String, String?) -> Void
     let onRequestFindBar: () -> Void
     let onStepFindMatch: (Int) -> Void
+    /// The box shows a prompt from history (or its own text back): the draft follows.
+    let onHistoryText: (String) -> Void
     let onSubmit: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -1990,6 +2006,7 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
             controller?.composerTextView = tv
         }
         if tv.string != text && !tv.hasMarkedText() {
+            tv.history.edited()
             let sel = tv.selectedRanges
             tv.string = text
             let maxLen = (text as NSString).length
@@ -2005,6 +2022,7 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
         tv.isEditable = !isDisabled
         tv.canAttach = canAttach
         tv.hasPopup = hasPopup
+        tv.hasMenu = hasMenu
         tv.hasActiveFind = hasActiveFind
         tv.textColor = textColor
         tv.placeholderColor = placeholderColor
@@ -2022,6 +2040,8 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
         tv.onAttachImageData = { [weak coordinator] data, name, mime in coordinator?.parent.onAttachImageData(data, name, mime) }
         tv.onRequestFindBar = { [weak coordinator] in coordinator?.parent.onRequestFindBar() }
         tv.onStepFindMatch = { [weak coordinator] d in coordinator?.parent.onStepFindMatch(d) }
+        tv.promptHistory = { [weak coordinator] in coordinator?.parent.controller?.timeline.promptHistory() ?? [] }
+        tv.onHistoryText = { [weak coordinator] text in coordinator?.parent.onHistoryText(text) }
     }
 
     static func dismantleNSView(_ scroll: ComposerScrollView, coordinator: Coordinator) {
@@ -2111,6 +2131,7 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
         var placeholderColor: NSColor = .secondaryLabelColor
         var canAttach: Bool = false
         var hasPopup: Bool = false
+        var hasMenu: Bool = false
         var hasActiveFind: Bool = false
         var onSubmit: (() -> Void)?
         var onActivatePane: (() -> Void)?
@@ -2121,6 +2142,10 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
         var onAttachImageData: ((Data, String, String?) -> Void)?
         var onRequestFindBar: (() -> Void)?
         var onStepFindMatch: ((Int) -> Void)?
+        /// The conversation's prompts, newest first.
+        var promptHistory: (() -> [String])?
+        var onHistoryText: ((String) -> Void)?
+        var history = ZeroKitPromptHistory()
 
         override var acceptsFirstResponder: Bool { isEditable }
 
@@ -2289,6 +2314,21 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
                     break
                 }
             }
+            if let key: ZeroKitPromptHistory.Key = event.keyCode == 126 ? .up : event.keyCode == 125 ? .down
+                : event.keyCode == 53 ? .escape : nil {
+                let outcome = history.key(key, text: string, selection: selectedRange(), isMultiline: showsSeveralLines,
+                                          modified: !mods.isEmpty, blocked: !isEditable || hasMenu,
+                                          prompts: { self.promptHistory?() ?? [] })
+                switch outcome {
+                case .pass:
+                    break
+                case .consumed:
+                    return
+                case .show(let text):
+                    showHistoryText(text)
+                    return
+                }
+            }
             if event.keyCode == 53 && mods.isEmpty { // Esc for queued upload send cancellation
                 onCancelPopup?()
             }
@@ -2303,6 +2343,40 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
                 }
             }
             super.keyDown(with: event)
+        }
+
+        /// The text as laid out takes more than one line (wrapped, or with a line break).
+        private var showsSeveralLines: Bool {
+            guard let lm = layoutManager, let tc = textContainer else { return false }
+            lm.ensureLayout(for: tc)
+            let glyphs = lm.numberOfGlyphs
+            guard glyphs > 0 else { return false }
+            var first = NSRange()
+            lm.lineFragmentRect(forGlyphAt: 0, effectiveRange: &first)
+            return NSMaxRange(first) < glyphs
+        }
+
+        /// A change of the text by browsing, not an edit.
+        private var recalling = false
+
+        override func didChangeText() {
+            if !recalling { history.edited() }
+            super.didChangeText()
+        }
+
+        /// A recalled prompt (or the box's own text) in the box, the caret at its end, as one change Undo takes back.
+        private func showHistoryText(_ text: String) {
+            let whole = NSRange(location: 0, length: (string as NSString).length)
+            recalling = true
+            if shouldChangeText(in: whole, replacementString: text) {
+                replaceCharacters(in: whole, with: text)
+                didChangeText()
+            }
+            recalling = false
+            let end = (text as NSString).length
+            setSelectedRange(NSRange(location: end, length: 0))
+            scrollRangeToVisible(NSRange(location: end, length: 0))
+            onHistoryText?(text)
         }
 
         override func draw(_ dirtyRect: NSRect) {

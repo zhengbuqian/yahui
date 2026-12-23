@@ -164,7 +164,7 @@ struct ZeroKitTurnChangesTests {
                 "tc-b": (edit("tc-b", "220", ZeroKitTurnChangesTests.repoPath, diffB, head: true), edit("tc-b", "220", ZeroKitTurnChangesTests.repoPath, diffB, head: false)),
                 "tc-c": (edit("tc-c", "230", ZeroKitTurnChangesTests.heldPath, diffC, head: true), edit("tc-c", "230", ZeroKitTurnChangesTests.heldPath, diffC, head: false))
             ]
-            let turns = #"[{"id":"\#(turnId)","position":"300","revision":"2","state":"ended","outcome":"succeeded","started_at":"2000-01-01T00:00:00Z","duration_ms":8000,"summary":{"tool_calls":3,"files_changed":3,"added_lines":6,"removed_lines":6}},{"id":"\#(next)","position":"500","revision":"2","state":"ended","outcome":"succeeded","started_at":"2000-01-01T00:01:00Z","duration_ms":2000}]"#
+            let turns = #"[{"id":"\#(turnId)","position":"300","revision":"2","state":"ended","outcome":"completed","started_at":"2000-01-01T00:00:00Z","duration_ms":8000,"summary":{"tool_calls":3,"files_changed":3,"added_lines":6,"removed_lines":6}},{"id":"\#(next)","position":"500","revision":"2","state":"ended","outcome":"completed","started_at":"2000-01-01T00:01:00Z","duration_ms":2000}]"#
             let header = ConversationHeaderValue(conversationId: "c1", agentKind: "example", generation: "g1", revision: "2",
                                                  title: "Edits", turnsJSON: turns,
                                                  infoJSON: #"{"title":"Edits","cwd":"/Users/example/project"}"#,

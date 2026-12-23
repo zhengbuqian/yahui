@@ -1469,7 +1469,7 @@ struct ZeroKitChatTests {
               "position": "400",
               "revision": "3",
               "state": "ended",
-              "outcome": "succeeded",
+              "outcome": "completed",
               "started_at": "2026-12-21T10:00:00Z",
               "duration_ms": 8000,
               "summary": {"tool_calls": 2, "files_changed": 2, "added_lines": 6, "removed_lines": 3}
@@ -1991,7 +1991,7 @@ struct ZeroKitChatTests {
         let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
         let outLines = (1...30).map { String(format: "out line %02d", $0) }
         let header = """
-        {"info":{"title":"Tools"},"turns":[{"id":"t1","position":"500","revision":"1","state":"ended","outcome":"succeeded",
+        {"info":{"title":"Tools"},"turns":[{"id":"t1","position":"500","revision":"1","state":"ended","outcome":"completed",
         "started_at":"2000-01-01T00:00:00Z","duration_ms":8000,
         "summary":{"tool_calls":3,"files_changed":1,"added_lines":1,"removed_lines":1}}],"live":{"activity":{"state":"idle"}}}
         """

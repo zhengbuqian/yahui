@@ -29,6 +29,25 @@ public enum YahuiPasteboard {
         }
         #endif
     }
+
+    /// Puts `text` on the pasteboard with `html` beside it: an editor that keeps formatting reads the HTML, a plain
+    /// one the text.
+    @MainActor public static func copy(_ text: String, html: String) {
+        #if os(macOS)
+        let board = NSPasteboard.yahui
+        board.clearContents()
+        board.declareTypes([.string, .html], owner: nil)
+        board.setString(text, forType: .string)
+        board.setString(html, forType: .html)
+        #else
+        let item: [String: Any] = ["public.utf8-plain-text": text, "public.html": html]
+        if let name = scoped ?? testName, let named = UIPasteboard(name: UIPasteboard.Name(name), create: true) {
+            named.items = [item]
+        } else {
+            UIPasteboard.general.items = [item]
+        }
+        #endif
+    }
 }
 #endif
 

@@ -485,7 +485,7 @@ import simd
     private(set) var lastDrawnScrollOffset: Float = 0
 
     // Interactive targets registered per frame
-    private var actionLinks: [String: String] = [:]
+    private(set) var actionLinks: [String: String] = [:]
     private var actionHerdr: [String: String] = [:]
     private var copyCodeBodies: [String: String] = [:]
     private var codeCollapseToggleKeys: [String: String] = [:]
@@ -835,8 +835,12 @@ import simd
         }
         let built: RowSelectionText
         switch entry.kind {
-        case .userMessage(let blocks, _, _, _), .assistantMessage(let blocks, _, _, _):
+        case .assistantMessage(_, _, _, _, let ending) where Self.answerFolded(ending: ending, row: row):
+            built = RowSelectionText(lines: [])
+        case .userMessage(let blocks, _, _, _, _), .assistantMessage(let blocks, _, _, _, _):
             built = RowSelectionText(blocks: ZeroKitMarkdown.SelectionText(blocks: blocks), markdown: cachedEntryMeta(entry).markdown)
+        case .turnStatus(let line):
+            built = RowSelectionText(lines: line.details.map { [$0] } ?? [])
         case .toolCall(let tc):
             let shown = row.isExpanded && itemDetailWait(row) == nil
             built = RowSelectionText(lines: shown ? tc.sections.flatMap(\.lines) + tc.diffFiles.flatMap(\.diffLines) : [])
@@ -1360,8 +1364,8 @@ import simd
             onOpenSubagent?(sub.conversationId, sub.title)
             return
         }
-        if id.hasPrefix("user-more:") {
-            let itemId = String(id.dropFirst("user-more:".count))
+        if id.hasPrefix("user-more:") || id.hasPrefix("sup:") {
+            let itemId = String(id.drop(while: { $0 != ":" }).dropFirst())
             pinRowForToggle(itemId, collapsing: timeline.expandedItemIds.contains(itemId))
             _ = timeline.toggleItemExpanded(itemId)
             requestRender(immediateWake: true)
@@ -1592,7 +1596,7 @@ import simd
         readOnOpen(headIds)
     }
 
-    private func openLink(_ raw: String) {
+    func openLink(_ raw: String) {
         guard let model else { return }
         let pane = model.catalog.catalog(machineId)?.pane(paneId)
         let source = LinkSource(machineId: machineId, workspaceId: pane?.workspaceId,
@@ -1813,7 +1817,7 @@ import simd
         for row in cachedRows {
             let entry = row.entry
             switch entry.kind {
-            case .userMessage(let blocks, _, _, _), .assistantMessage(let blocks, _, _, _):
+            case .userMessage(let blocks, _, _, _, _), .assistantMessage(let blocks, _, _, _, _):
                 for (bIdx, b) in blocks.enumerated() {
                     switch b {
                     case .image(let source, let alt):
@@ -1878,15 +1882,14 @@ import simd
         return true
     }
 
+    /// Copy: the selection as Markdown (Settings › Chat › copy as Markdown) or as plain text, with its Markdown as
+    /// HTML beside it for editors that keep formatting (`ZeroKitRichCopy`).
     @discardableResult
     public func copyReadOnlySelection() -> Bool {
         guard textSelection.hasSelection,
               let a = textSelection.anchor,
               let h = textSelection.head else { return false }
         let useMarkdown = model?.preferences.copyMarkdown ?? true
-        guard useMarkdown else {
-            return copySelectionAsPlainText()
-        }
         let lo = min(a, h)
         let hi = max(a, h)
         var pieces: [String] = []
@@ -1898,11 +1901,19 @@ import simd
             guard e > s else { continue }
             pieces.append(selText.markdown(in: NSRange(location: s, length: e - s)))
         }
-        let result = pieces.joined(separator: "\n\n")
-        if result.isEmpty {
-            return copySelectionAsPlainText()
+        let markdown = pieces.joined(separator: "\n\n")
+        let text: String
+        if useMarkdown && !markdown.isEmpty {
+            text = markdown
+        } else {
+            text = textSelection.selectedText { [weak self] idx in self?.rowSelectionText(at: idx)?.text }
         }
-        YahuiPasteboard.copy(result)
+        guard !text.isEmpty else { return false }
+        if markdown.isEmpty {
+            YahuiPasteboard.copy(text)
+        } else {
+            YahuiPasteboard.copy(text, html: ZeroKitRichCopy.html(fromMarkdown: markdown))
+        }
         return true
     }
 
@@ -1984,6 +1995,11 @@ import simd
 
 #if os(macOS)
     lazy var menuTarget = ZeroKitChatMenuTarget(controller: self)
+    /// The tooltip over the hovered file link (`updateLinkToolTip`): the link's hit id, its text (the view holds a
+    /// tooltip's owner weakly, so it is kept here) and the view's tag for it.
+    var linkToolTip: (id: String, text: NSString, tag: NSView.ToolTipTag)?
+    /// Whether a link's file is in its workspace's Changes (a file link's Show Changes); nil: the model answers.
+    var linkHasChange: (@MainActor (String) async -> Bool)?
 #endif
 
     // MARK: - Layout & Scroll Anchor
@@ -2077,6 +2093,8 @@ import simd
             return true
         case .toolCall, .reasoning, .turnChanges:
             return !row.isExpanded
+        case .turnStatus(let line):
+            return line.details == nil
         case .userMessage, .assistantMessage:
             return false
         }
@@ -2582,6 +2600,7 @@ import simd
         previewBlocks: [ZeroKitMarkdown.Block]?,
         totalLines: Int,
         attachments: [ZeroKitChatTimeline.UserAttachment],
+        delivery: String?,
         isExpanded: Bool,
         colWidth: Float,
         zoom: Float,
@@ -2589,6 +2608,7 @@ import simd
         atlas: GlyphAtlas?
     ) -> UserBubbleLayout {
         let widthInt = max(180, Int(colWidth.rounded()))
+        let tag = Self.deliveryTag(delivery)
         let cacheKey = RowMeasureKey(
             rowID: entryId,
             revision: revision,
@@ -2600,7 +2620,7 @@ import simd
             isDark: !palette.isLight,
             mermaidToggleGen: mermaidToggleGen,
             assetGen: assetGeneration,
-            stateTag: ""
+            stateTag: tag ?? ""
         )
         if let cached = userBubbleCache[cacheKey] {
             return cached
@@ -2683,6 +2703,11 @@ import simd
 
         var usedW: Float = 0
         var contentH: Float = 0
+        if let tag {
+            // The tag is the bubble's first line: the bubble is as wide as its content, the tag included.
+            usedW = Float(atlas?.measureWidth(text: tag, role: .medium, sizePt: CGFloat(10.5 * zoom)) ?? CGFloat(tag.count) * 6)
+            contentH += Self.deliveryTagH * zoom
+        }
 
         if let collapsedLines {
             for line in collapsedLines {
@@ -2816,7 +2841,7 @@ import simd
     ) -> Float {
         let innerW = row.indented ? max(160, widthPt - 16) : widthPt
         switch row.entry.kind {
-        case .userMessage(let blocks, let previewBlocks, let totalLines, let attachments):
+        case .userMessage(let blocks, let previewBlocks, let totalLines, let attachments, let delivery):
             let layout = computeUserBubbleLayout(
                 entryId: row.entry.id,
                 revision: row.entry.revision,
@@ -2824,6 +2849,7 @@ import simd
                 previewBlocks: previewBlocks,
                 totalLines: totalLines,
                 attachments: attachments,
+                delivery: delivery,
                 isExpanded: row.isExpanded,
                 colWidth: innerW,
                 zoom: zoom,
@@ -2833,22 +2859,33 @@ import simd
             let hasTimeFooter = showMessageTimes && cachedEntryMeta(row.entry).timeLabel != nil
             return layout.bubbleHeight + (hasTimeFooter ? 18 * zoom : 0)
 
-        case .assistantMessage(let blocks, _, let streaming, let authorName):
+        case .assistantMessage(let blocks, _, let streaming, let author, let ending):
             var h: Float = 8
-            if let authorName, !authorName.isEmpty {
+            if author != nil {
                 h += 16
             }
-            for (bIdx, b) in blocks.enumerated() {
-                h += measureMarkdownBlock(b, blockKey: "\(row.entry.id):\(bIdx)", revision: row.entry.revision, widthPt: innerW, zoom: zoom, palette: palette, atlas: atlas)
-                if bIdx + 1 < blocks.count { h += 6 }
+            if !Self.answerFolded(ending: ending, row: row) {
+                for (bIdx, b) in blocks.enumerated() {
+                    h += measureMarkdownBlock(b, blockKey: "\(row.entry.id):\(bIdx)", revision: row.entry.revision, widthPt: innerW, zoom: zoom, palette: palette, atlas: atlas)
+                    if bIdx + 1 < blocks.count { h += 6 }
+                }
             }
             if streaming {
                 h += blocks.isEmpty ? 20 : 16
             }
+            if Self.answerEnding(ending) != nil {
+                h += Self.answerEndingH * zoom
+            }
             let hasTime = showMessageTimes && !streaming && cachedEntryMeta(row.entry).timeLabel != nil
-            let hasCopy = showCopyFinal && !streaming
-            let footerH: Float = (hasTime || hasCopy) ? 22 * zoom : 0
+            let hasCopy = showCopyFinal && !streaming && ending != "stopped"
+            let hasUsage = !streaming && row.usage?.words != nil
+            let footerH: Float = (hasTime || hasCopy || hasUsage) ? 22 * zoom : 0
             return max(26, h + 6 + footerH)
+
+        case .turnStatus(let line):
+            guard line.details != nil else { return Self.turnStatusLineH(zoom) }
+            let n = turnStatusDetailLines(line, widthPt: Self.turnFailureDetailWidth(innerW), zoom: zoom, atlas: atlas).count
+            return 24 * max(1, zoom) + Float(n) * Self.turnFailureDetailLineH(zoom) + 10
 
         case .workRun:
             var h: Float = 28
@@ -3093,7 +3130,7 @@ import simd
             markdown = raw
         } else {
             switch entry.kind {
-            case .userMessage(let blocks, _, _, _), .assistantMessage(let blocks, _, _, _):
+            case .userMessage(let blocks, _, _, _, _), .assistantMessage(let blocks, _, _, _, _):
                 markdown = blocks.map(\.markdownText).joined(separator: "\n\n")
             default:
                 markdown = plain
@@ -3376,7 +3413,7 @@ import simd
         let (plain, markdown, timeLabel) = cachedEntryMeta(entry)
 
         switch entry.kind {
-        case .userMessage(let blocks, let previewBlocks, let totalLines, let attachments):
+        case .userMessage(let blocks, let previewBlocks, let totalLines, let attachments, let delivery):
             let layout = computeUserBubbleLayout(
                 entryId: entry.id,
                 revision: entry.revision,
@@ -3384,6 +3421,7 @@ import simd
                 previewBlocks: previewBlocks,
                 totalLines: totalLines,
                 attachments: attachments,
+                delivery: delivery,
                 isExpanded: row.isExpanded,
                 colWidth: Float(rect.width),
                 zoom: zoom,
@@ -3398,7 +3436,7 @@ import simd
                         border: palette.line, borderWidthPt: 0.75, opacity: alpha, continuous: true, clipPt: clip, layer: .cards)
             let msgHitId = "msg:\(entry.id)"
             messageCopyBodies[msgHitId] = (plain, markdown)
-            registerHit(ctx, HitRegion(id: msgHitId, rectPt: bubbleRect, clipRectPt: clip, zOrder: 1, role: .group, label: "User message"))
+            registerHit(ctx, HitRegion(id: msgHitId, rectPt: bubbleRect, clipRectPt: clip, zOrder: 1, role: .group, label: "User message", value: Self.deliveryTag(delivery)))
             addTextBlockZone(bubbleRect.intersection(clip))
 
             var y = Float(bubbleRect.minY) + 10
@@ -3406,6 +3444,11 @@ import simd
             let textW = max(80, Float(bubbleRect.width) - 32)
             let bubbleClip = bubbleRect.intersection(clip)
             var lineOrd = 0
+            if let tag = Self.deliveryTag(delivery) {
+                ctx.drawText(tag, xPt: textX, yPt: y - 1, role: .medium, sizePt: CGFloat(10.5 * zoom),
+                             color: palette.textSecondary, opacity: alpha, clipPt: bubbleClip, layer: .cards)
+                y += Self.deliveryTagH * zoom
+            }
             if let collapsedLines = layout.collapsedLines {
                 let sz = CGFloat(13.5 * zoom)
                 for wLine in collapsedLines {
@@ -3482,23 +3525,37 @@ import simd
                              clipPt: clip, layer: .baseChrome)
             }
 
-        case .assistantMessage(let blocks, _, let streaming, let authorName):
+        case .assistantMessage(let blocks, _, let streaming, let author, let ending):
             let msgHitId = "msg:\(entry.id)"
             messageCopyBodies[msgHitId] = (plain, markdown)
-            registerHit(ctx, HitRegion(id: msgHitId, rectPt: rect, clipRectPt: clip, zOrder: 1, role: .group, label: "Assistant message"))
+            // Its value says what is drawn about it beside its text: how it ended, the turn's usage.
+            let endWords = Self.answerEnding(ending).map { [$0.head, $0.tail].compactMap { $0 }.joined(separator: " · ") }
+            let facts = [endWords, streaming ? nil : row.usage?.words].compactMap { $0 }
+            registerHit(ctx, HitRegion(id: msgHitId, rectPt: rect, clipRectPt: clip, zOrder: 1, role: .group,
+                                       label: author.map { [$0.title, $0.typeShown].compactMap { $0 }.joined(separator: " · ") } ?? "Assistant message",
+                                       value: facts.isEmpty ? nil : facts.joined(separator: ", ")))
 
             var y = Float(rect.minY) + 6
             let textX = Float(rect.minX)
             let textW = Float(rect.width)
-            if let authorName, !authorName.isEmpty {
-                ctx.drawText(authorName, xPt: textX, yPt: y, role: .semibold, sizePt: CGFloat(11 * zoom),
-                             color: palette.link, opacity: alpha, clipPt: clip, layer: .baseChrome)
+            if let author {
+                // A sub-agent wrote it: its name, and its type when that says more.
+                let nw = ctx.drawText(author.title, xPt: textX, lineTopPt: y, role: .semibold, sizePt: CGFloat(11 * zoom),
+                                      color: palette.link, opacity: alpha, clipPt: clip, layer: .baseChrome)
+                if let type = author.typeShown {
+                    ctx.drawText(" · \(type)", xPt: textX + nw, lineTopPt: y, role: .regular, sizePt: CGFloat(11 * zoom),
+                                 color: palette.textSecondary, opacity: alpha, maxWidthPt: max(40, CGFloat(textW - nw - 5)),
+                                 clipPt: clip, layer: .baseChrome)
+                }
                 y += 16
             }
+            // A replaced answer: folded away until asked for, then drawn faded.
+            let folded = Self.answerFolded(ending: ending, row: row)
+            let bodyAlpha = ending == "superseded" ? alpha * 0.55 : alpha
             var lineOrd = 0
             let clipTop = Float(clip.minY) - 80
             let clipBot = Float(clip.maxY) + 80
-            for (bIdx, b) in blocks.enumerated() {
+            for (bIdx, b) in blocks.enumerated() where !folded {
                 let stableKey = "\(entry.id):\(bIdx)"
                 // Lines are numbered from their block's index, so the ids made from line numbers (links) stay the
                 // same whether or not the blocks above are culled.
@@ -3510,8 +3567,43 @@ import simd
                 }
                 seekSelectionCursor(toBlock: bIdx)
                 y += drawMarkdownBlock(b, blockID: entry.id, blockSubKey: stableKey, revision: entry.revision, blockIndex: index, lineOrd: &lineOrd,
-                                       xPt: textX, yPt: y, widthPt: textW, alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
+                                       xPt: textX, yPt: y, widthPt: textW, alpha: bodyAlpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
                 if bIdx + 1 < blocks.count { y += 6 }
+            }
+            let copyId = "copy:ans:\(entry.id)"
+            if let end = Self.answerEnding(ending) {
+                // How the answer ended, on its own quiet line under it.
+                let lineH = Self.answerEndingH * zoom
+                let ty = y + (lineH - 14 * zoom) / 2
+                let sz = CGFloat(12 * zoom)
+                var ex = textX
+                ex += ctx.drawText(end.head, xPt: ex, lineTopPt: ty, role: .medium, sizePt: sz,
+                                   color: toneColor(end.tone, palette: palette),
+                                   opacity: alpha, maxWidthPt: CGFloat(textW), clipPt: clip, layer: .cards)
+                if let tail = end.tail {
+                    ex += ctx.drawText(" · \(tail)", xPt: ex, lineTopPt: ty, role: .regular, sizePt: sz, color: palette.textSecondary,
+                                       opacity: alpha, maxWidthPt: max(20, CGFloat(textX + textW - ex)), clipPt: clip, layer: .cards)
+                }
+                if ending == "superseded" {
+                    let supId = "sup:\(entry.id)"
+                    let word = folded ? "Show anyway" : "Hide"
+                    ex += ctx.drawText(" · ", xPt: ex, lineTopPt: ty, role: .regular, sizePt: sz, color: palette.textSecondary,
+                                       opacity: alpha, clipPt: clip, layer: .cards)
+                    let ww = ctx.drawText(word, xPt: ex, lineTopPt: ty, role: .medium, sizePt: sz, color: palette.link,
+                                          opacity: alpha, clipPt: clip, layer: .cards)
+                    if hoveredID == supId {
+                        ctx.addRect(CGRect(x: CGFloat(ex), y: CGFloat(ty + 15 * zoom), width: CGFloat(ww), height: 1),
+                                    fill: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
+                    }
+                    registerHit(ctx, HitRegion(id: supId, rectPt: CGRect(x: CGFloat(ex - 3), y: CGFloat(y), width: CGFloat(ww + 6), height: CGFloat(lineH)),
+                                               clipRectPt: clip, zOrder: 8, role: .toggle, label: word, isSelected: !folded))
+                    interactiveHitIds.insert(supId)
+                } else if ending == "stopped" && !streaming {
+                    // A partial answer is copied from its line, whatever the copy setting.
+                    drawCopyButton(copyId, text: markdown, label: "Copy as Markdown", xPt: ex + 8, yPt: y + (lineH - 18) / 2, alpha: alpha,
+                                         ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
+                }
+                y += lineH
             }
             if streaming {
                 let pulse = 0.45 + 0.55 * abs(sinf(pulseTime * 5.0))
@@ -3520,34 +3612,33 @@ import simd
                 liveMotion.drewEveryFrame(cursor, clip: clip, opacity: alpha)
             } else {
                 let hasTime = showMessageTimes && timeLabel != nil
-                if hasTime || showCopyFinal {
+                let hasCopy = showCopyFinal && ending != "stopped"
+                let usage = row.usage?.words
+                if hasTime || hasCopy || usage != nil {
                     var fx = textX
                     let fy = max(Float(rect.minY) + 12, y + 3)
+                    let footSz = CGFloat(11 * zoom)
                     if hasTime, let timeLabel {
-                        let timeSz = CGFloat(11 * zoom)
-                        let tw = ctx.drawText(timeLabel, xPt: fx, yPt: fy + 2, role: .regular, sizePt: timeSz,
+                        let tw = ctx.drawText(timeLabel, xPt: fx, yPt: fy + 2, role: .regular, sizePt: footSz,
                                               color: palette.textSecondary, opacity: alpha * 0.85, clipPt: clip, layer: .baseChrome)
                         fx += tw + 10
                     }
-                    if showCopyFinal {
-                        let copyId = "copy:ans:\(entry.id)"
-                        let copyRect = CGRect(x: CGFloat(fx), y: CGFloat(fy), width: 22, height: 18)
-                        let isHover = hoveredID == copyId
-                        let isCopied = copiedButtonID == copyId && CACurrentMediaTime() < copiedButtonUntil
-                        if isHover || isCopied {
-                            ctx.addRect(copyRect, radiusPt: 5, fill: palette.codeHover.withAlpha(0.75), opacity: alpha, clipPt: clip, layer: .cards)
-                        }
-                        let sym = isCopied ? "checkmark" : "doc.on.doc"
-                        let col = isCopied ? palette.success : palette.textSecondary
-                        _ = ctx.drawSymbol(sym, centerXPt: Float(copyRect.midX), centerYPt: Float(copyRect.midY),
-                                           pointSize: 11, role: .medium, color: col, opacity: alpha, clipPt: clip, layer: .cards)
-                        copyCodeBodies[copyId] = markdown
-                        registerButton(ctx, HitRegion(id: copyId, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Copy as Markdown"),
-                                           radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
-                        interactiveHitIds.insert(copyId)
+                    if let usage {
+                        let uw = ctx.drawText(usage, xPt: fx, yPt: fy + 2, role: .regular, sizePt: footSz,
+                                              color: palette.textSecondary, opacity: alpha * 0.85,
+                                              maxWidthPt: max(40, CGFloat(textX + textW - fx - (hasCopy ? 30 : 0))), clipPt: clip, layer: .baseChrome)
+                        fx += uw + 10
+                    }
+                    if hasCopy {
+                        drawCopyButton(copyId, text: markdown, label: "Copy as Markdown", xPt: fx, yPt: fy, alpha: alpha,
+                                             ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
                     }
                 }
             }
+
+        case .turnStatus(let line):
+            drawTurnStatusRow(line, entry: entry, index: index, timeLabel: timeLabel, rect: rect, alpha: alpha, ctx: ctx, clip: clip,
+                              palette: palette, zoom: zoom, hoveredID: hoveredID)
 
         case .workRun(_, let tools, let reasoning, _, let files, let add, let rem):
             let ws = row.workStatus
@@ -3579,7 +3670,7 @@ import simd
                     parts.append("Working")
                 }
             } else if let durMs = ws?.durationMs {
-                parts.append("Worked for \(Self.formatDurationMs(durMs))")
+                parts.append("Worked for \(ZeroKitChatTimeline.formatDuration(durMs))")
             } else {
                 parts.append("Worked")
             }
@@ -3589,6 +3680,8 @@ import simd
             }
             if reasoning > 0 && (ws?.isRunning != true || tools == 0) { parts.append("\(reasoning) thinking") }
             if files > 0 { parts.append("edited \(files) \(files == 1 ? "file" : "files")") }
+            // The ended turn's tokens and cost, last.
+            if let usage = row.usage?.words { parts.append(usage) }
             let wait = foldWait(row)
             if row.isLoading && wait == nil { parts.append("loading…") }
             let summary = parts.joined(separator: " · ")
@@ -4492,6 +4585,62 @@ import simd
     /// The height of the line that says a read is on its way or could not be done.
     static let readWaitLineH: Float = 24
 
+    /// The height of a user message's delivery tag line in its bubble, and of an answer's ending line (at zoom 1).
+    static let deliveryTagH: Float = 15
+    static let answerEndingH: Float = 22
+
+    /// The tag of a user message the agent took as it worked or held for later (`delivery`); another word has none.
+    static func deliveryTag(_ delivery: String?) -> String? {
+        switch delivery {
+        case "steer": return "Steer"
+        case "queued": return "Queued"
+        default: return nil
+        }
+    }
+
+    /// A replaced answer is folded away until it is asked for (its row opened).
+    static func answerFolded(ending: String?, row: ZeroKitChatTimeline.DisplayRow) -> Bool {
+        ending == "superseded" && !row.isExpanded
+    }
+
+    /// An answer's ending line: its words, the words after them, and how they are marked.
+    static func answerEnding(_ ending: String?) -> (head: String, tail: String?, tone: ZeroKitChatTimeline.TurnStatusLine.Tone)? {
+        switch ending {
+        case nil: return nil
+        case "stopped": return ("Stopped by you", "partial answer", .quiet)
+        case "max_tokens": return ("Cut off at the output limit", "max_tokens", .warning)
+        case "refusal": return ("The model declined to answer", "refusal", .danger)
+        case "superseded": return ("Replaced by a later answer", nil, .quiet)
+        case let word?: return (word, nil, .quiet)
+        }
+    }
+
+    /// A one-line turn status row; a failure's card: its details' width in a row `rowW` wide, and their line height.
+    static func turnStatusLineH(_ zoom: Float) -> Float { max(24, 18 * zoom + 6) }
+    static func turnFailureDetailWidth(_ rowW: Float) -> Float { max(80, rowW - 28 - 14) }
+    static func turnFailureDetailLineH(_ zoom: Float) -> Float { 16 * zoom }
+
+    private func toneColor(_ tone: ZeroKitChatTimeline.TurnStatusLine.Tone, palette: ResolvedColors) -> SIMD4<Float> {
+        switch tone {
+        case .quiet: return palette.textSecondary
+        case .warning: return palette.synNumber
+        case .danger: return palette.danger
+        }
+    }
+
+    /// A failed turn's details, broken at `widthPt`.
+    private func turnStatusDetailLines(_ line: ZeroKitChatTimeline.TurnStatusLine, widthPt: Float, zoom: Float, atlas: GlyphAtlas?) -> [String] {
+        guard let details = line.details else { return [] }
+        return wrappedToolLines(
+            cacheKey: "outcome:\(line.turnId)#\(details.hashValue)#\(Int(widthPt.rounded()))#\(zoomPercent)",
+            rawLines: details.components(separatedBy: "\n"),
+            widthPt: widthPt,
+            role: .mono,
+            sizePt: CGFloat(11 * zoom),
+            atlas: atlas
+        )
+    }
+
     /// The key of a changes card's open file: the turn and the path apart by a character neither holds.
     static func turnChangeFileKey(turnId: String, path: String) -> String { "\(turnId)\u{1F}\(path)" }
 
@@ -4554,6 +4703,9 @@ import simd
             return Self.waitTag(itemDetailWait(row))
         case .workRun:
             return Self.waitTag(foldWait(row))
+        case .assistantMessage:
+            // The turn's usage under its answer adds the footer line.
+            return row.usage?.words ?? ""
         case .turnChanges(let chg) where row.isExpanded:
             let files = openTurnChangeFiles(chg).map { f in
                 "\(f.path)#\(turnChangePartsTag(f))#\(Self.waitTag(turnChangeDiffWait(f)))"
@@ -4825,6 +4977,101 @@ import simd
         }
     }
 
+    /// A copy button (22 × 18 at `xPt`, `yPt`) that copies `text`, with a check mark for a moment once it did.
+    private func drawCopyButton(
+        _ id: String,
+        text: String,
+        label: String,
+        xPt: Float,
+        yPt: Float,
+        alpha: Float,
+        ctx: RenderContext,
+        clip: CGRect,
+        palette: ResolvedColors,
+        hoveredID: String?
+    ) {
+        let copyRect = CGRect(x: CGFloat(xPt), y: CGFloat(yPt), width: 22, height: 18)
+        let isCopied = copiedButtonID == id && CACurrentMediaTime() < copiedButtonUntil
+        if hoveredID == id || isCopied {
+            ctx.addRect(copyRect, radiusPt: 5, fill: palette.codeHover.withAlpha(0.75), opacity: alpha, clipPt: clip, layer: .cards)
+        }
+        _ = ctx.drawSymbol(isCopied ? "checkmark" : "doc.on.doc", centerXPt: Float(copyRect.midX), centerYPt: Float(copyRect.midY),
+                           pointSize: 11, role: .medium, color: isCopied ? palette.success : palette.textSecondary,
+                           opacity: alpha, clipPt: clip, layer: .cards)
+        copyCodeBodies[id] = text
+        registerButton(ctx, HitRegion(id: id, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: label),
+                       radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
+        interactiveHitIds.insert(id)
+    }
+
+    /// A line of a turn that is not an item: a quiet line (its mark, its words, an origin's label and the turn's start
+    /// time at its end), or a failure's card, its reason in full under its words, selectable and copied by its button.
+    private func drawTurnStatusRow(
+        _ line: ZeroKitChatTimeline.TurnStatusLine,
+        entry: ZeroKitChatTimeline.Entry,
+        index: Int,
+        timeLabel: String?,
+        rect: CGRect,
+        alpha: Float,
+        ctx: RenderContext,
+        clip: CGRect,
+        palette: ResolvedColors,
+        zoom: Float,
+        hoveredID: String?
+    ) {
+        let color = toneColor(line.tone, palette: palette)
+        let sz = CGFloat(12 * zoom)
+        registerHit(ctx, HitRegion(id: "status:\(entry.id)", rectPt: rect, clipRectPt: clip, zOrder: 1, role: .group,
+                                   label: [line.head, line.label].compactMap { $0 }.joined(separator: " · "), value: line.details))
+        guard let details = line.details else {
+            let lineH = Self.turnStatusLineH(zoom)
+            let ty = Float(rect.minY) + (lineH - 15 * zoom) / 2
+            _ = ctx.drawSymbol(line.symbol, centerXPt: Float(rect.minX) + 9, centerYPt: Float(rect.minY) + lineH / 2,
+                               pointSize: CGFloat(11 * zoom), role: .medium, color: color, opacity: alpha, clipPt: clip, layer: .cards)
+            var right = Float(rect.maxX) - 6
+            if line.isOrigin, let timeLabel {
+                let tSz = CGFloat(11 * zoom)
+                let tw = Float(ctx.atlas.measureWidth(text: timeLabel, role: .regular, sizePt: tSz))
+                right -= tw
+                ctx.drawText(timeLabel, xPt: right, yPt: ty + 1, role: .regular, sizePt: tSz, color: palette.textSecondary,
+                             opacity: alpha * 0.85, clipPt: clip, layer: .cards)
+                right -= 10
+            }
+            let x = Float(rect.minX) + 22
+            let hw = ctx.drawText(line.head, xPt: x, lineTopPt: ty, role: .medium, sizePt: sz, color: color, opacity: alpha,
+                                  maxWidthPt: max(40, CGFloat(right - x)), clipPt: clip, layer: .cards)
+            if let label = line.label, x + hw + 20 < right {
+                ctx.drawText(" · \(label)", xPt: x + hw, lineTopPt: ty, role: .regular, sizePt: sz, color: palette.textSecondary,
+                             opacity: alpha, maxWidthPt: CGFloat(right - x - hw - 5), clipPt: clip, layer: .cards)
+            }
+            return
+        }
+
+        ctx.addRect(rect, radiusPt: 8, fill: palette.danger.withAlpha(0.07), border: palette.danger.withAlpha(0.35), borderWidthPt: 0.75,
+                    opacity: alpha, clipPt: clip, layer: .cards)
+        let headTop = Float(rect.minY) + 5 * max(1, zoom)
+        _ = ctx.drawSymbol(line.symbol, centerXPt: Float(rect.minX) + 14, centerYPt: headTop + 8 * zoom,
+                           pointSize: CGFloat(11 * zoom), role: .semibold, color: color, opacity: alpha, clipPt: clip, layer: .cards)
+        let copyId = "copy:outcome:\(line.turnId)"
+        drawCopyButton(copyId, text: details, label: "Copy details", xPt: Float(rect.maxX) - 28, yPt: Float(rect.minY) + 4,
+                       alpha: alpha, ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
+        let x = Float(rect.minX) + 28
+        ctx.drawText(line.head, xPt: x, yPt: headTop, role: .semibold, sizePt: sz, color: color, opacity: alpha,
+                     maxWidthPt: max(40, rect.width - 28 - 36), clipPt: clip, layer: .cards)
+        let detailW = Self.turnFailureDetailWidth(Float(rect.width))
+        let lineH = Self.turnFailureDetailLineH(zoom)
+        let dSz = CGFloat(11 * zoom)
+        var y = Float(rect.minY) + 24 * max(1, zoom)
+        for (k, wl) in turnStatusDetailLines(line, widthPt: detailW, zoom: zoom, atlas: ctx.atlas).enumerated() {
+            ctx.drawText(wl, xPt: x, yPt: y, role: .mono, sizePt: dSz, color: palette.textSecondary, opacity: alpha,
+                         clipPt: clip, layer: .cards)
+            registerSelectableLine(SelectableLine(blockID: entry.id, blockIndex: index, lineOrdinal: k, text: wl,
+                                                  rectPt: CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(detailW), height: CGFloat(lineH)),
+                                                  role: .mono, sizePt: dSz))
+            y += lineH
+        }
+    }
+
     /// "Loading…" while a read is in flight; failed, "Couldn't load <what> · Retry", Retry being `retryId`.
     private func drawReadWaitLine(
         _ wait: ReadWait,
@@ -4857,16 +5104,6 @@ import simd
         }
     }
 
-    private static func formatDurationMs(_ ms: Int) -> String {
-        if ms < 1000 { return "<1s" }
-        let s = Int((Double(ms) / 1000.0).rounded())
-        if s < 60 { return "\(s)s" }
-        let m = s / 60
-        let r = s % 60
-        if m < 60 { return String(format: "%dm %02ds", m, r) }
-        let h = m / 60
-        return String(format: "%dh %02dm", h, m % 60)
-    }
 
     private static func formatLiveElapsed(iso8601: String?) -> String? {
         guard let date = parseISO8601(iso8601) else { return nil }
