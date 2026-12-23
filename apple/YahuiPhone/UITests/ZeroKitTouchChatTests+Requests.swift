@@ -47,9 +47,16 @@ extension ZeroKitTouchChatTests {
         field.typeText("release-2")
         XCTAssertTrue(waitFor(3) { !self.el("composer.box").exists }, "the message box steps aside while the request takes text")
         let kb = app.keyboards.firstMatch.frame
-        XCTAssertLessThanOrEqual(el("request.dock").frame.maxY, kb.minY + 1, "the dock above the keyboard")
+        let dock = el("request.dock").frame
+        XCTAssertLessThanOrEqual(dock.maxY, kb.minY + 1, "the dock above the keyboard")
         XCTAssertTrue(el("request.submit").isHittable, "Submit in reach with the keyboard up")
         shot("request-text-keyboard-light")
+        // What is typed and what sends it are in the dock, not scrolled out of it; the chat shows above it.
+        for (id, what) in [("request.text.c2", "the entry"), ("request.submit", "Submit")] {
+            let f = el(id).frame
+            XCTAssertTrue(f.minY >= dock.minY - 0.5 && f.maxY <= dock.maxY + 0.5, "\(what) in the dock with the keyboard up: \(f) in \(dock)")
+        }
+        XCTAssertGreaterThan(dock.minY, el("pane.chat.zerokit").frame.minY + 40, "the chat above the dock")
         el("request.submit").tap()
         let a = sentAnswer()
         XCTAssertEqual(a?["option"] as? String, "c2")

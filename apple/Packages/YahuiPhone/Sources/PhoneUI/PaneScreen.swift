@@ -795,8 +795,6 @@ struct PaneBody: View {
     @State private var composerHeight: CGFloat = 0
     /// The ZeroKit chat's find bar's height, while it is open.
     @State private var findBarHeight: CGFloat = 0
-    /// The ZeroKit chat's height above the keyboard: the request dock takes a share of it at most.
-    @State private var paneHeight: CGFloat = 0
     /// A text entry of the request dock holds the keyboard: the message box steps aside.
     @State private var requestEditing = false
 
@@ -834,8 +832,7 @@ struct PaneBody: View {
                         .ignoresSafeArea(.keyboard, edges: .bottom)
                     // The pending request's dock right over the message box; both move with the keyboard.
                     VStack(spacing: 6) {
-                        ZeroKitTouchRequestDock(requests: zk.requests, theme: theme, editing: $requestEditing,
-                                                maxHeight: paneHeight > 0 ? paneHeight * DesignTokens.Scale.requestDockPaneShare : .infinity)
+                        ZeroKitTouchRequestDock(requests: zk.requests, theme: theme, editing: $requestEditing)
                         if !requestEditing || zk.requests.pending.isEmpty {
                             // While find is open the box is drawn as a neighbour page's (never focused, hidden
                             // from accessibility); its draft is its own state, kept.
@@ -852,7 +849,6 @@ struct PaneBody: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { paneHeight = $0 }
             } else if model.paneMode(machineId, paneId) == .chat {
                 // A bound conversation, or an agent being started (the page draws its launch):
                 // the page above, the native message box under it.

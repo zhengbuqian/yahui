@@ -14,15 +14,12 @@ public struct ZeroKitTouchRequestDock: View {
     let theme: Theme
     /// A text entry of the dock holds the keyboard (the message box steps aside meanwhile).
     @Binding var editing: Bool
-    /// The open dock's height at most (a share of the pane's, above the keyboard): it is as tall as its content, and
-    /// past this what it asks scrolls inside it.
-    let maxHeight: CGFloat
     @State private var drag: CGFloat = 0
 
     private let metrics = ZeroKitRequestMetrics(touch: true)
 
-    public init(requests: ZeroKitRequests, theme: Theme, editing: Binding<Bool>, maxHeight: CGFloat) {
-        self.requests = requests; self.theme = theme; self._editing = editing; self.maxHeight = maxHeight
+    public init(requests: ZeroKitRequests, theme: Theme, editing: Binding<Bool>) {
+        self.requests = requests; self.theme = theme; self._editing = editing
     }
 
     public var body: some View {
@@ -78,7 +75,7 @@ public struct ZeroKitTouchRequestDock: View {
                     if v.translation.height > 56 || v.predictedEndTranslation.height > 140 { fold() }
                     withAnimation(.spring(duration: 0.3)) { drag = 0 }
                 })
-            ZeroKitRequestScrollArea {
+            ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if ZeroKitRequestSubject.shows(r, requests, plan: true) {
                         ZeroKitRequestSubject(request: r, requests: requests, theme: theme, metrics: metrics, messageLines: 3,
@@ -91,12 +88,13 @@ public struct ZeroKitTouchRequestDock: View {
                     }
                 }
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: editing ? 260 : 380)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 14)
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(theme.color(.link).opacity(0.4), lineWidth: 0.9))
         .offset(y: drag)
