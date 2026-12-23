@@ -3,6 +3,8 @@ import Foundation
 import ZeroKitCore
 #if os(macOS)
 import AppKit
+#elseif canImport(UIKit)
+import UIKit
 #endif
 
 /// A message's meta line as drawn in a frame: the message's row (where the pointer shows the line; it holds the line,
@@ -97,10 +99,12 @@ extension ZeroKitChatController {
         return value
     }
 
-    /// Reduce Motion: the line shows and goes at once.
+    /// Reduce Motion: the line shows and goes at once, and the end is held at once (no rise, no settle).
     static var reducesMotion: Bool {
 #if os(macOS)
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+#elseif canImport(UIKit)
+        UIAccessibility.isReduceMotionEnabled
 #else
         false
 #endif

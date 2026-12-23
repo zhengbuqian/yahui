@@ -25,7 +25,7 @@ struct ZeroKitEndRiseTests {
     }
 
     /// The end growing during the motion: it goes on from where it is at the speed it has, to the new end, only
-    /// growing and never past it; an end at or short of where it is ends it; a rise not begun takes the new end.
+    /// growing and never past it; an end where it is ends it; a rise not begun takes the new end.
     @Test func aGrowingEndRetargetsItWithoutAJump() throws {
         let r = ZeroKitEndRise(from: 0, to: 90).begun(at: 0)
         let t = 0.1, at = r.offset(at: t), v = r.speed(at: t)
@@ -38,5 +38,29 @@ struct ZeroKitEndRiseTests {
         #expect(r.retargeted(at, now: t) == nil, "an end where it is ends it")
         let waiting = ZeroKitEndRise(from: 0, to: 90).retargeted(130, now: 5)
         #expect(waiting?.offset(at: 99) == 0 && waiting?.begun(at: 0).offset(at: ZeroKitEndRise.duration) == 130)
+    }
+
+    /// The same motion settles: down from its start to its end in `duration` by the same ease-out, never past it. A
+    /// lower end during it goes on at the speed it has; an end back above where it is turns it from there with no jump,
+    /// and so does an end below a rise's place.
+    @Test func itSettlesTheSameWayAndTurnsWithoutAJump() throws {
+        let d = ZeroKitEndRise.duration
+        let s = ZeroKitEndRise(from: 190, to: 100).begun(at: 0)
+        let x = samples(s, from: 0, to: d)
+        #expect(x.first == 190 && s.offset(at: d) == 100 && s.ended(at: d))
+        #expect(zip(x, x.dropFirst()).allSatisfy { $0 >= $1 } && x.allSatisfy { $0 >= 100 }, "\(x)")
+        #expect(s.offset(at: d / 2) < 145, "an ease-out: past half way at half the time")
+        let t = 0.1, at = s.offset(at: t), v = s.speed(at: t)
+        let lower = try #require(s.retargeted(80, now: t))
+        #expect(abs(lower.offset(at: t) - at) < 0.001 && abs(lower.speed(at: t) - v) < 0.5, "on at its speed: \(lower.speed(at: t)) for \(v)")
+        let y = samples(lower, from: t, to: t + d)
+        #expect(zip(y, y.dropFirst()).allSatisfy { $0 >= $1 } && y.allSatisfy { $0 >= 80 } && lower.offset(at: t + 1) == 80, "\(y)")
+        let back = try #require(s.retargeted(at + 30, now: t))
+        let z = samples(back, from: t, to: t + d)
+        #expect(abs(back.offset(at: t) - at) < 0.001 && zip(z, z.dropFirst()).allSatisfy { $0 <= $1 } && back.offset(at: t + 1) == at + 30, "turned up from where it is: \(z)")
+        let r = ZeroKitEndRise(from: 0, to: 90).begun(at: 0)
+        let ra = r.offset(at: t)
+        let short = try #require(r.retargeted(ra - 20, now: t))
+        #expect(abs(short.offset(at: t) - ra) < 0.001 && short.offset(at: t + 1) == ra - 20, "a rise whose end falls below it settles from where it is")
     }
 }

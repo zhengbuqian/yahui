@@ -1116,5 +1116,150 @@ struct ZeroKitOutboxRowsTests {
         oneLine("working")
         #expect(h.workingLine?.since != nil)
     }
+
+    // MARK: - The turn's end
+
+    /// A send whose turn runs, its answer above its line, at the end of a conversation longer than the view, followed.
+    @MainActor
+    private func turnAtItsEnd(touch: Bool) throws -> Harness {
+        let h = try Harness()
+        if touch { h.c.inputIdiom = .touch }
+        h.scale = 1
+        h.push(Self.header(working: false), (8..<30).map { Self.assistantItem("a\($0)", ($0 + 1) * 100, "Answer \($0): more of it.") })
+        try h.draw()
+        h.c.finishDeferredMeasurementForTesting()
+        try h.draw()
+        _ = h.c.beginSend("Rebuild the index", attachments: [])
+        h.c.applyPush(.outbox([entry("c1", receipt: "delivered")]))
+        let since = Self.secondsAgo(2)
+        h.push(Self.header(working: true, turn: true, since: since), [Self.recordedItem(turn: true)])
+        try h.draw()
+        let answer = Self.assistantItem("a-new", 5100, "Done. The sealed segments were kept.")
+            .replacingOccurrences(of: #""kind":"assistant_message""#, with: #""turn_id":"t9","kind":"assistant_message""#)
+        h.push(Self.header(working: true, turn: true, since: since), [answer])
+        try h.draw()
+        #expect(h.c.cachedRows.suffix(3).map(\.id) == ["u-new", "a-new", "working"] && h.c.endRise == nil
+                && h.c.scroll.offset == h.c.scroll.maxOffset && h.c.isAutoFollow, "the line at the end, followed")
+        return h
+    }
+
+    static let turnEnded = header(working: false, turn: true).replacingOccurrences(of: #""state":"running""#, with: #""state":"ended""#)
+
+    /// One frame of `h`: whether a frame is asked for after it.
+    @MainActor
+    @discardableResult
+    private func step(_ h: Harness) -> Bool {
+        defer { h.now += 1.0 / 60.0 }
+        return h.c.step(dt: 1.0 / 60.0, viewportPt: h.viewport, now: h.now)
+    }
+
+    /// The turn's end takes its line from the end. The frame that lays it out shows the rows above where they were;
+    /// then the view settles to the new end, frame by frame over `ZeroKitEndRise.duration`: only coming down, no step
+    /// larger than the motion's first, a frame asked for on every step, at rest at the new end, following. On touch the
+    /// scroll view's range holds every place of it, so nothing keeps the offset within the content meanwhile.
+    @MainActor
+    @Test(arguments: ["pointer", "touch"])
+    func theTurnsEndSettlesTheEnd(_ idiom: String) throws {
+        let h = try turnAtItsEnd(touch: idiom == "touch")
+        let vh = Float(h.viewport.height)
+        let answer = try #require(h.c.rowReadingForTesting("a-new"))
+        let before = h.c.scroll.offset
+        h.push(Self.turnEnded)
+        try h.draw(settle: false)
+        #expect(h.workingLine == nil, "the line gone with the turn")
+        let settle = try #require(h.c.endRise, "\(idiom): a settle; offset \(h.c.scroll.offset) of \(h.c.scroll.maxOffset), before \(before)")
+        let drop = before - settle.to
+        #expect(drop > 20 && settle.from == before, "\(idiom): from where the view was, down by the line's room: \(settle.from) to \(settle.to), before \(before)")
+        let first = try #require(h.c.rowReadingForTesting("a-new"))
+        #expect(abs(first.top - answer.top) < 0.01 && h.c.scroll.offset == before, "\(idiom): the first frame shows the rows where they were: \(first.top) for \(answer.top)")
+        var offsets = [h.c.scroll.offset], asked: [Bool] = []
+        func inRange() {
+            guard idiom == "touch", let change = h.c.takeExternalScrollChange() else { return }
+            #expect(change.offset <= change.contentHeight - vh + 0.01, "the scroll view's range holds it: \(change)")
+        }
+        inRange()
+        while h.c.endRise != nil && asked.count < 60 {
+            asked.append(step(h))
+            offsets.append(h.c.scroll.offset)
+            inRange()
+        }
+        let steps = zip(offsets, offsets.dropFirst()).map { $0 - $1 }
+        let largest = drop * Float(1 - pow(1 - 1 / (60 * ZeroKitEndRise.duration), 3)) + 0.01
+        #expect(steps.allSatisfy { $0 >= 0 && $0 <= largest }, "\(idiom): only down, no step over \(largest): \(offsets)")
+        #expect(asked.count >= Int(ZeroKitEndRise.duration * 60) - 1 && asked.allSatisfy { $0 }, "\(idiom): a frame on every step: \(asked)")
+        #expect(h.c.scroll.offset == settle.to && h.c.scroll.maxOffset == settle.to && h.c.isAutoFollow, "\(idiom): at the new end, following")
+        #expect(!step(h) && h.c.scroll.offset == settle.to, "\(idiom): at rest")
+    }
+
+    /// The reader stops a settle where it is: by the wheel (the Mac; the view moves only by the reader's own delta)
+    /// or by the finger (`setExternalOffset` by the user). Past the content's end, the room under it goes and the
+    /// scroll's own return from past an end brings the view to it: the Mac's spring, step by step with no jump; on
+    /// touch the scroll view's bounce (the controller moves nothing, the scroll view's range is the content's).
+    @MainActor
+    @Test(arguments: ["wheel", "touch"])
+    func theReaderStopsASettle(_ by: String) throws {
+        let h = try turnAtItsEnd(touch: by == "touch")
+        let vh = Float(h.viewport.height)
+        h.push(Self.turnEnded)
+        try h.draw(settle: false)
+        for _ in 0..<3 { step(h) }
+        let settle = try #require(h.c.endRise, "settling")
+        let at = h.c.scroll.offset
+        #expect(at > settle.to + 12, "on its way: \(at) to \(settle.to)")
+        if by == "wheel" {
+            h.c.handleVerticalScroll(deltaY: -6, isPrecise: true, began: true, ended: false, isMomentum: false, isStatelessPrecise: false, viewportPt: h.viewport)
+            #expect(h.c.endRise == nil && abs(h.c.scroll.offset - (at - 6)) < 0.01, "stopped, moved by the reader's delta alone: \(h.c.scroll.offset) from \(at)")
+            h.c.handleVerticalScroll(deltaY: 0, isPrecise: true, began: false, ended: true, isMomentum: false, isStatelessPrecise: false, viewportPt: h.viewport)
+            var offsets = [h.c.scroll.offset]
+            for _ in 0..<90 { step(h); offsets.append(h.c.scroll.offset) }
+            let steps = zip(offsets, offsets.dropFirst()).map { $0 - $1 }
+            #expect(steps.allSatisfy { $0 >= 0 && $0 <= (at - 6 - settle.to) * 0.3 }, "back to the end step by step: \(offsets)")
+            #expect(h.c.scroll.offset == h.c.scroll.maxOffset && h.c.scroll.maxOffset == settle.to && h.c.endRise == nil, "at the end")
+        } else {
+            _ = h.c.takeExternalScrollChange()
+            h.c.setExternalOffset(at - 6, byUser: true)
+            #expect(h.c.endRise == nil && h.c.scroll.offset == at - 6 && h.c.isAutoFollow, "stopped where the finger put it, following")
+            let change = try #require(h.c.takeExternalScrollChange())
+            #expect(change.offset == at - 6 && abs(change.contentHeight - vh - settle.to) < 0.01, "the content's own range, the offset past it: \(change)")
+            for _ in 0..<60 { step(h) }
+            #expect(h.c.scroll.offset == at - 6 && h.c.takeExternalScrollChange() == nil, "the controller moves nothing on")
+            h.c.setExternalOffset(settle.to, byUser: true)
+            #expect(h.c.isAutoFollow && h.c.endRise == nil && h.c.scroll.offset == h.c.scroll.maxOffset, "the bounce ends at the end, following")
+        }
+    }
+
+    /// Away from the end (the reader scrolled up), the turn's end moves nothing: the rows under the reader keep their
+    /// place, and no motion is made.
+    @MainActor
+    @Test func theTurnsEndMovesNothingAwayFromTheEnd() throws {
+        let h = try turnAtItsEnd(touch: false)
+        h.c.handleVerticalScroll(deltaY: -200, isPrecise: true, began: true, ended: false, isMomentum: false, isStatelessPrecise: false, viewportPt: h.viewport)
+        h.c.handleVerticalScroll(deltaY: 0, isPrecise: true, began: false, ended: true, isMomentum: false, isStatelessPrecise: false, viewportPt: h.viewport)
+        for _ in 0..<90 { step(h) }
+        #expect(!h.c.isAutoFollow && h.c.scroll.offset < h.c.scroll.maxOffset - 150, "away from the end")
+        let id = try #require(h.c.rowsOnScreenForTesting().first?.id)
+        let top = try #require(h.c.rowReadingForTesting(id)).top
+        h.push(Self.turnEnded)
+        try h.draw(settle: false)
+        #expect(h.workingLine == nil && h.c.endRise == nil, "gone, no motion")
+        #expect(h.c.rowReadingForTesting(id).map { abs($0.top - top) < 0.01 } == true, "the first frame: in place")
+        try h.draw()
+        #expect(h.c.rowReadingForTesting(id).map { abs($0.top - top) < 0.01 } == true && !h.c.isAutoFollow, "and after: in place")
+    }
+
+    /// What takes the line's place in the frame of the turn's end, taller than it (the turn's last answer): nothing
+    /// settles; the view is at the new end at once, as for any growth of the end.
+    @MainActor
+    @Test func aTallerRowInTheLinesPlaceSettlesNothing() throws {
+        let h = try turnAtItsEnd(touch: false)
+        let more = Self.assistantItem("a-more", 5200, "The docs were rebuilt too, so the index and the docs agree again. The old segments stay until the grace period ends, and a failed run falls back to them. Nothing else changed in this turn, and the next run starts from here.")
+            .replacingOccurrences(of: #""kind":"assistant_message""#, with: #""turn_id":"t9","kind":"assistant_message""#)
+        let before = h.c.scroll.maxOffset
+        h.push(Self.turnEnded, [more])
+        try h.draw(settle: false)
+        #expect(h.workingLine == nil && h.c.cachedRows.last?.id == "a-more", "the answer in the line's place")
+        #expect(h.c.scroll.maxOffset > before && h.c.endRise == nil && h.c.scroll.offset == h.c.scroll.maxOffset,
+                "no motion, at the new end: \(h.c.scroll.offset) of \(h.c.scroll.maxOffset), before \(before)")
+    }
     #endif
 }

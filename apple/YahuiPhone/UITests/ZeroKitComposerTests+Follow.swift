@@ -7,7 +7,8 @@ import XCTest
 /// box is empty and the bubble rises alone from behind the box to the end over several frames, in its own look (no
 /// fade); 0.4 s after the delivery "Waiting for…" rises under it (no timer), and at working the same line gets its
 /// timer; the offset only grows, every frame is at the end except during those two rises, no animation of the scroll
-/// view's own, no Latest pill. Screenshots (YAHUI_SHOTS, zkf-*.png); the send's time goes to YAHUI_CTL
+/// view's own, no Latest pill; at the turn's end the line leaves and the view settles to the new end frame by frame
+/// (no jump). Screenshots (YAHUI_SHOTS, zkf-*.png); the send's time goes to YAHUI_CTL
 /// (`send-*.txt`) for a recording.
 extension ZeroKitComposerTests {
     /// One frame of the reading: ms from the send, how far the offset is from the end, the pill, an animation of the
@@ -49,11 +50,14 @@ extension ZeroKitComposerTests {
                 try? "\(Date().timeIntervalSince1970)".write(toFile: dir + "/send-\(name).txt", atomically: true, encoding: .utf8)
             }
             sendButton.tap()
+            let tapped = Date()
             // Nothing of the app is read until the turn's first events are over: reading its elements holds its main
             // thread for a while, and its frames with it.
-            RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+            RunLoop.current.run(until: tapped.addingTimeInterval(2.5))
             XCTAssertEqual(value(field), "", "the box empty")
             shot("zkf-01-sent-\(name)")
+            // Nor while the turn ends (5.25 s): its settle is read frame by frame too.
+            RunLoop.current.run(until: tapped.addingTimeInterval(6.5))
             let answer = oneWord("Done. The sealed segments were kept, so the build read only the new ones. The old segments stay until the grace period ends. A failed run falls back to them.")
             XCTAssertTrue(waitFor(20) { self.state()["lastItem"] == answer && !(self.state()["tail"] ?? "").contains("working") },
                           "the answer, the turn ended: \(state()["lastItem"] ?? "") \(state()["tail"] ?? "")")
@@ -112,7 +116,7 @@ extension ZeroKitComposerTests {
             }
             // The offset only grows (the content's height less the view's, less the gap); no animation, no pill,
             // following throughout; from the rise's end on, at the end with the send's row above the box.
-            // Until the turn ends: then its line leaves the end, and the end with it.
+            // Until the turn ends: then its line leaves the end, and the view settles to the new end (below).
             let turnEnd = frames.firstIndex { $0.ms > 4000 && $0.line == "-" } ?? frames.count
             var last = -Double.infinity
             for f in frames[..<turnEnd] {
@@ -122,6 +126,28 @@ extension ZeroKitComposerTests {
                 XCTAssertFalse(f.pill, "no Latest pill: \(f)")
                 XCTAssertFalse(f.anim, "no animation of the scroll view's own: \(f)")
                 XCTAssertTrue(f.follow, "following: \(f)")
+            }
+            // The turn's end: the line leaves and the view comes down to the new end over several frames, drawn frame
+            // by frame, only coming down, no step of more than half the way (the line's room went in one frame before),
+            // following, no pill, no animation of the scroll view's own.
+            if turnEnd > 0 && turnEnd < frames.count {
+                let t0 = frames[turnEnd].ms
+                let settle = Array(frames[(turnEnd - 1)...].prefix { $0.ms < t0 + 600 })
+                let offsets = settle.map { $0.height - vh - $0.gap }
+                let drop = (offsets.first ?? 0) - (offsets.last ?? 0)
+                let steps = zip(offsets, offsets.dropFirst()).map { $0 - $1 }
+                print("SETTLEFRAMES \(name) \(zip(settle, offsets).map { "\($0.ms):\(Int($1.rounded()))" }.joined(separator: " "))")
+                XCTAssertGreaterThan(drop, 20, "the line's room goes: \(settle)")
+                XCTAssertTrue(steps.allSatisfy { $0 >= -0.5 }, "only coming down: \(steps)")
+                XCTAssertLessThanOrEqual(steps.max() ?? 0, drop / 2, "no jump at the turn's end: \(steps)")
+                XCTAssertGreaterThanOrEqual(steps.filter { $0 > 0.5 }.count, 4, "over several frames: \(steps)")
+                // Read in whole points: while it still has some way to go (its last points take several frames each).
+                for (i, (a, b)) in zip(settle, settle.dropFirst()).enumerated() where steps[i] > 0.5 && offsets[i] - (offsets.last ?? 0) >= 3 {
+                    XCTAssertLessThanOrEqual(b.ms - a.ms, 54, "the settle: \(a.ms) to \(b.ms) ms")
+                }
+                for f in settle {
+                    XCTAssertTrue(f.follow && !f.pill && !f.anim, "following, no pill, no animation: \(f)")
+                }
             }
             // From the rise's end on, at the end with the send's row above the box, but for the line's own rise.
             let lineRise = lined.map { frames[$0].ms }

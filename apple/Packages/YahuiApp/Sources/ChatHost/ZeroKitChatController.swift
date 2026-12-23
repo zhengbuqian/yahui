@@ -255,10 +255,13 @@ import simd
     // Scroll, layout & animations
     public var scroll = ScrollAxisState()
     public var isAutoFollow: Bool = true
-    /// The view's rise to the end as an own send's bubble or a send's line is added there (`ZeroKitEndRise`), and
-    /// the rows the next hold of the end raises (laid out new while following; empty: no rise is due).
+    /// The view's motion to the end while it follows it (`ZeroKitEndRise`): up as an own send's bubble or a send's
+    /// line is added there, down as the end shrinks. The rows the next hold of the end raises (laid out new while
+    /// following; empty: no rise is due), and the row at the top of the view before a layout of new rows, with where it
+    /// was on screen (an end that shrinks under it settles from there).
     var endRise: ZeroKitEndRise?
     private var risingRowIds: Set<String> = []
+    private var settleRef: (id: String, screenY: Float)?
     public private(set) var maxAnchorDriftPt: Float = 0
     var lastScrollWasPrecise: Bool = true
     var isDirectTouchGestureActive: Bool = false
@@ -1250,9 +1253,8 @@ import simd
             // Its first step is one frame into it: the frame that laid out its rows showed its start.
             let rise = made.begun(at: now - min(Double(max(0, dt)), 1.0 / 60.0))
             let done = rise.ended(at: now)
-            let y = done ? scroll.maxOffset : rise.offset(at: now)
             endRise = done ? nil : rise
-            if isOffsetExternal { scroll.offset = y } else { scroll.snapTo(y) }
+            showEnd(at: done ? contentEnd : rise.offset(at: now))
             active = true
         } else if isAutoFollow && !isOffsetExternal && abs(scroll.maxOffset - scroll.offset) > 0.4 {
             let k = 1.0 - expf(-max(0.001, dt) * 16.0)
@@ -1948,11 +1950,12 @@ import simd
     public var isOffsetExternal: Bool { inputIdiom == .touch }
 
     /// The host's scroll view moves (a finger on it, decelerating, bouncing back or animating). When it comes to rest
-    /// the reading position is saved, and while following, short of the end, it is sent on to the end.
+    /// the reading position is saved, and while following, off the end (short of it, or past it where the reader
+    /// stopped a settle), it is sent on to the end.
     public var isExternalScrollMoving = false {
         didSet {
             guard oldValue, !isExternalScrollMoving else { return }
-            if isAutoFollow && scroll.offset < scroll.maxOffset - 0.5 { externalTarget = scroll.maxOffset }
+            if isAutoFollow && abs(scroll.offset - scroll.maxOffset) > 0.5 { externalTarget = scroll.maxOffset }
             scheduleSaveReadingPosition()
             requestRender(immediateWake: true)
         }
@@ -2005,10 +2008,10 @@ import simd
     /// What the host's scroll view is to do since the host last asked; nil: nothing. Asked after each frame.
     public func takeExternalScrollChange() -> ExternalScrollChange? {
         let shift = scroll.offset - externalOffset
-        guard shift != 0 || totalContentH != externalContentHeight || externalTarget != nil else { return nil }
-        let change = ExternalScrollChange(contentHeight: totalContentH, offset: scroll.offset, shift: shift, animateTo: externalTarget)
+        guard shift != 0 || scroll.contentExtent != externalContentHeight || externalTarget != nil else { return nil }
+        let change = ExternalScrollChange(contentHeight: scroll.contentExtent, offset: scroll.offset, shift: shift, animateTo: externalTarget)
         externalOffset = scroll.offset
-        externalContentHeight = totalContentH
+        externalContentHeight = scroll.contentExtent
         externalTarget = nil
         return change
     }
@@ -2583,22 +2586,33 @@ import simd
     /// as far as the end moved since the layout before (its motion runs on, as far from the end as it was).
     /// A rise begins where the end was before its rows, in this layout: the new end less the height they add. Rows
     /// above measured again in the same layout (estimates after a long load) move the end too, and are not part of it:
-    /// the frame that lays the rows out shows the content as it was, and only the new rows come up.
+    /// the frame that lays the rows out shows the content as it was, and only the new rows come up. An end that shrank
+    /// under the row at the top of the view (the turn's line left) settles: the frame shows that row where it was, and
+    /// the view comes down to the new end the same way. Rows as tall or taller in the place of what left, or rows above
+    /// the view measured again, move nothing on screen and need no motion. Reduce Motion: the end is held at once.
     private func holdBottom() {
-        if !risingRowIds.isEmpty && endRise == nil && rowTopY.count == cachedRows.count && rowHeights.count == cachedRows.count {
-            var added: Float = 0
-            for (i, row) in cachedRows.enumerated() where risingRowIds.contains(row.id) {
-                let end = rowTopY[i] + rowHeights[i]
-                added += end - (i > 0 ? rowTopY[i - 1] + rowHeights[i - 1] : rowTopY[i])
+        let ref = settleRef
+        settleRef = nil
+        let end = contentEnd
+        if endRise == nil && !Self.reducesMotion {
+            if !risingRowIds.isEmpty && rowTopY.count == cachedRows.count && rowHeights.count == cachedRows.count {
+                var added: Float = 0
+                for (i, row) in cachedRows.enumerated() where risingRowIds.contains(row.id) {
+                    let rowEnd = rowTopY[i] + rowHeights[i]
+                    added += rowEnd - (i > 0 ? rowTopY[i - 1] + rowHeights[i - 1] : rowTopY[i])
+                }
+                let from = max(0, end - added)
+                if end - from > 0.5 { endRise = ZeroKitEndRise(from: from, to: end) }
+            } else if let ref, !readerMovesView, rowTopY.count == cachedRows.count,
+                      let i = cachedRows.firstIndex(where: { $0.id == ref.id }) {
+                let from = rowTopY[i] - ref.screenY
+                if from - end > 0.5 { endRise = ZeroKitEndRise(from: from, to: end) }
             }
-            let from = max(0, scroll.maxOffset - added)
-            if scroll.maxOffset - from > 0.5 { endRise = ZeroKitEndRise(from: from, to: scroll.maxOffset) }
         }
         risingRowIds.removeAll()
         if let rise = endRise {
-            endRise = rise.retargeted(scroll.maxOffset, now: lastStepNow)
-            let y = endRise?.offset(at: lastStepNow) ?? scroll.maxOffset
-            if isOffsetExternal { scroll.offset = y } else { scroll.snapTo(y) }
+            endRise = rise.retargeted(end, now: lastStepNow)
+            showEnd(at: endRise?.offset(at: lastStepNow) ?? end)
         } else if isOffsetExternal && isExternalScrollMoving {
             scroll.offset += scroll.maxOffset - endBeforeLayout
         } else {
@@ -2607,13 +2621,40 @@ import simd
         endBeforeLayout = scroll.maxOffset
     }
 
-    /// The reader's own touch or scroll during a rise: it stops where it is, and the view follows the end again only
-    /// from the end.
+    /// The end of the content (`scroll.maxOffset` takes in the room the end's motion holds under it too).
+    private var contentEnd: Float { max(0, totalContentH - scroll.viewportExtent) }
+
+    /// The end's motion shows `y`, and the scroll's range reaches it: a settle's place lies past the content's end until
+    /// it arrives, so the range holds that room under the content (the host's scroll view takes the same range), and
+    /// neither keeps the offset within the content meanwhile.
+    private func showEnd(at y: Float) {
+        scroll.updateExtents(content: totalContentH + max(0, y - contentEnd), viewport: scroll.viewportExtent)
+        if isOffsetExternal { scroll.offset = y } else { scroll.snapTo(y) }
+    }
+
+    /// The reader's finger or scroll moves the view (a settle does not begin under it).
+    private var readerMovesView: Bool {
+        isDirectTouchGestureActive || isMomentumScrollActive || (isOffsetExternal && isExternalScrollMoving)
+    }
+
+    /// The row at the top of the view and its place on screen (nil: none laid out).
+    private func topRowOnScreen() -> (id: String, screenY: Float)? {
+        guard !cachedRows.isEmpty, rowTopY.count == cachedRows.count else { return nil }
+        let i = firstRowIndexIntersecting(docY: scroll.offset + 4)
+        return (cachedRows[i].id, rowTopY[i] - scroll.offset)
+    }
+
+    /// The reader's own touch or scroll during the end's motion: it stops where it is. Short of the end, the view
+    /// follows the end again only from the end; past the content's end (a settle), the room under the content goes,
+    /// and the scroll's own return from past an end brings the view to it.
     public func stopEndRise() {
         risingRowIds.removeAll()
         guard endRise != nil else { return }
         endRise = nil
-        if scroll.maxOffset - scroll.offset > 0.5 {
+        let y = scroll.offset
+        scroll.updateExtents(content: totalContentH, viewport: scroll.viewportExtent)
+        scroll.offset = y
+        if contentEnd - y > 0.5 {
             isAutoFollow = false
             captureScrollAnchor()
         }
@@ -2670,6 +2711,7 @@ import simd
             let zoom = Float(max(70, min(200, zoomPercent))) / 100.0
             let isDark = !palette.isLight
             let snapExistingHeights = widthChanged || styleChanged
+            settleRef = isAutoFollow && !snapExistingHeights ? topRowOnScreen() : nil
 
             // During resize/zoom/theme change or a bulk history load (e.g. loadEarlier) on large timelines, rows start
             // with an estimated height; `layoutMeasuringDrawnRows` then measures every estimated row the frame draws,
@@ -2769,6 +2811,7 @@ import simd
                 hold = .row(index: newIdx, screenY: prevY, keepsMotion: true)
             }
             layoutMeasuringDrawnRows(viewportPt: viewportPt, palette: palette, atlas: atlas, hold: hold)
+            settleRef = nil
 
             if case .row(let newIdx, let prevY, true) = hold {
                 if collapseMayRestoreAutoFollow && scroll.maxOffset > 0 && scroll.offset >= scroll.maxOffset - 1.0 && animatingRowIds.isEmpty {
@@ -3065,7 +3108,9 @@ import simd
         let heightChanged = abs(viewportH - scroll.viewportExtent) > 0.5
         let held = scroll.offset
         endBeforeLayout = scroll.maxOffset
-        scroll.updateExtents(content: totalContentH, viewport: viewportH)
+        // A running motion of the end keeps the room it needs under the content (`showEnd`).
+        let room = endRise.map { max(0, $0.offset(at: lastStepNow) - max(0, totalContentH - viewportH)) } ?? 0
+        scroll.updateExtents(content: totalContentH + room, viewport: viewportH)
         // The host's scroll view owns the offset, past an end too (`updateExtents` keeps it within the ends).
         if isOffsetExternal { scroll.offset = held }
         // The banner came or went while reading below the start: what is read stays where it is on screen, in this
@@ -3073,10 +3118,14 @@ import simd
         if bannerDelta != 0 && !isAutoFollow && held > 0.5 {
             scroll.offset = isOffsetExternal ? max(0, held + bannerDelta) : min(scroll.maxOffset, max(0, held + bannerDelta))
         }
-        // Following, the end stays on screen in the same frame as the view's height or its bottom inset changes.
+        // Following, the end stays on screen in the same frame as the view's height or its bottom inset changes (held
+        // at once, not settled).
         let insetChanged = contentInsetBottom + liveSpace != insetBottomAtLayout
         insetBottomAtLayout = contentInsetBottom + liveSpace
-        if (heightChanged || insetChanged) && isAutoFollow { holdBottom() }
+        if heightChanged || insetChanged {
+            settleRef = nil
+            if isAutoFollow { holdBottom() }
+        }
     }
 
     // MARK: - Measurement

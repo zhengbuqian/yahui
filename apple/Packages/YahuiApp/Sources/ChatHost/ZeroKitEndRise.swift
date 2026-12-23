@@ -1,11 +1,13 @@
 import Foundation
 
-/// The view's motion to the conversation's end when an own send's bubble, or a send's line, is added there while the
-/// view follows the end: the new rows come up from behind what lies over the bottom (the message box) as the offset
-/// moves to the new end by an ease-out of `duration`, with no overshoot. It begins at the first frame stepped after
-/// it was made (a layout may run long after the last frame). Growth of the end during the motion retargets it from
-/// where it is, at the speed it has (no jump, no restart from the beginning); a motion that already moves faster than
-/// a fresh ease-out of the rest would start ends sooner, so its speed never drops at once. Pure: the controller steps
+/// The view's motion to the conversation's end while it follows the end: it rises when an own send's bubble, or a
+/// send's line, is added there (the new rows come up from behind what lies over the bottom, the message box), and it
+/// settles when the end shrinks (the turn's line leaves: the rows above come down to the new end from where they
+/// were). Either way the offset moves to the new end by an ease-out of `duration`, with no overshoot. It begins at the
+/// first frame stepped after it was made (a layout may run long after the last frame). A change of the end during the
+/// motion retargets it from where it is: on in the same direction at the speed it has (no jump, no restart from the
+/// beginning; a motion that already moves faster than a fresh ease-out of the rest would start ends sooner, so its
+/// speed never drops at once), or back the other way by a fresh ease-out from where it is. Pure: the controller steps
 /// it with the frame's time and stops it at the reader's own touch or scroll.
 struct ZeroKitEndRise: Equatable {
     static let duration: Double = 0.28
@@ -55,17 +57,18 @@ struct ZeroKitEndRise: Equatable {
 
     func ended(at now: Double) -> Bool { start.map { now - $0 >= length } ?? false }
 
-    /// The end moved to `end` at `now`: the motion goes on to it from where it is, at the speed it has (not begun: it
-    /// goes there from where it starts). An end at or short of where the motion is now ends it there (nil).
+    /// The end moved to `end` at `now`: the motion goes on to it from where it is (not begun: it goes there from where
+    /// it starts). Further in the direction it moves, at the speed it has; the other way, by a fresh ease-out. An end
+    /// where the motion is now ends it there (nil).
     func retargeted(_ end: Float, now: Double) -> ZeroKitEndRise? {
         guard end != to else { return self }
-        let at = offset(at: now), v = max(0, speed(at: now))
+        let at = offset(at: now), v = speed(at: now)
         let distance = end - at
-        guard distance > 0.25 else { return nil }
+        guard abs(distance) > 0.25 else { return nil }
         var next = ZeroKitEndRise(from: at, to: end)
         guard start != nil else { return next }
         next.start = now
-        if v > 0 {
+        if v * distance > 0 {
             // A slope above 3 would overshoot: a faster motion takes less time for the rest instead.
             next.length = min(Self.duration, Double(3 * distance / v))
             next.slope = v * Float(next.length) / distance
