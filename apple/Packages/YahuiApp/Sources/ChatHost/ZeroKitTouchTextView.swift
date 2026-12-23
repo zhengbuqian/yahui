@@ -44,9 +44,15 @@ final class ZeroKitTouchSelectionRect: UITextSelectionRect {
     override var isVertical: Bool { false }
 }
 
-/// The system's highlight of the selection, replaced by nothing: the canvas draws the highlight with the text.
+/// The system's highlight of the selection, replaced by nothing: the canvas draws the highlight with the text. The
+/// rects the system gives it are those of the range it shows, which while a handle is dragged is ahead of
+/// `selectedTextRange` (the system sets that only once the finger lifts): they go to the text view
+/// (`systemShows`), whose selection the canvas draws.
 final class ZeroKitTouchNoHighlightView: UIView, UITextSelectionHighlightView {
-    var selectionRects: [UITextSelectionRect] = []
+    weak var text: ZeroKitTouchTextView?
+    var selectionRects: [UITextSelectionRect] = [] {
+        didSet { text?.systemShows(selectionRects) }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -73,6 +79,7 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
             oldValue?.clearTouchSelection()
             seenGeneration = chat?.touchSelectionGeneration ?? 0
             lastRects = []
+            showsOwnRange = false
         }
     }
     /// The canvas, whose last scene's hit regions are the controls.
@@ -93,8 +100,9 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
     private var lastRects: [ZeroKitTextRangeRect] = []
     private var lastShift: CGFloat = 0
     #if DEBUG
-    /// The text the last copy put on the pasteboard (the UI tests' reading).
+    /// The text the last copy put on the pasteboard, and the lifts of the last finger seen (the UI tests' reading).
     private(set) var lastCopied: String?
+    private(set) var liftsSeen = 0
     #endif
 
     override init(frame: CGRect) {
@@ -111,7 +119,9 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
     /// Replaces the highlight of the system's display of the selection, once the text interaction has added it.
     private func takeOverDisplay() {
         guard display == nil, let found = interactions.lazy.compactMap({ $0 as? UITextSelectionDisplayInteraction }).first else { return }
-        found.highlightView = ZeroKitTouchNoHighlightView(frame: .zero)
+        let highlight = ZeroKitTouchNoHighlightView(frame: .zero)
+        highlight.text = self
+        found.highlightView = highlight
         display = found
     }
 
@@ -141,6 +151,7 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
         guard let chat else { return }
         if chat.touchSelectionGeneration != seenGeneration {
             seenGeneration = chat.touchSelectionGeneration
+            showsOwnRange = false
             inputDelegate?.selectionWillChange(self)
             inputDelegate?.selectionDidChange(self)
             if chat.touchSelection == nil && isFirstResponder { _ = resignFirstResponder() }
@@ -188,6 +199,7 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
             inputDelegate?.selectionWillChange(self)
             chat?.clearTouchSelection()
             seenGeneration = chat?.touchSelectionGeneration ?? 0
+            showsOwnRange = false
             inputDelegate?.selectionDidChange(self)
             invalidateSelectionGeometry()
         }
@@ -229,6 +241,26 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
         if !isFirstResponder { _ = becomeFirstResponder() }
     }
 
+    /// The last finger on the chat lifted or was cancelled (a handle's drag ended): once the system's gestures have
+    /// handled it, the canvas draws the range the system set, not one it showed while the finger moved
+    /// (`systemShows`) and then did not set.
+    func fingersLifted() {
+        #if DEBUG
+        liftsSeen += 1
+        #endif
+        DispatchQueue.main.async { [weak self] in self?.settleShownRange() }
+    }
+
+    private func settleShownRange() {
+        guard showsOwnRange, let chat else { return }
+        showsOwnRange = false
+        inputDelegate?.selectionWillChange(self)
+        if let r = systemRange { chat.setTouchSelection(from: r.from, to: r.to) } else { chat.clearTouchSelection() }
+        seenGeneration = chat.touchSelectionGeneration
+        inputDelegate?.selectionDidChange(self)
+        invalidateSelectionGeometry()
+    }
+
     // MARK: UITextInput: the selection
 
     var selectedTextRange: UITextRange? {
@@ -245,6 +277,7 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
                 chat.clearTouchSelection()
             }
             seenGeneration = chat.touchSelectionGeneration
+            showsOwnRange = false
             if let sel = chat.touchSelection { lastRects = chat.textRects(from: sel.start, to: sel.end) } else { lastRects = [] }
             lastShift = shift
             // Nothing selected (the system's tap ended the selection): first responder goes, once the gesture is over.
@@ -255,6 +288,36 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
                 }
             }
         }
+    }
+
+    /// The ranges the system last asked the rects of (`selectionRects(for:)`), with those rects.
+    private var asked: [(from: ZeroKitTextLocation, to: ZeroKitTextLocation, rects: [CGRect])] = []
+    /// The selection is one the system showed (`systemShows`), not one it set; the range it had before (nil: none).
+    private var showsOwnRange = false
+    private var systemRange: (from: ZeroKitTextLocation, to: ZeroKitTextLocation)?
+
+    /// The system shows the selection over `rects` (given to its highlight, as copies of the rects of a range it asked
+    /// for). The range they are the rects of, when it is other than the selection (as while a handle is dragged),
+    /// becomes the selection, so the canvas draws the highlight where the handles are, frame by frame. The system is
+    /// not told of it: it is the system's own range.
+    func systemShows(_ rects: [UITextSelectionRect]) {
+        let shown = rects.map(\.rect)
+        func near(_ a: CGRect, _ b: CGRect) -> Bool {
+            abs(a.minX - b.minX) < 0.5 && abs(a.minY - b.minY) < 0.5 && abs(a.maxX - b.maxX) < 0.5 && abs(a.maxY - b.maxY) < 0.5
+        }
+        guard let chat, let first = shown.first, let last = shown.last,
+              let r = asked.last(where: { near($0.rects[0], first) && near($0.rects[$0.rects.count - 1], last) }) else { return }
+        let lo = chat.compareText(r.from, r.to) == .orderedDescending ? r.to : r.from
+        let hi = lo == r.from ? r.to : r.from
+        guard lo != hi, chat.touchSelection.map({ $0.start != lo || $0.end != hi }) ?? true else { return }
+        if !showsOwnRange {
+            systemRange = chat.touchSelection.map { ($0.start, $0.end) }
+            showsOwnRange = true
+        }
+        chat.setTouchSelection(from: lo, to: hi)
+        seenGeneration = chat.touchSelectionGeneration
+        if let sel = chat.touchSelection { lastRects = chat.textRects(from: sel.start, to: sel.end) } else { lastRects = [] }
+        lastShift = shift
     }
 
     var markedTextRange: UITextRange? { nil }
@@ -350,7 +413,12 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
     func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
         guard let chat, let a = loc(range.start), let b = loc(range.end) else { return [] }
         let s = shift
-        return chat.textRects(from: a, to: b).map { ZeroKitTouchSelectionRect($0, shift: s) }
+        let rects = chat.textRects(from: a, to: b).map { ZeroKitTouchSelectionRect($0, shift: s) }
+        if !rects.isEmpty {
+            asked.append((a, b, rects.map(\.rect)))
+            if asked.count > 8 { asked.removeFirst(asked.count - 8) }
+        }
+        return rects
     }
 
     func closestPosition(to point: CGPoint) -> UITextPosition? {
@@ -371,8 +439,23 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
     }
 
     #if DEBUG
+    /// The end of the highlight as the canvas draws it now (the selection's last rect: its right edge, its middle),
+    /// window points; nil: none drawn.
+    var highlightEnd: CGPoint? {
+        guard let chat, let sel = chat.touchSelection, let last = chat.textRects(from: sel.start, to: sel.end).last else { return nil }
+        let w = convert(last.rect.offsetBy(dx: 0, dy: shift), to: nil)
+        return CGPoint(x: w.maxX, y: w.midY)
+    }
+
+    /// The system's selection handles: direction and frame (window points).
+    var handleFrames: [(dir: UInt, frame: CGRect)] {
+        (display?.handleViews ?? []).filter { !$0.isHidden && $0.alpha > 0 && $0.window != nil }
+            .map { ($0.direction.rawValue, $0.convert($0.bounds, to: nil)) }
+    }
+
     /// The UI tests' reading: the selection, first responder, whether the system's highlight was replaced, the last
-    /// copied text (base64), the selection's rects and the first drawn line of each row (window points).
+    /// copied text (base64), the selection's rects, the system's handles, the lifts seen and the
+    /// first drawn line of each row (window points).
     var debugState: String {
         func f(_ r: CGRect) -> String {
             let w = convert(r.offsetBy(dx: 0, dy: shift), to: nil)
@@ -388,9 +471,10 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
         let sel = chat.touchSelection
         let rects = sel.map { chat.textRects(from: $0.start, to: $0.end).map { f($0.rect) } } ?? []
         let copied = Data((lastCopied ?? "").utf8).base64EncodedString()
+        let handles = handleFrames.map { String(format: "%.1f,%.1f,%.1f,%.1f", $0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height) }
         return "sel=\(sel.map { "\($0.start)-\($0.end)" } ?? "none") fr=\(isFirstResponder ? 1 : 0) hl=\(display == nil ? 0 : 1) "
             + "copied=\(copied.isEmpty ? "-" : copied) selRects=\(rects.isEmpty ? "-" : rects.joined(separator: ";")) "
-            + "fl=\(firstLines.joined(separator: ";"))"
+            + "handles=\(handles.isEmpty ? "-" : handles.joined(separator: ";")) lifts=\(liftsSeen) fl=\(firstLines.joined(separator: ";"))"
     }
     #endif
 }

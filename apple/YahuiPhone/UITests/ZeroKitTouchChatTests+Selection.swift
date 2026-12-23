@@ -18,6 +18,12 @@ extension ZeroKitTouchChatTests {
         }
     }
 
+    /// The bottom of the conversation as it shows: the message box (and the keyboard under it) lie over the chat's bottom.
+    func transcriptBottom(_ chat: XCUIElement) -> CGFloat {
+        let box = el("composer.box")
+        return min(chat.frame.maxY, box.exists ? box.frame.minY : chat.frame.maxY)
+    }
+
     /// The selection's drawn rects (window points).
     func selectionRects(_ s: [String: String]) -> [CGRect] {
         let v = s["selRects"] ?? "-"
@@ -136,7 +142,7 @@ extension ZeroKitTouchChatTests {
         shot("sel-03-scrolled")
 
         // A tap on other text clears it.
-        let other = try XCTUnwrap(firstLines(scrolled).last { $0.row.hasPrefix("la") && $0.rect.minY > chat.frame.minY + 90 && $0.rect.maxY < chat.frame.maxY - 120 && !(s["sel"] ?? "").contains($0.row + ":") }
+        let other = try XCTUnwrap(firstLines(scrolled).last { $0.row.hasPrefix("la") && $0.rect.minY > chat.frame.minY + 90 && $0.rect.maxY < transcriptBottom(chat) - 120 && !(s["sel"] ?? "").contains($0.row + ":") }
                                   ?? firstLines(scrolled).first { $0.rect.minY > chat.frame.minY + 90 && !(s["sel"] ?? "").contains($0.row + ":") },
                                   "other text on screen")
         point(other.rect.minX + 20, other.rect.midY).tap()
@@ -150,7 +156,7 @@ extension ZeroKitTouchChatTests {
         print("selection: the message box's keyboard shown: \(keyboardShown)")
         atRest(chat)
         s = state()
-        let visible = try XCTUnwrap(firstLines(s).last { $0.rect.minY > chat.frame.minY + 10 && $0.rect.maxY < chat.frame.maxY - 10 },
+        let visible = try XCTUnwrap(firstLines(s).last { $0.rect.minY > chat.frame.minY + 10 && $0.rect.maxY < transcriptBottom(chat) - 10 },
                                     "a line above the keyboard: \(s["fl"] ?? "")")
         point(visible.rect.minX + 14, visible.rect.midY).press(forDuration: 1.0)
         XCTAssertNotNil(selectionEnds(state()), "selected with the keyboard up")
@@ -190,7 +196,7 @@ extension ZeroKitTouchChatTests {
         for _ in 0..<12 {
             let s = state()
             // Below the top bar and above the message box.
-            let bottom = min(chat.frame.maxY, el("composer.box").exists ? el("composer.box").frame.minY : chat.frame.maxY) - 8
+            let bottom = transcriptBottom(chat) - 8
             if let l = firstLines(s).first(where: { $0.row == row }), l.rect.minY > chat.frame.minY + 90, l.rect.maxY < bottom {
                 return l.rect
             }
@@ -378,7 +384,7 @@ extension ZeroKitTouchChatTests {
         let chat = openChat(theme: "dark")
         atRest(chat)
         let s = state()
-        let answer = try XCTUnwrap(firstLines(s).last { $0.row.hasPrefix("la") && $0.rect.minY > chat.frame.minY + 90 && $0.rect.maxY < chat.frame.maxY - 160 },
+        let answer = try XCTUnwrap(firstLines(s).last { $0.row.hasPrefix("la") && $0.rect.minY > chat.frame.minY + 90 && $0.rect.maxY < transcriptBottom(chat) - 160 },
                                    "an answer on screen: \(s["fl"] ?? "")")
         point(answer.rect.minX + 14, answer.rect.midY).press(forDuration: 1.0)
         XCTAssertNotNil(selectionEnds(state()), "selected")

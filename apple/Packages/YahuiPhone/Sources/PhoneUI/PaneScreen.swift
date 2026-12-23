@@ -789,6 +789,8 @@ struct PaneBody: View {
     /// Its slot in the tab pager (`TabPagerPages`; 0: the shown tab's).
     var slot = 0
     @Environment(\.theme) private var theme
+    /// The ZeroKit chat's message box's height.
+    @State private var composerHeight: CGFloat = 0
 
     var body: some View {
         let model = env.model
@@ -809,12 +811,17 @@ struct PaneBody: View {
                 // ZeroKit draws the conversation above the native message box; the box draws the chat's composer
                 // model (`ZeroKitChatController.composer`) and hands it every action.
                 let zk = ZeroKitChatRegistry.shared.controller(machineId: machineId, paneId: paneId, model: model)
-                VStack(spacing: 0) {
-                    // Below the top bar, as the chat page is: nothing of it is drawn under the status bar or the bar.
+                // Below the top bar, as the chat page is: nothing of it is drawn under the status bar or the bar. The
+                // keyboard does not resize it: the message box and the keyboard lie over its bottom, which the chat
+                // insets by their height as they move.
+                ZStack(alignment: .bottom) {
                     ZeroKitTouchChatView(controller: zk, session: model.chatSession(machineId, paneId),
                                          launchJSON: model.paneLaunch(machineId, paneId)?.json, theme: theme,
-                                         showFrameRate: model.preferences.showFrameRate, interactive: active)
+                                         showFrameRate: model.preferences.showFrameRate, interactive: active,
+                                         bottomOverlay: composerHeight)
+                        .ignoresSafeArea(.keyboard, edges: .bottom)
                     ComposerBoxView(app: model, link: zk.composerLink, interactive: active)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 }
             } else if model.paneMode(machineId, paneId) == .chat {
                 // A bound conversation, or an agent being started (the page draws its launch):

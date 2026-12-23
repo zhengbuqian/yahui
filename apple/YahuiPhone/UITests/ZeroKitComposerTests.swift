@@ -48,6 +48,23 @@ final class ZeroKitComposerTests: XCTestCase {
     var box: XCUIElement { el("composer.box") }
     var field: XCUIElement { el("composer.field") }
     var sendButton: XCUIElement { el("composer.send") }
+
+    /// A point of the transcript where it shows: the message box (with the command list over it) and the keyboard lie
+    /// over the chat's bottom. `dx`, `dy`: of the part above them.
+    func transcriptPoint(_ dx: CGFloat, _ dy: CGFloat) -> XCUICoordinate {
+        let c = chat.frame
+        let list = el("composer.commands")
+        // An open list lies over the box's top; the box's own frame then reaches the window's top (it contains the
+        // list's tap-outside area), so the list's top bounds the transcript.
+        let bottom = min(c.maxY, list.exists ? list.frame.minY : box.frame.minY)
+        return app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: c.minX + c.width * dx, dy: c.minY + (bottom - c.minY) * dy))
+    }
+
+    /// The chat's bottom inset reaches the message box's top (it lies over the chat, as the keyboard does).
+    func insetReachesTheBox() -> Bool {
+        abs((Double(state()["insetBottom"] ?? "") ?? .nan) - Double(chat.frame.maxY - box.frame.minY)) < 12
+    }
     var keyboard: XCUIElement { app.keyboards.firstMatch }
     func value(_ e: XCUIElement) -> String { e.value as? String ?? "" }
 
@@ -104,19 +121,20 @@ final class ZeroKitComposerTests: XCTestCase {
         XCTAssertFalse(sendButton.isEnabled, "nothing to send")
         XCTAssertTrue(el("composer.models").label.contains("Medium"), el("composer.models").label)
         XCTAssertTrue(el("composer.ring").exists, "the context ring")
-        XCTAssertLessThanOrEqual(chat.frame.maxY, box.frame.minY + 1, "the chat ends above the box: \(chat.frame) \(box.frame)")
+        XCTAssertTrue(waitFor(5) { self.insetReachesTheBox() }, "the chat's inset reaches the box: \(chat.frame) \(box.frame) \(state())")
         XCTAssertTrue(waitFor(8) { self.atEnd(self.state()) }, "at the latest message")
         let rest = state()
         XCTAssertGreaterThan(Double(rest["max"] ?? "") ?? 0, 300, "the conversation is longer than the screen")
         shot("zkc-01-empty")
 
-        // The keyboard: the box above it, the chat shorter, still at its latest message.
+        // The keyboard: the box above it, the chat as tall with its bottom inset up to the box, still at its latest message.
         field.tap()
         wait(keyboard, 10, "the keyboard")
         XCTAssertTrue(waitFor(3) { self.box.frame.maxY <= self.keyboard.frame.minY + 1 }, "the box above the keyboard: \(box.frame)")
-        XCTAssertTrue(waitFor(5) { (Double(self.state()["vh"] ?? "") ?? 0) < (Double(rest["vh"] ?? "") ?? 0) - 100 },
-                      "the chat is shorter over the keyboard")
-        XCTAssertLessThanOrEqual(chat.frame.maxY, box.frame.minY + 1, "the chat ends above the box: \(chat.frame) \(box.frame)")
+        XCTAssertTrue(waitFor(5) { (Double(self.state()["insetBottom"] ?? "") ?? 0) > (Double(rest["insetBottom"] ?? "") ?? 0) + 100 },
+                      "the keyboard's height in the chat's inset")
+        XCTAssertEqual(state()["vh"], rest["vh"], "the chat keeps its height over the keyboard")
+        XCTAssertTrue(waitFor(5) { self.insetReachesTheBox() }, "the chat's inset reaches the box: \(chat.frame) \(box.frame) \(state())")
         XCTAssertTrue(waitFor(5) { self.atEnd(self.state()) }, "the latest message above the box with the keyboard up")
         shot("zkc-02-keyboard")
 
@@ -143,9 +161,10 @@ final class ZeroKitComposerTests: XCTestCase {
         shot("zkc-05-delivered-keyboard")
 
         // A tap on the transcript puts the keyboard away; the chat is as tall as before, at its end.
-        chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+        transcriptPoint(0.5, 0.4).tap()
         XCTAssertTrue(waitFor(5) { !self.keyboard.exists }, "a tap on the transcript puts the keyboard away")
-        XCTAssertTrue(waitFor(5) { self.state()["vh"] == rest["vh"] }, "the chat as tall as before: \(state())")
+        XCTAssertTrue(waitFor(5) { self.state()["insetBottom"] == rest["insetBottom"] }, "the chat's inset as before: \(state())")
+        XCTAssertEqual(state()["vh"], rest["vh"], "the chat as tall as before")
         XCTAssertTrue(waitFor(5) { self.atEnd(self.state()) }, "the new message above the box with the keyboard down")
         shot("zkc-06-keyboard-down")
 
@@ -179,7 +198,7 @@ final class ZeroKitComposerTests: XCTestCase {
         XCTAssertLessThanOrEqual(pop.frame.maxY, ring.frame.minY + 1, "above the ring: \(pop.frame) ring \(ring.frame)")
         XCTAssertLessThan(pop.frame.width, app.frame.width, "a popover, not a sheet: \(pop.frame)")
         shot("zkc-10-context")
-        chat.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.2)).tap()
+        transcriptPoint(0.05, 0.2).tap()
         XCTAssertTrue(waitFor(5) { !pop.exists }, "a tap outside closes it")
         shot("zkc-11-context-closed")
     }
@@ -293,7 +312,7 @@ final class ZeroKitComposerTests: XCTestCase {
         // A tap outside closes it for the word; the keyboard stays.
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8) + "/m")
         wait(el("composer.commands"), 5, "the list for /m")
-        chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        transcriptPoint(0.5, 0.3).tap()
         XCTAssertTrue(waitFor(5) { !self.el("composer.commands").exists }, "a tap outside closes it")
         XCTAssertTrue(keyboard.exists, "the tap only closes the list")
         XCTAssertEqual(value(field), "/m")
@@ -313,7 +332,7 @@ final class ZeroKitComposerTests: XCTestCase {
 
         // The keyboard away and back: still closed for /model; a letter typed (wherever the caret is) opens it
         // again, saying that no command matches.
-        chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        transcriptPoint(0.5, 0.3).tap()
         XCTAssertTrue(waitFor(5) { !self.keyboard.exists }, "the keyboard away: \(state())")
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         wait(keyboard, 10, "the keyboard again")

@@ -1557,6 +1557,8 @@ import simd
     private var externalTarget: Float?
     /// The end (`scroll.maxOffset`) before the last layout: how far the end moved, for `holdBottom`.
     private var endBeforeLayout: Float = 0
+    /// The bottom inset the last layout had: following, the end stays on screen as it changes (the keyboard moving).
+    private var insetBottomAtLayout: Float = 0
 
     /// The host's scroll view shows `y`. A move the controller has made since the host last took one and the host
     /// has not applied yet stays on top of it. `byUser`: the finger or the system's motion moved it (not the host
@@ -2435,8 +2437,10 @@ import simd
         scroll.updateExtents(content: totalContentH, viewport: viewportH)
         // The host's scroll view owns the offset, past an end too (`updateExtents` keeps it within the ends).
         if isOffsetExternal { scroll.offset = held }
-        // Following, the end stays on screen in the same frame as the view's height changes.
-        if heightChanged && isAutoFollow { holdBottom() }
+        // Following, the end stays on screen in the same frame as the view's height or its bottom inset changes.
+        let insetChanged = contentInsetBottom != insetBottomAtLayout
+        insetBottomAtLayout = contentInsetBottom
+        if (heightChanged || insetChanged) && isAutoFollow { holdBottom() }
     }
 
     // MARK: - Measurement
