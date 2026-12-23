@@ -97,6 +97,10 @@ import simd
     /// A call to bring into view once laid out (a task's launch), and the call lit up until a time.
     var pendingLiveJump: String?
     var liveJumpFlash: (rowId: String, until: Date)?
+    #if DEBUG
+    /// The call the last jump brought into view (the UI tests' reading).
+    var lastLiveJump: String?
+    #endif
 
     public var theme: Theme = Theme.system(for: .dark)
     public var messageWidth: MessageWidth = .standard

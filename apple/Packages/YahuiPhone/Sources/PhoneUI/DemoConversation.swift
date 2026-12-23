@@ -5,9 +5,10 @@ import UIKit
 
 /// The demo fleet's one conversation (DemoClient: kingfish's agent on build-box), for the chat page and
 /// the native message box without a hub (PhoneComposerTests and their screenshots). Made-up content;
-/// the protocol's shapes. A prompt is pending for a few seconds, then delivered and in the transcript;
-/// one with "unknown" in it gets no result (Result unknown), one with "refuse" is refused (the terminal's
-/// input box has text). The model and the effort change by `setting.set`; attachments upload at once. Made long
+/// the protocol's shapes. A prompt is pending for a few seconds, then delivered and in the transcript; while
+/// it is pending it holds the terminal's write gate, as a source's delivery does (every intent `input_busy`,
+/// `gate_command` naming it); one with "unknown" in it gets no result (Result unknown), one with "refuse" is
+/// refused (the terminal's input box has text). The model and the effort change by `setting.set`; attachments upload at once. Made long
 /// (`long`), it has two tasks: a sub-agent that runs (its conversation is `subagentId`, a short one of its own) and
 /// a background shell that finished; and more commands than the `/` list shows at once (`moreCommands`).
 final class DemoConversation: ConversationHandle, @unchecked Sendable {
@@ -376,22 +377,38 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
                     + "\"context\":{\"used_tokens\":52000,\"window_tokens\":200000}}",
                 liveJSON: "{\"activity\":{\"state\":\"\(working ? "working" : "idle")\"},\"requests\":[\(requests.map(\.json).joined(separator: ","))],\"queue\":\(Self.queue ? Self.queueJSON : "[]"),\"schedules\":[],\"settings\":[],"
                     + "\"tasks\":\(conversationId == Self.id && Self.long ? Self.tasksJSON : "[]")}",
-                // Stop only while it works, as a source says it (03.03 §7.3).
-                capabilitiesJSON: !requests.isEmpty
-                    ? "{\"available\":[\"request.answer\",\"setting.set\"],\"unavailable\":{\"prompt.submit\":\"request_pending\",\"agent.interrupt\":\"not_working\"}}"
-                    : working
-                    ? "{\"available\":[\"prompt.submit\",\"agent.interrupt\",\"setting.set\"],\"unavailable\":{}}"
-                    : "{\"available\":[\"prompt.submit\",\"setting.set\"],\"unavailable\":{\"agent.interrupt\":\"not_working\"}}")
+                capabilitiesJSON: capabilitiesJSON())
         }
     }
 
-    /// The long demo's tasks: a sub-agent that runs (started four minutes before the demo first showed it) and a
-    /// background shell that finished.
+    /// Stop only while it works, as a source says it (03.03 §7.3); every intent waits while a prompt holds the
+    /// write gate. Under `lock`.
+    private func capabilitiesJSON() -> String {
+        if !requests.isEmpty {
+            return "{\"available\":[\"request.answer\",\"setting.set\"],\"unavailable\":{\"prompt.submit\":\"request_pending\",\"agent.interrupt\":\"not_working\"}}"
+        }
+        if let gate = box.first(where: { $0.kind == "prompt.submit" && $0.receipt == "pending" })?.commandId {
+            return "{\"available\":[],\"unavailable\":{\"prompt.submit\":\"input_busy\",\"agent.interrupt\":\"input_busy\",\"setting.set\":\"input_busy\"},"
+                + "\"gate_command\":\"\(gate)\"}"
+        }
+        return working
+            ? "{\"available\":[\"prompt.submit\",\"agent.interrupt\",\"setting.set\"],\"unavailable\":{}}"
+            : "{\"available\":[\"prompt.submit\",\"setting.set\"],\"unavailable\":{\"agent.interrupt\":\"not_working\"}}"
+    }
+
+    /// The long demo's tasks: a sub-agent that runs (started four minutes before the demo first showed it), a
+    /// background shell that finished, launched by the transcript's Read call (`lt1`), and one that failed. With
+    /// `YAHUI_UITEST_DEMO_TASKS_DONE` the sub-agent has finished too.
     static let tasksJSON = "["
-        + "{\"id\":\"task-review\",\"kind\":\"subagent\",\"title\":\"Review the compaction plan\",\"state\":\"running\","
-        + "\"child_conversation\":\"\(subagentId)\",\"started_at\":\"\(ISO8601DateFormatter().string(from: Date().addingTimeInterval(-240)))\"},"
+        + "{\"id\":\"task-review\",\"kind\":\"subagent\",\"title\":\"Review the compaction plan\","
+        + (tasksDone ? "\"state\":\"completed\",\"duration_ms\":250000,"
+            : "\"state\":\"running\",\"started_at\":\"\(ISO8601DateFormatter().string(from: Date().addingTimeInterval(-240)))\",")
+        + "\"child_conversation\":\"\(subagentId)\"},"
         + "{\"id\":\"task-bench\",\"kind\":\"background_shell\",\"title\":\"Benchmark the grouping on machine-a\","
-        + "\"state\":\"completed\",\"duration_ms\":125000}]"
+        + "\"state\":\"completed\",\"duration_ms\":125000,\"launched_by\":\"lt1\"},"
+        + "{\"id\":\"task-lint\",\"kind\":\"background_shell\",\"title\":\"Lint the compaction module\","
+        + "\"state\":\"failed\",\"duration_ms\":8000}]"
+    static let tasksDone = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_TASKS_DONE"] != nil
 
     func itemStamps() -> [String: ItemStampValue] {
         lock.withLock { Dictionary(uniqueKeysWithValues: order.map { ($0, ItemStampValue(revision: stamps[$0] ?? "1")) }) }
@@ -431,7 +448,12 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
             return SentValue(commandId: id, receipt: "refused", reason: "draft_present")
         }
         let receipt = lower.contains("unknown") ? "unknown" : "pending"
-        lock.withLock { box.append(OutboxEntryValue(commandId: id, kind: "prompt.submit", text: text, receipt: receipt)) }
+        lock.withLock {
+            box.append(OutboxEntryValue(commandId: id, kind: "prompt.submit", text: text, receipt: receipt))
+            revision += 1
+        }
+        emit(.outbox)
+        emit(.patched)
         if receipt == "pending" {
             Task { [weak self] in
                 try? await Task.sleep(for: Self.delivery)
@@ -446,9 +468,30 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
             guard let i = box.firstIndex(where: { $0.commandId == id }) else { return }
             box[i].receipt = "delivered"
             add(id: "u-\(id)", kind: "user_message", turn: "T-\(id)", text: text)
+            if Self.answers { working = true }
             revision += 1
         }
         emit(.outbox)
+        emit(.patched)
+        guard Self.answers else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.answerTime)
+            self?.answer(id)
+        }
+    }
+
+    /// With `YAHUI_UITEST_DEMO_ANSWER` (ZeroKitComposerTests): a delivered prompt starts the agent working, and
+    /// `answerTime` later its answer ends the turn.
+    static let answers = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_ANSWER"] != nil
+    static let answerTime: Duration = .seconds(3)
+    static let answerText = "Done. The sealed segments were kept, so the build read only the new ones."
+
+    private func answer(_ id: String) {
+        lock.withLock {
+            add(id: "a-\(id)", kind: "assistant_message", turn: "T-\(id)", text: Self.answerText)
+            working = false
+            revision += 1
+        }
         emit(.patched)
     }
 

@@ -11,8 +11,9 @@ import SwiftUI
 /// mark, its name, and its kind, state and time under it. A sub-agent's row pushes its conversation inside
 /// this sheet (the native back returns to the list); a command's or a shell's row only says what it is. No row
 /// offers to stop a task. Where the row says so, ↑ closes the sheet and shows the call that launched the task in
-/// the conversation, and ✕ dismisses a finished one; the bar's Dismiss Completed (Dismiss All once every row has
-/// finished) takes every finished one. The sheet's own glass shows through the list.
+/// the conversation, and ✕ dismisses a finished one; Dismiss Completed under Finished (Dismiss All once every row
+/// has finished) takes every finished one, open or closed, and leaves the bar to the title. The sheet closes when
+/// such an action leaves no row. The sheet's own glass shows through the list.
 struct TaskSheet: View {
     let app: AppModel
     let model: ComposerBoxModel
@@ -38,12 +39,6 @@ struct TaskSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(role: .close) { dismiss() }.accessibilityIdentifier("taskSheet.close")
-                    }
-                    if let d = tasks.dismissFinished {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button(L10n.t(d == .all ? "tasks.dismissAll" : "tasks.dismissCompleted")) { link.dismissFinishedTasks() }
-                                .accessibilityIdentifier("taskSheet.dismissFinished")
-                        }
                     }
                 }
                 .navigationDestination(for: String.self) { id in
@@ -101,12 +96,25 @@ struct TaskSheet: View {
                 } header: {
                     header(L10n.t("tasks.finished"), count: finishedCount, open: $finishedOpen, id: "taskSheet.finished")
                 } footer: {
-                    if finishedOpen && finished.more {
-                        Button(L10n.t("tasks.more")) { finishedShown += ComposerBox.Tasks.pageSize }
-                            .buttonStyle(.glass)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 8)
-                            .accessibilityIdentifier("taskSheet.more")
+                    let more = finishedOpen && finished.more
+                    if more || tasks.dismissFinished != nil {
+                        HStack(spacing: 12) {
+                            if more {
+                                Button(L10n.t("tasks.more")) { finishedShown += ComposerBox.Tasks.pageSize }
+                                    .accessibilityIdentifier("taskSheet.more")
+                            }
+                            if let d = tasks.dismissFinished {
+                                Button(L10n.t(d == .all ? "tasks.dismissAll" : "tasks.dismissCompleted")) {
+                                    link.dismissFinishedTasks()
+                                    // Nothing is left to show.
+                                    if d == .all { dismiss() }
+                                }
+                                    .accessibilityIdentifier("taskSheet.dismissFinished")
+                            }
+                        }
+                        .buttonStyle(.glass)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 8)
                     }
                 }
             }
@@ -172,7 +180,10 @@ struct TaskSheet: View {
                 }
             }
             if r.dismissable {
-                rowAction("xmark", label: L10n.t("tasks.dismiss", r.name), id: "taskSheet.dismiss.\(r.id)") { link.dismissTask(r.id) }
+                rowAction("xmark", label: L10n.t("tasks.dismiss", r.name), id: "taskSheet.dismiss.\(r.id)") {
+                    link.dismissTask(r.id)
+                    if tasks.rows.count == 1 { dismiss() }
+                }
             }
         }
     }
@@ -181,7 +192,8 @@ struct TaskSheet: View {
         Button(action: act) {
             Image(systemName: symbol)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+                // Grey, as the row's detail: the hierarchical style would follow the button's tint.
+                .foregroundStyle(Color.secondary)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }

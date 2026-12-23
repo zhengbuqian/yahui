@@ -331,6 +331,9 @@ extension ZeroKitChatController {
             if let fold = target.fold, !timeline.expandedWorkIds.contains(fold) { handleAction(id: "work:\(fold)", pointPt: .zero, modifiers: [], clickCount: 1) }
             pendingLiveJump = target.call
             liveJumpFlash = (target.call, now().addingTimeInterval(Self.liveFlashSeconds))
+            #if DEBUG
+            lastLiveJump = target.call
+            #endif
         case .openTask(let id):
             guard let t = timeline.header.tasks.first(where: { $0.id == id }), let child = t.childConversationId else { break }
             onOpenSubagent?(child, t.title ?? ZeroKitComposerModel.taskKind(t.kind))

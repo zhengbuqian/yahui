@@ -794,6 +794,8 @@ final class ZeroKitChatScrollView: UIScrollView {
             + "shiftsDec=\(shiftsWhileDecelerating) keptDec=\(keptDecelerating) v0=\(f(speedBeforeShift)) v1=\(f(speedAfterShift)) step=\(f(stepAfterShift)) "
             + "drift=\(f(chat.maxAnchorDriftPt)) pastStart=\(f(pastStart)) pastEnd=\(f(pastEnd)) jump=\(f(maxJump)) items=\(chat.timeline.orderedEntries.count) hx=\(zoneOffsets.joined(separator: ",")) "
             + "lastItem=\(Self.oneWord(chat.timeline.orderedEntries.last?.rawMarkdown ?? "")) "
+            + "tail=\(chat.cachedRows.suffix(3).map { $0.id.replacingOccurrences(of: " ", with: "_") }.joined(separator: ",")) "
+            + "jumped=\(chat.lastLiveJump.map { j in "\(j)@\(chat.screenTop(ofRow: j).map { f($0) } ?? "none")" } ?? "-") "
             + "fdown=\(fingerDownAt == nil ? 0 : 1) dragFrames=\(dragFrames) dragHl=\(dragHighlights) dragMoves=\(dragMoves) "
             + "drag=\(dragLog.isEmpty ? "-" : dragLog.joined(separator: ";")) "
             + "regions=\(menuRegions) zz=\(zoneReading) "

@@ -3,10 +3,11 @@ import XCTest
 
 /// The message box under the ZeroKit chat on the iPhone (Settings › Appearance › Renderer: ZeroKit), on the debug
 /// build's made-up fleet (YAHUI_UITEST_DEMO: kingfish's agent on build-box is bound to DemoConversation, which
-/// delivers a prompt after 4 s; YAHUI_UITEST_DEMO_LONG makes it longer than the screen). The box draws the chat's composer model: enabled with the agent's placeholder,
-/// typing, Send, Sending, delivered (the box empty, the message the transcript's latest, the transcript at its end);
+/// delivers a prompt after 4 s and holds the write gate until then; YAHUI_UITEST_DEMO_LONG makes it longer than the
+/// screen). The box draws the chat's composer model: enabled with the agent's placeholder, typing, Send: the message
+/// a bubble at the conversation's end at the tap, the box empty and editable, only Send waiting until the delivery;
 /// with the keyboard up the latest message stays above the box, and with it down again too; "Select model" and the
-/// effort list; the context ring's popover. Screenshots in light (YAHUI_SHOTS, zkc-*.png).
+/// effort list; the context ring's popover; the tasks sheet. Screenshots (YAHUI_SHOTS, zkc-*.png).
 final class ZeroKitComposerTests: XCTestCase {
     let env = ProcessInfo.processInfo.environment
     var app: XCUIApplication!
@@ -68,9 +69,10 @@ final class ZeroKitComposerTests: XCTestCase {
     var keyboard: XCUIElement { app.keyboards.firstMatch }
     func value(_ e: XCUIElement) -> String { e.value as? String ?? "" }
 
-    /// The chat's reading as the DEBUG build exposes it (`ZeroKitTouchChatAdapter.debugState`).
-    func state() -> [String: String] {
-        let value = wait(el("pane.chat.zerokit.state"), 5, "the chat's state").value as? String ?? ""
+    /// The chat's reading as the DEBUG build exposes it (`ZeroKitTouchChatAdapter.debugState`); `chat`: the chat
+    /// view's identifier.
+    func state(_ chat: String = "pane.chat.zerokit") -> [String: String] {
+        let value = wait(el(chat + ".state"), 5, "the chat's state").value as? String ?? ""
         print("touch state: \(value)")
         var d: [String: String] = [:]
         for part in value.split(separator: " ") {
@@ -90,11 +92,18 @@ final class ZeroKitComposerTests: XCTestCase {
     /// The text as the reading words it (`lastItem`: whitespace as `_`).
     func oneWord(_ s: String) -> String { s.split(whereSeparator: { $0.isWhitespace }).joined(separator: "_") }
 
-    /// The demo with ZeroKit chosen in Settings › Appearance, then kingfish's chat and its box.
-    func openChat() {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"]
+    /// The last rows drawn (`tail`), the working line left out: a message sent is its last, as a bubble (`sent:`).
+    func bubbleLast(_ s: [String: String]) -> Bool {
+        (s["tail"] ?? "").split(separator: ",").filter { $0 != "working" }.last?.hasPrefix("sent:") == true
+    }
+
+    /// The demo with ZeroKit chosen in Settings › Appearance, then kingfish's chat and its box; `demo`: further demo
+    /// switches.
+    func openChat(dark: Bool = false, demo: [String] = []) {
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", dark ? "dark" : "light"]
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_DEMO_LONG"] = "1"
+        for d in demo { app.launchEnvironment["YAHUI_UITEST_DEMO_" + d] = "1" }
         // "+" picks an image without the system's pickers.
         app.launchEnvironment["YAHUI_UITEST_PICK"] = "1"
         app.launch()
@@ -145,20 +154,27 @@ final class ZeroKitComposerTests: XCTestCase {
         XCTAssertTrue(waitFor(3) { self.sendButton.isEnabled }, "Send")
         shot("zkc-03-typed")
 
-        // Send: on its way, the text stays, read-only; Sending.
+        // Send: at the tap the message is a bubble at the conversation's end and the box is empty and takes text;
+        // only Send waits while the delivery holds the write gate.
         sendButton.tap()
-        XCTAssertTrue(waitFor(3) { self.sendButton.label == "Sending" }, "Sending: \(sendButton.label)")
-        XCTAssertEqual(value(field), prompt, "the text stays while it is on its way")
-        field.typeText("x")
-        XCTAssertTrue(waitFor(2) { self.value(self.field) == prompt }, "read-only while on its way: \(value(field))")
-        shot("zkc-04-sending")
+        XCTAssertTrue(waitFor(3) { self.value(self.field).isEmpty }, "the box empty at the tap: \(value(field))")
+        XCTAssertTrue(waitFor(3) { self.bubbleLast(self.state()) }, "the bubble the last message: \(state()["tail"] ?? "")")
+        let next = "And the logs"
+        field.typeText(next)
+        XCTAssertTrue(waitFor(3) { self.value(self.field) == next }, "the box takes text at once: \(value(field))")
+        XCTAssertFalse(sendButton.isEnabled, "Send waits for the delivery")
+        XCTAssertEqual(sendButton.label, "Send")
+        shot("zkc-04-send-waits")
 
-        // Delivered: the box empty, the message the transcript's latest, the transcript at its end above the box.
-        XCTAssertTrue(waitFor(15) { self.sendButton.label == "Send" && self.value(self.field) != prompt }, "delivered: the box empty (\(value(field)))")
+        // Delivered: Send again; the message the transcript's latest, the transcript at its end above the box.
+        XCTAssertTrue(waitFor(15) { self.sendButton.isEnabled }, "delivered: Send again")
         XCTAssertTrue(waitFor(10) { self.state()["lastItem"] == self.oneWord(prompt) }, "the message in the transcript")
         XCTAssertTrue(waitFor(5) { self.atEnd(self.state()) }, "the transcript at the new message")
         XCTAssertTrue(keyboard.exists, "the keyboard stays")
+        XCTAssertEqual(value(field), next, "the text typed meanwhile stays")
         shot("zkc-05-delivered-keyboard")
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: next.count))
+        XCTAssertTrue(waitFor(3) { self.value(self.field).isEmpty }, "the box empty again: \(value(field))")
 
         // A tap on the transcript puts the keyboard away; the chat is as tall as before, at its end.
         transcriptPoint(0.5, 0.4).tap()
@@ -223,8 +239,10 @@ final class ZeroKitComposerTests: XCTestCase {
         review.tap()
         let title = wait(el("subagentSheet.title"), 10, "the sub-agent's conversation in the sheet")
         XCTAssertTrue(title.label.contains("Review the compaction plan"), title.label)
-        let said = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "No step deletes data before the swap")).firstMatch
-        XCTAssertTrue(said.waitForExistence(timeout: 15), "the sub-agent's messages")
+        // Drawn by ZeroKit, as the parent chat is: its words are read through the sub-agent chat's reading.
+        let said = oneWord("No step deletes data before the swap")
+        XCTAssertTrue(waitFor(15) { self.state("subagentSheet.zerokit")["lastItem"]?.hasPrefix(said) == true },
+                      "the sub-agent's messages: \(state("subagentSheet.zerokit")["lastItem"] ?? "")")
         shot("zkc-22-subagent")
         el("subagentSheet.done").tap()
         XCTAssertTrue(waitFor(5) { !self.el("taskSheet").exists }, "Done closes the sheet")
@@ -255,7 +273,8 @@ final class ZeroKitComposerTests: XCTestCase {
         XCTAssertFalse(sendButton.isEnabled, "nothing to send")
         shot("zkc-32-chip-removed")
 
-        // Picked again, sent with a message: Sending, the chip goes with it; delivered, the box is empty.
+        // Picked again, sent with a message: at the tap the box is empty, the chip gone with it, the bubble the
+        // conversation's last message; delivered, the message is in the transcript.
         add.tap()
         wait(app.buttons["Choose Files"], 5, "Choose Files").tap()
         XCTAssertTrue(waitFor(5) { self.chips.count == 1 }, "a chip again")
@@ -266,12 +285,11 @@ final class ZeroKitComposerTests: XCTestCase {
         XCTAssertTrue(waitFor(5) { self.sendButton.isEnabled }, "Send")
         shot("zkc-33-chip-and-text")
         sendButton.tap()
-        XCTAssertTrue(waitFor(3) { self.sendButton.label == "Sending" }, "Sending: \(sendButton.label)")
         XCTAssertTrue(waitFor(3) { self.chips.count == 0 }, "the chip goes with the message")
-        XCTAssertEqual(value(field), prompt, "the text stays while it is on its way")
-        shot("zkc-34-sending-with-file")
-        XCTAssertTrue(waitFor(15) { self.sendButton.label == "Send" && self.value(self.field) != prompt }, "delivered: the box empty (\(value(field)))")
-        XCTAssertTrue(waitFor(10) { self.state()["lastItem"] == self.oneWord(prompt) }, "the message in the transcript")
+        XCTAssertTrue(waitFor(3) { self.value(self.field).isEmpty }, "the box empty at the tap: \(value(field))")
+        XCTAssertTrue(waitFor(3) { self.bubbleLast(self.state()) }, "the bubble the last message: \(state()["tail"] ?? "")")
+        shot("zkc-34-sent-with-file")
+        XCTAssertTrue(waitFor(15) { self.state()["lastItem"] == self.oneWord(prompt) }, "the message in the transcript")
         shot("zkc-35-sent-with-file")
     }
 
@@ -350,5 +368,118 @@ final class ZeroKitComposerTests: XCTestCase {
         el("pane.back").tap()
         XCTAssertTrue(el("home.row.kingfish").waitForExistence(timeout: 5), "one tap on Back went back")
         shot("zkc-48-back-from-the-list")
+    }
+
+    /// A send by the conversation's rule, in light and dark (YAHUI_UITEST_DEMO_ANSWER: the agent works once the
+    /// prompt is delivered and answers 3 s later): at the tap the box is empty and the bubble is the last message,
+    /// the working line under it; the answer ends the turn. A refused send (the demo refuses a prompt with "refuse"
+    /// in it) is withdrawn and its text goes back into the empty box, with its reason.
+    func testSendTheBubbleAndTheAnswer() {
+        for dark in [false, true] {
+            let theme = dark ? "dark" : "light"
+            openChat(dark: dark, demo: ["ANSWER"])
+            field.tap()
+            wait(keyboard, 10, "the keyboard")
+            let prompt = "Rebuild the index again"
+            field.typeText(prompt)
+            XCTAssertTrue(waitFor(3) { self.sendButton.isEnabled }, "Send")
+            sendButton.tap()
+            XCTAssertTrue(waitFor(3) { self.value(self.field).isEmpty }, "the box empty at the tap: \(value(field))")
+            XCTAssertTrue(waitFor(3) { self.bubbleLast(self.state()) && self.state()["tail"]?.hasSuffix(",working") == true },
+                          "the bubble the last message, the working line under it: \(state()["tail"] ?? "")")
+            XCTAssertTrue(field.isEnabled, "the box takes text")
+            shot("zkc-50-sent-\(theme)")
+
+            // The answer: the latest message, the working line gone.
+            let answer = oneWord("Done. The sealed segments were kept, so the build read only the new ones.")
+            XCTAssertTrue(waitFor(20) { self.state()["lastItem"] == answer }, "the answer: \(state()["lastItem"] ?? "")")
+            XCTAssertTrue(waitFor(5) { !(self.state()["tail"] ?? "").contains("working") }, "the turn ended: \(state()["tail"] ?? "")")
+            XCTAssertTrue(waitFor(5) { self.atEnd(self.state()) }, "the transcript at the answer")
+            shot("zkc-51-answered-\(theme)")
+
+            // Refused: no bubble; the text back in the box with the reason, and Dismiss.
+            let refused = "Please refuse this one"
+            field.typeText(refused)
+            XCTAssertTrue(waitFor(3) { self.sendButton.isEnabled }, "Send")
+            sendButton.tap()
+            let status = wait(el("composer.status"), 10, "the refusal")
+            XCTAssertTrue(status.staticTexts["Not sent"].exists, "its head: \(status.debugDescription)")
+            XCTAssertEqual(value(field), refused, "the text back in the box")
+            XCTAssertFalse(bubbleLast(state()), "the bubble withdrawn: \(state()["tail"] ?? "")")
+            XCTAssertEqual(state()["lastItem"], answer, "nothing new in the conversation")
+            XCTAssertTrue(el("composer.act.dismiss-receipt").exists, "Dismiss")
+            shot("zkc-52-refused-\(theme)")
+            el("composer.act.dismiss-receipt").tap()
+            XCTAssertTrue(waitFor(5) { !self.el("composer.status").exists }, "dismissed")
+            app.terminate()
+        }
+    }
+
+    /// The tasks sheet's actions, in light and dark: a finished row's ↑ closes the sheet and brings the call that
+    /// launched its task into view (the demo's benchmark, launched by the Read call `lt1`); ✕ dismisses a finished
+    /// row; Dismiss Completed (under Finished) takes the other finished ones and leaves the running sub-agent. With
+    /// every task finished (YAHUI_UITEST_DEMO_TASKS_DONE) it is Dismiss All, which leaves no task and closes the sheet.
+    func testTaskSheetActions() {
+        for dark in [false, true] {
+            let theme = dark ? "dark" : "light"
+            openChat(dark: dark)
+            let tasks = wait(el("composer.tasks"), 10, "the tasks button")
+            func openSheet() {
+                tasks.tap()
+                wait(el("taskSheet"), 5, "the tasks sheet")
+                wait(el("taskSheet.finished"), 5, "Finished").tap()
+                wait(el("taskSheet.row.task-bench"), 5, "Finished open")
+            }
+            openSheet()
+            XCTAssertTrue(el("taskSheet.jump.task-bench").exists, "↑ on the row whose call is loaded")
+            XCTAssertFalse(el("taskSheet.jump.task-lint").exists, "no ↑ without a launching call")
+            XCTAssertTrue(el("taskSheet.dismiss.task-bench").exists && el("taskSheet.dismiss.task-lint").exists, "✕ on the finished rows")
+            XCTAssertFalse(el("taskSheet.dismiss.task-review").exists, "no ✕ on the running one")
+            let dismissFinished = el("taskSheet.dismissFinished")
+            XCTAssertEqual(dismissFinished.label, "Dismiss Completed")
+            XCTAssertGreaterThanOrEqual(el("taskSheet.dismiss.task-bench").frame.height, 44, "a finger-sized ✕")
+            shot("zkc-24-task-actions-\(theme)")
+
+            // ↑: the sheet closes; the call is brought into view above the box.
+            el("taskSheet.jump.task-bench").tap()
+            XCTAssertTrue(waitFor(5) { !self.el("taskSheet").exists }, "the sheet closed")
+            XCTAssertTrue(waitFor(5) {
+                let s = self.state()
+                let top = Double((s["jumped"] ?? "").split(separator: "@").last ?? "") ?? .nan
+                let vh = Double(s["vh"] ?? "") ?? 0, below = Double(s["insetBottom"] ?? "") ?? 0
+                return s["jumped"]?.hasPrefix("lt1@") == true && top >= 0 && top < vh - below - 20 && s["follow"] == "0"
+            }, "the launching call in view: \(state()["jumped"] ?? "") vh \(state()["vh"] ?? "") inset \(state()["insetBottom"] ?? "")")
+            shot("zkc-25-task-jumped-\(theme)")
+
+            // ✕: that row only.
+            openSheet()
+            el("taskSheet.dismiss.task-bench").tap()
+            XCTAssertTrue(waitFor(5) { !self.el("taskSheet.row.task-bench").exists }, "the benchmark dismissed")
+            XCTAssertTrue(el("taskSheet.row.task-lint").exists, "the other finished row stays")
+            shot("zkc-26-task-dismissed-\(theme)")
+
+            // Dismiss Completed: the finished rows go, the running one stays.
+            dismissFinished.tap()
+            XCTAssertTrue(waitFor(5) { !self.el("taskSheet.row.task-lint").exists && !self.el("taskSheet.finished").exists }, "the finished rows dismissed")
+            XCTAssertFalse(dismissFinished.exists, "nothing left to dismiss")
+            XCTAssertTrue(el("taskSheet.row.task-review").exists, "the running sub-agent stays")
+            shot("zkc-27-completed-dismissed-\(theme)")
+            el("taskSheet.close").tap()
+            XCTAssertTrue(waitFor(5) { !self.el("taskSheet").exists }, "closed")
+            app.terminate()
+
+            // Every task finished: Dismiss All leaves none and closes the sheet.
+            openChat(dark: dark, demo: ["TASKS_DONE"])
+            wait(tasks, 10, "the tasks button")
+            openSheet()
+            XCTAssertFalse(el("taskSheet.running").exists, "nothing runs")
+            XCTAssertEqual(dismissFinished.label, "Dismiss All")
+            shot("zkc-28-dismiss-all-\(theme)")
+            dismissFinished.tap()
+            XCTAssertTrue(waitFor(5) { !self.el("taskSheet").exists }, "the sheet closed")
+            XCTAssertTrue(waitFor(5) { !tasks.exists }, "no task left: no tasks button")
+            shot("zkc-29-all-dismissed-\(theme)")
+            app.terminate()
+        }
     }
 }
