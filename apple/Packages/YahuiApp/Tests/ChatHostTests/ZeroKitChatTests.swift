@@ -1332,6 +1332,7 @@ struct ZeroKitChatTests {
         let snapHeadOpen = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
         let headerHeadOpen = snapHeadOpen.scene.hitRegions.first { $0.id == "tool:rf1" }
         #expect(abs((headerHeadOpen?.rectPt.minY ?? 0) - beforeMinY) < 1.0)
+        let headOpenHeight = try #require(controller.rowsOnScreenForTesting().first { $0.id == "rf1" }).height
 
         // Upgrade rf1 from head:true -> head:false with the SAME revision "1" and full 25-line output (no resize!)
         let fileBody = (1...25).map { "  \($0)\tlet line_\($0) = \($0)" }.joined(separator: "\n")
@@ -1347,7 +1348,11 @@ struct ZeroKitChatTests {
         #expect(abs((headerWholeOpen?.rectPt.minY ?? 0) - beforeMinY) < 1.0)
         let rf1RowIdx = controller.timeline.visibleRows().firstIndex { $0.id == "rf1" }
         #expect(rf1RowIdx != nil)
-        #expect(controller.nestedVerticalZones.contains { $0.id == "tool-scroll:rf1:out" && $0.maxOffsetY > 100 })
+        // The opened row takes the whole item's height; the read's lines scroll inside its box.
+        let wholeOpen = try #require(controller.rowsOnScreenForTesting().first { $0.id == "rf1" })
+        #expect(abs(wholeOpen.height - wholeOpen.freshHeight) < 0.5, "laid out at \(wholeOpen.height), measures \(wholeOpen.freshHeight)")
+        #expect(wholeOpen.height > headOpenHeight + 200, "the row grows by the read: \(headOpenHeight) → \(wholeOpen.height)")
+        #expect(controller.nestedVerticalZones.contains { $0.id == "tool-scroll:rf1:view" && $0.maxOffsetY > 100 })
 
         // Collapse at the exact same cursor position -> header stays pinned
         controller.handleAction(id: "tool:rf1", pointPt: .zero, modifiers: [], clickCount: 1)
@@ -1358,7 +1363,7 @@ struct ZeroKitChatTests {
         let snapCollapsed = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
         let headerCollapsed = snapCollapsed.scene.hitRegions.first { $0.id == "tool:rf1" }
         #expect(abs((headerCollapsed?.rectPt.minY ?? 0) - beforeMinY) < 1.0)
-        #expect(!controller.nestedVerticalZones.contains { $0.id == "tool-scroll:rf1:out" })
+        #expect(!controller.nestedVerticalZones.contains { $0.id == "tool-scroll:rf1:view" })
     }
 
     @MainActor
@@ -1593,7 +1598,7 @@ struct ZeroKitChatTests {
             upserts: [#"{"id":"u3","position":"100","revision":"1","turn_id":"t3","kind":"user_message","blocks":[{"type":"text","body":{"text":"Think"}}]}"#],
             removed: []
         ))
-        #expect(standalone.timeline.visibleRows().contains { $0.id == "working:t3" })
+        #expect(standalone.timeline.visibleRows().contains { $0.id == "working" })
     }
 
     @MainActor

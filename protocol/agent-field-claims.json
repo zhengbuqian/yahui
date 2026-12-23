@@ -297,7 +297,7 @@
     "Item.head": {"use": "control", "note": "A work item without its bodies (surface view, 03.03 §8.1): an opened row whose item is a head says Loading… and asks for the whole item (loadItems ids); a fold's rows are drawn again when it comes (projection.js loadNeeds; worksurface.test.mjs). An item held whole that comes again as its head is read again when its row is open (03.03 §8.3; projection.js forgetUnheld)."},
     "ItemBody.kind": {"use": "control", "note": "Selects the row type."},
     "UserMessage.blocks": {"use": "shown", "note": "Prompt content."},
-    "UserMessage.delivery": {"use": "shown", "note": "Steer / Queued tag."},
+    "UserMessage.delivery": {"use": "shown", "note": "Steer / Queued tag; ZeroKit: one that ends the record and begins no turn goes after the working line, and pairs a held send."},
     "UserMessage.command_id": {"use": "control", "note": "Settles an outbox entry."},
     "AssistantMessage.blocks": {"use": "shown", "note": "Answer content."},
     "AssistantMessage.phase": {"use": "control", "note": "Commentary goes into the work fold.", "via": {"file": "projection.js", "symbol": "phase"}},

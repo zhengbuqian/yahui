@@ -100,6 +100,21 @@ struct ZeroKitToolDetailViewsTests {
         #expect(cleared.extraView?.rows == [Row(kind: .note, text: "Output no longer available")])
     }
 
+    /// A location the opened view already shows is not listed again: a read's file at a line the read draws, an
+    /// edit's file; another file, or a line the read does not draw, is. Before: a second card under the read view
+    /// and under the diff view holding only the path the view's header shows.
+    @Test func locationsTheOpenedViewShowsAreNotListedAgain() throws {
+        let path = "/Users/example/project/Sources/App/Model.swift"
+        let read = try F.toolCall(Self.with(F.read, #""locations":[{"path":"\#(path)","line":121},{"path":"Sources/App/Model.swift"}]"#))
+        #expect(read.view?.kind == .read && read.extraView == nil)
+        let readElsewhere = try F.toolCall(Self.with(F.read, #""locations":[{"path":"\#(path)","line":300},{"path":"/Users/example/project/README.md"}]"#))
+        #expect(readElsewhere.extraView?.rows.map(\.text) == ["\(path):300", "/Users/example/project/README.md"])
+        let edit = try F.toolCall(Self.with(F.edit, #""locations":[{"path":"\#(path)","line":10}]"#))
+        #expect(!edit.diffFiles.isEmpty && edit.extraView == nil)
+        // A call without a view lists them all.
+        #expect(try F.toolCall(Self.located).extraView?.rows.count == 2)
+    }
+
     // MARK: Drawn
 
     /// Opened: questions and choices are drawn as text (no JSON); the plan's Markdown is drawn with its outcome; the

@@ -112,7 +112,7 @@ public enum ZeroKitSend: Equatable, Sendable {
     public struct Box: Equatable, Sendable {
         public var text: String
         public var hasFiles: Bool
-        /// Its own send is on its way or its result is not known.
+        /// Its own send waits for its receipt.
         public var busy: Bool
         /// This device only views the conversation.
         public var readOnly: Bool
@@ -162,6 +162,20 @@ public enum ZeroKitSend: Equatable, Sendable {
         case .submit, .holdForLaunch, .holdForSignIn: return true
         default: return false
         }
+    }
+
+    /// The previous send waits for its receipt (`input_busy`): only Send waits. Its bubble is in the conversation,
+    /// so no line above the box says it and the chips stay as they are.
+    public static func previousSendWaits(_ c: ComposerState) -> Bool {
+        c.sendReason == "input_busy"
+    }
+
+    /// The model and effort chips: set through the agent (`setting.set`) and typed as a command by the composer's
+    /// mode and the gate (`previousSendWaits`).
+    public static func chips(_ c: ComposerState, _ caps: ZeroKitChatTimeline.CapabilitiesState) -> (canSet: Bool, canType: Bool) {
+        let sendWaits = previousSendWaits(c)
+        let canSet = caps.canSetSettings || caps.unavailable["setting.set"] == "input_busy"
+        return (canSet && c.mode == "send", c.mode == "send" && (c.canSend || sendWaits))
     }
 
     /// Sending is off because the agent is signed out: a message sent now is held until the sign-in.

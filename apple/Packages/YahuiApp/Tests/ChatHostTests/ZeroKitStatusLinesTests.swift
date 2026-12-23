@@ -296,23 +296,48 @@ struct ZeroKitStatusLinesTests {
         turn("t1", 100, outcome: "completed"), turn("t2", 200, outcome: "completed"), turn("t3", 300, outcome: "completed"),
     ]
 
-    /// A steered or queued message carries its tag in its bubble, on a line of its own, the bubble wide enough for it;
-    /// with message times on, the time it was sent sits under the bubble. Before: the bubbles had no tag.
-    @Test func steerAndQueuedTagsSitInTheBubbleWithTheDeliveryLineUnderIt() throws {
+    /// A steered or queued message's tag is the line under its bubble, where a sent bubble has its mark and a plain
+    /// message its time, the time after the tag when message times are on; the bubble is a plain one's, as tall and as
+    /// wide. Before: the bubbles had no tag.
+    @Test func steerAndQueuedTagsSitOnTheLineUnderTheBubble() throws {
         for mode in Self.modes {
-            let f = try Fixture(items: Self.markItems, turns: Self.markTurns, light: mode.light, width: mode.width, showTimes: true)
-            let hits = try f.settle(shot: "user-marks-\(mode.name)")
-            let steer = try #require(Self.hit(hits, "msg:u1")), queued = try #require(Self.hit(hits, "msg:u2"))
-            let plain = try #require(Self.hit(hits, "msg:u3")), plainShort = try #require(Self.hit(hits, "msg:u4"))
-            #expect(steer.value == "Steer")
-            #expect(queued.value == "Queued")
-            #expect(plain.value == nil)
-            #expect(steer.rectPt.height > plain.rectPt.height + 10, "the tag takes a line of the bubble")
-            #expect(abs(steer.rectPt.width - plain.rectPt.width) < 0.5, "the text is wider than the tag: the width is the text's")
-            #expect(queued.rectPt.width > plainShort.rectPt.width + 10, "a short message's bubble is as wide as its tag")
-            #expect(abs(steer.rectPt.maxX - plain.rectPt.maxX) < 0.5, "tagged bubbles keep the bubbles' right edge")
-            for id in ["u1", "u2", "u3"] { #expect(f.controller.messageTimeLabelForTesting(id) != nil, "\(id): its time under it") }
-            f.expectLaidOut(mode.name)
+            for showTimes in [true, false] {
+                let f = try Fixture(items: Self.markItems, turns: Self.markTurns, light: mode.light, width: mode.width, showTimes: showTimes)
+                let hits = try f.settle(shot: "user-marks-\(showTimes ? "" : "no-times-")\(mode.name)")
+                let stage = "\(mode.name)\(showTimes ? "" : ", times off")"
+                let steer = try #require(Self.hit(hits, "msg:u1")), queued = try #require(Self.hit(hits, "msg:u2"))
+                let plain = try #require(Self.hit(hits, "msg:u3")), plainShort = try #require(Self.hit(hits, "msg:u4"))
+                #expect(steer.value == "Steer")
+                #expect(queued.value == "Queued")
+                #expect(plain.value == nil)
+                // The bubbles are the plain ones': the tag is not in them.
+                #expect(abs(steer.rectPt.height - plain.rectPt.height) < 0.5, "\(stage): the tag takes no line of the bubble")
+                #expect(abs(steer.rectPt.width - plain.rectPt.width) < 0.5, "\(stage): the width is the text's")
+                #expect(abs(queued.rectPt.width - plainShort.rectPt.width) < 0.5, "\(stage): a short message's bubble is its text's width")
+                #expect(abs(steer.rectPt.maxX - plain.rectPt.maxX) < 0.5, "\(stage): tagged bubbles keep the bubbles' right edge")
+
+                // The line under the bubble: the tag's, the time after it; a plain message's is its time alone, or none.
+                func under(_ id: String, _ bubble: HitRegion) throws -> Float { try #require(f.height(id)) - Float(bubble.rectPt.height) }
+                let steerUnder = try under("u1", steer), queuedUnder = try under("u2", queued), plainUnder = try under("u3", plain)
+                #expect(abs(steerUnder - queuedUnder) < 0.5)
+                if showTimes {
+                    #expect(abs(steerUnder - plainUnder) < 0.5, "\(stage): the tag shares the time's line")
+                } else {
+                    #expect(steerUnder > plainUnder + 10, "\(stage): the tag is a line under the bubble")
+                }
+                let palette = ResolvedColors(theme: f.controller.theme, isLight: mode.light)
+                for (id, tag) in [("u1", "Steer"), ("u2", "Queued")] {
+                    let row = try #require(f.controller.timeline.visibleRows().first { $0.id == id })
+                    guard case .userMessage(_, _, _, _, let delivery) = row.entry.kind else { Issue.record("\(id) is a user message"); continue }
+                    let time: String? = showTimes ? f.controller.messageTimeLabelForTesting(id) : nil
+                    #expect(f.controller.underBubble(row, delivery: delivery, palette: palette)?.words == ([tag, time].compactMap { $0 }.joined(separator: " · ")),
+                            "\(stage): \(id)")
+                }
+                if showTimes {
+                    for id in ["u1", "u2", "u3"] { #expect(f.controller.messageTimeLabelForTesting(id) != nil, "\(id): its time under it") }
+                }
+                f.expectLaidOut(stage)
+            }
         }
     }
 

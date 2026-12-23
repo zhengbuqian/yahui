@@ -850,6 +850,8 @@ public final class ZeroKitChatTimeline {
         /// A run of one task's notices drawn as one row (`entry` the latest): the earlier ones, in their order. The row
         /// keeps the first notice's id, so it stays open as notices join it.
         public var earlier: [Entry] = []
+        /// A message sent that the record does not show yet, or one the agent holds: its mark (nil: a recorded row).
+        public var sent: ZeroKitSentBubble?
 
         public var id: String { earlier.first?.id ?? entry.id }
 
@@ -877,6 +879,14 @@ public final class ZeroKitChatTimeline {
     private var entryIndexById: [String: Int] = [:]
     private var cachedVisibleRows: [DisplayRow]? = nil
     public private(set) var outbox: [OutboxEntryValue] = []
+    /// The bubbles drawn at the conversation's end (`ZeroKitOutboxRows.bubbles`), in the order sent.
+    public private(set) var sent: [ZeroKitSentBubble] = []
+    /// The bubble whose place a recorded user message took, by the message's id: the message keeps the bubble's
+    /// frame (no fade, no move).
+    public private(set) var sentReplaced: [String: String] = [:]
+    /// When a send whose bubble the record's message took was sent, while the working line that came with it carries
+    /// on: the record showed the message before the live state said working (`ZeroKitChatController` bounds it).
+    public private(set) var lineCarriedFrom: String?
     public private(set) var composer = ComposerState(mode: "send", canSend: false)
     public private(set) var isLoadingEarlier = false
     public private(set) var loadError: String?
@@ -948,6 +958,35 @@ public final class ZeroKitChatTimeline {
 
     public func invalidateVisibleRows() {
         cachedVisibleRows = nil
+    }
+
+    /// The bubbles at the conversation's end and the places recorded messages took (a change draws again).
+    public func setSent(_ bubbles: [ZeroKitSentBubble], replaced: [String: String], lineCarriedFrom: String? = nil) {
+        guard bubbles != sent || replaced != sentReplaced || lineCarriedFrom != self.lineCarriedFrom else { return }
+        sent = bubbles
+        sentReplaced = replaced
+        self.lineCarriedFrom = lineCarriedFrom
+        invalidateVisibleRows()
+        revisionCounter &+= 1
+    }
+
+    /// A bubble's row: the user message the record will show, at the end of the content.
+    private func sentRow(_ b: ZeroKitSentBubble) -> DisplayRow? {
+        var obj: [String: Any] = ["id": b.id, "position": "zzzzzy", "revision": "sent-\(b.mark.rawValue)", "kind": "user_message",
+                                  "blocks": [["type": "text", "body": ["text": b.text]]]]
+        if let at = b.sentAt { obj["created_at"] = at }
+        guard let data = try? JSONSerialization.data(withJSONObject: obj), let raw = String(data: data, encoding: .utf8),
+              let parsed = Self.parseItem(raw) else { return nil }
+        var entry = parsed
+        if !b.attachments.isEmpty, case .userMessage(let blocks, let preview, let lines, _, _) = parsed.kind {
+            entry = Entry(id: parsed.id, position: parsed.position, revision: parsed.revision, turnId: nil, createdAt: parsed.createdAt,
+                          kind: .userMessage(blocks: blocks, previewBlocks: preview, totalLines: lines,
+                                             attachments: b.attachments.map { UserAttachment(name: $0) }, delivery: nil),
+                          rawMarkdown: parsed.rawMarkdown, prompt: parsed.prompt)
+        }
+        var row = DisplayRow(entry: entry, indented: false, isExpanded: expandedItemIds.contains(b.id), isLoading: false)
+        row.sent = b
+        return row
     }
 
     public func apply(_ push: ChatPush) {
@@ -1552,8 +1591,17 @@ public final class ZeroKitChatTimeline {
             }
         }
 
+        // The bubbles of messages sent: those sent to an idle agent before the working line, those the agent holds or
+        // that were sent while it worked after it. One sent to an idle agent that waits for its record is this
+        // turn's prompt: the line comes with it at the click, waits for the agent, timed from the send, and is the
+        // same row once the agent works (a refused one takes it with it; unknown or unconfirmed, the live state
+        // decides), also after the record's message takes the bubble's place before the agent works.
+        let waitingSend = sent.last { !$0.held && ($0.mark == .pending || $0.mark == .delivered) }
+        let sendWaits = waitingSend != nil || lineCarriedFrom != nil
+        let waitingSince = waitingSend.map(\.sentAt) ?? lineCarriedFrom
+        var working: DisplayRow?
         // Standalone Working indicator when working with no running fold/tool/streaming message
-        if header.isWorking {
+        if header.isWorking || sendWaits {
             let lastRowIsRunningFold = rows.last?.workStatus?.isRunning == true
                 || rows.contains { $0.workStatus?.isRunning == true && ($0.entry.turnId == nil || $0.entry.turnId == lastTurnId) }
             let lastEntryIsStreamingOrRunning: Bool = {
@@ -1579,28 +1627,47 @@ public final class ZeroKitChatTimeline {
                     }
                     return false
                 }()
-                if hasActiveTurn || onlyPrompt || isCompacting || !lastIsCompletedAssistant {
+                let waits = onlyPrompt || sendWaits
+                // Working while it holds a message: the line goes above the held bubbles.
+                let holds = sent.contains(where: \.held)
+                if !header.isWorking || hasActiveTurn || waits || holds || isCompacting || !lastIsCompletedAssistant {
                     let label: String
                     if isCompacting {
                         label = "Compacting context…"
-                    } else if onlyPrompt {
+                    } else if waits {
                         label = "Waiting for \(header.agentName ?? "the agent")…"
                     } else {
                         label = "Thinking…"
                     }
-                    let since = header.activitySince ?? lastTurnId.flatMap { turnsById[$0]?.startedAt }
+                    // Not working yet, the activity's `since` is the idle state's: the send's time alone.
+                    var since = header.isWorking ? header.activitySince ?? lastTurnId.flatMap { turnsById[$0]?.startedAt } : nil
+                    if let sentAt = waitingSince, let d = ZeroKitBanner.date(sentAt),
+                       since.flatMap(ZeroKitBanner.date).map({ $0 < d }) ?? true {
+                        since = sentAt
+                    }
+                    // One id across turns: the line stays where it is when the record takes the sent message.
                     let workEntry = Entry(
-                        id: "working:\(lastTurnId ?? "live")",
+                        id: "working",
                         position: "zzzzzz",
                         revision: "\(revisionCounter)",
                         turnId: lastTurnId,
                         createdAt: since,
-                        kind: .workingStatus(label: label, isWaitingDots: onlyPrompt && !isCompacting, startedAt: since)
+                        kind: .workingStatus(label: label, isWaitingDots: waits && !isCompacting, startedAt: since)
                     )
-                    rows.append(DisplayRow(entry: workEntry, indented: false, isExpanded: false, isLoading: true))
+                    working = DisplayRow(entry: workEntry, indented: false, isExpanded: false, isLoading: true)
                 }
             }
         }
+        // The working line stands before every message the agent holds at the end, recorded or not: the record
+        // taking a held bubble keeps its frame.
+        var heldRecorded: [DisplayRow] = []
+        if working != nil {
+            while let last = rows.last, isHeldAtEnd(last, entriesByTurn: entriesByTurn) { heldRecorded.insert(rows.removeLast(), at: 0) }
+        }
+        rows += sent.filter { !$0.held }.compactMap(sentRow)
+        if let working { rows.append(working) }
+        rows += heldRecorded
+        rows += sent.filter(\.held).compactMap(sentRow)
 
         rows = withTurnLines(rows, entriesByTurn: entriesByTurn, answerIdByTurn: answerIdByTurn, lastTurnId: lastTurnId)
 
@@ -1612,6 +1679,14 @@ public final class ZeroKitChatTimeline {
 
         cachedVisibleRows = rows
         return rows
+    }
+
+    /// A recorded user message the agent took as it worked (`delivery`) that does not begin a turn of its own: held
+    /// in the running turn, not its prompt.
+    private func isHeldAtEnd(_ row: DisplayRow, entriesByTurn: [String: [Entry]]) -> Bool {
+        guard case .userMessage(_, _, _, _, let delivery) = row.entry.kind, delivery != nil else { return false }
+        guard let tid = row.entry.turnId, turnsById[tid] != nil else { return true }
+        return entriesByTurn[tid]?.first?.id != row.entry.id
     }
 
     /// `rows` with the lines of their turns: an origin line above a turn's first row, an outcome line under its last
@@ -2602,7 +2677,8 @@ public final class ZeroKitChatTimeline {
             ))
         }
 
-        var extra = Self.locationRows(obj["locations"] as? [[String: Any]] ?? [])
+        var extra = Self.locationRows(obj["locations"] as? [[String: Any]] ?? [], views: [view].compactMap { $0 } + contentViews,
+                                      diffPaths: diffFiles.flatMap { [$0.path] + [$0.moveTo].compactMap { $0 } })
         if (obj["output_cleared"] as? Bool) == true { extra.append(ToolViewRow(kind: .note, text: "Output no longer available")) }
 
         return .toolCall(ToolCallData(

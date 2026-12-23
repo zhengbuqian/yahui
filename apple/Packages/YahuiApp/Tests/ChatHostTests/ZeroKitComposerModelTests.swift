@@ -203,32 +203,87 @@ struct ZeroKitComposerModelTests {
 
     // MARK: - Its own send
 
-    @Test func itsOwnSendLocksTheTextThenClearsItWhenDelivered() async {
-        let (m, s) = make(header(), draft: "hello")
-        let t = m.send(force: false)
-        let sending = box(m)
-        #expect(sending.locked && !sending.fieldEditable)
-        #expect(sending.control == ComposerBox.Control(look: .sending, enabled: false, label: "Sending"))
-        await t?.value
-        let done = box(m)
-        #expect(!done.locked)
-        #expect(done.text == "")
-        #expect(s.calls == ["send:hello:false"])
+    /// The conversation's side of a send: the bubbles begun and ended.
+    @MainActor final class RecordingBubbles: ZeroKitSentBubbles {
+        var begun: [String] = []
+        var ended: [(id: String, receipt: String, withdraw: Bool)] = []
+        func beginSend(_ text: String, attachments: [String], attachmentIds: [String]) -> String {
+            begun.append(text)
+            return "sent:local-\(begun.count)"
+        }
+        func endSend(_ id: String, receipt: SendReceipt, withdraw: Bool) { ended.append((id, receipt.receipt, withdraw)) }
     }
 
-    @Test func aRefusedSendKeepsTheTextAndSaysNotSentWithItsActions() async {
+    private var settingCatalog: ZeroKitCommandCatalog {
+        ZeroKitCommandCatalog(settings: [.init(category: "model", switchKind: "command", scope: "default",
+                                               options: [.init(value: "model-a", label: "Model A"), .init(value: "model-b", label: "Model B")])])
+    }
+
+    @Test func itsOwnSendClearsTheBoxAtTheClickAndOnlySendWaits() async {
+        var h = header(available: ["prompt.submit", "setting.set"])
+        h.infoSettings = [.init(category: "model", value: "model-a", label: "model-a")]
+        let (m, s) = make(h, draft: "hello")
+        m.setCatalog(settingCatalog)
+        let bubbles = RecordingBubbles()
+        m.bubbles = bubbles
+        let t = m.send(force: false)
+        // The click: the bubble is begun and the box is empty and editable in the same turn.
+        #expect(bubbles.begun == ["hello"])
+        var b = box(m)
+        #expect(b.text == "" && b.fieldEditable && !b.locked)
+        #expect(b.control == ComposerBox.Control(look: .sending, enabled: false, label: "Sending"))
+        // The previous send holds the terminal (`input_busy`): no line above the box, the chips as they are.
+        var busy = h
+        busy.capabilities.available = []
+        busy.capabilities.unavailable = ["prompt.submit": "input_busy", "setting.set": "input_busy"]
+        m.update(header: busy, outbox: [], composer: ComposerState(mode: "send", canSend: false, sendReason: "input_busy"))
+        m.input("next one")
+        b = box(m)
+        #expect(b.text == "next one" && b.fieldEditable)
+        #expect(b.hint == nil && b.status == nil)
+        #expect(b.chip("model")?.action == "menu")
+        // Only Send waits: Enter keeps the text in the box.
+        #expect(m.send(force: false) == nil)
+        #expect(box(m).text == "next one")
+        await t?.value
+        #expect(s.calls == ["send:hello:false"])
+        #expect(bubbles.ended.map(\.withdraw) == [false])
+        #expect(box(m).text == "next one" && !m.sending)
+    }
+
+    @Test func refusedWithAnEmptyBoxTheTextComesBackWithTheReason() async {
+        for overridable in [true, false] {
+            let (m, s) = make(header(), draft: "hello")
+            let bubbles = RecordingBubbles()
+            m.bubbles = bubbles
+            s.sendReceipt = SendReceipt(receipt: "refused", reason: "menu_open", commandId: "c9", overridable: overridable)
+            await m.send(force: false)?.value
+            let b = box(m)
+            #expect(b.text == "hello" && b.fieldEditable)
+            #expect(b.status?.bad == true && b.status?.head == "Not sent")
+            #expect(b.status?.words == "A menu is open in Agent's terminal")
+            #expect(b.status?.acts.map(\.act) == ["open-terminal"] + (overridable ? ["anyway"] : []) + ["dismiss-receipt"])
+            // Withdrawn: its bubble goes and its entry is let go.
+            #expect(bubbles.ended.map(\.withdraw) == [true])
+            #expect(s.calls == ["send:hello:false", "dismiss:c9"])
+            m.act("dismiss-receipt")
+            #expect(box(m).status == nil)
+        }
+    }
+
+    @Test func refusedWithTextInTheBoxNothingIsOverwritten() async {
         let (m, s) = make(header(), draft: "hello")
+        let bubbles = RecordingBubbles()
+        m.bubbles = bubbles
         s.sendReceipt = SendReceipt(receipt: "refused", reason: "menu_open", commandId: "c9", overridable: true)
-        await m.send(force: false)?.value
+        let t = m.send(force: false)
+        m.input("something else")
+        await t?.value
         let b = box(m)
-        #expect(b.text == "hello" && b.fieldEditable)
-        #expect(b.status?.bad == true)
-        #expect(b.status?.head == "Not sent")
-        #expect(b.status?.words == "A menu is open in Agent's terminal")
-        #expect(b.status?.acts.map(\.act) == ["open-terminal", "anyway", "dismiss-receipt"])
-        #expect(s.calls == ["send:hello:false", "dismiss:c9"])
-        m.act("dismiss-receipt")
-        #expect(box(m).status == nil)
+        #expect(b.text == "something else" && b.status == nil)
+        // The bubble stays, marked Not sent, its entry kept for its actions.
+        #expect(bubbles.ended.map(\.withdraw) == [false])
+        #expect(s.calls == ["send:hello:false"])
     }
 
     @Test func aRefusalForAnUnsupportedVersionSaysSoWithItsDetails() async {
@@ -241,28 +296,17 @@ struct ZeroKitComposerModelTests {
         #expect(b.status?.details == ComposerBox.Status.Details(screenShape: "box:3", agentVersion: "1.2.0"))
     }
 
-    @Test func anUnknownResultOffersCheckAndUnblockThenUnconfirmedOffersRetry() async {
+    @Test func anUnknownOrUnconfirmedResultIsTheBubblesNotTheBoxs() async {
         let (m, s) = make(header(), draft: "hello")
         s.sendReceipt = SendReceipt(receipt: "unknown", commandId: "c3")
-        let entry = OutboxEntryValue(commandId: "c3", kind: "prompt.submit", text: "hello", receipt: "unknown")
-        let task = m.send(force: false)
-        m.update(header: header(), outbox: [entry], composer: ComposerState(mode: "send", canSend: true))
-        await task?.value
-        var b = box(m)
-        #expect(b.locked)
-        #expect(b.status?.head == "Result unknown")
-        #expect(b.status?.acts.map(\.act) == ["check", "resolve"])
-        await m.act("check")?.value
-        #expect(s.calls.last == "check:c3")
-        var lost = entry; lost.unconfirmed = "source_lost"
-        m.update(header: header(), outbox: [lost], composer: ComposerState(mode: "send", canSend: true))
-        b = box(m)
-        #expect(b.status?.head == "Couldn't confirm delivery")
-        #expect(b.status?.words == "Agent may not have it")
-        #expect(b.status?.acts.map(\.act) == ["retry", "dismiss"])
-        await m.act("retry")?.value
-        #expect(s.calls.last == "retry:c3")
-        #expect(box(m).text == "" && !box(m).locked)
+        await m.send(force: false)?.value
+        for e in [OutboxEntryValue(commandId: "c3", kind: "prompt.submit", text: "hello", receipt: "unknown"),
+                  OutboxEntryValue(commandId: "c3", kind: "prompt.submit", text: "hello", receipt: "delivered", unconfirmed: "source_lost")] {
+            m.update(header: header(), outbox: [e], composer: ComposerState(mode: "send", canSend: true))
+            m.input("next")
+            let b = box(m)
+            #expect(b.status == nil && b.fieldEditable && b.control.enabled)
+        }
     }
 
     // MARK: - Model, effort, context, links
@@ -563,8 +607,8 @@ struct ZeroKitComposerModelTests {
         link.dropText("quoted", quote: true)
         #expect(m.draft == "hi\n\n> quoted")
         link.send()
-        #expect(m.locked)
-        while m.locked { await Task.yield() }
+        #expect(m.sending)
+        while m.sending { await Task.yield() }
         #expect(s.calls == ["send:hi\n\n> quoted:false"])
         #expect(link.pane?.machineId == "machine-a")
         #expect(ComposerBox.decode(link.stateJSON ?? "")?.text == "")

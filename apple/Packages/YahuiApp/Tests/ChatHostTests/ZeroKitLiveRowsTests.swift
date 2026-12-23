@@ -310,6 +310,26 @@ struct ZeroKitLiveRowsTests {
         #expect(Set(f.dismissed) == ["t3@2026-01-01T09:00:00Z", "t2@2026-01-01T10:00:00Z"])
     }
 
+    /// The tasks sheet's ✕, Dismiss Completed and ↑ go through the box's link to the composer model: the same
+    /// dismissals and the same jump as the Mac's tasks card.
+    @Test func theTasksSheetsActionsGoThroughTheLink() throws {
+        let f = try Fixture(height: 420, live: Self.live(tasks: Self.tasks))
+        f.controller.inputIdiom = .touch
+        f.controller.hostComposer()
+        f.controller.composer.update(header: f.controller.timeline.header, outbox: [], composer: f.controller.timeline.composer)
+        let link = f.controller.composerLink
+        link.dismissTask("t3")
+        #expect(Set(f.dismissed) == ["t3@2026-01-01T09:00:00Z", "t2@2026-01-01T10:00:00Z"])
+        link.jumpToTask("t1")
+        #expect(f.controller.liveJumpFlash?.rowId == "i3")
+        let g = try Fixture(live: Self.live(tasks: Self.tasks))
+        g.controller.inputIdiom = .touch
+        g.controller.hostComposer()
+        g.controller.composer.update(header: g.controller.timeline.header, outbox: [], composer: g.controller.timeline.composer)
+        g.controller.composerLink.dismissFinishedTasks()
+        #expect(Set(g.dismissed) == ["t3@2026-01-01T09:00:00Z", "t2@2026-01-01T10:00:00Z"])
+    }
+
     // MARK: - Pictures
 
     /// Each piece alone and all together, light and dark, wide and narrow (several at a narrow width: chips), closed

@@ -481,6 +481,24 @@ import Testing
         #expect(Self.state(Self.tasks(Array(Self.someTasks[2...3]))).tasksButton == 0)
     }
 
+    /// A row offers ✕ and ↑ only where it says so; a backend that sends neither (the chat page) gets neither, and no
+    /// Dismiss Completed. Dismiss All once every row can be dismissed.
+    @Test func theSheetsDismissAndJumpAreOfferedByTheRowsFields() throws {
+        var rows = Self.someTasks
+        let plain = try #require(Self.state(Self.tasks(rows)).tasks)
+        #expect(plain.rows.allSatisfy { !$0.dismissable && !$0.jumps } && plain.dismissFinished == nil)
+        for i in rows.indices {
+            rows[i]["dismissable"] = rows[i]["group"] as? String == "done"
+            rows[i]["jump"] = rows[i]["id"] as? String == "sa-1"
+        }
+        let t = try #require(Self.state(Self.tasks(rows)).tasks)
+        #expect(t.rows.filter(\.dismissable).map(\.id) == ["old-1", "old-2"])
+        #expect(t.rows.filter(\.jumps).map(\.id) == ["sa-1"])
+        #expect(t.dismissFinished == .completed)
+        let done = try #require(Self.state(Self.tasks(Array(rows[2...3]))).tasks)
+        #expect(done.dismissFinished == .all)
+    }
+
     @Test func theSheetHasRunningAndFinishedSectionsAndOnlySubAgentRowsOpen() throws {
         let t = try #require(Self.state(Self.tasks(Self.someTasks)).tasks)
         let s = t.sections

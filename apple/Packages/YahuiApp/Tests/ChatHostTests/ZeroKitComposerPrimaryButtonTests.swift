@@ -1,8 +1,9 @@
 import Testing
 @testable import ChatHost
 
-/// The message box's one primary button (Mac and touch): Stop while the box is empty and Stop can be sent, otherwise
-/// Send, off while there is nothing it can send.
+/// The message box's one primary button (Mac and touch): Stop while the box is empty and Stop can be sent, also while
+/// its own send waits for its receipt (the box cleared at the click), otherwise Send, off while there is nothing it
+/// can send or its own send waits.
 @Suite("ZeroKit composer primary button")
 struct ZeroKitComposerPrimaryButtonTests {
     struct Input: CustomStringConvertible {
@@ -21,12 +22,11 @@ struct ZeroKitComposerPrimaryButtonTests {
         }
     }
 
-    /// The chat page's rule written out on its own: `canInterrupt` (the capabilities list `agent.interrupt` and the
-    /// composer sends), `sendIsStop` (no text, no attachment, can interrupt), and `sendState`'s kind and disabled.
-    static func pageRule(_ i: Input) -> ComposerPrimaryButton {
+    /// The rule written out on its own: `canInterrupt` (the capabilities list `agent.interrupt` and the composer
+    /// sends), Stop with no text and no attachment whatever its own send does, and Send's kind and disabled.
+    static func rule(_ i: Input) -> ComposerPrimaryButton {
         let canInterrupt = i.mode == "send" && i.interruptAvailable
-        let sendIsStop = !i.hasText && !i.hasFiles && canInterrupt
-        let stopping = !i.ownSend && sendIsStop
+        let stopping = !i.hasText && !i.hasFiles && canInterrupt
         let disabled: Bool
         if i.mode != "send" { disabled = true }
         else if stopping { disabled = false }
@@ -36,14 +36,14 @@ struct ZeroKitComposerPrimaryButtonTests {
         return ComposerPrimaryButton(kind: stopping ? .stop : .send, enabled: !disabled)
     }
 
-    @Test func everyCombinationFollowsThePageRule() {
+    @Test func everyCombinationFollowsTheRule() {
         var n = 0
         for mode in ["send", "readonly"] {
             for bits in 0..<(1 << 7) {
                 let b = { (k: Int) in bits & (1 << k) != 0 }
                 let i = Input(mode: mode, canSend: b(0), interruptAvailable: b(1), hasText: b(2), hasFiles: b(3),
                               failedFile: b(4), ownSend: b(5), dialogOpen: b(6))
-                #expect(i.button() == Self.pageRule(i), "\(i)")
+                #expect(i.button() == Self.rule(i), "\(i)")
                 n += 1
             }
         }
@@ -69,7 +69,8 @@ struct ZeroKitComposerPrimaryButtonTests {
             ("running, Stop not offered, empty", Input(interruptAvailable: false), off),
             ("running, Stop not offered, text", Input(interruptAvailable: false, hasText: true), send),
             ("its own send on its way", Input(interruptAvailable: true, hasText: true, ownSend: true), off),
-            ("its own send on its way, empty", Input(interruptAvailable: true, ownSend: true), off),
+            ("its own send on its way, empty, running", Input(interruptAvailable: true, ownSend: true), stop),
+            ("its own send on its way, empty, idle", Input(ownSend: true), off),
             ("a dialog open, text", Input(hasText: true, dialogOpen: true), off),
             ("a dialog open, empty, running", Input(interruptAvailable: true, dialogOpen: true), stop),
             ("read only", Input(mode: "readonly", interruptAvailable: true), off),

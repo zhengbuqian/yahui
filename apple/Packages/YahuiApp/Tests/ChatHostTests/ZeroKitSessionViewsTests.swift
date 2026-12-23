@@ -627,8 +627,9 @@ struct ZeroKitSessionViewsTests {
 
     // MARK: - Queued at the agent
 
-    /// The messages the agent holds are listed after the transcript with Edit and Send now as the capabilities offer;
-    /// one Yahui's own outbox row draws is not listed twice; the list goes when the queue drains, and so does its space.
+    /// The messages the agent holds are user bubbles at the conversation's end, after the recorded transcript and the
+    /// working line, in the order held, each with Edit and Send now as the capabilities offer on the line under it;
+    /// one Yahui's own send draws is not drawn twice; they go when the queue drains, and so does their space.
     @Test func messagesQueuedAtTheAgentAreListedAndGoWhenTheQueueDrains() async throws {
         let f = try Fixture(live: Self.queueLive, rows: 2)
         for light in [true, false] {
@@ -641,12 +642,21 @@ struct ZeroKitSessionViewsTests {
         let ids = Self.ids(hits)
         #expect(ids.isSuperset(of: ["agentq-edit:q1", "agentq-steer:q1", "agentq-edit:q2", "agentq-steer:q2"]))
         #expect(f.controller.sessionActions["agentq-edit:q2"] == .queuedEdit("Then update the notes"))
-        // The rows sit below the transcript and do not overlap each other.
+        // The bubbles follow the transcript and the working line; each one's actions are under it, above the next.
+        #expect(f.controller.cachedRows.suffix(3).map(\.id) == ["working", "sent:q:q1", "sent:q:q2"])
+        let rows = f.controller.rowsOnScreenForTesting()
+        #expect(rows.suffix(3).map(\.id) == ["working", "sent:q:q1", "sent:q:q2"], "on screen")
+        for p in rows { #expect(abs(p.height - p.freshHeight) < 0.5, "\(p.id) is laid out at \(p.height), measures \(p.freshHeight)") }
+        for (a, b) in zip(rows, rows.dropFirst()) { #expect(a.screenTop + a.height <= b.screenTop + 0.5, "\(a.id) ends below \(b.id)'s top") }
+        let b1 = try #require(hits.first { $0.id == "msg:sent:q:q1" }).rectPt
+        let b2 = try #require(hits.first { $0.id == "msg:sent:q:q2" }).rectPt
         let q1 = try #require(hits.first { $0.id == "agentq-steer:q1" }).rectPt
         let q2 = try #require(hits.first { $0.id == "agentq-steer:q2" }).rectPt
-        #expect(q2.minY >= q1.maxY)
-        let lastLine = try #require(f.controller.textSelection.lines.map(\.rectPt.maxY).max())
-        #expect(q1.minY >= lastLine)
+        let recordedEnd = try #require(f.controller.textSelection.lines.filter { $0.blockID == "i0" || $0.blockID == "i1" }.map(\.rectPt.maxY).max())
+        #expect(b1.minY >= recordedEnd, "the first held bubble starts at \(b1.minY), the transcript ends at \(recordedEnd)")
+        #expect(f.controller.textSelection.lines.filter { $0.blockID == "sent:q:q1" }.map(\.text) == ["Also run the linter"])
+        #expect(q1.minY >= b1.maxY && q1.maxY <= b2.minY, "q1's actions at \(q1), between its bubble \(b1) and the next \(b2)")
+        #expect(q2.minY >= b2.maxY)
         f.click("agentq-steer:q1")
         await f.wait("steered") { f.conversation.steered == 1 }
         // A held message naming Yahui's own send is that send's row.

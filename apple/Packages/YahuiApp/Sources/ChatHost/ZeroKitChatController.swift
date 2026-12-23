@@ -553,13 +553,43 @@ import simd
     /// The outbox entries drawn at the transcript's end (`ZeroKitOutboxRows`), taken once per layout: the layout's
     /// height and the drawing use the same list.
     private var drawnOutbox: [OutboxEntryValue] = []
-    /// `drawnOutbox` as last worked out: the timeline's revision and the composer's own send it was worked out for.
-    private var drawnOutboxKey: (revision: UInt64, own: ZeroKitOutboxRows.Own?)?
+    /// `drawnOutbox` as last worked out: the timeline's revision, the local sends and the messages waiting here it was
+    /// worked out for.
+    private var drawnOutboxKey: (revision: UInt64, local: [ZeroKitOutboxRows.Local], waiting: [ZeroKitHeldMessage], signedIn: Bool)?
+    /// The message boxes' sends, drawn as bubbles from the click until their outbox entry leaves.
+    private var localSends: [ZeroKitOutboxRows.Local] = []
+    private var localSendSeq = 0
+    /// Refused sends whose text went back into the box: never drawn, until their entry leaves the outbox.
+    private var withdrawnSends: Set<String> = []
+    /// Per command id, when its entry was first seen and whether the agent worked then.
+    private var seenSends: [String: ZeroKitOutboxRows.Seen] = [:]
+    /// The Mac message box holds text: a refused bubble's Edit (which puts its text there) is not offered.
+    public var composerHasText = false
     /// Per command id, the last item's position when its outbox entry was first seen (nil: no items then): a
     /// delivered prompt leaves the transcript's end once a user message recorded after that has its text.
     private var sentAfter: [String: ZeroKitChatTimeline.PositionKey?] = [:]
-    /// The outbox's command ids when the composer's own send left, until the receipt names its command.
-    private var outboxAtOwnSend: Set<String> = []
+    /// A drawn bubble whose prompt left the outbox before the record's update showed it (the client library lets a
+    /// prompt go once the record shows it; the conversation's update may come after): drawn on as it was until the
+    /// record's message takes its place, the message box takes its text back, or `handOverWait` passes.
+    private struct Departed {
+        var bubble: ZeroKitSentBubble
+        var entry: OutboxEntryValue
+        var after: ZeroKitChatTimeline.PositionKey?
+        var until: Date
+    }
+    private var departedSends: [Departed] = []
+    /// How long a bubble whose entry left waits for the record's update.
+    static let handOverWait: TimeInterval = 5
+    /// The working line that came with a send to an idle agent, carried on after the record's message took the
+    /// bubble's place and before the live state says working: while that message's turn has not ended, at most
+    /// `lineWait` after the send (a turn the record leaves active with no work must not keep "Waiting for…").
+    private var lineCarry: (message: String, sentAt: String, until: Date)?
+    static let lineWait: TimeInterval = 30
+    /// The bubbles (by row id) of sends the live state said working after: their line follows the live state.
+    private var workedSends: Set<String> = []
+    /// The time the hand-over and the line's bound are measured by.
+    var clock: () -> Date = { Date() }
+    private var handOverWake: DispatchWorkItem?
     private var userAttachmentPaths: [String: String] = [:]
     private var subagentActions: [String: (conversationId: String, title: String)] = [:]
     var interactiveHitIds: Set<String> = []
@@ -572,7 +602,6 @@ import simd
         self.paneId = paneId
         self.model = model
         wireComposer()
-        observeOwnSend()
         followLaunch()
         // Message times say the date only for other days: the local date changing (the app left open overnight)
         // labels them again.
@@ -656,6 +685,8 @@ import simd
             dropTouchSelection()
             anchoredRowID = nil
             anchoredRowScreenY = 0
+            departedSends.removeAll()
+            lineCarry = nil
             if let s = newSession {
                 let rawPos = model?.chats.position(machineId: machineId, paneId: paneId, conversationId: s.conversationId)
                 lastSavedPositionJSON = rawPos
@@ -730,6 +761,8 @@ import simd
             dropTouchSelection()
             isAutoFollow = true
             taskDoneSeen.removeAll()
+            departedSends.removeAll()
+            lineCarry = nil
         } else if wasNearBottom {
             isAutoFollow = true
         }
@@ -931,37 +964,133 @@ import simd
     /// Marks where the record stood for each outbox entry seen for the first time; forgets entries gone.
     private func noteSends() {
         let ids = Set(timeline.outbox.map(\.commandId))
+        // A drawn prompt whose entry left while delivered (on its way to the agent, held or taken) left because the
+        // record shows it: its bubble stays until the record's update does.
+        if !timeline.orderedEntries.isEmpty || !timeline.outbox.isEmpty {
+            for b in timeline.sent {
+                guard let e = b.entry, e.kind == "prompt.submit", !ids.contains(e.commandId), !withdrawnSends.contains(e.commandId),
+                      [ZeroKitSentBubble.Mark.delivered, .taken, .queued, .steer].contains(b.mark), let after = sentAfter[e.commandId],
+                      !departedSends.contains(where: { $0.entry.commandId == e.commandId }) else { continue }
+                departedSends.append(Departed(bubble: b, entry: e, after: after, until: clock().addingTimeInterval(Self.handOverWait)))
+            }
+        }
+        // Once the agent works the live state draws the line.
+        if timeline.header.isWorking {
+            lineCarry = nil
+            for b in timeline.sent where !b.held { workedSends.insert(b.id) }
+            for l in localSends { workedSends.insert(l.id) }
+        }
         sentAfter = sentAfter.filter { ids.contains($0.key) }
+        seenSends = seenSends.filter { ids.contains($0.key) }
         let last = timeline.orderedEntries.last?.positionKey
         for o in timeline.outbox where sentAfter[o.commandId] == nil {
             sentAfter[o.commandId] = .some(last)
+            seenSends[o.commandId] = .init(at: Self.isoNow(), working: timeline.header.isWorking)
         }
+        for o in timeline.outbox where o.queue != nil { seenSends[o.commandId]?.heldAs = o.queue }
     }
 
-    /// The composer's own send as the outbox rows exclude it (only the touch message box sends through the model).
-    private var ownSend: ZeroKitOutboxRows.Own? {
-        guard let o = composer.own else { return nil }
-        return o.id.map { .command($0) } ?? .before(outboxAtOwnSend)
+    static func isoNow() -> String {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.string(from: Date())
     }
 
-    /// Works out `drawnOutbox` for this layout (again only when the timeline or the composer's own send changed).
+    /// A message box sent a prompt (`ZeroKitPromptSend`): its bubble is drawn from this frame on, in its final place,
+    /// with the conversation at its end when the user asked for that. The send's id.
+    @discardableResult
+    public func beginSend(_ text: String, attachments: [String], attachmentIds: [String] = []) -> String {
+        localSendSeq += 1
+        let id = "sent:local-\(localSendSeq)"
+        localSends.append(.init(id: id, text: text, attachments: attachments, attachmentIds: attachmentIds, sentAt: Self.isoNow(),
+                                whileWorking: timeline.header.isWorking, earlier: Set(timeline.outbox.map(\.commandId))))
+        captureScrollAnchor()
+        if model?.preferences.scrollToBottomOnSend == true { snapToLatest() }
+        requestRender(immediateWake: true)
+        return id
+    }
+
+    /// A send's receipt: it names the send's command. Refused with `withdraw` (its text went back into the box), or
+    /// refused before any command, the bubble is withdrawn (`ZeroKitPromptSend` lets the entry go).
+    public func endSend(_ id: String, receipt: SendReceipt, withdraw: Bool) {
+        guard let i = localSends.firstIndex(where: { $0.id == id }) else { return }
+        localSends[i].commandId = receipt.commandId ?? localSends[i].commandId
+        if receipt.receipt == "refused" && (withdraw || receipt.commandId == nil) {
+            localSends.remove(at: i)
+            if let cmd = receipt.commandId { withdrawnSends.insert(cmd) }
+        }
+        requestRender(immediateWake: true)
+    }
+
+    /// Works out `drawnOutbox` and the bubbles for this layout (again only when the timeline, the local sends or the
+    /// messages waiting here changed).
     private func refreshDrawnOutbox() {
-        let own = ownSend
-        if let k = drawnOutboxKey, k.revision == timeline.revisionCounter, k.own == own { return }
-        let recorded = ZeroKitOutboxRows.recorded(timeline.outbox, entries: timeline.orderedEntries, after: sentAfter)
-        drawnOutbox = ZeroKitOutboxRows.rows(timeline.outbox, own: own, recorded: recorded)
-        drawnOutboxKey = (timeline.revisionCounter, own)
+        let waiting = launch == nil ? heldMessages : []
+        let signedIn = canSendHeld
+        if let k = drawnOutboxKey, k.revision == timeline.revisionCounter, k.local == localSends, k.waiting == waiting,
+           k.signedIn == signedIn { return }
+        withdrawnSends = withdrawnSends.filter { c in timeline.outbox.contains { $0.commandId == c } }
+        let outbox = timeline.outbox.filter { !withdrawnSends.contains($0.commandId) }
+        // A local send keeps the entry it was first paired with, and leaves with it.
+        let paired = ZeroKitOutboxRows.pairs(outbox, local: localSends)
+        for i in localSends.indices where localSends[i].commandId == nil {
+            localSends[i].commandId = paired[localSends[i].id]?.commandId
+        }
+        localSends.removeAll { l in l.commandId.map { c in !outbox.contains { $0.commandId == c } } ?? false }
+        let now = clock()
+        departedSends.removeAll { $0.until <= now }
+        let shownDeparted = ZeroKitOutboxRows.recorded(departedSends.map(\.entry), entries: timeline.orderedEntries,
+                                                       after: Dictionary(departedSends.map { ($0.entry.commandId, $0.after) }, uniquingKeysWith: { a, _ in a }),
+                                                       within: true)
+        let claimed = Set(shownDeparted.values)
+        let recorded = ZeroKitOutboxRows.recorded(outbox, entries: timeline.orderedEntries.filter { !claimed.contains($0.id) }, after: sentAfter)
+        drawnOutbox = ZeroKitOutboxRows.rows(outbox)
+        let previous = timeline.sent
+        var bubbles = departedSends.filter { shownDeparted[$0.entry.commandId] == nil }.map(\.bubble)
+        bubbles += ZeroKitOutboxRows.bubbles(outbox, queue: timeline.header.queue, local: localSends,
+                                             recorded: Set(recorded.keys), seen: seenSends)
+        // Messages waiting here for the launch or the sign-in: the same bubble, with their words and actions.
+        bubbles += waiting.map { m in
+            ZeroKitSentBubble(id: "sent:held:\(m.id)", text: m.text, attachments: [], sentAt: nil, mark: .waiting, held: true,
+                              waiting: m, note: m.badge(signedIn: m.until == .signIn && signedIn))
+        }
+        var rowOf = Dictionary(localSends.compactMap { l in l.commandId.map { ($0, l.id) } }, uniquingKeysWith: { a, _ in a })
+        for d in departedSends { rowOf[d.entry.commandId] = d.bubble.id }
+        var replaced: [String: String] = [:]
+        for (cmd, item) in shownDeparted.merging(recorded, uniquingKeysWith: { a, _ in a }) where replaced[item] == nil {
+            replaced[item] = rowOf[cmd] ?? "sent:\(cmd)"
+        }
+        departedSends.removeAll { shownDeparted[$0.entry.commandId] != nil }
+        // The record's message took the place of a bubble sent to an idle agent before the agent works: the line
+        // that came with the bubble carries on.
+        for (item, id) in replaced where !workedSends.contains(id) && !timeline.header.isWorking {
+            guard let b = previous.first(where: { $0.id == id }), !b.held, b.mark == .pending || b.mark == .delivered,
+                  let at = b.sentAt, let d = ZeroKitBanner.date(at) else { continue }
+            lineCarry = (item, at, d.addingTimeInterval(Self.lineWait))
+        }
+        if let c = lineCarry {
+            let turn = timeline.itemsById[c.message]?.turnId.flatMap { timeline.turnsById[$0] }
+            if timeline.itemsById[c.message] == nil || turn.map({ $0.state != "active" }) == true || now >= c.until { lineCarry = nil }
+        }
+        let live = Set(localSends.map(\.id) + bubbles.map(\.id))
+        workedSends = workedSends.filter { live.contains($0) }
+        // Kept while the entry is in the outbox; the frames it hands over are the drawn bubbles' or already taken.
+        timeline.setSent(bubbles, replaced: replaced, lineCarriedFrom: lineCarry?.sentAt)
+        drawnOutboxKey = (timeline.revisionCounter, localSends, waiting, signedIn)
+        wakeForHandOver(now: now)
     }
 
-    /// The composer's own send changing (sent, its command named, settled) changes the rows: draw again.
-    private func observeOwnSend() {
-        withObservationTracking { _ = composer.own } onChange: { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                self.requestRender(immediateWake: true)
-                self.observeOwnSend()
-            }
+    /// A layout again when a waiting bubble's or a carried line's time is up.
+    private func wakeForHandOver(now: Date) {
+        handOverWake?.cancel()
+        handOverWake = nil
+        guard let next = (departedSends.map(\.until) + [lineCarry?.until].compactMap { $0 }).min() else { return }
+        let item = DispatchWorkItem { [weak self] in
+            self?.timeline.bumpLayoutRevision()
+            self?.requestRender(immediateWake: true)
         }
+        handOverWake = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, next.timeIntervalSince(now)), execute: item)
     }
 
     /// The draft's key: the conversation's, else the pane's.
@@ -977,6 +1106,7 @@ import simd
                 return model.chats.composerHidden(machineId: self.machineId, paneId: self.paneId)
             })
         composer.onState = { [weak self] json in self?.composerLink.update(json) }
+        composer.bubbles = self
         requests.send = { [weak self] a in
             guard let session = self?.session else { return ("refused", "no_session", nil) }
             let r = await session.answer(requestId: a.requestId, optionId: a.optionId, text: a.text, answers: a.answers)
@@ -1025,9 +1155,7 @@ import simd
             }
         }
         composer.onSent = { [weak self] in
-            guard let self else { return }
-            self.outboxAtOwnSend = Set(self.timeline.outbox.map(\.commandId))
-            guard self.model?.preferences.scrollToBottomOnSend == true else { return }
+            guard let self, self.model?.preferences.scrollToBottomOnSend == true else { return }
             self.snapToLatest()
         }
     }
@@ -1587,8 +1715,9 @@ import simd
         case "edit":
             if entry.receipt == "refused" {
                 session.dismiss(entry.commandId)
-                if let text = entry.text, !text.isEmpty {
-                    takeBackToComposer([text], [])
+                let ids = localSends.first { $0.commandId == entry.commandId }?.attachmentIds ?? []
+                if let text = entry.text, !text.isEmpty || !ids.isEmpty {
+                    takeBackToComposer([text], ids)
                 }
             } else if let text = entry.text {
                 Task { @MainActor [weak self] in
@@ -1609,6 +1738,8 @@ import simd
             Task { @MainActor in _ = await session.resolve(entry.commandId) }
         case "dismiss":
             session.dismiss(entry.commandId)
+        case "terminal":
+            model?.showTerminal(machineId, paneId)
         default:
             break
         }
@@ -1617,6 +1748,9 @@ import simd
     /// Messages back into the composer (Edit of a refused or held one): the Mac's view takes them when it is there,
     /// else the composer model (the touch message box).
     func takeBackToComposer(_ texts: [String], _ attachmentIds: [String]) {
+        // A held bubble that left the outbox because the box takes it back is not waiting for the record.
+        departedSends.removeAll { d in texts.contains { ZeroKitOutboxRows.squash($0) == ZeroKitOutboxRows.squash(d.bubble.text) } }
+        if !texts.isEmpty { timeline.bumpLayoutRevision(); requestRender(immediateWake: true) }
         if let cb = onTakeBackToComposer { cb(texts, attachmentIds) } else { composer.takeBack(texts) }
     }
 
@@ -2451,6 +2585,7 @@ import simd
     private func recomputeLayoutIfNeeded(widthPt: Float, viewportPt: CGSize, palette: ResolvedColors, atlas: GlyphAtlas?) {
         let widthInt = max(180, Int(widthPt.rounded()))
         let quantizedW = Float(widthInt)
+        refreshDrawnOutbox()
         let widthChanged = quantizedW != lastLayoutWidth
         let styleChanged = zoomPercent != lastZoomPercent
             || theme.id != lastThemeID
@@ -2490,6 +2625,7 @@ import simd
 
             let previousRowCount = cachedRows.count
             let nextRows = timeline.visibleRows()
+            let replaced = timeline.sentReplaced
             let addedCount = max(0, nextRows.count - previousRowCount)
             let isFoldReveal = pendingFoldRevealWorkId != nil && CACurrentMediaTime() < pendingFoldRevealUntil
             if !isFoldReveal { pendingFoldRevealWorkId = nil }
@@ -2544,7 +2680,8 @@ import simd
                     nextPendingIds.insert(row.id)
                 }
 
-                if let prev = rowAnimById[row.id] {
+                // A recorded message that took a bubble's place keeps the bubble's frame: no fade, no move.
+                if let prev = rowAnimById[row.id] ?? replaced[row.id].flatMap({ rowAnimById[$0] }) {
                     let animH = snapExistingHeights ? measured : prev.animatedHeight
                     let alphaVal: Float = (snapExistingHeights || isBulkBatch) ? 1.0 : prev.alpha
                     nextAnims[row.id] = RowAnim(measuredHeight: measured, animatedHeight: animH, alpha: alphaVal)
@@ -2764,7 +2901,13 @@ import simd
 
     /// The opacity row `index` is drawn at: its fade-in, greyed when it comes before the newest compaction
     /// (`DisplayRow.dimmed`) and "Grey out compacted messages" is on.
+    /// A sent message not delivered yet is drawn slightly dim.
     private func rowDrawAlpha(_ index: Int) -> Float {
+        let a = rowBaseAlpha(index)
+        return index < cachedRows.count && cachedRows[index].sent?.mark == .pending ? a * 0.55 : a
+    }
+
+    private func rowBaseAlpha(_ index: Int) -> Float {
         let row = cachedRows[index]
         let alpha = index < rowAlphas.count ? rowAlphas[index] : (rowAnimById[row.id]?.alpha ?? 1.0)
         return row.dimmed && dimCompacted ? alpha * Float(DesignTokens.Opacity.compactedContext) : alpha
@@ -2857,7 +3000,6 @@ import simd
             let nextIsFoldChild = (i + 1 < cachedRows.count) && cachedRows[i + 1].indented
             curY += h + (nextIsFoldChild ? 2 : gap)
         }
-        refreshDrawnOutbox()
         if !drawnOutbox.isEmpty {
             curY += Float(drawnOutbox.count) * 48 + 8
         }
@@ -2928,7 +3070,6 @@ import simd
         previewBlocks: [ZeroKitMarkdown.Block]?,
         totalLines: Int,
         attachments: [ZeroKitChatTimeline.UserAttachment],
-        delivery: String?,
         isExpanded: Bool,
         colWidth: Float,
         zoom: Float,
@@ -2936,7 +3077,6 @@ import simd
         atlas: GlyphAtlas?
     ) -> UserBubbleLayout {
         let widthInt = max(180, Int(colWidth.rounded()))
-        let tag = Self.deliveryTag(delivery)
         let cacheKey = RowMeasureKey(
             rowID: entryId,
             revision: revision,
@@ -2948,7 +3088,7 @@ import simd
             isDark: !palette.isLight,
             mermaidToggleGen: mermaidToggleGen,
             assetGen: assetGeneration,
-            stateTag: (tag ?? "") + "|" + timeline.contentStateTag(ZeroKitChatTimeline.referencedBodies(blocks))
+            stateTag: timeline.contentStateTag(ZeroKitChatTimeline.referencedBodies(blocks))
                 + "|" + blocks.indices.filter { timeline.expandedCodeBlockKeys.contains("code:\(entryId):\($0)") }.map(String.init).joined(separator: ",")
         )
         if let cached = userBubbleCache[cacheKey] {
@@ -3032,11 +3172,6 @@ import simd
 
         var usedW: Float = 0
         var contentH: Float = 0
-        if let tag {
-            // The tag is the bubble's first line: the bubble is as wide as its content, the tag included.
-            usedW = Float(atlas?.measureWidth(text: tag, role: .medium, sizePt: CGFloat(10.5 * zoom)) ?? CGFloat(tag.count) * 6)
-            contentH += Self.deliveryTagH * zoom
-        }
 
         if let collapsedLines {
             for line in collapsedLines {
@@ -3178,15 +3313,18 @@ import simd
                 previewBlocks: previewBlocks,
                 totalLines: totalLines,
                 attachments: attachments,
-                delivery: delivery,
                 isExpanded: row.isExpanded,
                 colWidth: innerW,
                 zoom: zoom,
                 palette: palette,
                 atlas: atlas
             )
-            let hasTimeFooter = showMessageTimes && cachedEntryMeta(row.entry).timeLabel != nil
-            return layout.bubbleHeight + (hasTimeFooter ? 18 * zoom : 0)
+            // A sent message's mark and a recorded message's tag sit where the time line does. A bubble drawn after the
+            // working line (sent while the agent works, or held) has that line from the click, empty until its tag
+            // comes, so the tag's arrival moves nothing.
+            let lines = underBubble(row, delivery: delivery, palette: palette).map { underBubbleLines($0, width: innerW, zoom: zoom, atlas: atlas) }
+                ?? (row.sent?.held == true || showMessageTimes && cachedEntryMeta(row.entry).timeLabel != nil ? 1 : 0)
+            return layout.bubbleHeight + Float(lines) * 18 * zoom
 
         case .assistantMessage(let blocks, _, let streaming, let author, let ending):
             var h: Float = 8
@@ -3763,7 +3901,6 @@ import simd
                 previewBlocks: previewBlocks,
                 totalLines: totalLines,
                 attachments: attachments,
-                delivery: delivery,
                 isExpanded: row.isExpanded,
                 colWidth: Float(rect.width),
                 zoom: zoom,
@@ -3786,11 +3923,6 @@ import simd
             let textW = max(80, Float(bubbleRect.width) - 32)
             let bubbleClip = bubbleRect.intersection(clip)
             var lineOrd = 0
-            if let tag = Self.deliveryTag(delivery) {
-                ctx.drawText(tag, xPt: textX, yPt: y - 1, role: .medium, sizePt: CGFloat(10.5 * zoom),
-                             color: palette.textSecondary, opacity: alpha, clipPt: bubbleClip, layer: .cards)
-                y += Self.deliveryTagH * zoom
-            }
             if let collapsedLines = layout.collapsedLines {
                 let sz = CGFloat(13.5 * zoom)
                 for wLine in collapsedLines {
@@ -3859,7 +3991,10 @@ import simd
                     }
                 }
             }
-            if showMessageTimes, let timeLabel, rect.height >= bubbleH + CGFloat(12 * zoom) {
+            if let under = underBubble(row, delivery: delivery, palette: palette) {
+                drawUnderBubble(under, rect: rect, top: Float(bubbleRect.maxY) + 4, ctx: ctx, clip: clip, palette: palette,
+                                zoom: zoom, alpha: alpha)
+            } else if showMessageTimes, let timeLabel, rect.height >= bubbleH + CGFloat(12 * zoom) {
                 let timeSz = CGFloat(11 * zoom)
                 let tw = Float(ctx.atlas.measureWidth(text: timeLabel, role: .regular, sizePt: timeSz))
                 ctx.drawText(timeLabel, xPt: Float(rect.maxX) - tw - 4, yPt: Float(bubbleRect.maxY) + 4,
@@ -5641,8 +5776,7 @@ import simd
     /// The height of the line that says a read is on its way or could not be done.
     static let readWaitLineH: Float = 24
 
-    /// The height of a user message's delivery tag line in its bubble, and of an answer's ending line (at zoom 1).
-    static let deliveryTagH: Float = 15
+    /// The height of an answer's ending line (at zoom 1).
     static let answerEndingH: Float = 22
 
     /// The tag of a user message the agent took as it worked or held for later (`delivery`); another word has none.
@@ -7624,65 +7758,26 @@ import simd
             let desc = ZeroKitCommandCatalog.reasonDescription(entry.reason, agentName: agentName, fallback: entry.message).text
             let preview = (entry.text?.isEmpty == false) ? " · \(entry.text!)" : ""
             body = desc + preview
-        } else if entry.receipt == "unknown" {
-            badge = entry.typed ? "In terminal" : "Unknown"
-            badgeColor = palette.link
-            body = entry.text ?? (entry.typed ? "Waiting in terminal input box" : "Result unknown")
-        } else if entry.queue == "steer" {
-            badge = "Steering"
-            badgeColor = palette.link
-            body = entry.text ?? ""
-        } else if entry.queue == "queued" {
-            badge = "Queued"
-            badgeColor = palette.link
-            body = entry.text ?? ""
-        } else if entry.receipt == "delivered" && entry.unseen {
-            badge = "Not in the conversation"
-            badgeColor = palette.textSecondary
-            body = entry.text ?? "\(agentName) doesn't show it"
-        } else if entry.receipt == "delivered" {
-            // Delivered; drawn until the record shows it.
-            badge = "Sent"
-            badgeColor = palette.textSecondary
-            body = entry.text ?? ""
         } else {
-            badge = "Sending…"
-            badgeColor = palette.textSecondary
-            body = entry.text ?? entry.message ?? ""
+            badge = "Unknown"
+            badgeColor = palette.link
+            body = entry.text ?? "Result unknown"
         }
 
         // Compute action buttons aligned on the trailing edge of the card
         var buttons: [(action: String, label: String, primary: Bool)] = []
-        let caps = timeline.header.capabilities
         if entry.unconfirmed != nil {
             if entry.kind != "agent.edit_queued" && entry.kind != "request.answer" {
                 buttons.append(("retry", "Retry", true))
             }
             buttons.append(("dismiss", "Dismiss", false))
         } else if isRefused {
-            if entry.text != nil && entry.kind == "prompt.submit" {
-                buttons.append(("edit", "Edit", false))
-            }
-            if entry.overridable && entry.kind == "prompt.submit" {
-                buttons.append(("anyway", "Send anyway", true))
-            }
             buttons.append(("dismiss", "Dismiss", false))
         } else if entry.receipt == "unknown" {
-            if !entry.typed {
-                buttons.append(("check", "Check", false))
-            }
+            buttons.append(("check", "Check", false))
             if !entry.resolved {
                 buttons.append(("resolve", "Unblock", true))
             }
-        } else if entry.queue == "queued" && entry.kind == "prompt.submit" {
-            if caps.canEditQueued && entry.text != nil {
-                buttons.append(("edit", "Edit", false))
-            }
-            if caps.canSteer {
-                buttons.append(("steer", "Send now", true))
-            }
-        } else if entry.receipt == "delivered" && entry.unseen && entry.queue == nil {
-            buttons.append(("dismiss", "Dismiss", false))
         }
 
         let pills = buttons.map { btn -> QueueRowButton in
@@ -7692,6 +7787,82 @@ import simd
         }
         drawQueueRow(badge: badge, badgeColor: badgeColor, body: body, buttons: pills, rect: rect, ctx: ctx, clip: clip,
                      zoom: zoom, hoveredID: hoveredID, palette: palette, frame: false)
+    }
+
+    /// The line under a user bubble, where its time sits: a sent message's mark (its words, then its actions as quiet
+    /// text buttons), or a recorded message's delivery tag (with its time when message times are on). The same fact
+    /// is the same line in the same place in both forms, so the record taking a sent message keeps its height.
+    struct UnderBubble {
+        var words: String
+        var tone: SIMD4<Float>
+        /// Each action's hit id, label, and what binds the hit id to it (called when drawn).
+        var actions: [(id: String, label: String, bind: () -> Void)]
+    }
+
+    /// The line under a user bubble; nil: its time line, if message times are on.
+    func underBubble(_ row: ZeroKitChatTimeline.DisplayRow, delivery: String?, palette: ResolvedColors) -> UnderBubble? {
+        if let b = row.sent {
+            guard let words = b.word(agentName: timeline.header.agentName ?? "The agent") else { return nil }
+            let tone = b.mark == .refused || b.mark == .unconfirmed ? palette.danger : palette.textSecondary
+            return UnderBubble(words: words, tone: tone, actions: session?.viewOnly == true ? [] : sentActions(b))
+        }
+        guard let tag = Self.deliveryTag(delivery) else { return nil }
+        let time = showMessageTimes ? cachedEntryMeta(row.entry).timeLabel : nil
+        return UnderBubble(words: [tag, time].compactMap { $0 }.joined(separator: " · "), tone: palette.textSecondary, actions: [])
+    }
+
+    /// A sent bubble's actions by its mark: the outbox entry's, the agent's held message's, or the waiting message's.
+    private func sentActions(_ b: ZeroKitSentBubble) -> [(id: String, label: String, bind: () -> Void)] {
+        if let m = b.waiting {
+            return heldRowButtons(m).map { c in (c.button.hitId, c.button.label, { [unowned self] in self.sessionActions[c.button.hitId] = c.action }) }
+        }
+        let boxEmpty = !composerHasText && composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return b.actions(timeline.header.capabilities, boxEmpty: boxEmpty).compactMap { a in
+            if let e = b.entry {
+                let id = "outbox-\(a.action):\(e.commandId)"
+                return (id, a.label, { [unowned self] in self.outboxActions[id] = (a.action, e) })
+            }
+            if let q = b.queued {
+                let id = "agentq-\(a.action):\(q.id)"
+                return (id, a.label, { [unowned self] in self.sessionActions[id] = a.action == "edit" ? .queuedEdit(q.text) : .queuedSteer })
+            }
+            return nil
+        }
+    }
+
+    /// One line, or two on a column too narrow for the words and the actions side by side (the actions go under the
+    /// words, so the words are never cut for them).
+    func underBubbleLines(_ u: UnderBubble, width: Float, zoom: Float, atlas: GlyphAtlas?) -> Int {
+        guard !u.actions.isEmpty else { return 1 }
+        let sz = CGFloat(11 * zoom)
+        let words = Float(atlas?.measureWidth(text: u.words, role: .regular, sizePt: sz) ?? CGFloat(u.words.count) * sz * 0.55)
+        let acts = u.actions.reduce(Float(0)) { $0 + 14 + Float(atlas?.measureWidth(text: $1.label, role: .medium, sizePt: sz) ?? CGFloat($1.label.count) * sz * 0.6) }
+        return words + acts <= width - 8 ? 1 : 2
+    }
+
+    private func drawUnderBubble(_ u: UnderBubble, rect: CGRect, top: Float, ctx: RenderContext, clip: CGRect,
+                                 palette: ResolvedColors, zoom: Float, alpha: Float) {
+        let sz = CGFloat(11 * zoom)
+        let two = underBubbleLines(u, width: Float(rect.width), zoom: zoom, atlas: ctx.atlas) == 2
+        let actTop = two ? top + 18 * zoom : top
+        var x = Float(rect.maxX) - 4
+        for a in u.actions.reversed() {
+            a.bind()
+            let w = Float(ctx.atlas.measureWidth(text: a.label, role: .medium, sizePt: sz))
+            x -= w
+            let hit = CGRect(x: CGFloat(x - 4), y: CGFloat(actTop - 2), width: CGFloat(w + 8), height: CGFloat(16 * zoom))
+            registerButton(ctx, HitRegion(id: a.id, rectPt: hit, clipRectPt: clip, zOrder: 8, role: .button, label: a.label),
+                           radiusPt: 5, ink: palette.link, opacity: alpha)
+            interactiveHitIds.insert(a.id)
+            ctx.drawText(a.label, xPt: x, yPt: actTop, role: .medium, sizePt: sz, color: palette.link, opacity: alpha,
+                         clipPt: clip, layer: .baseChrome)
+            x -= 14
+        }
+        let end = two || u.actions.isEmpty ? Float(rect.maxX) - 4 : x
+        let room = max(40, end - Float(rect.minX) - 8)
+        let w = min(room, Float(ctx.atlas.measureWidth(text: u.words, role: .regular, sizePt: sz)))
+        ctx.drawText(u.words, xPt: end - w, yPt: top, role: .regular, sizePt: sz, color: u.tone, opacity: alpha * 0.9,
+                     maxWidthPt: CGFloat(w), clipPt: clip, layer: .baseChrome)
     }
 
     /// A pending request in the conversation (touch: its form is the dock over the message box): its kicker, title
@@ -7939,3 +8110,5 @@ extension NativeTextSelection {
         return CGPoint(x: min(max(pt.x, r.minX), r.maxX), y: r.midY)
     }
 }
+
+extension ZeroKitChatController: ZeroKitSentBubbles {}

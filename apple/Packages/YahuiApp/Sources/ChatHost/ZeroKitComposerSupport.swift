@@ -852,13 +852,33 @@ final class ZeroKitAttachmentManager {
         return (chipIds, attIds, pairs)
     }
 
+    /// A message's chips leave the box at its click, kept as sent: a message taken back (Edit) or given back refused
+    /// gets them again.
+    func takeForSend(_ chipIds: [String]) {
+        let drafts = ChatAttachmentDrafts.shared
+        if drafts.sent.count > 64 { drafts.sent.removeAll() }
+        var list = drafts.chips[draftKey] ?? []
+        for c in list where chipIds.contains(c.id) {
+            guard let info = c.info else { continue }
+            var copy = c
+            copy.task = nil
+            copy.upload = nil
+            drafts.sent[info.id] = copy
+        }
+        list.removeAll { chipIds.contains($0.id) }
+        drafts.chips[draftKey] = list
+        show(list)
+    }
+
+    /// A send's receipt. Delivered or on its way, its images are kept for the transcript; refused and given back
+    /// (`giveBack`), its chips are in its draft again, those refused for an attachment failed with the reason.
     func completeSend(
-        chipIds: [String],
         sentPairs: [(SentAttachment, AttachmentChip)],
         machineId: String,
         commandId: String?,
         receipt: String,
         reason: String?,
+        giveBack: Bool,
         draftKey sendDraftKey: String
     ) {
         if receipt != "refused", let commandId, !sentPairs.isEmpty {
@@ -873,36 +893,20 @@ final class ZeroKitAttachmentManager {
                 }
             }
         }
-
-        var list = ChatAttachmentDrafts.shared.chips[sendDraftKey] ?? []
-        if receipt != "refused" {
-            let drafts = ChatAttachmentDrafts.shared
-            if drafts.sent.count > 64 { drafts.sent.removeAll() }
-            for c in list where chipIds.contains(c.id) {
-                if let info = c.info {
-                    var copy = c
-                    copy.task = nil
-                    copy.upload = nil
-                    drafts.sent[info.id] = copy
-                }
-            }
-            list.removeAll { chipIds.contains($0.id) }
-        } else if let reason, ["attachment_expired", "attachment_unknown", "attachment_incomplete", "too_large", "binding_changed", "not_supported"].contains(reason) {
-            for idx in list.indices where chipIds.contains(list[idx].id) {
-                list[idx].state = "failed"
-                list[idx].error = AttachmentLimits.text(reason)
-            }
-        }
-        ChatAttachmentDrafts.shared.chips[sendDraftKey] = list
-        if draftKey == sendDraftKey {
-            show(list)
-        }
+        guard giveBack else { return }
+        let attachmentReasons = ["attachment_expired", "attachment_unknown", "attachment_incomplete", "too_large", "binding_changed", "not_supported"]
+        restore(sentPairs.map(\.0.attachmentId), draftKey: sendDraftKey,
+                failed: reason.flatMap { attachmentReasons.contains($0) ? AttachmentLimits.text($0) : nil })
     }
 
     func restoreTakenBack(_ attachmentIds: [String]) {
+        restore(attachmentIds, draftKey: draftKey, failed: nil)
+    }
+
+    /// Sent chips back in a draft (`failed`: each marked failed with these words).
+    private func restore(_ attachmentIds: [String], draftKey key: String, failed: String?) {
         guard !attachmentIds.isEmpty else { return }
         let drafts = ChatAttachmentDrafts.shared
-        let key = draftKey
         var list = drafts.chips[key] ?? []
         for id in attachmentIds {
             guard let restored = drafts.sent.removeValue(forKey: id),
@@ -910,10 +914,11 @@ final class ZeroKitAttachmentManager {
             drafts.seq += 1
             var k = restored
             k.id = "a\(drafts.seq)"
+            if let failed { k.state = "failed"; k.error = failed }
             list.append(k)
         }
         drafts.chips[key] = list
-        show(list)
+        if key == draftKey { show(list) }
     }
 
     private func appendFailure(name: String, size: UInt64, error: String, draftKey key: String) {

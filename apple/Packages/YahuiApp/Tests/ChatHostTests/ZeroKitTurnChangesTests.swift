@@ -424,8 +424,9 @@ struct ZeroKitTurnChangesTests {
         await f.readsSettled("\(id) held whole")
         hits = try f.settle(shot: shot("4-retry-loaded"), crop: crop)
         #expect(!hits.contains { $0.id == "head-retry:\(id)" })
+        // An opened edit's diff line is its text alone, its sign drawn beside it.
         let detail = f.controller.textSelection.lines.filter { $0.blockID == id }
-        #expect(detail.contains { $0.text == (id == "r1" ? "Then the app." : "+new one") }, "the details are drawn")
+        #expect(detail.contains { $0.text == (id == "r1" ? "Then the app." : "new one") }, "the details are drawn")
         let lowest = try #require(detail.map(\.rectPt.maxY).max())
         let nextTop = try #require(hits.first { $0.id == below }).rectPt.minY
         #expect(lowest <= nextTop, "the details end at \(lowest), the row below starts at \(nextTop)")
@@ -515,7 +516,7 @@ struct ZeroKitTurnChangesTests {
         await f.readsSettled("tc-a held whole")
         hits = try f.settle(shot: "card-3-read-ended", crop: cardCrop)
         #expect(f.cardLines.contains("+new one"))
-        #expect(f.controller.textSelection.lines.contains { $0.blockID == "tc-a" && $0.text == "+new one" })
+        #expect(f.controller.textSelection.lines.contains { $0.blockID == "tc-a" && $0.text == "new one" }, "the opened row draws the diff")
         #expect(!hits.contains { $0.id == "chg-retry:t1" || $0.id == "head-retry:tc-a" })
         f.expectNothingOverlapsTheNextRow(hits, "read ended")
     }

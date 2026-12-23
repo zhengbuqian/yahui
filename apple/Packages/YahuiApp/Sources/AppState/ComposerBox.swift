@@ -315,9 +315,15 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
             /// The id of the row it is drawn beneath, as the page nests it (the strip's rule, applied by the
             /// page), a row sent before it; nil: drawn at the top level.
             public var parent: String?
+            /// The backend dismisses it (a finished one; it takes the finished rows beneath it). Absent: the backend
+            /// has no such action, and the sheet offers none.
+            var sentDismissable: Bool?
+            /// The backend brings the call that launched it into view. Absent: not offered.
+            var sentJump: Bool?
 
             enum CodingKeys: String, CodingKey {
                 case id, name, kind, kindLabel, state, sentGroup = "group", since, duration, child, parent
+                case sentDismissable = "dismissable", sentJump = "jump"
             }
         }
         public var rows: [Row]
@@ -571,6 +577,15 @@ extension ComposerBox.Tasks {
     /// How many run: the rows whose own group is running, wherever the sheet draws them.
     public var runningCount: Int { rows.filter { $0.group == .running }.count }
 
+    /// The sheet's one action on every finished row: `all` when every row can be dismissed (Dismiss All), else
+    /// `completed` (Dismiss Completed); nil when no row can be.
+    public enum DismissFinished: Equatable, Sendable { case completed, all }
+
+    public var dismissFinished: DismissFinished? {
+        let n = rows.filter(\.dismissable).count
+        return n == 0 ? nil : n == rows.count ? .all : .completed
+    }
+
     /// A row where the sheet draws it: `depth`, how many levels beneath a top-level row (0: at the top level).
     public struct Placed: Equatable, Sendable, Identifiable {
         public var row: Row
@@ -631,6 +646,12 @@ extension ComposerBox.Tasks {
 extension ComposerBox.Tasks.Row {
     /// A sub-agent's row opens its conversation in the sheet; a command's or a shell's only says what it is.
     public var opensConversation: Bool { child != nil }
+
+    /// The sheet offers to dismiss it (`dismissable`).
+    public var dismissable: Bool { sentDismissable == true }
+
+    /// The sheet offers to show the call that launched it in the conversation (`jump`).
+    public var jumps: Bool { sentJump == true }
 
     /// The three groups of task states (03.03 §7.1).
     public enum Group: Equatable, Sendable {

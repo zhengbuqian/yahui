@@ -156,7 +156,7 @@ extension ZeroKitChatController {
             setHeld(next.id) { $0.state = "sending" }
             submitLaunchSend(id: next.id, launchId: l.id, text: next.text, force: false)
         } else if launchCarried {
-            guard timeline.header.capabilities.canSubmitPrompt, composer.own == nil,
+            guard timeline.header.capabilities.canSubmitPrompt, !composer.sending,
                   !timeline.outbox.contains(where: { $0.kind == "prompt.submit" && $0.unconfirmed == nil
                       && ($0.receipt == "pending" || ($0.receipt == "unknown" && !$0.resolved)) }) else { return }
             submitHeld(next.id, force: false)
@@ -617,44 +617,13 @@ extension ZeroKitChatController {
         return buttons
     }
 
-    /// A message the agent holds in its own queue: "At agent" with Edit and Send now where the capabilities offer
-    /// them, or "Steering". A quieter fill and badge than Yahui's own rows: it waits at the agent, not in Yahui.
-    func drawQueuedRow(_ q: ZeroKitQueuedMessage, rect: CGRect, ctx: RenderContext, clip: CGRect, palette: ResolvedColors,
-                       zoom: Float, hoveredID: String?) {
-        var buttons: [QueueRowButton] = []
-        let caps = timeline.header.capabilities
-        let viewOnly = session?.viewOnly ?? false
-        if q.delivery == "queued" && !viewOnly {
-            if caps.canEditQueued && !q.text.isEmpty {
-                buttons.append(QueueRowButton(hitId: "agentq-edit:\(q.id)", label: "Edit", primary: false))
-                sessionActions["agentq-edit:\(q.id)"] = .queuedEdit(q.text)
-            }
-            if caps.canSteer {
-                buttons.append(QueueRowButton(hitId: "agentq-steer:\(q.id)", label: "Send now", primary: true))
-                sessionActions["agentq-steer:\(q.id)"] = .queuedSteer
-            }
-        }
-        ctx.addRect(rect, radiusPt: 10, fill: palette.codeBg.withAlpha(0.5), border: palette.line, borderWidthPt: 0.75,
-                    clipPt: clip, layer: .cards)
-        drawQueueRow(badge: q.delivery == "steer" ? "Steering" : "At agent", badgeColor: palette.textSecondary, body: q.text,
-                     buttons: buttons, rect: rect, ctx: ctx, clip: clip, zoom: zoom, hoveredID: hoveredID, palette: palette, frame: false)
-    }
-
-    /// The messages the agent holds that no outbox row draws.
-    var queuedAtAgent: [ZeroKitQueuedMessage] {
-        ZeroKitQueuedMessage.atAgent(timeline.header.queue, outbox: timeline.outbox)
-    }
-
     // MARK: - The transcript's end
 
-    /// The height the held messages (handed over), the messages queued at the agent and the sign-in card take after
-    /// the outbox rows.
+    /// The height the sign-in card takes after the outbox rows (the messages waiting here are bubbles).
     func sessionFooterHeight(widthPt: Float) -> Float {
         guard launch == nil else { return 0 }
         let zoom = Float(max(70, min(200, zoomPercent))) / 100.0
-        let width = max(180, widthPt)
-        var h = Float(queuedAtAgent.count) * 48
-        for m in heldMessages { h += heldRowHeight(m, width: width, zoom: zoom) + 8 }
+        var h: Float = 0
         if let auth = timeline.header.auth {
             h += noticeCardHeight(signInCard(name: timeline.header.agentName ?? "The agent", auth: auth), width: max(180, widthPt), zoom: zoom) + 8
         }
@@ -667,17 +636,6 @@ extension ZeroKitChatController {
         guard launch == nil else { return start }
         var y = start
         func shown(_ r: CGRect) -> Bool { r.maxY >= CGFloat(cull.0) && r.minY <= CGFloat(cull.1) }
-        for m in heldMessages {
-            let h = heldRowHeight(m, width: max(180, Float(colRect.width)), zoom: zoom)
-            let r = CGRect(x: colRect.minX, y: CGFloat(y), width: colRect.width, height: CGFloat(h))
-            if shown(r) { drawHeldRow(m, rect: r, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID) }
-            y += h + 8
-        }
-        for q in queuedAtAgent {
-            let r = CGRect(x: colRect.minX, y: CGFloat(y), width: colRect.width, height: 40)
-            if shown(r) { drawQueuedRow(q, rect: r, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID) }
-            y += 48
-        }
         if let auth = timeline.header.auth {
             let c = signInCard(name: timeline.header.agentName ?? "The agent", auth: auth)
             let h = noticeCardHeight(c, width: Float(colRect.width), zoom: zoom)

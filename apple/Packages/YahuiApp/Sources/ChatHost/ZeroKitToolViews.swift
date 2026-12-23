@@ -308,13 +308,27 @@ extension ZeroKitChatTimeline {
         return ToolView(kind: .question, count: pairs.count > 1 ? "\(answered) of \(pairs.count) answered" : nil, rows: rows)
     }
 
-    /// A tool call's locations (`[{path, line}]`) as links to the files at their lines.
-    static func locationRows(_ locations: [[String: Any]]) -> [ToolViewRow] {
+    /// A tool call's locations (`[{path, line}]`) as links to the files at their lines, without those the opened
+    /// view already shows: a location of a file a view's header names (`views`' paths, `diffPaths`) with no line, or
+    /// at a line the view draws (any line, when the view draws no numbered lines), says nothing new.
+    static func locationRows(_ locations: [[String: Any]], views: [ToolView] = [], diffPaths: [String] = []) -> [ToolViewRow] {
         locations.compactMap { l in
             guard let path = l["path"] as? String, !path.isEmpty else { return nil }
             let line = l["line"] as? Int
+            if diffPaths.contains(where: { samePath($0, path) }) { return nil }
+            if views.contains(where: { v in
+                guard let p = v.path, samePath(p, path) else { return false }
+                let numbers = v.rows.compactMap(\.new)
+                guard let line, let lo = numbers.min(), let hi = numbers.max() else { return true }
+                return (lo...hi).contains(line)
+            }) { return nil }
             return ToolViewRow(kind: .file, text: line.map { "\(path):\($0)" } ?? path, link: path, linkLine: line)
         }
+    }
+
+    /// One file named two ways: the same path, or one the other's end after a `/` (a relative and an absolute path).
+    static func samePath(_ a: String, _ b: String) -> Bool {
+        a == b || a.hasSuffix("/" + b) || b.hasSuffix("/" + a)
     }
 
     static func formatJSONIfValid(_ s: String) -> (text: String, isJSON: Bool) {

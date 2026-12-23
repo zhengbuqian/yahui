@@ -26,6 +26,12 @@ import UniformTypeIdentifiers
     func context(_ open: Bool)
     /// A sub-agent row of the tasks sheet.
     func task(_ id: String)
+    /// A finished row of the tasks sheet dismissed, with the finished rows beneath it; every finished row (Dismiss
+    /// Completed, Dismiss All); the call that launched a row's task shown in the conversation. Offered only on rows
+    /// that say so (`ComposerBox.Tasks.Row.dismissable`, `jumps`).
+    func dismissTask(_ id: String)
+    func dismissFinishedTasks()
+    func jumpToTask(_ id: String)
     /// "+": `photos` or `files`.
     func attach(_ source: String)
     /// An attachment chip's `remove` or `retry`.
@@ -117,6 +123,9 @@ import UniformTypeIdentifiers
     /// A sub-agent row of the tasks sheet: the backend shows its conversation, which the tasks sheet pushes
     /// (`SubagentSheets.inTasks`).
     public func task(_ id: String) { backend?.task(id) }
+    public func dismissTask(_ id: String) { backend?.dismissTask(id) }
+    public func dismissFinishedTasks() { backend?.dismissFinishedTasks() }
+    public func jumpToTask(_ id: String) { backend?.jumpToTask(id) }
     public func attach(_ source: String) { backend?.attach(source) }
     public func removeFile(_ id: String) { backend?.file("remove", id) }
     public func retryFile(_ id: String) { backend?.file("retry", id) }
@@ -164,6 +173,10 @@ import UniformTypeIdentifiers
     func picker(_ category: String) { page("picker", ChatWebController.js(category)) }
     func context(_ open: Bool) { page("context", open ? "true" : "false") }
     func task(_ id: String) { page("task", ChatWebController.js(id)) }
+    /// The page's rows offer neither (they carry no `dismissable` or `jump`).
+    func dismissTask(_ id: String) {}
+    func dismissFinishedTasks() {}
+    func jumpToTask(_ id: String) {}
     func attach(_ source: String) { page("attach", ChatWebController.js(source)) }
     func file(_ kind: String, _ id: String) { page("file", ChatWebController.js(kind), ChatWebController.js(id)) }
     func cancelQueued() { page("cancelQueued") }

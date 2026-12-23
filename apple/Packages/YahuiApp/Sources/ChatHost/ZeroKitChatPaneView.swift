@@ -176,19 +176,19 @@ public struct ZeroKitChatPaneContent: View {
     }
 
     private var slashMatches: [ZeroKitCommandCatalog.CommandMatch]? {
-        guard activeSlashQuery != nil, !sending, composerState.mode == "send" else { return nil }
+        guard activeSlashQuery != nil, composerState.mode == "send" else { return nil }
         return commandCatalog?.slashMatches(for: draftText, closedFor: slashClosedFor)
     }
 
     private var isSlashPopupShowing: Bool {
-        guard activeSlashQuery != nil, !sending, composerState.mode == "send" else { return false }
+        guard activeSlashQuery != nil, composerState.mode == "send" else { return false }
         if slashClosedFor == draftText { return false }
         if let m = slashMatches { return !m.isEmpty || commandsLoading }
         return commandsLoading
     }
 
     private var activeMentionPopup: Bool {
-        !isSlashPopupShowing && !mentionCompleter.candidates.isEmpty && !sending && composerState.mode == "send"
+        !isSlashPopupShowing && !mentionCompleter.candidates.isEmpty && composerState.mode == "send"
     }
 
     private var hasSelectablePopupRows: Bool {
@@ -290,6 +290,7 @@ public struct ZeroKitChatPaneContent: View {
         }
         .onChange(of: draftText) { _, newValue in
             model.chats.setDraft(newValue, key: draftKey)
+            ctrl.composerHasText = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             popupSelectionIndex = 0
             updateMentionSuggestions()
         }
@@ -774,6 +775,7 @@ public struct ZeroKitChatPaneContent: View {
 
             // Signed out, the sign-in's card and the held rows say it.
             if composerState.mode == "send", !composerState.canSend, !ZeroKitSend.holdsForSignIn(composerState),
+               !ZeroKitSend.previousSendWaits(composerState),
                let reason = composerState.sendReason, reason != "request_pending" {
                 let desc = ZeroKitCommandCatalog.reasonDescription(reason, agentName: agentDisplayName)
                 HStack(spacing: 8) {
@@ -854,7 +856,7 @@ public struct ZeroKitChatPaneContent: View {
                     textColor: NSColor(theme.color(.text)),
                     placeholderColor: NSColor(theme.color(.secondary)),
                     accentColor: NSColor(theme.color(.link)),
-                    isDisabled: sending,
+                    isDisabled: false,
                     canAttach: session?.attachmentPolicy != nil,
                     hasPopup: hasSelectablePopupRows,
                     hasMenu: isSlashPopupShowing || activeMentionPopup || activeChipPopover != nil,
@@ -1176,12 +1178,12 @@ public struct ZeroKitChatPaneContent: View {
                 ZeroKitCommandCatalog.ResolvedSettingChip(category: category, value: $0.value, label: $0.label, fromLive: $0.fromLive, definition: nil)
             }
         if let chip {
-            let canType = composerState.mode == "send" && composerState.canSend
+            let gate = ZeroKitSend.chips(composerState, headerState.capabilities)
             let action = commandCatalog?.chipAction(
                 category: category,
                 header: headerState,
-                canSet: headerState.capabilities.canSetSettings && composerState.mode == "send",
-                canType: canType,
+                canSet: gate.canSet,
+                canType: gate.canType,
                 activeModelValue: activeModelValue
             ) ?? .none(fixed: false)
             let isBusy = settingBusyCategory == category
@@ -1589,7 +1591,6 @@ public struct ZeroKitChatPaneContent: View {
 
     private func submitPrompt(controller ctrl: ZeroKitChatController, force: Bool) {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasChips = !attachmentManager.chips.isEmpty
         let decision = ZeroKitSend.of(sendBox, force: force)
         switch decision {
         case .nothing:
@@ -1623,43 +1624,30 @@ public struct ZeroKitChatPaneContent: View {
             return
         }
         queuedSendAfterUpload = false
-        let payload = attachmentManager.prepareSentPayload()
-        if hasChips && payload == nil {
+        let original = draftText
+        // The bubble appears in the frame the box clears in, in its final place (`ZeroKitPromptSend`).
+        guard let sent = ZeroKitPromptSend.begin(text, files: attachmentManager, bubbles: ctrl) else {
             sendError = "An attachment is not ready yet"
             return
         }
-
         sending = true
         sendError = nil
-        let original = draftText
-        let keyUsed = draftKey
+        overridableRefusal = nil
         draftText = ""
         slashClosedFor = nil
         mentionClosedFor = nil
         mentionCompleter.clear()
-        if model.preferences.scrollToBottomOnSend {
-            ctrl.snapToLatest()
-        }
         Task { @MainActor in
-            let receipt = await session.send(text, attachments: payload?.attachmentIds ?? [], force: force)
+            let (receipt, giveBack) = await sent.finish(
+                session: session, force: force, files: attachmentManager, machineId: machineId,
+                boxEmpty: { draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
             sending = false
-            if let payload {
-                attachmentManager.completeSend(
-                    chipIds: payload.chipIds,
-                    sentPairs: payload.sentPairs,
-                    machineId: machineId,
-                    commandId: receipt.commandId,
-                    receipt: receipt.receipt,
-                    reason: receipt.reason,
-                    draftKey: keyUsed
-                )
-            }
-            if receipt.receipt == "refused" {
-                if draftText.isEmpty { draftText = original }
-                sendError = ZeroKitCommandCatalog.reasonDescription(receipt.reason, agentName: agentDisplayName, fallback: receipt.message).text
-            } else {
-                model.chats.setDraft("", key: keyUsed)
-            }
+            guard giveBack else { return }
+            draftText = ZeroKitPromptSend.givenBack(original, into: draftText)
+            let words = ZeroKitSend.refusalWords(reason: receipt.reason, message: receipt.message,
+                                                 agentVersion: receipt.diagnosis?.agentVersion, agentName: agentDisplayName)
+            sendError = words
+            overridableRefusal = receipt.overridable ? (words, receipt.reason) : nil
         }
     }
 

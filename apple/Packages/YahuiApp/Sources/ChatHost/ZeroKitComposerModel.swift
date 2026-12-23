@@ -23,10 +23,11 @@ private func nul(_ v: Any?) -> Any { v ?? NSNull() }
 
 extension ChatSession: ZeroKitComposerSession {}
 
-/// The message box's one primary button: Stop while the box holds no text and no attachment, no send of its own is
-/// on its way and Stop can be sent (`agent.interrupt` available with a composer that sends; the activity does not
-/// decide it); otherwise Send, off while there is nothing it can send. A send while the agent works is an ordinary
-/// send: how the agent takes it (queued, steered) is the conversation's.
+/// The message box's one primary button: Stop while the box holds no text and no attachment and Stop can be sent
+/// (`agent.interrupt` available with a composer that sends; neither the activity nor a send of its own on its way
+/// decides it: the box clears at the click, so a send to a working agent keeps Stop); otherwise Send, off while there
+/// is nothing it can send, and waiting while its own send waits for its receipt. A send while the agent works is an
+/// ordinary send: how the agent takes it (queued, steered) is the conversation's.
 public struct ComposerPrimaryButton: Equatable, Sendable {
     public enum Kind: String, Sendable { case send, stop }
     public var kind: Kind
@@ -44,11 +45,11 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     ///   - hasText: the draft holds more than white space.
     ///   - hasFiles: the draft has attachments, whatever their state.
     ///   - failedFile: one of them failed.
-    ///   - ownSend: its own send is on its way or its result is not known.
+    ///   - ownSend: its own send waits for its receipt.
     ///   - dialogOpen: a dialog of the agent waits for an answer.
     public static func of(mode: String, canSend: Bool, canInterrupt: Bool, hasText: Bool, hasFiles: Bool,
                           failedFile: Bool, ownSend: Bool, dialogOpen: Bool) -> ComposerPrimaryButton {
-        let stop = !ownSend && !hasText && !hasFiles && canInterrupt
+        let stop = !hasText && !hasFiles && canInterrupt
         let enabled: Bool
         if mode != "send" { enabled = false }
         else if stop { enabled = true }
@@ -59,23 +60,12 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
 }
 
 /// The composer of a ZeroKit chat, without any view: the draft, what Send does in each state of the conversation,
-/// Stop, its own send followed to its result, the send gate and Send anyway, the model and effort, the context
-/// reading, the draft's attachments and a send that waits for their uploads, the `/` list. The same rules as the
+/// Stop, its own send until its receipt (`ZeroKitPromptSend`; the conversation draws it), the send gate and Send
+/// anyway, the model and effort, the context reading, the draft's attachments and a send that waits for their uploads, the `/` list. The same rules as the
 /// chat page's composer (chat.js `sendState`, `statusLine`, `sendHint`, `send`, `setAttachments`, `nativeState`;
 /// commands.js `menu`, `warning`); `boxState()` is what the touch message box draws (`ComposerBox`), field for
 /// field as the page gives it, with the `/` list and its warning line, which the page draws itself.
 @MainActor @Observable public final class ZeroKitComposerModel {
-    /// Its own send, from Send until it is delivered or refused (the text stays, read-only).
-    public struct Own: Equatable, Sendable {
-        /// The command (nil until the receipt names it).
-        public var id: String?
-        /// `sending`, `pending`, `unknown`, `unconfirmed`.
-        public var state: String
-        public var text: String
-        /// Its outbox entry was seen.
-        var seen = false
-    }
-
     /// A send refused: its reason and message, whether it may be sent anyway, what an unrecognised screen looked like.
     public struct Refusal: Equatable, Sendable {
         public var reason: String?
@@ -95,8 +85,10 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     public private(set) var composer = ComposerState(mode: "send", canSend: false)
     public private(set) var catalog: ZeroKitCommandCatalog?
     public private(set) var draft = ""
-    public private(set) var own: Own?
-    /// Its own send refused ("Not sent" with what can be done), until dismissed or sent again.
+    /// Its own send waits for its receipt: only Send waits (the box stays editable; its bubble is in the conversation).
+    public private(set) var sending = false
+    /// Its own send refused and given back into the box ("Not sent" with what can be done), until dismissed or sent
+    /// again.
     public private(set) var receipt: Refusal?
     /// Send anyway asked: what goes and the one sentence of the question; nil: nothing asked.
     public private(set) var anyway: ZeroKitAnywayAsk?
@@ -140,13 +132,16 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     @ObservationIgnored public var onTaskState: ((_ conversationId: String, _ state: String?) -> Void)?
 
     @ObservationIgnored public weak var session: (any ZeroKitComposerSession)?
+    /// The conversation drawn: a sent message's bubble from the click on.
+    @ObservationIgnored public weak var bubbles: (any ZeroKitSentBubbles)?
     /// The box's state as JSON, each time it changes.
     @ObservationIgnored public var onState: ((String) -> Void)?
     /// The draft changed (kept per conversation by the host).
     @ObservationIgnored public var onDraft: ((String) -> Void)?
     @ObservationIgnored public var onOpenTerminal: (() -> Void)?
     @ObservationIgnored public var onOpenLink: ((String) -> Void)?
-    /// A message was sent (the transcript goes to the latest message when the user asked for it).
+    /// A message was held for the launch or the sign-in (the transcript goes to the latest message when the user asked
+    /// for it; a sent one's bubble does that itself).
     @ObservationIgnored public var onSent: (() -> Void)?
     /// A setting chosen in the agent's own picker: its command typed in the terminal, then the terminal shown.
     @ObservationIgnored public var onPicker: ((String) -> Void)?
@@ -166,8 +161,10 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     /// The `/` list is closed for this draft (the user closed it, or a complete command was chosen).
     @ObservationIgnored private var closedFor: String?
 
-    /// Commands let go here (Unblock, Dismiss): their text is the user's again, never sent again.
+    /// Commands let go here (Unblock): never sent again.
     @ObservationIgnored private var letGo: Set<String> = []
+    /// Counts the sends and the conversations: a receipt for an earlier conversation's send leaves this box alone.
+    @ObservationIgnored private var sendSeq = 0
     @ObservationIgnored private var seenDraft: String?
     @ObservationIgnored private var textRev = 0
     @ObservationIgnored private var focusRev = 0
@@ -194,7 +191,6 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         self.header = header
         self.outbox = outbox
         self.composer = composer
-        followOwn()
         settleSetting()
         if verifyNote != nil && verifyState == nil { verifyNote = nil }
         // A new breakdown while the popover is open is read (a failed one is read again only when it is opened).
@@ -224,7 +220,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     /// chips stay with that conversation's draft). Its chips come with `attachScope`.
     public func reset(draft: String) {
         self.draft = draft
-        own = nil; receipt = nil; anyway = nil; letGo = []
+        sending = false; sendSeq += 1; receipt = nil; anyway = nil; letGo = []
         queued = nil; closedFor = nil
         settingBusy = nil; settingFailed = nil; settingUnconfirmed = nil
         verifyBusy = false; verifyNote = nil; contextOpen = false
@@ -244,7 +240,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     var holdsForSignIn: Bool { launch == nil && !readOnly && ZeroKitSend.holdsForSignIn(composer) }
     /// The box as Send finds it (`ZeroKitSend`).
     var sendBox: ZeroKitSend.Box {
-        ZeroKitSend.Box(text: draft, hasFiles: hasFiles, busy: own != nil, readOnly: readOnly, dialogOpen: dialogOpen,
+        ZeroKitSend.Box(text: draft, hasFiles: hasFiles, busy: sending, readOnly: readOnly, dialogOpen: dialogOpen,
                         launch: launch, composer: composer, hasSession: session != nil, agentName: agentName)
     }
     private var caps: ZeroKitChatTimeline.CapabilitiesState { header.capabilities }
@@ -255,8 +251,6 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         ZeroKitCommandCatalog.reasonDescription(code, agentName: agentName).helpsInTerminal
     }
 
-    /// Its own send on its way or its result not known: the text stays, read-only.
-    public var locked: Bool { own != nil }
     var blank: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// A dialog is open: answer it, not a message.
     var asking: Bool {
@@ -293,9 +287,9 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     func sendState() -> SendState {
         let button = ComposerPrimaryButton.of(mode: composer.mode, canSend: ZeroKitSend.takes(sendBox), canInterrupt: canInterrupt,
                                               hasText: !blank, hasFiles: hasFiles, failedFile: attachments.hasFailed,
-                                              ownSend: locked, dialogOpen: dialogOpen)
+                                              ownSend: sending, dialogOpen: dialogOpen)
         let stopping = button.kind == .stop
-        let busy = locked && (own?.state == "sending" || own?.state == "pending")
+        let busy = sending && !stopping
         let halting = stopping && outbox.contains {
             $0.kind == "agent.interrupt" && $0.unconfirmed == nil && ($0.receipt == "pending" || $0.receipt == "delivered")
         }
@@ -303,7 +297,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         var why: String, off: String? = nil, up = false
         if composer.mode != "send" { why = composer.reason }
         else if stopping { why = halting ? "Stopping…" : "Interrupt" }
-        else if locked { why = busy ? "Sending…" : "Its result is not known yet" }
+        else if sending { why = "Sending…" }
         else if dialogOpen { why = words("request_pending") }
         else if holdsForLaunch, let l = launch {
             why = hasFiles ? "Attachments can't wait for \(agentName) to start" : l.ready ? "Send (↩)" : "Sends when ready (↩)"
@@ -334,29 +328,29 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         return Hint(reason: reason, text: d.text, terminal: reason != "request_pending" && d.helpsInTerminal)
     }
 
-    /// The gate's command is this composer's: its own send (also before its id is known) or an entry of the outbox.
+    /// The gate's command is this composer's: its own send (also before its id is known) or an entry of the outbox
+    /// (its bubble says it).
     private func ownGate(_ g: String) -> Bool {
-        (own != nil && (own?.id == nil || own?.id == g)) || letGo.contains(g) || outbox.contains { $0.commandId == g }
+        sending || letGo.contains(g) || outbox.contains { $0.commandId == g }
     }
 
     private var ownWrite: Bool {
-        own != nil || outbox.contains { $0.unconfirmed == nil && ($0.receipt == "pending" || ($0.receipt == "unknown" && !$0.resolved)) }
+        sending || outbox.contains { $0.unconfirmed == nil && ($0.receipt == "pending" || ($0.receipt == "unknown" && !$0.resolved)) }
     }
 
     /// Why Send is off now, or (Send on) why the button is not Stop; nil while something else says it.
     func sendHint() -> Hint? {
         // The sign-in's card and its held rows say it while the agent is signed out.
-        guard composer.mode == "send", !locked, !holdsForSignIn else { return nil }
+        guard composer.mode == "send", !holdsForSignIn else { return nil }
         if composer.canSend {
             guard let why = caps.unavailable["agent.interrupt"], header.isWorking else { return nil }
             return composerHint(why)
         }
-        let gated = composer.sendReason == "input_busy" || composer.sendReason == "outcome_unknown"
+        // The previous send's bubble, or the chip being set, says it.
+        if ZeroKitSend.previousSendWaits(composer) { return nil }
+        let gated = composer.sendReason == "outcome_unknown"
         let g = gated ? caps.gateCommand.flatMap { $0.isEmpty ? nil : $0 } : nil
         if gated, g.map(ownGate) ?? ownWrite { return nil }
-        if composer.sendReason == "input_busy", let b = settingBusy {
-            return Hint(reason: "input_busy", text: "Changing the \(b.category == "model" ? "model" : "effort")…", terminal: false)
-        }
         guard var h = composerHint(composer.sendReason) else { return nil }
         if let g, composer.sendReason == "outcome_unknown", !readOnly { h.unblock = g }
         if capsAnyway { h.anyway = true }
@@ -376,23 +370,11 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         var details: ScreenDiagnosisValue?
     }
 
-    private var unblockAct: Act { Act(act: "resolve", label: "Unblock") }
-
-    /// The line above the text: its own send's result unknown or unconfirmed, or why it was not sent.
+    /// The line above the text: why its own send, given back, was not sent (what becomes of a send that went is its
+    /// bubble's).
     func statusLine(_ hint: Hint?) -> StatusLine? {
-        let n = agentName.isEmpty ? "The agent" : agentName
         var s: StatusLine?
-        let ent = own?.id.flatMap { id in outbox.first { $0.commandId == id } }
-        if let o = own, o.state == "unknown", let ent, ent.typed {
-            s = StatusLine(bad: false, head: "Typed, not submitted", words: "still in \(n)'s input box in the terminal",
-                           acts: (canOpenTerminal ? [Act(act: "open-terminal", label: "Open terminal")] : []) + (ent.resolved ? [] : [unblockAct]))
-        } else if let o = own, o.state == "unknown" {
-            s = StatusLine(bad: false, head: "Result unknown", words: "may or may not have reached \(n)",
-                           acts: [Act(act: "check", label: "Check status")] + (ent?.resolved == true ? [] : [unblockAct]))
-        } else if let o = own, o.state == "unconfirmed" {
-            s = StatusLine(bad: false, head: "Couldn't confirm delivery", words: "\(n) may not have it",
-                           acts: (readOnly ? [] : [Act(act: "retry", label: "Retry")]) + [Act(act: "dismiss", label: "Dismiss")])
-        } else if let r = receipt, !(hint?.reason == r.reason && r.reason != nil) {
+        if let r = receipt, !(hint?.reason == r.reason && r.reason != nil) {
             s = StatusLine(bad: true, head: "Not sent",
                            words: ZeroKitSend.refusalWords(reason: r.reason, message: r.message, agentVersion: r.diagnosis?.agentVersion, agentName: agentName),
                            acts: (helpsInTerminal(r.reason) && canOpenTerminal ? [Act(act: "open-terminal", label: "Open terminal")] : [])
@@ -429,9 +411,9 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     }
 
     func chipAction(_ cat: String) -> ZeroKitCommandCatalog.ChipMenuAction {
-        catalog?.chipAction(category: cat, header: header, canSet: caps.canSetSettings && composer.mode == "send",
-                            canType: composer.mode == "send" && composer.canSend && !dialogOpen,
-                            activeModelValue: activeModelValue) ?? .none(fixed: false)
+        let gate = ZeroKitSend.chips(composer, caps)
+        return catalog?.chipAction(category: cat, header: header, canSet: gate.canSet, canType: gate.canType && !dialogOpen,
+                                   activeModelValue: activeModelValue) ?? .none(fixed: false)
     }
 
     private func optionLabel(_ chip: ZeroKitCommandCatalog.ResolvedSettingChip?, _ value: String) -> String {
@@ -661,9 +643,9 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     }
 
     /// The list while the whole draft is a command word being typed (`/word`, `$word`), unless it was closed for
-    /// this draft; nil: closed. Not while its own send is on its way, nor outside the send mode.
+    /// this draft; nil: closed. Not outside the send mode.
     func menu() -> Menu? {
-        guard composer.mode == "send", !locked, ZeroKitCommandCatalog.slashQuery(draft) != nil, closedFor != draft else { return nil }
+        guard composer.mode == "send", ZeroKitCommandCatalog.slashQuery(draft) != nil, closedFor != draft else { return nil }
         guard let catalog else { return Menu(state: "loading", text: "Loading commands from \(agentName)…", rows: []) }
         if catalog.commands.isEmpty {
             return Menu(state: "unlisted", text: "\(agentName)'s commands aren't listed here. Type it and press ↩; it's sent as typed.", rows: [])
@@ -697,7 +679,8 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     // MARK: - The box's state
 
     /// What the touch message box draws (`ComposerBox`, as chat.js `nativeState` gives it, with the `/` list and its
-    /// warning, which the page draws itself).
+    /// warning, which the page draws itself). Never `locked`: the box stays editable while its send waits for its
+    /// receipt.
     public func boxState() -> [String: Any] {
         if draft != seenDraft { seenDraft = draft; textRev += 1 }
         let s = sendState(), hint = sendHint(), line = hint.flatMap { $0.reason == "request_pending" ? nil : $0 }
@@ -705,7 +688,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         var d: [String: Any] = [
             "mode": mode, "reason": mode == "send" ? "" : composer.reason, "agent": agentName,
             "text": draft, "textRev": textRev, "focusRev": focusRev, "placeholder": placeholder(),
-            "editable": mode == "send" && !asking, "locked": locked, "asking": asking, "moved": moved,
+            "editable": mode == "send" && !asking, "locked": false, "asking": asking, "moved": moved,
             "send": ["kind": s.kind, "busy": s.busy, "halting": s.halting, "uploading": s.uploading, "progress": s.progress,
                      "enabled": !s.disabled, "label": s.label, "why": nul(s.disabled ? s.off : nil)] as [String: Any],
             "confirm": nul(anyway.map { ["text": $0.question] }),
@@ -766,9 +749,8 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
 
     // MARK: - What the box does
 
-    /// The field's text changed. While its own send is on its way the text is read-only: the box gets it back.
+    /// The field's text changed.
     public func input(_ text: String) {
-        if locked { seenDraft = nil; publish(); return }
         seenDraft = text
         guard text != draft else { publish(); return }
         draft = text
@@ -808,30 +790,25 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
             return nil
         }
         queued = nil
-        guard let files = attachments.prepareSentPayload() else { return nil }
-        let text = draft, key = attachments.draftKey, mid = machineId ?? ""
-        own = Own(id: nil, state: "sending", text: text)
+        let text = draft, files = attachments, mid = machineId ?? ""
+        guard let sent = ZeroKitPromptSend.begin(text, files: files, bubbles: bubbles) else { return nil }
+        // The box clears in the frame its bubble appears in, and stays editable; only Send waits for the receipt.
+        draft = ""
         receipt = nil
+        sending = true
+        sendSeq += 1
+        let seq = sendSeq
+        onDraft?(draft)
         publish()
-        onSent?()
         return Task { @MainActor [weak self] in
-            let r = await session.send(text, attachments: files.attachmentIds, force: force)
-            guard let self else { return }
-            // Delivered or on its way: the chips go (kept for a message taken back, its images for the transcript);
-            // refused for an attachment: that chip says why.
-            if !files.chipIds.isEmpty {
-                self.attachments.completeSend(chipIds: files.chipIds, sentPairs: files.sentPairs, machineId: mid, commandId: r.commandId,
-                                              receipt: r.receipt, reason: r.reason, draftKey: key)
-            }
-            guard let o = self.own, o.id == nil, o.text == text else { return }
-            if r.receipt == "refused" {
-                self.ownRefused(Refusal(reason: r.reason, message: r.message, overridable: r.overridable, diagnosis: r.diagnosis), commandId: r.commandId)
-            } else if r.receipt == "delivered" || r.commandId == nil {
-                self.ownDone()
-            } else {
-                self.own?.id = r.commandId
-                self.own?.state = r.receipt == "unknown" ? "unknown" : "pending"
-                self.followOwn()
+            let (r, giveBack) = await sent.finish(session: session, force: force, files: files, machineId: mid,
+                                                  boxEmpty: { [weak self] in self?.blank ?? true })
+            guard let self, seq == self.sendSeq else { return }
+            self.sending = false
+            if giveBack {
+                self.draft = ZeroKitPromptSend.givenBack(text, into: self.draft)
+                self.receipt = Refusal(reason: r.reason, message: r.message, overridable: r.overridable, diagnosis: r.diagnosis)
+                self.onDraft?(self.draft)
             }
             self.publish()
         }
@@ -840,39 +817,6 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     @discardableResult public func stop() -> Task<Void, Never>? {
         guard canInterrupt, let session else { return nil }
         return Task { @MainActor in _ = await session.stop() }
-    }
-
-    /// Its own send followed in the outbox: delivered, the draft is cleared; refused, the text is the user's again
-    /// with the reason; unknown or unconfirmed, it stays with what can be done.
-    private func followOwn() {
-        guard let o = own, let id = o.id else { return }
-        guard let e = outbox.first(where: { $0.commandId == id }) else {
-            guard o.seen else { return }
-            if letGo.contains(id) { own = nil } else { ownDone() }
-            return
-        }
-        own?.seen = true
-        if e.receipt == "refused" {
-            ownRefused(Refusal(reason: e.reason, message: e.message, overridable: e.overridable, diagnosis: e.diagnosis), commandId: id)
-        } else if e.receipt == "delivered" && e.unconfirmed == nil {
-            ownDone()
-        } else {
-            own?.state = e.unconfirmed != nil ? "unconfirmed" : e.receipt == "unknown" ? "unknown" : "pending"
-        }
-    }
-
-    private func ownDone() {
-        guard let o = own else { return }
-        own = nil
-        if draft == o.text { draft = "" } else if !o.text.isEmpty, draft.hasSuffix("\n" + o.text) { draft.removeLast(o.text.count + 1) }
-        onDraft?(draft)
-    }
-
-    /// Refused: the text is editable again, the reason said; its outbox entry is let go (one line, not two).
-    private func ownRefused(_ r: Refusal, commandId: String?) {
-        own = nil
-        receipt = r
-        if let id = commandId { letGo.insert(id); session?.dismiss(id) }
     }
 
     /// A status line's or the hint's action, or the answer to Send anyway.
@@ -910,17 +854,6 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
                         o["outcome"] as? String == "not_verified" { self.verifyNote = self.words(o["reason"] as? String) }
                 self.publish()
             }
-        case "check", "resolve", "retry", "dismiss":
-            guard let id = own?.id else { return nil }
-            switch kind {
-            case "check": task = Task { @MainActor in await session.check(id) }
-            case "resolve": letGo.insert(id); own = nil; task = Task { @MainActor in _ = await session.resolve(id) }
-            case "dismiss": letGo.insert(id); own = nil; session.dismiss(id)
-            default:
-                // Sent again as a new message: the text leaves the box as for a delivered one.
-                letGo.insert(id); ownDone()
-                task = Task { @MainActor in _ = await session.retry(id) }
-            }
         default: return nil
         }
         publish()
@@ -936,7 +869,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     /// Send anyway asked (the box's line, a launch's card, a held message's row): the question until it is answered;
     /// for the box's text with nothing in the box, the field takes the keyboard instead.
     public func ask(_ a: ZeroKitAnywayAsk) {
-        guard !readOnly, composer.mode != "readonly", own == nil else { return }
+        guard !readOnly, composer.mode != "readonly", !sending else { return }
         if a.target == .box && blank { focusRev += 1; publish(); return }
         anyway = a
         publish()
@@ -1029,7 +962,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
 
     /// Text dropped on the box, at the draft's end: a quote as a Markdown quote.
     public func dropText(_ text: String, quote: Bool) {
-        guard !locked, composer.mode == "send", !text.isEmpty else { return }
+        guard composer.mode == "send", !text.isEmpty else { return }
         let add = quote ? text.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n") : text
         let lead = draft.isEmpty ? "" : !quote ? (draft.last?.isWhitespace == true ? "" : " ")
             : draft.hasSuffix("\n\n") ? "" : draft.hasSuffix("\n") ? "\n" : "\n\n"
@@ -1044,7 +977,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     /// keyboard.
     public func takeBack(_ texts: [String], attachments ids: [String] = []) {
         let joined = texts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
-        guard !joined.isEmpty || !ids.isEmpty, !locked else { return }
+        guard !joined.isEmpty || !ids.isEmpty else { return }
         if !joined.isEmpty {
             draft = draft.isEmpty ? joined : joined + "\n" + draft
             onDraft?(draft)
@@ -1077,9 +1010,8 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     }
 
     /// A chip's × (an upload is cancelled; a ready one is not sent) or Retry (attached again from its bytes or
-    /// file). Not while its message is on its way: the chips go with it.
+    /// file). A sent message's chips left the box with it.
     public func file(_ kind: String, _ id: String) {
-        guard !locked else { return }
         if kind == "retry" { attachments.retry(id, session: session) } else { attachments.remove(id) }
     }
 
@@ -1107,7 +1039,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     /// A row of the list chosen: its command is the draft (a space after one that takes arguments); the field keeps
     /// the keyboard. A command without arguments is complete: the list stays closed for it.
     public func command(_ text: String) {
-        guard !locked, composer.mode == "send", let c = catalog?.commands.first(where: { $0.text == text }) else { return }
+        guard composer.mode == "send", let c = catalog?.commands.first(where: { $0.text == text }) else { return }
         draft = ZeroKitCommandCatalog.insertion(for: c)
         closedFor = (c.argumentHint ?? "").isEmpty ? draft : nil
         onDraft?(draft)
@@ -1144,6 +1076,9 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     func picker(_ category: String) { model.picker(category) }
     func context(_ open: Bool) { model.context(open) }
     func task(_ id: String) { model.task(id) }
+    func dismissTask(_ id: String) { model.dismissTask(id) }
+    func dismissFinishedTasks() { model.dismissFinishedTasks() }
+    func jumpToTask(_ id: String) { model.jumpToTask(id) }
     func attach(_ source: String) { model.attach(source) }
     func file(_ kind: String, _ id: String) { model.file(kind, id) }
     func cancelQueued() { model.cancelQueued() }

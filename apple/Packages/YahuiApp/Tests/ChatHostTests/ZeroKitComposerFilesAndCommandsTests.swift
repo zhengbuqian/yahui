@@ -166,7 +166,10 @@ struct ZeroKitComposerFilesAndCommandsTests {
         m.addFile(name: "a.png", mime: "image/png", data: bytes(20))
         try #require(s.uploads["a.png"]).ready("att-a")
         await settle { m.attachments.chips.first?.state == "ready" }
-        await m.sendOrStop()?.value
+        let t = m.sendOrStop()
+        // The chips leave the box with the message at the click: the bubble shows them.
+        #expect(m.attachments.chips.isEmpty && box(m).text == "")
+        await t?.value
         #expect(s.calls == ["send:look:false"])
         #expect(s.sentAttachments == [["att-a"]])
         #expect(m.attachments.chips.isEmpty)
@@ -249,7 +252,10 @@ struct ZeroKitComposerFilesAndCommandsTests {
         try #require(s.uploads["a.png"]).ready("att-a")
         await settle { m.attachments.chips.first?.state == "ready" }
         s.sendReceipt = SendReceipt(receipt: "refused", reason: "attachment_expired")
-        await m.sendOrStop()?.value
+        let t = m.sendOrStop()
+        #expect(m.attachments.chips.isEmpty, "gone with the message at the click")
+        await t?.value
+        // Given back into the empty box: the chip again, failed with the reason.
         #expect(m.attachments.chips.map(\.state) == ["failed"])
         #expect(m.attachments.chips.first?.error == "This upload expired. Attach the file again.")
         let b = box(m)
