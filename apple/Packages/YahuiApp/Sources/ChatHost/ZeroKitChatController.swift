@@ -274,6 +274,8 @@ import simd
     private var lastShowCopyFinal: Bool = false
     private var toolLinesWrapCache: [String: [String]] = [:]
     private var toolHighlightedSpansCache: [String: [[ZeroKitCodeHighlighter.Span]]] = [:]
+    /// The widest code row of a tool view, by its rows' key: how far the view scrolls sideways.
+    private var toolViewWidthCache: [String: Float] = [:]
     private var mermaidHighlightedCache: [String: [[ZeroKitCodeHighlighter.Span]]] = [:]
 
     public struct LiveStepTransition: Equatable {
@@ -488,6 +490,10 @@ import simd
 
     // Interactive targets registered per frame
     private(set) var actionLinks: [String: String] = [:]
+    /// The line a file link opens at (a read's first line, a search file's first hit).
+    private var actionLinkLines: [String: Int] = [:]
+    /// "Show more" bars of long diffs: hit id → the diff's key in `toolExtraRows`.
+    private var toolMoreKeys: [String: String] = [:]
     private var actionHerdr: [String: String] = [:]
     private var copyCodeBodies: [String: String] = [:]
     private var codeCollapseToggleKeys: [String: String] = [:]
@@ -845,7 +851,7 @@ import simd
             built = RowSelectionText(lines: line.details.map { [$0] } ?? [])
         case .toolCall(let tc):
             let shown = row.isExpanded && itemDetailWait(row) == nil
-            built = RowSelectionText(lines: shown ? tc.sections.flatMap(\.lines) + tc.diffFiles.flatMap(\.diffLines) : [])
+            built = RowSelectionText(lines: shown ? toolSelectionLines(tc, entryId: entry.id) : [])
         case .reasoning(_, _, let lines, _, _, _):
             built = RowSelectionText(lines: row.isExpanded && itemDetailWait(row) == nil ? lines : [])
         case .turnChanges(let chg):
@@ -1182,6 +1188,8 @@ import simd
         clippedSelectableLines.removeAll(keepingCapacity: true)
         if drawnInlinePieces != nil { drawnInlinePieces = [] }
         actionLinks.removeAll(keepingCapacity: true)
+        actionLinkLines.removeAll(keepingCapacity: true)
+        toolMoreKeys.removeAll(keepingCapacity: true)
         actionHerdr.removeAll(keepingCapacity: true)
         copyCodeBodies.removeAll(keepingCapacity: true)
         mermaidToggleKeys.removeAll(keepingCapacity: true)
@@ -1332,7 +1340,13 @@ import simd
             return
         }
         if let url = actionLinks[id] {
-            openLink(url)
+            openLink(url, line: actionLinkLines[id])
+            return
+        }
+        if let key = toolMoreKeys[id] {
+            pinRowForToggle(rowIdFromBlockKey(key), collapsing: false)
+            timeline.showMoreToolRows(key)
+            requestRender(immediateWake: true)
             return
         }
         if let addr = actionHerdr[id] {
@@ -1598,13 +1612,13 @@ import simd
         readOnOpen(headIds)
     }
 
-    func openLink(_ raw: String) {
+    func openLink(_ raw: String, line: Int? = nil) {
         guard let model else { return }
         let pane = model.catalog.catalog(machineId)?.pane(paneId)
         let source = LinkSource(machineId: machineId, workspaceId: pane?.workspaceId,
                                 terminalId: pane?.terminalId, conversationId: session?.conversationId)
         Task { @MainActor in
-            await model.openLink(raw, from: source)
+            await model.openLink(raw, from: source, line: line)
         }
     }
 
@@ -2992,25 +3006,15 @@ import simd
             }
         }
 
+        if let view = tc.view {
+            h += Self.toolViewHeaderH + toolViewBoxHeight(view, zoom: zoom).bodyH
+        }
+
         if !tc.diffFiles.isEmpty {
-            let diffLineH = 15.5 * zoom
             for (fIdx, df) in tc.diffFiles.enumerated() {
                 if fIdx > 0 { h += 6 }
                 h += 26
-                if !df.diffLines.isEmpty {
-                    let wrapped = wrappedToolLines(
-                        cacheKey: "diff:\(entryId):\(fIdx)#\(revision)#\(signature)#\(widthInt)#\(zoomPercent)",
-                        rawLines: df.diffLines,
-                        widthPt: bodyW,
-                        role: .mono,
-                        sizePt: CGFloat(11 * zoom),
-                        atlas: atlas
-                    )
-                    let contentH = Float(wrapped.count) * diffLineH + 10
-                    h += min(contentH, 220 * zoom)
-                } else {
-                    h += 22
-                }
+                h += df.rows.isEmpty ? 22 : diffBodyHeight(df, key: "\(entryId):\(fIdx)", zoom: zoom)
             }
         }
 
@@ -3022,7 +3026,7 @@ import simd
             h += measureImageHeight(source: imgSrc, maxWidthPt: detailW - 12) + 8
         }
 
-        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty, tc.error?.isEmpty == false {
+        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty && tc.view == nil, tc.error?.isEmpty == false {
             h += 30
         }
         return max(26, h)
@@ -4339,22 +4343,21 @@ import simd
             curY = cardRect.maxY
         }
 
+        if let view = tc.view {
+            var lineOrd = 0
+            let cardH = Self.toolViewHeaderH + toolViewBoxHeight(view, zoom: zoom).bodyH
+            drawToolView(view, entryId: entryId, blockIndex: blockIndex, lineOrd: &lineOrd,
+                         rect: CGRect(x: xPt, y: curY, width: widthPt, height: CGFloat(cardH)),
+                         alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
+            curY += CGFloat(cardH)
+        }
+
         if !tc.diffFiles.isEmpty {
-            let diffLineH = 15.5 * zoom
-            let diffSz = CGFloat(11 * zoom)
             var lineOrd = 0
             for (fIdx, df) in tc.diffFiles.enumerated() {
                 if fIdx > 0 { curY += 6 }
-                let wrapped = df.diffLines.isEmpty ? [] : wrappedToolLines(
-                    cacheKey: "diff:\(entryId):\(fIdx)#\(revision)#\(signature)#\(widthInt)#\(zoomPercent)",
-                    rawLines: df.diffLines,
-                    widthPt: bodyW,
-                    role: .mono,
-                    sizePt: diffSz,
-                    atlas: ctx.atlas
-                )
-                let contentH: Float = df.diffLines.isEmpty ? 22 : Float(wrapped.count) * diffLineH + 10
-                let bodyH = df.diffLines.isEmpty ? Float(22) : min(contentH, 220 * zoom)
+                let diffKey = "\(entryId):\(fIdx)"
+                let bodyH = df.rows.isEmpty ? Float(22) : diffBodyHeight(df, key: diffKey, zoom: zoom)
                 let cardRect = CGRect(x: xPt, y: curY, width: widthPt, height: CGFloat(26 + bodyH))
                 ctx.addRect(cardRect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.line,
                             borderWidthPt: 0.75, opacity: alpha, continuous: true, clipPt: clip, layer: .cards)
@@ -4392,54 +4395,20 @@ import simd
                                  color: palette.diffAddText, opacity: alpha, clipPt: clip, layer: .cards)
                     rx -= 6
                 }
-                ctx.drawText(df.path, xPt: Float(headRect.minX) + 10, lineTopPt: Float(headRect.midY) - 7,
+                ctx.drawText(displayPath(df.path), xPt: Float(headRect.minX) + 10, lineTopPt: Float(headRect.midY) - 7,
                              role: .mono, sizePt: CGFloat(11.5 * zoom), color: palette.textPrimary, opacity: alpha,
                              maxWidthPt: max(40, CGFloat(rx - Float(headRect.minX) - 14)), clipPt: clip, layer: .cards)
                 ctx.addRect(CGRect(x: xPt, y: headRect.maxY, width: widthPt, height: 0.75),
                             fill: palette.line, opacity: alpha, clipPt: clip, layer: .cards)
 
                 let bodyRect = CGRect(x: xPt, y: headRect.maxY, width: widthPt, height: CGFloat(bodyH))
-                if df.diffLines.isEmpty {
+                if df.rows.isEmpty {
                     let note = df.op == "delete" ? "Deleted file" : "No inline diff"
                     ctx.drawText(note, xPt: Float(bodyRect.minX) + 10, yPt: Float(bodyRect.minY) + 4,
                                  role: .regular, sizePt: 11.5, color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
                 } else {
-                    let scrollId = "diff-scroll:\(entryId):\(fIdx)"
-                    let maxOff = max(0, contentH - bodyH)
-                    let scrollY: Float
-                    if maxOff > 0.5 {
-                        let cur = nestedDrawOffset(scrollId, maxOffset: maxOff)
-                        nestedVerticalZones.append(NestedScrollZone(id: scrollId, rectPt: bodyRect, maxOffsetY: maxOff))
-                        scrollY = cur
-                    } else {
-                        scrollY = 0
-                    }
-                    let bodyClip = bodyRect.intersection(clip)
-                    var dy = Float(bodyRect.minY) + 5 - scrollY
-                    for dl in wrapped {
-                        if dy + diffLineH >= Float(bodyRect.minY) - 4 && dy <= Float(bodyRect.maxY) + 4 {
-                            let isAdd = dl.hasPrefix("+") && !dl.hasPrefix("+++")
-                            let isDel = dl.hasPrefix("-") && !dl.hasPrefix("---")
-                            if isAdd || isDel {
-                                let bg = isAdd ? palette.diffAddBg : palette.diffRemoveBg
-                                ctx.addRect(CGRect(x: bodyRect.minX + 2, y: CGFloat(dy - 1), width: widthPt - 4, height: CGFloat(diffLineH)),
-                                            radiusPt: 2, fill: bg, opacity: alpha, clipPt: bodyClip, layer: .cards)
-                            }
-                            let fg = isAdd ? palette.diffAddText : isDel ? palette.diffRemoveText : palette.textSecondary
-                            ctx.drawText(dl, xPt: Float(bodyRect.minX) + 10, yPt: dy, role: .mono, sizePt: diffSz,
-                                         color: fg, opacity: alpha, clipPt: bodyClip, layer: .cards)
-                            registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd,
-                                                                  text: dl, rectPt: CGRect(x: bodyRect.minX + 10, y: CGFloat(dy), width: CGFloat(bodyW), height: CGFloat(diffLineH)),
-                                                                  role: .mono, sizePt: diffSz))
-                        } else {
-                            advanceSelectionCursor(over: dl)
-                        }
-                        lineOrd += 1
-                        dy += diffLineH
-                    }
-                    if maxOff > 0.5 {
-                        drawNestedScrollbarIfNeeded(zoneRect: bodyRect, scrollOffset: scrollY, contentH: contentH, ctx: ctx, clip: clip, palette: palette, alpha: alpha)
-                    }
+                    drawDiffBody(df, key: diffKey, entryId: entryId, blockIndex: blockIndex, lineOrd: &lineOrd, bodyRect: bodyRect,
+                                 alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
                 }
                 curY = cardRect.maxY
             }
@@ -4474,13 +4443,389 @@ import simd
             curY += CGFloat(ih) + 4
         }
 
-        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty, let err = tc.error, !err.isEmpty {
+        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty && tc.view == nil, let err = tc.error, !err.isEmpty {
             let errRect = CGRect(x: xPt, y: curY, width: widthPt, height: 30)
             ctx.addRect(errRect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.danger.withAlpha(0.5),
                         borderWidthPt: 0.75, opacity: alpha, clipPt: clip, layer: .cards)
             ctx.drawText(err, xPt: Float(errRect.minX) + 10, yPt: Float(errRect.minY) + 8,
                          role: .monoMedium, sizePt: CGFloat(11 * zoom), color: palette.danger, opacity: alpha,
                          maxWidthPt: max(40, widthPt - 20), clipPt: clip, layer: .cards)
+        }
+    }
+
+    // MARK: - Tool views (read, search, web search, diff)
+
+    /// A tool view's header line: the read's path, else the count line.
+    static let toolViewHeaderH: Float = 26
+
+    /// Rows of tool views: one line of code each; a file a little taller, with a gap above it after other rows; a
+    /// citation two lines.
+    private static func toolRowH(_ row: ZeroKitChatTimeline.ToolViewRow, after prev: ZeroKitChatTimeline.ToolViewRow?, zoom: Float) -> (gap: Float, h: Float) {
+        switch row.kind {
+        case .file: return (prev != nil && prev?.kind != .file ? 6 * zoom : 0, 21 * zoom)
+        case .citation: return (prev != nil ? 4 * zoom : 0, (row.detail == nil ? 18 : 34) * zoom)
+        default: return (0, 17 * zoom)
+        }
+    }
+
+    private static func toolRowsHeight(_ rows: ArraySlice<ZeroKitChatTimeline.ToolViewRow>, zoom: Float) -> Float {
+        var h: Float = 0
+        var prev: ZeroKitChatTimeline.ToolViewRow?
+        for r in rows {
+            let m = toolRowH(r, after: prev, zoom: zoom)
+            h += m.gap + m.h
+            prev = r
+        }
+        return h
+    }
+
+    /// The rows' padding above and below them.
+    private static func toolRowsPad(_ zoom: Float) -> Float { 6 * zoom }
+
+    /// A read's, search's or web search's box: its rows' height and the height it shows (it scrolls inside past it).
+    private func toolViewBoxHeight(_ view: ZeroKitChatTimeline.ToolView, zoom: Float) -> (contentH: Float, bodyH: Float) {
+        let contentH = Self.toolRowsHeight(view.rows[...], zoom: zoom) + 2 * Self.toolRowsPad(zoom)
+        return (contentH, min(contentH, 260 * zoom))
+    }
+
+    /// A diff's body: the rows it shows, and its "Show more" bar while rows are left.
+    private func diffBodyHeight(_ df: ZeroKitChatTimeline.DiffFileEntry, key: String, zoom: Float) -> Float {
+        let shown = ZeroKitChatTimeline.diffShownRows(df.rows.count, extra: timeline.toolExtraRows[key] ?? 0)
+        let more: Float = shown < df.rows.count ? 26 : 0
+        return Self.toolRowsHeight(df.rows.prefix(shown), zoom: zoom) + 2 * Self.toolRowsPad(zoom) + more
+    }
+
+    /// The selectable text of an opened tool row, in the order it is drawn: sections, the view's rows, the diffs' shown rows.
+    private func toolSelectionLines(_ tc: ZeroKitChatTimeline.ToolCallData, entryId: String) -> [String] {
+        var out = tc.sections.flatMap(\.lines)
+        if let v = tc.view { out += v.rows.filter(\.isSelectable).map(\.text) }
+        for (i, df) in tc.diffFiles.enumerated() where !df.rows.isEmpty {
+            let n = ZeroKitChatTimeline.diffShownRows(df.rows.count, extra: timeline.toolExtraRows["\(entryId):\(i)"] ?? 0)
+            out += df.rows.prefix(n).filter(\.isSelectable).map(\.text)
+        }
+        return out
+    }
+
+    /// A path as the conversation's folder sees it: relative inside it.
+    private func displayPath(_ path: String) -> String {
+        guard let cwd = timeline.header.cwd, !cwd.isEmpty else { return path }
+        let base = cwd.hasSuffix("/") ? cwd : cwd + "/"
+        return path.hasPrefix(base) && path.count > base.count ? String(path.dropFirst(base.count)) : path
+    }
+
+    /// `text` cut in the middle to fit `maxW`: a path keeps its start and its file name.
+    private func middleTruncated(_ text: String, maxW: Float, role: FontRole, sizePt: CGFloat, atlas: GlyphAtlas) -> String {
+        guard Float(atlas.measureWidth(text: text, role: role, sizePt: sizePt)) > maxW else { return text }
+        let chars = Array(text)
+        var lo = 0, hi = chars.count
+        var best = "…"
+        while lo <= hi {
+            let k = (lo + hi) / 2
+            let head = k / 2, tail = k - head
+            let cand = String(chars.prefix(head)) + "…" + String(chars.suffix(tail))
+            if Float(atlas.measureWidth(text: cand, role: role, sizePt: sizePt)) <= maxW { best = cand; lo = k + 1 } else { hi = k - 1 }
+        }
+        return best
+    }
+
+    /// A link drawn in a tool view: its hit region, what it opens, its underline when hovered.
+    private func registerToolLink(_ id: String, url: String, line: Int?, label: String, rect: CGRect, underlineW: CGFloat,
+                                  underlineY: CGFloat, ctx: RenderContext, clip: CGRect, palette: ResolvedColors, alpha: Float, hoveredID: String?) {
+        actionLinks[id] = url
+        if let line { actionLinkLines[id] = line }
+        registerHit(ctx, HitRegion(id: id, rectPt: rect, clipRectPt: clip, zOrder: 6, role: .link, label: label))
+        if inputIdiom == .touch { heldInlineHitIDs.insert(id) }
+        interactiveHitIds.insert(id)
+        if hoveredID == id {
+            ctx.addRect(CGRect(x: rect.minX, y: underlineY, width: underlineW, height: 1), fill: palette.link,
+                        opacity: alpha, clipPt: clip, layer: .cards)
+        }
+    }
+
+    /// A copy button at the right of a tool view's header line.
+    private func drawToolCopyButton(_ id: String, text: String, label: String, midY: CGFloat, rightX: CGFloat, ctx: RenderContext,
+                                    clip: CGRect, palette: ResolvedColors, alpha: Float, hoveredID: String?) {
+        let btn = CGRect(x: rightX - 22, y: midY - 9.5, width: 22, height: 19)
+        let isHover = hoveredID == id
+        let isCopied = copiedButtonID == id && CACurrentMediaTime() < copiedButtonUntil
+        if isHover || isCopied {
+            ctx.addRect(btn, radiusPt: 5, fill: palette.codeHover, opacity: alpha, clipPt: clip, layer: .cards)
+        }
+        _ = ctx.drawSymbol(isCopied ? "checkmark" : "doc.on.doc", centerXPt: Float(btn.midX), centerYPt: Float(btn.midY),
+                           pointSize: 10.5, role: .medium, color: isCopied ? palette.success : palette.textSecondary,
+                           opacity: alpha, clipPt: clip, layer: .cards)
+        copyCodeBodies[id] = text
+        registerButton(ctx, HitRegion(id: id, rectPt: btn, clipRectPt: clip, zOrder: 9, role: .button, label: label),
+                       radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
+        interactiveHitIds.insert(id)
+    }
+
+    /// A read's, a search's or a web search's card: the header line (the read's path as a link, else the count line,
+    /// with a copy button), then the rows in a box that scrolls inside the card.
+    private func drawToolView(
+        _ view: ZeroKitChatTimeline.ToolView, entryId: String, blockIndex: Int, lineOrd: inout Int, rect: CGRect,
+        alpha: Float, ctx: RenderContext, clip: CGRect, palette: ResolvedColors, zoom: Float, hoveredID: String?
+    ) {
+        ctx.addRect(rect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.line,
+                    borderWidthPt: 0.75, opacity: alpha, continuous: true, clipPt: clip, layer: .cards)
+        let headRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: CGFloat(Self.toolViewHeaderH))
+        var rightX = headRect.maxX - 8
+        if let copy = view.copyText, !copy.isEmpty {
+            drawToolCopyButton("copy:tool:\(entryId):view", text: copy, label: view.copyLabel, midY: headRect.midY, rightX: rightX,
+                               ctx: ctx, clip: clip, palette: palette, alpha: alpha, hoveredID: hoveredID)
+            rightX -= 28
+        }
+        let headX = Float(headRect.minX) + 10
+        let headTop = Float(headRect.midY) - 7.5 * zoom
+        let headSz = CGFloat(11.5 * zoom)
+        if let path = view.path {
+            let shown = middleTruncated(displayPath(path), maxW: Float(rightX) - headX - 4, role: .mono, sizePt: headSz, atlas: ctx.atlas)
+            let w = ctx.drawText(shown, xPt: headX, lineTopPt: headTop, role: .mono, sizePt: headSz, color: palette.link,
+                                 opacity: alpha, clipPt: clip, layer: .cards)
+            registerToolLink("link:toolview:\(entryId)", url: path, line: view.line, label: path,
+                             rect: CGRect(x: CGFloat(headX) - 2, y: headRect.minY + 3, width: CGFloat(w) + 4, height: headRect.height - 6),
+                             underlineW: CGFloat(w), underlineY: CGFloat(headTop + 15 * zoom), ctx: ctx, clip: clip, palette: palette,
+                             alpha: alpha, hoveredID: hoveredID)
+        } else if let count = view.count {
+            ctx.drawText(count, xPt: headX, lineTopPt: headTop, role: .regular, sizePt: headSz, color: palette.textSecondary,
+                         opacity: alpha, maxWidthPt: max(30, CGFloat(Float(rightX) - headX - 4)), clipPt: clip, layer: .cards)
+        }
+        ctx.addRect(CGRect(x: rect.minX, y: headRect.maxY, width: rect.width, height: 0.75),
+                    fill: palette.line, opacity: alpha, clipPt: clip, layer: .cards)
+
+        let box = toolViewBoxHeight(view, zoom: zoom)
+        let bodyRect = CGRect(x: rect.minX, y: headRect.maxY, width: rect.width, height: CGFloat(box.bodyH))
+        let scrollId = "tool-scroll:\(entryId):view"
+        let maxOff = max(0, box.contentH - box.bodyH)
+        var scrollY: Float = 0
+        if maxOff > 0.5 {
+            scrollY = nestedDrawOffset(scrollId, maxOffset: maxOff)
+            nestedVerticalZones.append(NestedScrollZone(id: scrollId, rectPt: bodyRect, maxOffsetY: maxOff))
+        }
+        drawToolViewRows(view.rows[...], key: "\(entryId):view", entryId: entryId, blockIndex: blockIndex, lineOrd: &lineOrd,
+                         language: view.kind == .read ? view.language : nil, twoColumns: false, bodyRect: bodyRect, scrollY: scrollY,
+                         alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
+        if maxOff > 0.5 {
+            drawNestedScrollbarIfNeeded(zoneRect: bodyRect, scrollOffset: scrollY, contentH: box.contentH, ctx: ctx, clip: clip, palette: palette, alpha: alpha)
+        }
+    }
+
+    /// A diff's body: its first rows with both line numbers, and "Show more" while rows are left. Only the rows shown
+    /// are measured and drawn.
+    private func drawDiffBody(
+        _ df: ZeroKitChatTimeline.DiffFileEntry, key: String, entryId: String, blockIndex: Int, lineOrd: inout Int, bodyRect: CGRect,
+        alpha: Float, ctx: RenderContext, clip: CGRect, palette: ResolvedColors, zoom: Float, hoveredID: String?
+    ) {
+        let shown = ZeroKitChatTimeline.diffShownRows(df.rows.count, extra: timeline.toolExtraRows[key] ?? 0)
+        let moreLabel = ZeroKitChatTimeline.diffMoreLabel(df.rows.count, shown: shown)
+        let rowsRect = CGRect(x: bodyRect.minX, y: bodyRect.minY, width: bodyRect.width, height: bodyRect.height - (moreLabel == nil ? 0 : 26))
+        drawToolViewRows(df.rows.prefix(shown), key: "diff:\(key)", entryId: entryId, blockIndex: blockIndex, lineOrd: &lineOrd,
+                         language: nil, twoColumns: true, bodyRect: rowsRect, scrollY: 0,
+                         alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
+        guard let moreLabel else { return }
+        let bar = CGRect(x: bodyRect.minX + 1, y: rowsRect.maxY, width: max(10, bodyRect.width - 2), height: 25)
+        let moreId = "tool-more:\(key)"
+        ctx.addRect(CGRect(x: bodyRect.minX, y: bar.minY, width: bodyRect.width, height: 0.75),
+                    fill: palette.line, opacity: alpha * 0.75, clipPt: clip, layer: .cards)
+        if hoveredID == moreId {
+            ctx.addRect(bar, radiusPt: 0, fill: palette.codeHover.withAlpha(0.65), opacity: alpha, clipPt: clip, layer: .cards)
+        }
+        let tw = Float(ctx.atlas.measureWidth(text: moreLabel, role: .medium, sizePt: 11.5))
+        ctx.drawText(moreLabel, xPt: Float(bar.midX) - tw * 0.5, lineTopPt: Float(bar.midY) - 7.5, role: .medium, sizePt: 11.5,
+                     color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
+        toolMoreKeys[moreId] = key
+        registerButton(ctx, HitRegion(id: moreId, rectPt: bar, clipRectPt: clip, zOrder: 8, role: .button, label: moreLabel),
+                       radiusPt: 0, ink: palette.textPrimary, opacity: alpha)
+        interactiveHitIds.insert(moreId)
+    }
+
+    /// Draws tool view rows in `bodyRect` from its top less `scrollY`: the line numbers in a quiet gutter that stays in
+    /// place (two columns for a diff: old and new), the code text after it scrolling sideways together, files and
+    /// citations as links. Each selectable row registers its text without its numbers.
+    private func drawToolViewRows(
+        _ rows: ArraySlice<ZeroKitChatTimeline.ToolViewRow>, key: String, entryId: String, blockIndex: Int, lineOrd: inout Int,
+        language: String?, twoColumns: Bool, bodyRect: CGRect, scrollY: Float,
+        alpha: Float, ctx: RenderContext, clip: CGRect, palette: ResolvedColors, zoom: Float, hoveredID: String?
+    ) {
+        let sz = CGFloat(11.5 * zoom)
+        let numSz = CGFloat(10.5 * zoom)
+        let pad = Self.toolRowsPad(zoom)
+        // A column only for numbers some row has: a created file's diff has no old numbers.
+        let maxOld = rows.reduce(0) { max($0, $1.old ?? 0) }
+        let maxNew = rows.reduce(0) { max($0, $1.new ?? 0) }
+        let maxNumber = max(maxOld, maxNew)
+        let colW: Float = maxNumber > 0 ? ctx.gutterWidth(maxNumber: maxNumber, sizePt: numSz, padPt: (twoColumns ? 8 : 12) * zoom) : 0
+        let oldW: Float = twoColumns && maxOld > 0 ? colW : 0
+        let gutterW = twoColumns ? oldW + (maxNew > 0 ? colW : 0) : colW
+        let signW: Float = twoColumns ? 12 * zoom : 0
+        let minX = Float(bodyRect.minX)
+        let textX = minX + (gutterW > 0 ? gutterW + 8 * zoom : 10) + signW
+        let availW = max(40, Float(bodyRect.maxX) - 10 - textX)
+        let bodyClip = bodyRect.intersection(clip)
+        let codeClip = CGRect(x: CGFloat(textX - 2), y: bodyRect.minY, width: max(1, bodyRect.maxX - CGFloat(textX - 2) - 6),
+                              height: bodyRect.height).intersection(clip)
+
+        let widthKey = "\(key)#\(rows.count)#\(rows.first?.text.hashValue ?? 0)#\(zoomPercent)"
+        let maxCodeW: Float
+        if let w = toolViewWidthCache[widthKey] {
+            maxCodeW = w
+        } else {
+            maxCodeW = rows.reduce(Float(0)) { $1.scrollsSideways ? max($0, Float(ctx.atlas.measureWidth(text: $1.text, role: .mono, sizePt: sz))) : $0 }
+            if toolViewWidthCache.count > 400 { toolViewWidthCache.removeAll(keepingCapacity: true) }
+            toolViewWidthCache[widthKey] = maxCodeW
+        }
+        let maxScrollX = max(0, maxCodeW - availW + 4)
+        let hZone = "tool-h:\(key)"
+        if maxScrollX > 2 { registerHorizontalZone(ctx, hZone, rect: bodyClip, maxOffset: maxScrollX) }
+        let scrollX = maxScrollX > 2 ? horizontalDrawOffset(hZone, maxOffset: maxScrollX) : 0
+
+        var spans: [[ZeroKitCodeHighlighter.Span]]?
+        if let language, language != "text" {
+            let hlKey = "view:\(key)#\(rows.count)#\(rows.first?.text.hashValue ?? 0)#\(language)"
+            if let cached = toolHighlightedSpansCache[hlKey] {
+                spans = cached
+            } else {
+                let built = ZeroKitCodeHighlighter.highlight(lines: rows.map(\.text), language: language)
+                toolHighlightedSpansCache[hlKey] = built
+                spans = built
+            }
+        }
+
+        // The gutter's edge, where no file header runs across it.
+        if gutterW > 0 && !rows.contains(where: { $0.kind == .file }) {
+            ctx.addRect(CGRect(x: bodyRect.minX + CGFloat(gutterW) + 2, y: bodyRect.minY, width: 0.75, height: bodyRect.height),
+                        fill: palette.line.withAlpha(0.55), opacity: alpha, clipPt: bodyClip, layer: .cards)
+        }
+        let numColor = palette.textSecondary.withAlpha(0.75)
+        var y = Float(bodyRect.minY) + pad - scrollY
+        var prev: ZeroKitChatTimeline.ToolViewRow?
+        for (offset, row) in rows.enumerated() {
+            let m = Self.toolRowH(row, after: prev, zoom: zoom)
+            prev = row
+            y += m.gap
+            let rowTop = y
+            y += m.h
+            guard rowTop + m.h >= Float(bodyClip.minY) - 4, rowTop <= Float(bodyClip.maxY) + 4 else {
+                if row.isSelectable { advanceSelectionCursor(over: row.text); lineOrd += 1 }
+                continue
+            }
+            let lineTop = rowTop + (m.h - 17 * zoom) * 0.5 + 1.5 * zoom
+            let rowRect = CGRect(x: bodyRect.minX, y: CGFloat(rowTop), width: bodyRect.width, height: CGFloat(m.h))
+            switch row.kind {
+            case .add, .remove:
+                ctx.addRect(rowRect, fill: row.kind == .add ? palette.diffAddBg : palette.diffRemoveBg, opacity: alpha, clipPt: bodyClip, layer: .cards)
+            case .hunk:
+                ctx.addRect(rowRect, fill: palette.codeHover.withAlpha(0.55), opacity: alpha, clipPt: bodyClip, layer: .cards)
+            default:
+                break
+            }
+            if twoColumns {
+                if let o = row.old {
+                    ctx.drawLineNumber(o, rightXPt: minX + colW - 4 * zoom, lineTopPt: lineTop + 0.5 * zoom, sizePt: numSz, color: numColor,
+                                       opacity: alpha, clipPt: bodyClip, layer: .cards)
+                }
+                if let n = row.new {
+                    ctx.drawLineNumber(n, rightXPt: minX + oldW + colW - 4 * zoom, lineTopPt: lineTop + 0.5 * zoom, sizePt: numSz, color: numColor,
+                                       opacity: alpha, clipPt: bodyClip, layer: .cards)
+                }
+                if row.kind == .add || row.kind == .remove {
+                    ctx.drawText(row.kind == .add ? "+" : "−", xPt: textX - signW, lineTopPt: lineTop, role: .mono, sizePt: sz,
+                                 color: row.kind == .add ? palette.diffAddText : palette.diffRemoveText, opacity: alpha, clipPt: bodyClip, layer: .cards)
+                }
+            } else if let n = row.new, row.kind != .file, row.kind != .citation {
+                ctx.drawLineNumber(n, rightXPt: minX + colW - 6 * zoom, lineTopPt: lineTop + 0.5 * zoom, sizePt: numSz, color: numColor,
+                                   opacity: alpha, clipPt: bodyClip, layer: .cards)
+            }
+
+            switch row.kind {
+            case .code, .add, .remove, .hunk:
+                let x = textX - scrollX
+                for mark in row.marks {
+                    let ns = row.text as NSString
+                    guard mark.upperBound <= ns.length else { continue }
+                    let x0 = x + Float(ctx.atlas.measureWidth(text: ns.substring(to: mark.lowerBound), role: .mono, sizePt: sz))
+                    let w0 = Float(ctx.atlas.measureWidth(text: ns.substring(with: NSRange(location: mark.lowerBound, length: mark.count)), role: .mono, sizePt: sz))
+                    ctx.addRect(CGRect(x: CGFloat(x0) - 1, y: CGFloat(rowTop) + 1, width: CGFloat(max(3, w0)) + 2, height: CGFloat(m.h) - 2),
+                                radiusPt: 3, fill: palette.synNumber.withAlpha(palette.isLight ? 0.22 : 0.30), opacity: alpha,
+                                clipPt: codeClip, layer: .cards)
+                }
+                if let spans, offset < spans.count, row.kind == .code {
+                    ctx.drawCodeLine(spans[offset], xPt: x, yPt: lineTop, role: .mono, sizePt: sz, opacity: alpha, clipPt: codeClip, layer: .cards) {
+                        syntaxColor(for: $0, palette: palette)
+                    }
+                } else {
+                    let color: SIMD4<Float> = switch row.kind {
+                    case .add: palette.diffAddText
+                    case .remove: palette.diffRemoveText
+                    case .hunk: palette.textSecondary
+                    default: palette.textPrimary
+                    }
+                    ctx.drawText(row.text, xPt: x, lineTopPt: lineTop, role: .mono, sizePt: sz, color: color, opacity: alpha,
+                                 clipPt: codeClip, layer: .cards)
+                }
+                // Where the line is drawn, as wide as the view scrolls: a place in it is found where its text is shown.
+                let lineRect = CGRect(x: CGFloat(x), y: CGFloat(rowTop), width: CGFloat(availW + maxScrollX), height: CGFloat(m.h))
+                registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd, text: row.text,
+                                                      rectPt: lineRect, role: .mono, sizePt: sz), addsIBeamZone: false)
+                selectableTextZones.append(lineRect.intersection(codeClip).insetBy(dx: -4, dy: -4))
+                clippedSelectableLines.append((lineRect, codeClip))
+                lineOrd += 1
+
+            case .file:
+                let fx = minX + 10
+                let maxW = Float(bodyRect.maxX) - 10 - fx
+                let shown = middleTruncated(row.text, maxW: maxW, role: .monoMedium, sizePt: sz, atlas: ctx.atlas)
+                let w = ctx.drawText(shown, xPt: fx, lineTopPt: lineTop, role: .monoMedium, sizePt: sz, color: palette.link,
+                                     opacity: alpha, clipPt: bodyClip, layer: .cards)
+                let textRect = CGRect(x: CGFloat(fx), y: CGFloat(rowTop), width: CGFloat(w), height: CGFloat(m.h))
+                if let link = row.link {
+                    registerToolLink("link:toolview:\(key):\(offset)", url: link, line: row.linkLine, label: row.text,
+                                     rect: textRect.insetBy(dx: -2, dy: 0), underlineW: CGFloat(w), underlineY: CGFloat(lineTop + 15 * zoom),
+                                     ctx: ctx, clip: bodyClip, palette: palette, alpha: alpha, hoveredID: hoveredID)
+                }
+                registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd, text: row.text,
+                                                      rectPt: textRect, role: .monoMedium, sizePt: sz))
+                lineOrd += 1
+
+            case .citation:
+                let maxW = CGFloat(Float(bodyRect.maxX) - 10 - textX)
+                let titleTop = rowTop + 1 * zoom
+                let tw = ctx.drawText(row.text, xPt: textX, lineTopPt: titleTop, role: .medium, sizePt: CGFloat(12 * zoom),
+                                      color: row.detail == nil ? palette.link : palette.textPrimary, opacity: alpha, maxWidthPt: maxW,
+                                      clipPt: bodyClip, layer: .cards)
+                if row.detail == nil, let link = row.link {
+                    // A result without a title: its URL is the title line and the link.
+                    registerToolLink("link:toolview:\(key):\(offset)", url: link, line: nil, label: link,
+                                     rect: CGRect(x: CGFloat(textX) - 2, y: CGFloat(titleTop) - 1, width: CGFloat(tw) + 4, height: CGFloat(17 * zoom)),
+                                     underlineW: CGFloat(tw), underlineY: CGFloat(titleTop + 15 * zoom), ctx: ctx, clip: bodyClip,
+                                     palette: palette, alpha: alpha, hoveredID: hoveredID)
+                }
+                if let n = row.new {
+                    ctx.drawLineNumber(n, rightXPt: minX + colW - 6 * zoom, lineTopPt: titleTop + 1 * zoom, sizePt: numSz, color: numColor,
+                                       opacity: alpha, clipPt: bodyClip, layer: .cards)
+                }
+                registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd, text: row.text,
+                                                      rectPt: CGRect(x: CGFloat(textX), y: CGFloat(titleTop), width: CGFloat(tw), height: CGFloat(16 * zoom)),
+                                                      role: .medium, sizePt: CGFloat(12 * zoom)))
+                lineOrd += 1
+                if let url = row.detail {
+                    let urlTop = titleTop + 16 * zoom
+                    let shown = middleTruncated(url.replacingOccurrences(of: "https://", with: ""), maxW: Float(maxW),
+                                                role: .regular, sizePt: CGFloat(11 * zoom), atlas: ctx.atlas)
+                    let w = ctx.drawText(shown, xPt: textX, lineTopPt: urlTop, role: .regular, sizePt: CGFloat(11 * zoom), color: palette.link,
+                                         opacity: alpha, clipPt: bodyClip, layer: .cards)
+                    if let link = row.link {
+                        registerToolLink("link:toolview:\(key):\(offset)", url: link, line: nil, label: url,
+                                         rect: CGRect(x: CGFloat(textX) - 2, y: CGFloat(urlTop) - 1, width: CGFloat(w) + 4, height: CGFloat(16 * zoom)),
+                                         underlineW: CGFloat(w), underlineY: CGFloat(urlTop + 14 * zoom), ctx: ctx, clip: bodyClip,
+                                         palette: palette, alpha: alpha, hoveredID: hoveredID)
+                    }
+                }
+
+            case .note:
+                ctx.drawText(row.text, xPt: twoColumns ? minX + 10 : textX, lineTopPt: lineTop, role: .regular, sizePt: sz,
+                             color: palette.textSecondary, opacity: alpha, clipPt: bodyClip, layer: .cards)
+            }
         }
     }
 
@@ -4701,7 +5046,11 @@ import simd
     /// are open, what their edits hold, and where their reads stand; for an opened head or fold, where its read stands.
     private func rowStateTag(_ row: ZeroKitChatTimeline.DisplayRow) -> String {
         switch row.entry.kind {
-        case .toolCall, .reasoning:
+        case .toolCall(let tc):
+            // The rows a long diff shows ("Show more").
+            let extra = tc.diffFiles.indices.map { String(timeline.toolExtraRows["\(row.entry.id):\($0)"] ?? 0) }
+            return Self.waitTag(itemDetailWait(row)) + extra.joined(separator: ",")
+        case .reasoning:
             return Self.waitTag(itemDetailWait(row))
         case .workRun:
             return Self.waitTag(foldWait(row))

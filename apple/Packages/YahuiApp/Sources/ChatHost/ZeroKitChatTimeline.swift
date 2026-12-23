@@ -12,14 +12,18 @@ public final class ZeroKitChatTimeline {
         public let removed: Int?
         public let diffLines: [String]
         public let moveTo: String?
+        /// The whole diff as the opened tool row draws it (`diffRows`); `diffLines` is its text for the turn's changes.
+        public let rows: [ToolViewRow]
 
-        public init(path: String, op: String, added: Int?, removed: Int?, diffLines: [String], moveTo: String? = nil) {
+        public init(path: String, op: String, added: Int?, removed: Int?, diffLines: [String], moveTo: String? = nil,
+                    rows: [ToolViewRow] = []) {
             self.path = path
             self.op = op
             self.added = added
             self.removed = removed
             self.diffLines = diffLines
             self.moveTo = moveTo
+            self.rows = rows
         }
     }
 
@@ -243,6 +247,8 @@ public final class ZeroKitChatTimeline {
         public let head: Bool
         /// `display.plan`'s `body` (a plan review falls back to it).
         public var planBody: PlanBody? = nil
+        /// The opened view of a read, a search or a web search (`ToolView`); nil: the generic sections.
+        public var view: ToolView? = nil
     }
 
     public static let userLongLines = 20
@@ -413,7 +419,11 @@ public final class ZeroKitChatTimeline {
                 for df in tc.diffFiles {
                     h.combine(df.path)
                     h.combine(df.diffLines.count)
+                    h.combine(df.rows.count)
                 }
+                h.combine(tc.view?.rows.count)
+                h.combine(tc.view?.rows.first?.text)
+                h.combine(tc.view?.count)
                 h.combine(tc.todoSteps.count)
                 h.combine(tc.images.count)
                 h.combine(tc.error)
@@ -1085,6 +1095,15 @@ public final class ZeroKitChatTimeline {
         }
     }
 
+    /// Rows of a long diff revealed past its first ones ("Show more"), by `"<item id>:<file index>"`; kept while
+    /// the row is closed and opened again.
+    public private(set) var toolExtraRows: [String: Int] = [:]
+
+    public func showMoreToolRows(_ key: String) {
+        toolExtraRows[key, default: 0] += Self.diffMoreStep
+        revisionCounter &+= 1
+    }
+
     public func toggleCodeBlockExpanded(_ key: String) -> Bool {
         if expandedCodeBlockKeys.contains(key) {
             expandedCodeBlockKeys.remove(key)
@@ -1687,6 +1706,10 @@ public final class ZeroKitChatTimeline {
             for sec in tc.sections {
                 lines.append(sec.title)
                 lines.append(contentsOf: sec.lines)
+            }
+            if let v = tc.view {
+                if let head = v.path ?? v.count { lines.append(head) }
+                lines.append(contentsOf: v.rows.filter(\.isSelectable).map { r in r.detail.map { "\(r.text) \($0)" } ?? r.text })
             }
             for f in tc.diffFiles {
                 lines.append("\(f.op) \(f.path)")
@@ -2292,6 +2315,7 @@ public final class ZeroKitChatTimeline {
         var todoSteps: [TodoStepEntry] = []
         var sections: [ToolSection] = []
         var images: [ZeroKitMarkdown.ImageSource] = []
+        var view: ToolView?
 
         if let rawImages = obj["images"] as? [[String: Any]] {
             images = rawImages.compactMap { parseImageSource($0) }
@@ -2299,6 +2323,8 @@ public final class ZeroKitChatTimeline {
 
         let inRaw = bodyText(obj["input"])
         let outRaw = bodyText(obj["output"])
+        // The output's own text (whole, or its preview): a body held only by reference has none to lay out as a view.
+        let outText = (obj["output"] as? [String: Any]).flatMap { ($0["text"] ?? $0["preview"]) as? String }
 
         switch dtype {
         case "shell":
@@ -2342,7 +2368,8 @@ public final class ZeroKitChatTimeline {
                     let moveTo = f["move_to"] as? String
                     let dText = bodyText(f["diff"]) ?? ""
                     let dLines = dText.isEmpty ? [] : Self.cappedLines(dText, limit: 1000)
-                    return DiffFileEntry(path: path, op: op, added: added, removed: removed, diffLines: dLines, moveTo: moveTo)
+                    return DiffFileEntry(path: path, op: op, added: added, removed: removed, diffLines: dLines, moveTo: moveTo,
+                                         rows: dText.isEmpty ? [] : Self.diffRows(dText, op: op))
                 }
             }
             if let first = diffFiles.first {
@@ -2367,17 +2394,8 @@ public final class ZeroKitChatTimeline {
             } else if let t = totalL {
                 endFact = "\(t) lines"
             }
-            if let outRaw, !outRaw.isEmpty {
-                let fileTitle = (path as NSString?)?.lastPathComponent ?? "CONTENT"
-                sections.append(ToolSection(
-                    key: "out",
-                    style: .generic,
-                    title: fileTitle,
-                    copyText: path ?? outRaw,
-                    bodyCopyText: outRaw,
-                    lines: Self.cappedLines(outRaw),
-                    isJSON: false
-                ))
+            if let outText, !outText.isEmpty {
+                view = Self.readView(path: path, startLine: startL, text: outText)
             }
 
         case "search":
@@ -2389,7 +2407,11 @@ public final class ZeroKitChatTimeline {
             } else if let files = disp?["files"] as? Int {
                 endFact = files == 0 ? "No matches" : "\(files) files"
             }
-            if let outRaw, !outRaw.isEmpty {
+            if let outText, !outText.isEmpty,
+               let v = Self.searchView(pattern: pat, mode: mode, matches: disp?["matches"] as? Int, files: disp?["files"] as? Int,
+                                       truncated: (disp?["truncated"] as? Bool) ?? false, text: outText) {
+                view = v
+            } else if let outRaw, !outRaw.isEmpty {
                 let title = [pat, mode].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 sections.append(ToolSection(
                     key: "out",
@@ -2400,6 +2422,11 @@ public final class ZeroKitChatTimeline {
                     lines: Self.cappedLines(outRaw),
                     isJSON: false
                 ))
+            }
+
+        case "web":
+            if (disp?["op"] as? String) == "search", let results = disp?["results"] as? [[String: Any]] {
+                view = Self.webView(results: results)
             }
 
         case "todo":
@@ -2418,7 +2445,7 @@ public final class ZeroKitChatTimeline {
             break
         }
 
-        if sections.isEmpty && diffFiles.isEmpty && todoSteps.isEmpty {
+        if sections.isEmpty && diffFiles.isEmpty && todoSteps.isEmpty && view == nil {
             let argFallback = disp?["args"] as? String
             if let rawIn = (inRaw?.isEmpty == false ? inRaw : argFallback), !rawIn.isEmpty {
                 let formatted = Self.formatJSONIfValid(rawIn)
@@ -2448,7 +2475,7 @@ public final class ZeroKitChatTimeline {
             }
         }
 
-        if sections.isEmpty && diffFiles.isEmpty && todoSteps.isEmpty && images.isEmpty,
+        if sections.isEmpty && diffFiles.isEmpty && todoSteps.isEmpty && images.isEmpty && view == nil,
            let error, !error.isEmpty {
             sections.append(ToolSection(
                 key: "err",
@@ -2477,7 +2504,8 @@ public final class ZeroKitChatTimeline {
             error: error,
             durationMs: dur,
             head: head,
-            planBody: dtype == "plan" ? planBody(disp?["body"]) : nil
+            planBody: dtype == "plan" ? planBody(disp?["body"]) : nil,
+            view: view
         ))
     }
 

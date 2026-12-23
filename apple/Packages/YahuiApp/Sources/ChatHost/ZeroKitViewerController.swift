@@ -1785,19 +1785,10 @@ struct ZeroKitViewerSelectionText {
 
                 // Line number in gutter
                 if vr.lineNumber > 0 {
-                    let numStr = String(vr.lineNumber)
-                    let numW = Float(ctx.atlas.measureWidth(text: numStr, role: .mono, sizePt: 11.0))
                     let isTarget = (highlightedLine == vr.lineNumber)
-                    ctx.drawText(
-                        numStr,
-                        xPt: Float(vpRect.minX) + gutterW - numW - 8.0,
-                        yPt: y + 3.0,
-                        role: .mono,
-                        sizePt: 11.0,
-                        color: isTarget ? palette.link : palette.textSecondary.withAlpha(0.75),
-                        clipPt: gutterRect,
-                        layer: .baseChrome
-                    )
+                    ctx.drawLineNumber(vr.lineNumber, rightXPt: Float(vpRect.minX) + gutterW - 8.0, lineTopPt: y + 3.0, sizePt: 11.0,
+                                       color: isTarget ? palette.link : palette.textSecondary.withAlpha(0.75),
+                                       clipPt: gutterRect, layer: .baseChrome)
                 }
 
                 // Search match highlights

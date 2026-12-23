@@ -80,6 +80,25 @@ extension RenderContext {
     }
 }
 
+/// A line-number gutter: numbers right-aligned in a column as wide as the widest number shown, quiet, on the line's
+/// baseline. The file viewer and the chat's code views draw their numbers with it.
+extension RenderContext {
+    /// The width of a gutter column for numbers up to `maxNumber` at `sizePt`, with `padPt` around them.
+    func gutterWidth(maxNumber: Int, sizePt: CGFloat, padPt: Float) -> Float {
+        let digits = String(max(1, maxNumber)).count
+        return Float(atlas.measureWidth(text: String(repeating: "0", count: digits), role: .mono, sizePt: sizePt)) + padPt
+    }
+
+    /// Draws `number` right-aligned at `rightXPt` on the line whose top is `lineTopPt`.
+    func drawLineNumber(_ number: Int, rightXPt: Float, lineTopPt: Float, sizePt: CGFloat, color: SIMD4<Float>,
+                        opacity: Float = 1, clipPt: CGRect?, layer: RenderLayer) {
+        let s = String(number)
+        let w = Float(atlas.measureWidth(text: s, role: .mono, sizePt: sizePt))
+        drawText(s, xPt: rightXPt - w, lineTopPt: lineTopPt, role: .mono, sizePt: sizePt, color: color, opacity: opacity,
+                 clipPt: clipPt, layer: layer)
+    }
+}
+
 extension GlyphAtlas {
     /// How many pieces `drawText(_:xPt:baselinePt:…)` shaped to learn their ascent.
     nonisolated(unsafe) static var ascentShapings = 0
