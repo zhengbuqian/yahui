@@ -13,11 +13,11 @@ import XCTest
 extension ZeroKitComposerTests {
     /// One frame of the reading: ms from the send, how far the offset is from the end, the pill, an animation of the
     /// scroll view's own, following, the send's row (`b` bubble, `m` recorded message; its bottom against the box's
-    /// top; its opacity in percent), the content's height, the line (`w` waiting, `W` working, `-` none) and the
-    /// message box's field (`e` empty, `t` text).
+    /// top; its opacity in percent), the content's height, the line (`w` waiting, `W` working, `-` none), the
+    /// message box's field (`e` empty, `t` text) and the line's bottom against the box's top.
     struct SendFrame {
         let ms: Int, gap: Double, pill: Bool, anim: Bool, follow: Bool, row: String, rowBottom: Double, alpha: Double, height: Double
-        let line: String, field: String
+        let line: String, field: String, lineBottom: Double
     }
 
     func sendFrames(_ s: [String: String]) -> [SendFrame] {
@@ -25,11 +25,12 @@ extension ZeroKitComposerTests {
             let head = e.split(separator: ":", maxSplits: 1)
             guard head.count == 2, let ms = Int(head[0]) else { return nil }
             let f = head[1].split(separator: ",").map(String.init)
-            guard f.count == 8 else { return nil }
+            guard f.count == 9 else { return nil }
             let r = f[4].split(separator: "/").map(String.init)
             return SendFrame(ms: ms, gap: Double(f[0]) ?? .nan, pill: f[1] == "1", anim: f[2] == "1", follow: f[3] == "1",
                              row: r.first ?? "-", rowBottom: r.count == 3 ? Double(r[1]) ?? .nan : .nan,
-                             alpha: r.count == 3 ? Double(r[2]) ?? .nan : .nan, height: Double(f[5]) ?? .nan, line: f[6], field: f[7])
+                             alpha: r.count == 3 ? Double(r[2]) ?? .nan : .nan, height: Double(f[5]) ?? .nan, line: f[6], field: f[7],
+                             lineBottom: Double(f[8]) ?? .nan)
         }
     }
 
@@ -159,5 +160,102 @@ extension ZeroKitComposerTests {
             XCTAssertTrue(atEnd(s), "at the end when the turn ended: \(s)")
             app.terminate()
         }
+    }
+}
+
+/// A send in a new, empty conversation (YAHUI_UITEST_DEMO_EMPTY with YAHUI_UITEST_DEMO_TURN), the keyboard up: the
+/// content is shorter than the view, so there is no offset to move, and the same motion brings the bubble up from below
+/// by its height into its place at the top, frame by frame, in its own look (no fade); 0.4 s after the delivery the
+/// waiting line comes up under it the same way while the bubble stays. The view never moves while the content is
+/// shorter than it (at the top), and when the turn ends and the line leaves nothing above it moves. Read frame by frame
+/// from the chat's reading (`send=`) after the motion; screenshots (zke-*.png); the send's time to YAHUI_CTL
+/// (`send-empty.txt`) for a recording.
+extension ZeroKitComposerTests {
+    func testASendInANewConversationComesUpIntoItsPlace() {
+        continueAfterFailure = true
+        openChat(demo: ["TURN", "EMPTY"])
+        XCTAssertEqual(state()["items"], "0", "a new conversation: \(state())")
+        field.tap()
+        wait(keyboard, 10, "the keyboard")
+        XCTAssertTrue(waitFor(5) { self.insetReachesTheBox() && self.atEnd(self.state()) }, "the inset reaches the box: \(state())")
+        field.typeText("Rebuild the index again")
+        XCTAssertTrue(waitFor(3) { self.sendButton.isEnabled }, "Send")
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        let vh = Double(state()["vh"] ?? "") ?? .nan
+        if let dir = env["YAHUI_CTL"] {
+            try? "\(Date().timeIntervalSince1970)".write(toFile: dir + "/send-empty.txt", atomically: true, encoding: .utf8)
+        }
+        sendButton.tap()
+        let tapped = Date()
+        // Nothing of the app is read until the motions are over (reading its elements holds its main thread).
+        RunLoop.current.run(until: tapped.addingTimeInterval(2.5))
+        shot("zke-01-sent")
+        RunLoop.current.run(until: tapped.addingTimeInterval(6.5))
+        XCTAssertTrue(waitFor(20) { !(self.state()["tail"] ?? "").contains("working") }, "the turn ended: \(state()["tail"] ?? "")")
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        let s = state()
+        shot("zke-02-answered")
+        let frames = sendFrames(s)
+        print("SENDFRAMES empty vh=\(vh) \(s["send"] ?? "-")")
+        guard let first = frames.first else {
+            XCTFail("no frame read after the send")
+            return
+        }
+        XCTAssertEqual(first.row, "b", "the bubble in the first frame: \(first)")
+        XCTAssertEqual(first.line, "-", "no line at the tap: \(first)")
+        func offset(_ f: SendFrame) -> Double { f.height - vh - f.gap }
+        // While the content is shorter than the view the view does not move: at the top; following, no pill, no
+        // animation of the scroll view's own.
+        for f in frames where f.height < vh - 0.5 {
+            XCTAssertLessThan(abs(offset(f)), 0.5, "at the top: \(f)")
+            XCTAssertTrue(f.follow && !f.pill && !f.anim, "following, no pill, no animation: \(f)")
+        }
+        // Drawn frame by frame: while a motion still has some way to go, no two frames more than three refreshes apart.
+        func everyFrame(_ part: ArraySlice<SendFrame>, _ left: (SendFrame) -> Double, _ what: String) {
+            for (a, b) in zip(part, part.dropFirst()) where left(a) >= 3 {
+                XCTAssertLessThanOrEqual(b.ms - a.ms, 54, "\(what): \(a.ms) to \(b.ms) ms")
+            }
+        }
+        // The bubble: from below its place by about its height, only up, at its place after a short motion, in its own
+        // look; then it stays until the line's motion is over.
+        let lined = frames.firstIndex { $0.line != "-" } ?? frames.count
+        XCTAssertLessThan(lined, frames.count, "a line")
+        let settled = frames[..<lined].last ?? first
+        let rest = settled.rowBottom
+        let riseEnd = frames.firstIndex { abs($0.rowBottom - rest) < 0.5 } ?? frames.count
+        XCTAssertGreaterThan(first.rowBottom - rest, 30, "the first frame lower than its place by its height: \(first) for \(rest)")
+        XCTAssertLessThan(rest, -100, "at rest high above the box: the content at the top: \(settled)")
+        if riseEnd < frames.count {
+            let ms = frames[riseEnd].ms - first.ms
+            XCTAssertTrue(ms >= 150 && ms <= 450, "a short motion, not a jump: \(ms) ms")
+            XCTAssertGreaterThanOrEqual(riseEnd, 5, "drawn frame by frame: \(Array(frames.prefix(riseEnd + 1)))")
+            let bottoms = frames[...riseEnd].map(\.rowBottom)
+            XCTAssertTrue(zip(bottoms, bottoms.dropFirst()).allSatisfy { $0 >= $1 - 0.5 }, "only up: \(bottoms)")
+            everyFrame(frames[...riseEnd], { $0.rowBottom - rest }, "the bubble's motion")
+        }
+        for f in frames where f.row == "b" {
+            XCTAssertTrue(abs(f.alpha - 55) < 1 || abs(f.alpha - 100) < 1, "the bubble in its own look, no fade: \(f)")
+        }
+        // The line: from below its place by about its height under the bubble, only up, the bubble staying.
+        if lined < frames.count {
+            let before = frames[lined...].prefix { $0.ms < 1400 }
+            let lineRest = before.last?.lineBottom ?? .nan
+            let line = frames[lined]
+            XCTAssertGreaterThan(line.lineBottom - lineRest, 12, "the line's first frame lower than its place: \(line) for \(lineRest)")
+            let lineBottoms = before.map(\.lineBottom)
+            XCTAssertTrue(zip(lineBottoms, lineBottoms.dropFirst()).allSatisfy { $0 >= $1 - 0.5 }, "only up: \(lineBottoms)")
+            XCTAssertGreaterThanOrEqual(lineBottoms.count, 5, "drawn frame by frame: \(Array(before))")
+            everyFrame(before, { $0.lineBottom - lineRest }, "the line's motion")
+            for f in before { XCTAssertEqual(f.rowBottom, rest, accuracy: 0.5, "the bubble stays: \(f)") }
+        }
+        // The turn's end: the line leaves; while the content is shorter than the view nothing above it moves.
+        let turnEnd = frames.firstIndex { $0.ms > 4000 && $0.line == "-" } ?? frames.count
+        if turnEnd > 0 && turnEnd < frames.count, frames[turnEnd - 1].height < vh - 0.5 {
+            let around = frames[(turnEnd - 1)...].prefix { $0.ms < frames[turnEnd].ms + 600 }
+            for f in around { XCTAssertEqual(f.rowBottom, frames[turnEnd - 1].rowBottom, accuracy: 0.5, "the message stays as the line leaves: \(f)") }
+        } else {
+            print("TURNEND not in content shorter than the view: \(turnEnd) of \(frames.count)")
+        }
+        app.terminate()
     }
 }

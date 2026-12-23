@@ -63,4 +63,25 @@ struct ZeroKitEndRiseTests {
         let short = try #require(r.retargeted(ra - 20, now: t))
         #expect(abs(short.offset(at: t) - ra) < 0.001 && short.offset(at: t + 1) == ra - 20, "a rise whose end falls below it settles from where it is")
     }
+
+    /// A rise may start above the content's start (an offset under 0: content shorter than the view), by the same
+    /// curve. The reader taking the view leaves the rows only what lies above the start: on from where it is at the
+    /// speed it has, to the start and not to the end, not moving the view; nothing is left at or past the start.
+    @Test func theReaderLeavesTheRowsWhatLiesAboveTheStart() throws {
+        let d = ZeroKitEndRise.duration
+        let short = ZeroKitEndRise(from: -60, to: 0).begun(at: 0)
+        #expect(short.movesView && short.offset(at: 0) == -60 && short.offset(at: d) == 0 && short.offset(at: d / 2) > -30)
+        let t = 0.05, at = short.offset(at: t), v = short.speed(at: t)
+        let rest = try #require(short.rowsOnly(at: t))
+        #expect(!rest.movesView && abs(rest.offset(at: t) - at) < 0.001 && abs(rest.speed(at: t) - v) < 0.5 && rest.offset(at: t + 1) == 0,
+                "on from where it is at its speed: \(rest.offset(at: t)) for \(at), \(rest.speed(at: t)) for \(v)")
+        let over = ZeroKitEndRise(from: -40, to: 50).begun(at: 0)
+        let o = try #require(over.rowsOnly(at: 0.02))
+        let s = samples(o, from: 0.02, to: 0.02 + d)
+        #expect(abs(s[0] - over.offset(at: 0.02)) < 0.001 && abs(o.speed(at: 0.02) - over.speed(at: 0.02)) < 0.5, "no jump: \(s)")
+        #expect(zip(s, s.dropFirst()).allSatisfy { $0 <= $1 } && s.allSatisfy { $0 <= 0 } && o.offset(at: 1) == 0 && o.ended(at: 0.02 + d), "to the start, not the end: \(s)")
+        #expect(over.rowsOnly(at: 0.2) == nil && ZeroKitEndRise(from: 100, to: 190).begun(at: 0).rowsOnly(at: 0.05) == nil, "nothing left at or past the start")
+        let waiting = try #require(ZeroKitEndRise(from: -60, to: 0).rowsOnly(at: 3))
+        #expect(!waiting.movesView && waiting.offset(at: 50) == -60 && waiting.begun(at: 0).offset(at: d) == 0, "not begun: from its start once stepped")
+    }
 }

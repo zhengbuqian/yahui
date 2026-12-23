@@ -56,6 +56,7 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
             working = true
             return
         }
+        guard !Self.empty else { return }
         add(id: "u1", kind: "user_message", turn: "T1", text: "Why does the index build take longer on the second run?")
         add(id: "a1", kind: "assistant_message", turn: "T1",
             text: "The second run rebuilds the segments the first one left sealed, so it reads every vector again. "
@@ -149,6 +150,9 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
             }
         }
     }
+
+    /// With `YAHUI_UITEST_DEMO_EMPTY` (ZeroKitComposerTests): a new conversation, nothing in it yet.
+    static let empty = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_EMPTY"] != nil
 
     /// With `YAHUI_UITEST_DEMO_LONG` (the ZeroKit touch chat's tests): several screens more of made-up turns with
     /// paragraphs, lists, a code block, a table and a tool call.

@@ -1261,5 +1261,200 @@ struct ZeroKitOutboxRowsTests {
         #expect(h.c.scroll.maxOffset > before && h.c.endRise == nil && h.c.scroll.offset == h.c.scroll.maxOffset,
                 "no motion, at the new end: \(h.c.scroll.offset) of \(h.c.scroll.maxOffset), before \(before)")
     }
+
+    // MARK: - Content shorter than the view
+
+    /// A conversation shorter than the view (of the harness's answers only the first `kept`), at its start.
+    @MainActor
+    private func shortHarness(kept: Int, touch: Bool = false) throws -> Harness {
+        let h = try Harness()
+        if touch { h.c.inputIdiom = .touch }
+        h.scale = 1
+        h.c.applyPush(.apply(headerJSON: Self.header(working: false), upserts: [], removed: (kept..<8).map { "a\($0)" }))
+        try h.draw()
+        return h
+    }
+
+    /// Steps `h` until its end's motion is over (at most 60 frames), `read` after each.
+    @MainActor
+    private func stepThroughTheMotion(_ h: Harness, _ read: () -> Void) {
+        var n = 0
+        while h.c.endRise != nil && n < 60 {
+            step(h)
+            n += 1
+            read()
+        }
+    }
+
+    /// Content shorter than the view (a new conversation, or two answers): there is no offset to move, and the same
+    /// motion brings the bubble up from below by the height it adds, into the space under the last row: in the frame
+    /// that lays it out it is that much lower than its place, in its own look; then it comes up frame by frame over
+    /// `ZeroKitEndRise.duration` by the ease-out, only up, to its place. The rows above and the view never move, and at
+    /// rest the content is at the top of the view as before.
+    @MainActor
+    @Test(arguments: ["pointer", "touch"], [0, 2])
+    func aSendInContentShorterThanTheViewComesUpByItsHeight(_ idiom: String, _ kept: Int) throws {
+        let h = try shortHarness(kept: kept, touch: idiom == "touch")
+        let tag = "\(idiom), \(kept) above"
+        #expect(h.c.cachedRows.count == kept && h.c.scroll.maxOffset == 0 && h.c.scroll.offset == 0, "\(tag): shorter than the view, at its start")
+        let above = h.c.cachedRows.map(\.id)
+        let placed = above.compactMap { h.c.rowDrawnForTesting($0)?.top }
+        let sid = h.c.beginSend("Rebuild the index", attachments: [])
+        try h.draw(settle: false)
+        var tops: [Float] = [], alphas: [Float] = [], moved: [String] = []
+        func read() {
+            let b = h.c.rowDrawnForTesting(sid)
+            tops.append(b?.top ?? .nan)
+            alphas.append(b?.alpha ?? .nan)
+            if above.compactMap({ h.c.rowDrawnForTesting($0)?.top }) != placed || h.c.scroll.offset != 0 { moved.append("frame \(tops.count - 1)") }
+        }
+        read()
+        stepThroughTheMotion(h, read)
+        let rest = try #require(h.c.rowDrawnForTesting(sid))
+        let lastAbove = kept > 0 ? h.c.rowDrawnForTesting(above[kept - 1])?.bottom : nil
+        let added = rest.bottom - (lastAbove ?? rest.top)
+        let frames = Int(ZeroKitEndRise.duration * 60)
+        try #require(tops.count > frames - 1, "\(tag): a motion over several frames: \(tops)")
+        #expect(added > 20 && abs(tops[0] - rest.top - added) < 0.5, "\(tag): the first frame lower by the height it adds: \(tops[0]) for \(rest.top) + \(added)")
+        #expect(zip(tops, tops.dropFirst()).allSatisfy { $0 >= $1 } && tops[1] < tops[0] - 0.5, "\(tag): only up, from the first step: \(tops)")
+        #expect(tops[0] - tops[frames / 2] > added / 2, "\(tag): an ease-out, past half way at half the time: \(tops)")
+        #expect(tops.last == rest.top && (frames - 1...frames + 2).contains(tops.count - 1), "\(tag): in its place within the motion's time: \(tops.count - 1) frames")
+        #expect(alphas.allSatisfy { abs($0 - rest.alpha) < 0.001 }, "\(tag): in its own look from the first frame, no fade: \(alphas)")
+        #expect(moved.isEmpty, "\(tag): the rows above and the view never move: \(moved)")
+        #expect(!step(h) && h.c.scroll.offset == 0 && h.c.scroll.maxOffset == 0 && h.c.isAutoFollow, "\(tag): at rest at the top, following")
+        if idiom == "touch", let change = h.c.takeExternalScrollChange() {
+            #expect(change.offset == 0, "\(tag): the scroll view is not moved: \(change)")
+        }
+    }
+
+    /// Content shorter than the view before the send and taller after it: the rows above move up by the overflow only
+    /// (the offset goes from the content's start to the new end), the bubble comes up by the height it adds (across the
+    /// empty space first): by the one curve, only up, never into the row above, at rest at the new end.
+    @MainActor
+    @Test(arguments: ["pointer", "touch"])
+    func aSendThatMakesTheContentOverflowMovesTheRowsAboveByTheOverflowOnly(_ idiom: String) throws {
+        let text = "Rebuild the index for every partition.\n\nThen check each shard's row count against the manifest.\n\nWrite the report when it is done."
+        for kept in (1...8).reversed() {
+            let h = try shortHarness(kept: kept, touch: idiom == "touch")
+            let lastId = "a\(kept - 1)"
+            guard h.c.scroll.maxOffset == 0, let before = h.c.rowDrawnForTesting(lastId) else { continue }
+            let sid = h.c.beginSend(text, attachments: [])
+            try h.draw(settle: false)
+            let end = h.c.scroll.maxOffset
+            guard end > 0 else { continue }
+            var last: [Float] = [], bubble: [Float] = [], offsets: [Float] = []
+            func read() {
+                last.append(h.c.rowDrawnForTesting(lastId)?.top ?? .nan)
+                bubble.append(h.c.rowDrawnForTesting(sid)?.top ?? .nan)
+                offsets.append(h.c.scroll.offset)
+            }
+            read()
+            stepThroughTheMotion(h, read)
+            let rest = try #require(h.c.rowDrawnForTesting(sid)), lastRest = try #require(h.c.rowDrawnForTesting(lastId))
+            let added = rest.bottom - lastRest.bottom, gap = rest.top - lastRest.bottom, lastH = lastRest.bottom - lastRest.top
+            let tag = "\(idiom), \(kept) above, overflow \(end), adds \(added)"
+            #expect(added > end + 10, "\(tag): the send adds more than the overflow")
+            #expect(abs(last[0] - before.top) < 0.01 && offsets[0] == 0, "\(tag): the first frame shows the rows above where they were")
+            #expect(abs(last[0] - lastRest.top - end) < 0.01, "\(tag): the rows above up by the overflow only: \(last)")
+            #expect(abs(bubble[0] - rest.top - added) < 0.5, "\(tag): the bubble up by the height it adds: \(bubble)")
+            #expect(zip(last, last.dropFirst()).allSatisfy { $0 >= $1 } && zip(bubble, bubble.dropFirst()).allSatisfy { $0 >= $1 }, "\(tag): only up: \(last) \(bubble)")
+            #expect(zip(offsets, offsets.dropFirst()).allSatisfy { $0 <= $1 } && offsets.allSatisfy { $0 >= 0 && $0 <= end }, "\(tag): the offset from the start to the new end: \(offsets)")
+            #expect(zip(last, bubble).allSatisfy { $1 >= $0 + lastH + gap - 0.01 }, "\(tag): never into the row above: \(last) \(bubble)")
+            #expect(bubble.count > Int(ZeroKitEndRise.duration * 60) - 1 && h.c.scroll.offset == end && h.c.isAutoFollow && !step(h), "\(tag): over the motion's time, at rest at the new end, following")
+            return
+        }
+        Issue.record("no count of rows makes the content shorter than the view before the send and taller after it")
+    }
+
+    /// Content shorter than the view: the waiting line comes up from below by the height it adds under the bubble, by
+    /// the same motion, while the bubble and the view stay; when it leaves (no word of work within its time) nothing
+    /// above it moves and no motion is made.
+    @MainActor
+    @Test func theLineComesUpByItsHeightInContentShorterThanTheView() throws {
+        let h = try shortHarness(kept: 2)
+        let sid = h.c.beginSend("Rebuild the index", attachments: [])
+        h.c.applyPush(.outbox([entry("c1", receipt: "pending")]))
+        try h.draw()
+        let delivered = h.time
+        h.c.applyPush(.outbox([entry("c1", receipt: "delivered")]))
+        try h.draw()
+        let bubble = try #require(h.c.rowDrawnForTesting(sid))
+        let shows = delivered.addingTimeInterval(ZeroKitSends.waitingDelay)
+        h.at(shows)
+        try h.draw(settle: false)
+        #expect(h.c.cachedRows.suffix(2).map(\.id) == [sid, "working"], "the line under the bubble: \(h.c.cachedRows.suffix(2).map(\.id))")
+        var tops: [Float] = [], bubbles: [Float] = [], offsets: [Float] = []
+        func read() {
+            tops.append(h.c.rowDrawnForTesting("working")?.top ?? .nan)
+            bubbles.append(h.c.rowDrawnForTesting(sid)?.top ?? .nan)
+            offsets.append(h.c.scroll.offset)
+        }
+        read()
+        stepThroughTheMotion(h, read)
+        let line = try #require(h.c.rowDrawnForTesting("working"))
+        let added = line.bottom - bubble.bottom
+        try #require(tops.count > Int(ZeroKitEndRise.duration * 60) - 1, "a motion over several frames: \(tops)")
+        #expect(added > 10 && abs(tops[0] - line.top - added) < 0.5, "the first frame lower by the height it adds: \(tops[0]) for \(line.top) + \(added)")
+        #expect(zip(tops, tops.dropFirst()).allSatisfy { $0 >= $1 } && tops[1] < tops[0] - 0.5 && tops.last == line.top, "only up, to its place: \(tops)")
+        #expect(bubbles.allSatisfy { $0 == bubble.top } && offsets.allSatisfy { $0 == 0 }, "the bubble and the view stay: \(bubbles) \(offsets)")
+        h.at(shows.addingTimeInterval(ZeroKitSends.lineWait))
+        try h.draw(settle: false)
+        #expect(h.workingLine == nil && h.c.endRise == nil, "gone, no motion")
+        #expect(h.c.rowDrawnForTesting(sid)?.top == bubble.top && h.c.scroll.offset == 0, "the first frame: the bubble in its place")
+        try h.draw()
+        #expect(h.c.rowDrawnForTesting(sid)?.top == bubble.top && h.c.scroll.offset == 0 && h.c.isAutoFollow, "and after")
+    }
+
+    /// The rise in content shorter than the view interrupted: by the reader's wheel (the Mac) or finger (`setExternalOffset`
+    /// by the user), the view is the reader's (the controller no longer moves it) and the bubble, still below its place,
+    /// goes on to it by the rest of the same curve; by a second send, the first bubble goes on from where it is and the
+    /// second comes in under it. Either way no jump, the bubble only coming up against the row above, no step larger
+    /// than its steps before, in its place at rest.
+    @MainActor
+    @Test(arguments: ["wheel", "touch", "send"])
+    func aRiseInContentShorterThanTheViewIsInterrupted(_ by: String) throws {
+        let h = try shortHarness(kept: 2, touch: by == "touch")
+        let sid = h.c.beginSend("Rebuild the index", attachments: [])
+        try h.draw(settle: false)
+        /// The bubble's top against the row above it.
+        func rel() -> Float {
+            guard let b = h.c.rowDrawnForTesting(sid), let a = h.c.rowDrawnForTesting("a1") else { return .nan }
+            return b.top - a.top
+        }
+        var rels = [rel()]
+        for _ in 0..<5 {
+            step(h)
+            rels.append(rel())
+        }
+        try #require(h.c.endRise != nil && rels[5] < rels[0] - 1, "\(by): rising: \(rels)")
+        let largest = zip(rels, rels.dropFirst()).map { $0 - $1 }.max() ?? 0
+        var second: String?
+        switch by {
+        case "wheel":
+            h.c.handleVerticalScroll(deltaY: -12, isPrecise: true, began: true, ended: false, isMomentum: false, isStatelessPrecise: false, viewportPt: h.viewport)
+            h.c.handleVerticalScroll(deltaY: 0, isPrecise: true, began: false, ended: true, isMomentum: false, isStatelessPrecise: false, viewportPt: h.viewport)
+        case "touch":
+            _ = h.c.takeExternalScrollChange()
+            h.c.setExternalOffset(h.c.scroll.offset - 12, byUser: true)
+        default:
+            second = h.c.beginSend("Then rebuild the docs", attachments: [])
+            try h.draw(settle: false)
+        }
+        rels.append(rel())
+        #expect(abs(rels[6] - rels[5]) < 0.01, "\(by): no jump at the interruption: \(rels)")
+        var overlaps: [String] = [], viewMoves: [String] = []
+        stepThroughTheMotion(h) {
+            rels.append(rel())
+            if let second, let b = h.c.rowDrawnForTesting(sid), let n = h.c.rowDrawnForTesting(second), n.top < b.bottom { overlaps.append("\(n.top) over \(b.bottom)") }
+            if by == "touch", let change = h.c.takeExternalScrollChange(), change.offset != -12 { viewMoves.append("\(change)") }
+        }
+        let steps = zip(rels, rels.dropFirst()).map { $0 - $1 }
+        #expect(steps.allSatisfy { $0 >= -0.01 && $0 <= largest + 0.01 }, "\(by): on up to its place, no step larger than before: \(rels)")
+        #expect(overlaps.isEmpty && viewMoves.isEmpty, "\(by): \(overlaps) \(viewMoves)")
+        let rest = rel()
+        try h.draw()
+        #expect(h.c.endRise == nil && abs(rel() - rest) < 0.01 && abs(rels[0] - rest) > 20, "\(by): in its place at rest: \(rest), \(rel())")
+        if by == "touch" { #expect(h.c.scroll.offset == -12, "touch: where the finger left the view") }
+    }
     #endif
 }

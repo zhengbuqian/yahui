@@ -261,6 +261,12 @@ import simd
     /// was on screen (an end that shrinks under it settles from there).
     var endRise: ZeroKitEndRise?
     private var risingRowIds: Set<String> = []
+    /// The first row the running rise brought (nil: a settle): the rows from it on take the part of the rise the
+    /// content's start holds back (`riseDrop`).
+    private var riseRowsFrom: String?
+    /// An own send was begun since the last layout of the rows: its bubble rises also as the conversation's first row
+    /// (not a first batch of rows, which come in at once).
+    private var ownSendToLayOut = false
     private var settleRef: (id: String, screenY: Float)?
     public private(set) var maxAnchorDriftPt: Float = 0
     var lastScrollWasPrecise: Bool = true
@@ -1003,6 +1009,7 @@ import simd
     func showOwnSend() {
         isAutoFollow = true
         anchoredRowID = nil
+        ownSendToLayOut = true
         // Away from the end: placed at the end as it is, at once; the bubble rises from there.
         if endRise == nil { scroll.snapTo(scroll.maxOffset) }
         timeline.bumpLayoutRevision()
@@ -1254,7 +1261,7 @@ import simd
             let rise = made.begun(at: now - min(Double(max(0, dt)), 1.0 / 60.0))
             let done = rise.ended(at: now)
             endRise = done ? nil : rise
-            showEnd(at: done ? contentEnd : rise.offset(at: now))
+            if rise.movesView { showEnd(at: done ? contentEnd : rise.offset(at: now)) }
             active = true
         } else if isAutoFollow && !isOffsetExternal && abs(scroll.maxOffset - scroll.offset) > 0.4 {
             let k = 1.0 - expf(-max(0.001, dt) * 16.0)
@@ -2590,6 +2597,9 @@ import simd
     /// under the row at the top of the view (the turn's line left) settles: the frame shows that row where it was, and
     /// the view comes down to the new end the same way. Rows as tall or taller in the place of what left, or rows above
     /// the view measured again, move nothing on screen and need no motion. Reduce Motion: the end is held at once.
+    /// Content shorter than the view (before the new rows, or after them too) has less offset to move than the rows
+    /// add: the rise starts above the content's start, and that part lowers the new rows (`riseDrop`), so they come up
+    /// by their height into the space under the last row while the rows above move only as far as the end does.
     private func holdBottom() {
         let ref = settleRef
         settleRef = nil
@@ -2597,20 +2607,27 @@ import simd
         if endRise == nil && !Self.reducesMotion {
             if !risingRowIds.isEmpty && rowTopY.count == cachedRows.count && rowHeights.count == cachedRows.count {
                 var added: Float = 0
+                var first: String?
                 for (i, row) in cachedRows.enumerated() where risingRowIds.contains(row.id) {
                     let rowEnd = rowTopY[i] + rowHeights[i]
                     added += rowEnd - (i > 0 ? rowTopY[i - 1] + rowHeights[i - 1] : rowTopY[i])
+                    if first == nil { first = row.id }
                 }
-                let from = max(0, end - added)
-                if end - from > 0.5 { endRise = ZeroKitEndRise(from: from, to: end) }
+                if added > 0.5 {
+                    endRise = ZeroKitEndRise(from: end - added, to: end)
+                    riseRowsFrom = first
+                }
             } else if let ref, !readerMovesView, rowTopY.count == cachedRows.count,
                       let i = cachedRows.firstIndex(where: { $0.id == ref.id }) {
                 let from = rowTopY[i] - ref.screenY
-                if from - end > 0.5 { endRise = ZeroKitEndRise(from: from, to: end) }
+                if from - end > 0.5 {
+                    endRise = ZeroKitEndRise(from: from, to: end)
+                    riseRowsFrom = nil
+                }
             }
         }
         risingRowIds.removeAll()
-        if let rise = endRise {
+        if let rise = endRise, rise.movesView {
             endRise = rise.retargeted(end, now: lastStepNow)
             showEnd(at: endRise?.offset(at: lastStepNow) ?? end)
         } else if isOffsetExternal && isExternalScrollMoving {
@@ -2626,10 +2643,26 @@ import simd
 
     /// The end's motion shows `y`, and the scroll's range reaches it: a settle's place lies past the content's end until
     /// it arrives, so the range holds that room under the content (the host's scroll view takes the same range), and
-    /// neither keeps the offset within the content meanwhile.
-    private func showEnd(at y: Float) {
+    /// neither keeps the offset within the content meanwhile. A rise's place above the content's start shows the start
+    /// (the rows it brought take the rest, `riseDrop`).
+    private func showEnd(at motion: Float) {
+        let y = max(0, motion)
         scroll.updateExtents(content: totalContentH + max(0, y - contentEnd), viewport: scroll.viewportExtent)
         if isOffsetExternal { scroll.offset = y } else { scroll.snapTo(y) }
+    }
+
+    /// The part of the running rise above the content's start, which the scroll cannot show: the rows from the first one
+    /// it brought on are drawn that much lower (nil: none). Zero once the content fills the view.
+    private var riseDrop: (from: Int, by: Float)? {
+        guard let rise = endRise, let id = riseRowsFrom else { return nil }
+        let by = -rise.offset(at: lastStepNow)
+        guard by > 0, let i = cachedRows.firstIndex(where: { $0.id == id }) else { return nil }
+        return (i, by)
+    }
+
+    /// How much lower than its place row `index` is drawn (`riseDrop`).
+    private func dropOfRow(_ index: Int) -> Float {
+        riseDrop.map { index >= $0.from ? $0.by : 0 } ?? 0
     }
 
     /// The reader's finger or scroll moves the view (a settle does not begin under it).
@@ -2646,11 +2679,12 @@ import simd
 
     /// The reader's own touch or scroll during the end's motion: it stops where it is. Short of the end, the view
     /// follows the end again only from the end; past the content's end (a settle), the room under the content goes,
-    /// and the scroll's own return from past an end brings the view to it.
+    /// and the scroll's own return from past an end brings the view to it. Rows the rise brought that are still below
+    /// their place (content shorter than the view) go on to it by the rest of the curve (`ZeroKitEndRise.rowsOnly`).
     public func stopEndRise() {
         risingRowIds.removeAll()
-        guard endRise != nil else { return }
-        endRise = nil
+        guard let rise = endRise, rise.movesView else { return }
+        endRise = rise.rowsOnly(at: lastStepNow)
         let y = scroll.offset
         scroll.updateExtents(content: totalContentH, viewport: scroll.viewportExtent)
         scroll.offset = y
@@ -2704,10 +2738,13 @@ import simd
             let previousRowCount = cachedRows.count
             let nextRows = timeline.visibleRows()
             let replaced = timeline.sentReplaced
+            // A recorded message that takes a rising bubble's place rises in its place.
+            if let from = riseRowsFrom, let taken = replaced.first(where: { $0.value == from })?.key { riseRowsFrom = taken }
             let addedCount = max(0, nextRows.count - previousRowCount)
             let isFoldReveal = pendingFoldRevealWorkId != nil && CACurrentMediaTime() < pendingFoldRevealUntil
             if !isFoldReveal { pendingFoldRevealWorkId = nil }
-            let isBulkBatch = previousRowCount == 0 || (!isFoldReveal && addedCount > 12)
+            let isBulkBatch = (previousRowCount == 0 && !ownSendToLayOut) || (!isFoldReveal && addedCount > 12)
+            ownSendToLayOut = false
             let zoom = Float(max(70, min(200, zoomPercent))) / 100.0
             let isDark = !palette.isLight
             let snapExistingHeights = widthChanged || styleChanged
@@ -3039,6 +3076,14 @@ import simd
         guard rowTopY.count == cachedRows.count, rowHeights.count == cachedRows.count,
               let i = cachedRows.firstIndex(where: { $0.id == id }) else { return nil }
         return (rowTopY[i] - scroll.offset, rowTopY[i] + rowHeights[i] - scroll.offset, rowDrawAlpha(i))
+    }
+
+    /// Row `id` where the frame draws it: its place (`rowReadingForTesting`) lowered by the part of a rise the
+    /// content's start holds back (`riseDrop`).
+    func rowDrawnForTesting(_ id: String) -> (top: Float, bottom: Float, alpha: Float)? {
+        guard let r = rowReadingForTesting(id), let i = cachedRows.firstIndex(where: { $0.id == id }) else { return nil }
+        let drop = dropOfRow(i)
+        return (r.top + drop, r.bottom + drop, r.alpha)
     }
 
     /// The time label a drawn message row shows with its message (nil: none).
@@ -3877,10 +3922,12 @@ import simd
             }
         }
 
+        // A rise in content shorter than the view: the rows it brought, and what follows them, are drawn lower.
+        let drop = riseDrop
         let startIdx = firstRowIndexIntersecting(docY: curScroll + topCull - Float(vpRect.minY))
         for i in startIdx..<cachedRows.count {
             let row = cachedRows[i]
-            let docY = rowTopY[i]
+            let docY = rowTopY[i] + (drop.map { i >= $0.from ? $0.by : 0 } ?? 0)
             let h = i < rowHeights.count ? rowHeights[i] : max(0, rowAnimById[row.id]?.animatedHeight ?? 40)
             let alpha = rowDrawAlpha(i)
             let screenY = Float(vpRect.minY) + docY - curScroll
@@ -3956,7 +4003,7 @@ import simd
         } else {
             lastRowEnd = 20
         }
-        var footerY = Float(vpRect.minY) + lastRowEnd - curScroll
+        var footerY = Float(vpRect.minY) + lastRowEnd + (drop?.by ?? 0) - curScroll
 
         for entry in drawnOutbox {
             let box = CGRect(x: colRect.minX, y: CGFloat(footerY), width: colRect.width, height: 40)

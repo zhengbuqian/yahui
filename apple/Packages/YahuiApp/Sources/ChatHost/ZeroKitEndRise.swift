@@ -9,6 +9,13 @@ import Foundation
 /// beginning; a motion that already moves faster than a fresh ease-out of the rest would start ends sooner, so its
 /// speed never drops at once), or back the other way by a fresh ease-out from where it is. Pure: the controller steps
 /// it with the frame's time and stops it at the reader's own touch or scroll.
+///
+/// A rise starts below the end by the height the new rows add, whatever the content's height, so it may start above
+/// the content's start (an offset under 0) where the content was shorter than the view: the view shows the offset as
+/// far as the content can be scrolled (0 at most), and the rows the rise brought are drawn lower by the rest. The added
+/// rows thus always come up by the height they add with the same curve; the rows above move only by what the content
+/// grows past the view (all of it when the view was full, none while the content stays shorter than the view, the
+/// overflow when the content becomes taller than the view: the added rows travel the empty space first).
 struct ZeroKitEndRise: Equatable {
     static let duration: Double = 0.28
 
@@ -20,6 +27,9 @@ struct ZeroKitEndRise: Equatable {
     /// When it began (nil: not stepped yet; it shows `from`).
     private(set) var start: Double?
     private var length: Double = Self.duration
+    /// Whether it moves the view (false: the reader took the view, and only the rows still below their place go on,
+    /// `rowsOnly(at:)`).
+    private(set) var movesView = true
 
     /// A motion from `from` to `to` that begins at its first step (`begun(at:)`).
     init(from: Float, to: Float) {
@@ -66,6 +76,7 @@ struct ZeroKitEndRise: Equatable {
         let distance = end - at
         guard abs(distance) > 0.25 else { return nil }
         var next = ZeroKitEndRise(from: at, to: end)
+        next.movesView = movesView
         guard start != nil else { return next }
         next.start = now
         if v * distance > 0 {
@@ -74,5 +85,14 @@ struct ZeroKitEndRise: Equatable {
             next.slope = v * Float(next.length) / distance
         }
         return next
+    }
+
+    /// The reader took the view at `now`: the view stays where the reader has it, and the rows still below their place
+    /// (the part of the motion above the content's start) go on to it by the rest of the curve, since the reader moves
+    /// the view, not the rows in it (nil: none are).
+    func rowsOnly(at now: Double) -> ZeroKitEndRise? {
+        guard offset(at: now) < -0.25, var rest = retargeted(min(0, to), now: now) else { return nil }
+        rest.movesView = false
+        return rest
     }
 }
