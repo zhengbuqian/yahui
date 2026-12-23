@@ -576,8 +576,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
         case "contextMessage":
             // The message under a context menu or a long press.
             let id = m["id"] as? String
-            contextMessage = ContextMessage(id: id, text: m["text"] as? String ?? "", selection: m["selection"] as? Bool ?? false, at: Date(),
-                                            time: MessageTimeText.menuTitle(m["createdAt"] as? String))
+            contextMessage = ContextMessage(id: id, text: m["text"] as? String ?? "", selection: m["selection"] as? Bool ?? false, at: Date())
             #if os(macOS)
             (webView as? ChatWKWebView)?.contextMessage = contextMessage
             #else
@@ -1042,14 +1041,6 @@ public final class ChatWKWebView: WKWebView, PaneKeyboardView {
                 menu.insertItem(item, at: 0)
                 if menu.items.count > 1, !menu.items[1].isSeparatorItem { menu.insertItem(.separator(), at: 1) }
             }
-            // The message's time (design P1-05): the first row, disabled, a separator under it.
-            if let t = c.time {
-                let row = NSMenuItem(title: t, action: nil, keyEquivalent: "")
-                row.isEnabled = false
-                row.identifier = NSUserInterfaceItemIdentifier("yahui.messageTime")
-                menu.insertItem(row, at: 0)
-                menu.insertItem(.separator(), at: 1)
-            }
         }
         contextMessage = nil
         // AppKit adds Services (and more) after this: removed again once the menu tracks.
@@ -1306,8 +1297,6 @@ public struct ContextMessage: Sendable {
     public let text: String
     public let selection: Bool
     public let at: Date
-    /// The message's time as the menu's first, disabled row (`MessageTimeText`); nil: no row.
-    public var time: String? = nil
     /// Received within the last second (else it belonged to an earlier menu).
     var fresh: Bool { Date().timeIntervalSince(at) < 1 }
 }
@@ -1337,12 +1326,6 @@ public final class ChatPhoneWebView: WKWebView {
         // After the system's Copy (a selection), else first.
         if selection { builder.insertSibling(group, afterMenu: .standardEdit) }
         else { builder.insertChild(group, atStartOfMenu: .root) }
-        guard let c = message else { return }
-        // The message's time (design P1-05): first, disabled.
-        if let t = c.time {
-            let row = UIAction(title: t, attributes: .disabled) { _ in }
-            builder.insertChild(UIMenu(title: "", options: .displayInline, children: [row]), atStartOfMenu: .root)
-        }
     }
 
     /// The selection's rendered text from the page. Nothing selected in the conversation (a selection

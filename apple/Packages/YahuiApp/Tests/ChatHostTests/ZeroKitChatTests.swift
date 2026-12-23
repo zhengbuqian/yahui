@@ -3784,16 +3784,35 @@ extension ZeroKitChatTests {
         controller.showMessageTimes = true
         controller.localDayChanged()
         _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
-        let sameDay = MessageTimeText.menuTitle(created, now: clock)
+        let sameDay = MessageTimeText.label(created, now: clock)
         #expect(controller.messageTimeLabelForTesting("a1") == sameDay)
 
         clock += 2 * 86_400
-        let laterDay = MessageTimeText.menuTitle(created, now: clock)
+        let laterDay = MessageTimeText.label(created, now: clock)
         #expect(laterDay != sameDay)
         NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
         controller.localDayChanged()
         _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
         #expect(controller.messageTimeLabelForTesting("a1") == laterDay)
+    }
+
+    @MainActor
+    @Test func aMessageMenuHasNoTimeRow() throws {
+        let (controller, _) = try Self.drawnPane([
+            #"{"id":"u1","position":"100","revision":"1","created_at":"2026-03-10T10:10:00Z","kind":"user_message","blocks":[{"type":"text","body":{"text":"Please **build** it."}}]}"#,
+            #"{"id":"a1","position":"200","revision":"1","created_at":"2026-03-10T10:15:00Z","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Built **it**."}}]}"#
+        ])
+        controller.showMessageTimes = true
+        #expect(controller.messageTimeLabelForTesting("a1") != nil)
+        func items(_ id: String) throws -> [String] {
+            let hit = HitRegion(id: "msg:\(id)", rectPt: .zero, clipRectPt: .zero, zOrder: 1, role: .group, label: "Message")
+            let menu = try #require(controller.contextMenu(at: .zero, hit: hit, defaultMenu: nil))
+            return menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
+        }
+        let tail = ["-", "Switch to Web Chat", "Compare Web & ZeroKit Side by Side"]
+        // An agent's message: Copy as Markdown and as plain text; a user's: its text.
+        #expect(try items("a1") == ["Copy", "Copy Message as Plain Text"] + tail)
+        #expect(try items("u1") == ["Copy"] + tail)
     }
 
 }

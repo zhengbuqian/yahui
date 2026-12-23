@@ -480,12 +480,6 @@ extension ZeroKitChatController {
             menu.addItem(copyTex)
         }
         if let hit, let msg = messageCopyBodies[hit.id] {
-            if let time = msg.time {
-                let timeItem = NSMenuItem(title: time, action: nil, keyEquivalent: "")
-                timeItem.isEnabled = false
-                menu.addItem(timeItem)
-                menu.addItem(.separator())
-            }
             let primaryCopy = useMarkdown ? msg.markdown : msg.plain
             let copyMsg = NSMenuItem(title: textSelection.hasSelection ? "Copy Message" : "Copy",
                                      action: #selector(ZeroKitChatMenuTarget.copyMessage(_:)), keyEquivalent: "")

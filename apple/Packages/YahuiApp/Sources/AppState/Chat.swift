@@ -88,11 +88,11 @@ public enum ConversationSignal: Equatable, Sendable {
 }
 
 /// Everything of a conversation but its items (`ConversationHeader`).
-/// A message's time in its context menu: the item's
-/// `created_at` (RFC 3339) in the user's locale, the time alone today, else the date and the time.
+/// A message's time as drawn with it: the item's `created_at` (RFC 3339) in the user's locale, the time
+/// alone today, else the date and the time.
 public enum MessageTimeText {
     /// nil: no timestamp, or one that does not parse.
-    public static func menuTitle(_ createdAt: String?, now: Date = Date(), locale: Locale = .current,
+    public static func label(_ createdAt: String?, now: Date = Date(), locale: Locale = .current,
                                  timeZone: TimeZone = .current) -> String? {
         guard let s = createdAt, let d = parse(s) else { return nil }
         var cal = Calendar(identifier: .gregorian)

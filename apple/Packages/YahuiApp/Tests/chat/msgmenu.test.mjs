@@ -2,8 +2,7 @@
 // A message's context menu (native) gets Copy for the whole message: the page tells
 // the host which message the menu opens on before it opens (`contextMessage`: id, role, the text to
 // copy, whether a selection lies in it); an agent's message as its Markdown, a user's as its text.
-// The phone: a long press does the same; a moving finger does not. The item's created_at goes with it
-// (`createdAt`): the host's first, disabled row with the message's time; none without one.
+// The phone: a long press does the same; a moving finger does not. The post carries nothing else: no time.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, load, skip, skipWebKit} from './pagekit.mjs';
@@ -15,8 +14,7 @@ function conversation() {
   return {
     items: [
       at({id: 'u1', kind: 'user_message', blocks: text('Please **build** it')}),
-      // No timestamp: no time row (the host gets no createdAt).
-      at({id: 'm1', kind: 'assistant_message', phase: 'commentary', blocks: text('Building now.'), created_at: undefined}),
+      at({id: 'm1', kind: 'assistant_message', phase: 'commentary', blocks: text('Building now.')}),
       at({id: 'c1', kind: 'tool_call', name: 'exec_command', tool_kind: 'execute', state: 'succeeded', call_id: 'k', locations: [], display: {type: 'shell', command: 'make', exit_code: 0}}),
       at({id: 'a1', kind: 'assistant_message', phase: 'answer', final: true, blocks: text('Built **it**.\n\n- one\n- two')}),
     ],
@@ -39,8 +37,8 @@ for (const engine of ['chromium', 'webkit']) {
       await t.page.click('.wmsg', {button: 'right'});
       await t.page.click('.wk-h', {button: 'right'});
       assert.deepEqual(ctxMsgs(t).map(({type, ...m}) => m), [
-        {id: 'a1', role: 'agent', text: 'Built **it**.\n\n- one\n- two', selection: false, how: 'contextmenu', createdAt: '2026-01-01T10:00:00Z'},
-        {id: 'u1', role: 'user', text: 'Please **build** it', selection: false, how: 'contextmenu', createdAt: '2026-01-01T10:00:00Z'},
+        {id: 'a1', role: 'agent', text: 'Built **it**.\n\n- one\n- two', selection: false, how: 'contextmenu'},
+        {id: 'u1', role: 'user', text: 'Please **build** it', selection: false, how: 'contextmenu'},
         {id: 'm1', role: 'agent', text: 'Building now.', selection: false, how: 'contextmenu'},
         {id: null, how: 'contextmenu'},
       ]);
@@ -65,7 +63,7 @@ for (const engine of ['chromium', 'webkit']) {
       }, [sel, move]);
       await press('.row[data-key="a1"] p', false);
       await press('.node-user', true);
-      assert.deepEqual(ctxMsgs(t).map(m => [m.id, m.how, m.createdAt]), [['a1', 'longpress', '2026-01-01T10:00:00Z']]);
+      assert.deepEqual(ctxMsgs(t).map(({type, ...m}) => m), [{id: 'a1', role: 'agent', text: 'Built **it**.\n\n- one\n- two', selection: false, how: 'longpress'}]);
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });

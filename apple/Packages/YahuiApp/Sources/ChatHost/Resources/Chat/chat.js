@@ -39,11 +39,10 @@
  *   text as drawn (the selection as the engine reads it when it holds no message; '' with no selection). The
  *   host's Copy as Plain Text writes the 'plain' string itself.
  * Message context menus:
- *   contextMessage {id, role: 'agent'|'user', text, selection, how: 'contextmenu'|'longpress', createdAt?} | {id: null, how}
+ *   contextMessage {id, role: 'agent'|'user', text, selection, how: 'contextmenu'|'longpress'} | {id: null, how}
  *     posted as a message's context menu is about to open (Mac: before WebKit's own menu; phone: a long
  *     press); the host adds Copy for `text` (at the top when nothing is selected, else after the
- *     system's Copy), and `createdAt` (the item's created_at, absent when it has none) as the menu's
- *     first, disabled row: the time today, else the date and time, in the user's locale.
+ *     system's Copy).
  * The Changes tab, with meta.fileViewer:
  *   linkMenu {token, link, path, line}  posted as a local link's menu opens; the host answers
  *     yahuiChat.linkMenuAdd({token, items: ['changes']}) when the file is in the workspace's changes,
@@ -4575,10 +4574,7 @@
         selection = false;
       }
     }
-    const msg = { type: 'contextMessage', id: m.it.id, role: m.it.kind === 'user_message' ? 'user' : 'agent', text: messageCopyText(m), selection, how };
-    // The item's time: the menu's first, disabled row (formatted by the host in the user's locale).
-    if (m.it.created_at) msg.createdAt = m.it.created_at;
-    post(msg);
+    post({ type: 'contextMessage', id: m.it.id, role: m.it.kind === 'user_message' ? 'user' : 'agent', text: messageCopyText(m), selection, how });
   }
   document.addEventListener('contextmenu', ev => {
     if (!(ev.target.closest && ev.target.closest('a[data-link]'))) postContextMessage(ev.target, 'contextmenu');

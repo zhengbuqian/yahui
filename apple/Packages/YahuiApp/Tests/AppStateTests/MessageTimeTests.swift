@@ -2,15 +2,15 @@ import Foundation
 import Testing
 @testable import AppState
 
-/// The time row of a message's context menu (design P1-05): the item's `created_at`, the time
-/// alone today, else the date and time, in the user's locale; none without a timestamp.
-@Suite("Message menu time")
+/// A message's time label: the item's `created_at`, the time alone today, else the date and time, in the
+/// user's locale; none without a timestamp.
+@Suite("Message time label")
 struct MessageTimeTests {
     let utc = TimeZone(identifier: "UTC")!
     let now = ISO8601DateFormatter().date(from: "2026-12-03T15:00:00Z")!
 
     func f(_ s: String?, _ locale: String) -> String? {
-        MessageTimeText.menuTitle(s, now: now, locale: Locale(identifier: locale), timeZone: utc)
+        MessageTimeText.label(s, now: now, locale: Locale(identifier: locale), timeZone: utc)
     }
 
     @Test func todayIsTheTimeAlone() {
@@ -29,7 +29,7 @@ struct MessageTimeTests {
         #expect(t?.contains("12:02") == true)
     }
 
-    @Test func noTimestampNoRow() {
+    @Test func noTimestampNoLabel() {
         #expect(f(nil, "en_US") == nil)
         #expect(f("yesterday", "en_US") == nil)
     }

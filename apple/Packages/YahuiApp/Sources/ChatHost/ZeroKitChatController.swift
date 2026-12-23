@@ -467,7 +467,7 @@ import simd
         var didDrag: Bool
     }
     var pendingMediaPress: PendingMediaPress?
-    var messageCopyBodies: [String: (plain: String, markdown: String, time: String?)] = [:]
+    var messageCopyBodies: [String: (plain: String, markdown: String)] = [:]
     private var pendingRequestActions: [String: (requestId: String, optionId: String)] = [:]
     private var outboxActions: [String: (action: String, entry: OutboxEntryValue)] = [:]
     /// The outbox entries drawn at the transcript's end (`ZeroKitOutboxRows`), taken once per layout: the layout's
@@ -2360,7 +2360,7 @@ import simd
 
     /// The time label a drawn message row shows with its message (nil: none).
     func messageTimeLabelForTesting(_ rowId: String) -> String? {
-        messageCopyBodies["msg:\(rowId)"]?.time
+        entryMetaCache[rowId]?.timeLabel
     }
 
     /// Runs the deferred measurement passes that follow a width change to the end, as the idle main queue would.
@@ -2974,7 +2974,7 @@ import simd
                 markdown = plain
             }
         }
-        let timeLabel = MessageTimeText.menuTitle(entry.createdAt, now: now())
+        let timeLabel = MessageTimeText.label(entry.createdAt, now: now())
         entryMetaCache[entry.id] = (entry.revision, entry.contentSignature, plain, markdown, timeLabel)
         return (plain, markdown, timeLabel)
     }
@@ -3271,7 +3271,7 @@ import simd
             ctx.addRect(bubbleRect, radiusPt: Float(DesignTokens.Radius.bubble), fill: palette.userBubble,
                         border: palette.line, borderWidthPt: 0.75, opacity: alpha, continuous: true, clipPt: clip, layer: .cards)
             let msgHitId = "msg:\(entry.id)"
-            messageCopyBodies[msgHitId] = (plain, markdown, timeLabel)
+            messageCopyBodies[msgHitId] = (plain, markdown)
             registerHit(ctx, HitRegion(id: msgHitId, rectPt: bubbleRect, clipRectPt: clip, zOrder: 1, role: .group, label: "User message"))
             addTextBlockZone(bubbleRect.intersection(clip))
 
@@ -3358,7 +3358,7 @@ import simd
 
         case .assistantMessage(let blocks, _, let streaming, let authorName):
             let msgHitId = "msg:\(entry.id)"
-            messageCopyBodies[msgHitId] = (plain, markdown, timeLabel)
+            messageCopyBodies[msgHitId] = (plain, markdown)
             registerHit(ctx, HitRegion(id: msgHitId, rectPt: rect, clipRectPt: clip, zOrder: 1, role: .group, label: "Assistant message"))
 
             var y = Float(rect.minY) + 6
