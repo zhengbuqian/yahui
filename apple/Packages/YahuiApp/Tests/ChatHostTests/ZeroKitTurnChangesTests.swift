@@ -1,0 +1,336 @@
+#if os(macOS)
+import AppKit
+import AppState
+import CoreGraphics
+import DesignSystem
+import Foundation
+import Testing
+@testable import ChatHost
+import ZeroKitCore
+import ZeroKitMac
+
+/// A conversation whose edits are held as heads until read: `agent.items` by ids answers each edit as asked
+/// (its whole item, nothing, a failure, or the whole item once released).
+private final class EditsConversation: ConversationHandle, @unchecked Sendable {
+    enum Answer { case whole, nothing, fail, hold }
+
+    private let lock = NSLock()
+    private let headerValue: ConversationHeaderValue
+    private let order: [String]
+    private let heads: [String: String]
+    private let wholes: [String: String]
+    private var held: Set<String>
+    private var answers: [String: Answer] = [:]
+    private var reads: [String] = []
+    private var ended = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// `items`: id → JSON; `edits`: id → (head JSON, whole JSON), held as heads unless in `whole`.
+    init(header: ConversationHeaderValue, items: [(String, String)], edits: [String: (head: String, whole: String)], whole: Set<String>) {
+        headerValue = header
+        order = items.map(\.0)
+        var h: [String: String] = [:]
+        for (id, json) in items { h[id] = json }
+        for (id, e) in edits { h[id] = e.head }
+        heads = h
+        wholes = edits.mapValues(\.whole)
+        held = Set(edits.keys).subtracting(whole)
+    }
+
+    private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
+
+    func answer(_ id: String, with a: Answer) { locked { answers[id] = a } }
+    var readsAsked: [String] { locked { reads } }
+    /// How many reads have ended (answered or failed).
+    var readsEnded: Int { locked { ended } }
+    var holding: Bool { locked { !waiting.isEmpty } }
+    func release() {
+        let w: [CheckedContinuation<Void, Never>] = locked { let w = waiting; waiting = []; return w }
+        for c in w { c.resume() }
+    }
+
+    func next() async -> ConversationSignal? { nil }
+    func header() -> ConversationHeaderValue? { headerValue }
+    func itemStamps() -> [String: ItemStampValue] {
+        locked { Dictionary(uniqueKeysWithValues: order.map { ($0, ItemStampValue(revision: "2", head: held.contains($0))) }) }
+    }
+    func items(ids: [String]) -> [String] {
+        locked { ids.compactMap { held.contains($0) ? heads[$0] : (wholes[$0] ?? heads[$0]) } }
+    }
+    func loadEarlier(limit: UInt32?) async throws -> Int { 0 }
+    func loadItems(ids: [String], runs: [String], head: Bool, since: String?) async throws -> Int {
+        defer { locked { ended += 1 } }
+        guard runs.isEmpty else {
+            locked { reads.append("runs " + runs.joined(separator: ",")) }
+            return 0
+        }
+        let asked: [(String, Answer)] = locked {
+            reads.append("ids " + ids.joined(separator: ","))
+            return ids.map { ($0, answers[$0] ?? .whole) }
+        }
+        for (id, a) in asked {
+            switch a {
+            case .whole: locked { _ = held.remove(id) }
+            case .nothing: break
+            case .fail: throw ChatSendError(code: "not_found", message: "no such item")
+            case .hold:
+                await withCheckedContinuation { c in locked { waiting.append(c) } }
+                locked { _ = held.remove(id) }
+            }
+        }
+        return ids.count
+    }
+    func readContent(id: String, version: String, size: UInt64, offset: UInt64, maxBytes: UInt64) async throws -> ContentChunkValue {
+        ContentChunkValue(data: Data(), nextOffset: 0, eof: true, size: 0)
+    }
+    func outbox() -> [OutboxEntryValue] { [] }
+    func sendPrompt(_ text: String) async throws -> SentValue { SentValue(commandId: "c1", receipt: "delivered") }
+    func stop() async throws -> SentValue { SentValue(commandId: "c2", receipt: "delivered") }
+    func steer() async throws -> SentValue { SentValue(commandId: "c3", receipt: "delivered") }
+    func answer(requestId: String, optionId: String, text: String?, answers: [QuestionAnswerValue]) async throws -> SentValue {
+        SentValue(commandId: "c4", receipt: "delivered")
+    }
+    func check(commandId: String) async throws {}
+    func resolve(commandId: String) async throws {}
+    func dismiss(commandId: String) {}
+    func close() {}
+}
+
+/// The card of what a turn changed ("Edited N files"): a file opened reads its edits' whole items, shows their diff
+/// or that the read failed, and the card is laid out again at every stage, so nothing below it is overlapped.
+@Suite("ZeroKit turn changes card", .serialized)
+@MainActor
+struct ZeroKitTurnChangesTests {
+    static let outsidePath = "/Users/example/.config/tool/settings.json"
+    static let repoPath = "Sources/App.swift"
+    static let heldPath = "Sources/Held.swift"
+
+    @MainActor
+    final class Fixture {
+        let turnId: String
+        /// Held here: the controller holds its model weakly, and with a model the card offers Open in Diff.
+        let model = AppModel(storage: MemoryStorage())
+        let controller: ZeroKitChatController
+        let canvas: ZeroKitCanvasView
+        fileprivate let conversation: EditsConversation
+        let session: ChatSession
+        let viewport = CGSize(width: 900, height: 1400)
+        private var now = 10.0
+
+        init(turnId: String, light: Bool = true) throws {
+            self.turnId = turnId
+            let next = turnId + "-next"
+            func edit(_ id: String, _ pos: String, _ path: String, _ diff: String, head: Bool) -> String {
+                let headField = head ? #""head":true,"# : ""
+                let diffField = head ? "" : #","diff":{"text":"\#(diff)"}"#
+                return #"{"id":"\#(id)","position":"\#(pos)","revision":"2","turn_id":"\#(turnId)",\#(headField)"kind":"tool_call","call_id":"call-\#(id)","name":"Edit","tool_kind":"edit","state":"succeeded","summary":"\#(path)","display":{"type":"diff","files":[{"path":"\#(path)","op":"modify","added":2,"removed":2\#(diffField)}]}}"#
+            }
+            let diffA = #"@@ -1,2 +1,2 @@\n-old one\n-old two\n+new one\n+new two"#
+            let diffB = #"@@ -1,2 +1,2 @@\n-let value = 1\n-let other = 1\n+let value = 2\n+let other = 2"#
+            let diffC = #"@@ -1,2 +1,2 @@\n-held old\n-held old two\n+held new\n+held new two"#
+            let items: [(String, String)] = [
+                ("u1", #"{"id":"u1","position":"100","revision":"2","turn_id":"\#(turnId)","kind":"user_message","blocks":[{"type":"text","body":{"text":"Change the settings and the app"}}]}"#),
+                ("w:e1", #"{"id":"w:e1","position":"200","revision":"2","turn_id":"\#(turnId)","kind":"work","last_position":"230","tool_calls":3,"files_changed":3,"added_lines":6,"removed_lines":6}"#),
+                ("tc-a", ""), ("tc-b", ""), ("tc-c", ""),
+                ("a1", #"{"id":"a1","position":"300","revision":"2","turn_id":"\#(turnId)","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"The edits are done."}}]}"#),
+                ("u2", #"{"id":"u2","position":"400","revision":"2","turn_id":"\#(next)","kind":"user_message","blocks":[{"type":"text","body":{"text":"Next question"}}]}"#),
+                ("a2", #"{"id":"a2","position":"500","revision":"2","turn_id":"\#(next)","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Next answer."}}]}"#)
+            ]
+            let edits: [String: (head: String, whole: String)] = [
+                "tc-a": (edit("tc-a", "210", ZeroKitTurnChangesTests.outsidePath, diffA, head: true), edit("tc-a", "210", ZeroKitTurnChangesTests.outsidePath, diffA, head: false)),
+                "tc-b": (edit("tc-b", "220", ZeroKitTurnChangesTests.repoPath, diffB, head: true), edit("tc-b", "220", ZeroKitTurnChangesTests.repoPath, diffB, head: false)),
+                "tc-c": (edit("tc-c", "230", ZeroKitTurnChangesTests.heldPath, diffC, head: true), edit("tc-c", "230", ZeroKitTurnChangesTests.heldPath, diffC, head: false))
+            ]
+            let turns = #"[{"id":"\#(turnId)","position":"300","revision":"2","state":"ended","outcome":"succeeded","started_at":"2000-01-01T00:00:00Z","duration_ms":8000,"summary":{"tool_calls":3,"files_changed":3,"added_lines":6,"removed_lines":6}},{"id":"\#(next)","position":"500","revision":"2","state":"ended","outcome":"succeeded","started_at":"2000-01-01T00:01:00Z","duration_ms":2000}]"#
+            let header = ConversationHeaderValue(conversationId: "c1", agentKind: "example", generation: "g1", revision: "2",
+                                                 title: "Edits", turnsJSON: turns,
+                                                 infoJSON: #"{"title":"Edits","cwd":"/Users/example/project"}"#,
+                                                 liveJSON: #"{"activity":{"state":"idle"}}"#)
+            conversation = EditsConversation(header: header, items: items, edits: edits, whole: ["tc-c"])
+            session = ChatSession(machineId: "m1", conversationId: "c1", handle: conversation)
+            controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: model)
+            controller.theme = Theme.system(for: light ? .light : .dark)
+            canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: viewport))
+            canvas.isLightMode = light
+            canvas.controller = controller
+            controller.canvasView = canvas
+            // The session has read the conversation before a view attaches.
+            session.refresh()
+            controller.attach(session: session, launchJSON: nil)
+            canvas.layoutSubtreeIfNeeded()
+            _ = try settle()
+        }
+
+        /// Draws until every motion has ended, at the top; the hit regions of the last frame. `shot`: also writes
+        /// the frame when `YAHUI_CHANGES_SHOTS_DIR` is set.
+        @discardableResult
+        func settle(shot: String? = nil) throws -> [HitRegion] {
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            for _ in 0..<90 {
+                _ = controller.step(dt: 1.0 / 60.0, viewportPt: viewport, now: now)
+                now += 1.0 / 60.0
+            }
+            controller.isAutoFollow = false
+            controller.scroll.snapTo(0)
+            let snap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            if let shot { Self.saveShot(snap.image, name: shot) }
+            return snap.scene.hitRegions
+        }
+
+        func click(_ id: String) { controller.handleAction(id: id, pointPt: .zero, modifiers: [], clickCount: 1) }
+
+        func fileHit(_ path: String) -> String { "chg-file:\(turnId):\(path)" }
+
+        /// Waits (on the main actor's turns) until `cond` holds; records an issue when it never does.
+        func wait(_ what: String, _ cond: () -> Bool) async {
+            for _ in 0..<300 {
+                if cond() { return }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("timed out: \(what)")
+        }
+
+        /// Waits until every read asked has ended and the controller has taken its end.
+        func readsSettled(_ what: String) async {
+            await wait(what) {
+                conversation.readsEnded == conversation.readsAsked.count && controller.timeline.loadingItemIds.isEmpty
+            }
+        }
+
+        /// The drawn diff lines of the card.
+        var cardLines: [String] {
+            controller.textSelection.lines.filter { $0.blockID == "changes:\(turnId)" }.map(\.text)
+        }
+
+        /// Where the next turn's first line is drawn.
+        var nextRowTop: CGFloat? {
+            controller.textSelection.lines.filter { $0.blockID == "u2" }.map(\.rectPt.minY).min()
+        }
+
+        /// The card's controls and diff lines end above the next row's first line.
+        func expectNothingOverlapsTheNextRow(_ hits: [HitRegion], _ stage: String, sourceLocation: SourceLocation = #_sourceLocation) {
+            guard let top = nextRowTop else {
+                Issue.record("\(stage): the next row is not drawn", sourceLocation: sourceLocation)
+                return
+            }
+            let controls = hits.filter { $0.id.hasPrefix("chg") }.map(\.rectPt.maxY)
+            let lines = controller.textSelection.lines.filter { $0.blockID == "changes:\(turnId)" }.map(\.rectPt.maxY)
+            #expect(hits.contains { $0.id.hasPrefix("chg-open:") } == !controller.timeline.expandedTurnChangeFileKeys.isEmpty,
+                    "\(stage): Open in Diff under each open file", sourceLocation: sourceLocation)
+            let cardBottom = (controls + lines).max() ?? 0
+            #expect(cardBottom <= top, "\(stage): the card's controls end at \(cardBottom), the next row starts at \(top)", sourceLocation: sourceLocation)
+        }
+
+        private static func saveShot(_ image: CGImage, name: String) {
+            guard let dir = ProcessInfo.processInfo.environment["YAHUI_CHANGES_SHOTS_DIR"], !dir.isEmpty,
+                  let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            guard let flat = ctx.makeImage(), let png = ZeroKitRichBlockRasterizer.encodePNG(flat) else { return }
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+        }
+    }
+
+    /// Turn ids may hold `:` (as paths may): a file opened reads its edits by the card's own turn and path, for a file
+    /// outside any repository as for one inside it.
+    @Test func editedFileReadsAndShowsItsDiffWhenTheTurnIdHoldsAColon() async throws {
+        let f = try Fixture(turnId: "turn:1")
+        f.click("chg:turn:1")
+        await f.readsSettled("the card's runs")
+        try f.settle()
+        for (path, edit, line) in [(Self.outsidePath, "tc-a", "+new one"), (Self.repoPath, "tc-b", "+let value = 2")] {
+            f.click(f.fileHit(path))
+            await f.wait("the read of \(edit)") { f.conversation.readsAsked.contains("ids \(edit)") }
+            await f.readsSettled("\(edit) held whole")
+            let hits = try f.settle()
+            #expect(f.cardLines.contains(line), "\(path): its diff is drawn")
+            #expect(!hits.contains { $0.id == "chg-retry:turn:1" })
+            f.expectNothingOverlapsTheNextRow(hits, path)
+        }
+    }
+
+    /// The card's height follows a file opened with its edit already held, a read on its way, the diff arrived, a
+    /// failed read and a file closed; the next row moves with it and is never overlapped.
+    @Test(arguments: ["t1", "turn:1"])
+    func changesCardIsLaidOutAgainAtEveryStage(turnId: String) async throws {
+        let shots = turnId.contains(":")
+        let f = try Fixture(turnId: turnId)
+        f.click("chg:\(turnId)")
+        await f.readsSettled("the card's runs")
+        var hits = try f.settle(shot: shots ? "1-list-collapsed" : nil)
+        f.expectNothingOverlapsTheNextRow(hits, "list")
+        let listTop = try #require(f.nextRowTop)
+
+        // An edit already held whole: no read, the diff at once.
+        f.click(f.fileHit(Self.heldPath))
+        hits = try f.settle()
+        #expect(f.cardLines.contains("+held new"))
+        f.expectNothingOverlapsTheNextRow(hits, "held file open")
+        #expect((f.nextRowTop ?? 0) > listTop + 20, "the next row moves down under the open file")
+        f.click(f.fileHit(Self.heldPath))
+        hits = try f.settle()
+        f.expectNothingOverlapsTheNextRow(hits, "held file closed")
+        #expect(abs((f.nextRowTop ?? 0) - listTop) < 0.5, "the next row moves back up")
+
+        // A read on its way, then its answer.
+        f.conversation.answer("tc-a", with: .hold)
+        f.click(f.fileHit(Self.outsidePath))
+        await f.wait("the read of tc-a held") { f.conversation.holding }
+        hits = try f.settle(shot: shots ? "2-file-loading" : nil)
+        #expect(f.controller.timeline.loadingItemIds.contains("tc-a"))
+        f.expectNothingOverlapsTheNextRow(hits, "loading")
+        let loadingTop = f.nextRowTop ?? 0
+        #expect(loadingTop > listTop + 20)
+        f.conversation.release()
+        await f.readsSettled("tc-a held whole")
+        hits = try f.settle(shot: shots ? "3-file-diff" : nil)
+        #expect(f.cardLines.contains("+new one"))
+        f.expectNothingOverlapsTheNextRow(hits, "diff shown")
+        #expect((f.nextRowTop ?? 0) > loadingTop, "the diff is taller than the wait line")
+
+        // A read that fails.
+        f.click(f.fileHit(Self.outsidePath))
+        f.conversation.answer("tc-b", with: .fail)
+        f.click(f.fileHit(Self.repoPath))
+        await f.wait("the read of tc-b") { f.conversation.readsAsked.contains("ids tc-b") }
+        await f.readsSettled("the read of tc-b ended")
+        hits = try f.settle(shot: shots ? "4-file-failed" : nil)
+        #expect(hits.contains { $0.id == "chg-retry:\(turnId)" }, "the failure offers Retry")
+        f.expectNothingOverlapsTheNextRow(hits, "failed")
+
+        f.click(f.fileHit(Self.repoPath))
+        hits = try f.settle()
+        f.expectNothingOverlapsTheNextRow(hits, "all files closed")
+        #expect(abs((f.nextRowTop ?? 0) - listTop) < 0.5)
+    }
+
+    /// A read that ends and leaves the edit a head says it could not load the diff (not an endless Loading…), and
+    /// Retry reads it again.
+    @Test func editedFileReadThatEndsWithoutItsDiffOffersRetry() async throws {
+        let f = try Fixture(turnId: "t1")
+        f.click("chg:t1")
+        await f.readsSettled("the card's runs")
+        try f.settle()
+        f.conversation.answer("tc-a", with: .nothing)
+        f.click(f.fileHit(Self.outsidePath))
+        await f.wait("the read of tc-a") { f.conversation.readsAsked.contains("ids tc-a") }
+        await f.readsSettled("the read of tc-a ended")
+        var hits = try f.settle()
+        #expect(hits.contains { $0.id == "chg-retry:t1" }, "the read that brought nothing offers Retry")
+        f.expectNothingOverlapsTheNextRow(hits, "nothing read")
+
+        f.conversation.answer("tc-a", with: .whole)
+        let asked = f.conversation.readsAsked.filter { $0 == "ids tc-a" }.count
+        f.click("chg-retry:t1")
+        await f.wait("tc-a read again") { f.conversation.readsAsked.filter { $0 == "ids tc-a" }.count > asked }
+        await f.readsSettled("tc-a held whole")
+        hits = try f.settle()
+        #expect(f.cardLines.contains("+new one"))
+        #expect(!hits.contains { $0.id == "chg-retry:t1" })
+        f.expectNothingOverlapsTheNextRow(hits, "read again")
+    }
+}
+#endif

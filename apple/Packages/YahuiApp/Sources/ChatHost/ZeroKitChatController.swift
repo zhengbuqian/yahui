@@ -257,6 +257,9 @@ import simd
     }
     public private(set) var liveStepTransitions: [String: LiveStepTransition] = [:]
     private var turnChangeOpenActions: [String: String] = [:]
+    /// The turn and the path of each drawn file of a changes card, by its hit id: ids and paths may hold `:`, so the
+    /// hit id is not taken apart.
+    private var turnChangeFileActions: [String: (turnId: String, path: String)] = [:]
 
     private struct RowAnim {
         var measuredHeight: Float
@@ -275,6 +278,8 @@ import simd
         let isDark: Bool
         let mermaidToggleGen: UInt64
         let assetGen: UInt64
+        /// The state outside the row's entry that its layout depends on (`rowStateTag`).
+        let stateTag: String
     }
 
     private struct TableCacheKey: Hashable {
@@ -768,13 +773,7 @@ import simd
     /// The selectable text of a row in its current state (which parts are open).
     func rowSelectionText(_ row: ZeroKitChatTimeline.DisplayRow) -> RowSelectionText {
         let entry = row.entry
-        var version = "\(entry.revision)|\(entry.contentSignature)|\(row.isExpanded)"
-        var openFiles: [ZeroKitChatTimeline.TurnChangesFile] = []
-        if case .turnChanges(let chg) = entry.kind, timeline.expandedTurnChangesIds.contains(chg.turnId) {
-            // The open files' diff lines come from other items, so their state is part of the version.
-            openFiles = chg.files.filter { timeline.expandedTurnChangeFileKeys.contains("\(chg.turnId):\($0.path)") }
-            version += "|" + openFiles.map { "\($0.path)#\(turnChangePartsTag($0))" }.joined(separator: ",")
-        }
+        let version = "\(entry.revision)|\(entry.contentSignature)|\(row.isExpanded)|\(rowStateTag(row))"
         if let cached = selectionTextCache[entry.id], cached.version == version {
             return cached.text
         }
@@ -787,7 +786,7 @@ import simd
         case .reasoning(_, _, let lines, _, _, _):
             built = RowSelectionText(lines: row.isExpanded ? lines : [])
         case .turnChanges(let chg):
-            built = RowSelectionText(lines: openFiles.flatMap { turnChangeDiffLines($0, turnId: chg.turnId).lines })
+            built = RowSelectionText(lines: row.isExpanded ? openTurnChangeFiles(chg).flatMap(turnChangeDiffLines) : [])
         default:
             built = RowSelectionText(lines: [])
         }
@@ -1111,6 +1110,7 @@ import simd
         subagentActions.removeAll(keepingCapacity: true)
         codeCollapseToggleKeys.removeAll(keepingCapacity: true)
         turnChangeOpenActions.removeAll(keepingCapacity: true)
+        turnChangeFileActions.removeAll(keepingCapacity: true)
         interactiveHitIds.removeAll(keepingCapacity: true)
         horizontalMaxOffsets.removeAll(keepingCapacity: true)
         horizontalZoneRects.removeAll(keepingCapacity: true)
@@ -1348,20 +1348,17 @@ import simd
             requestRender(immediateWake: true)
             return
         }
-        if id.hasPrefix("chg-file:") {
-            let rest = String(id.dropFirst("chg-file:".count))
-            if let colon = rest.firstIndex(of: ":") {
-                let turnId = String(rest[..<colon])
-                let path = String(rest[rest.index(after: colon)...])
-                let key = "\(turnId):\(path)"
-                let wasOpen = timeline.expandedTurnChangeFileKeys.contains(key)
-                pinRowForToggle("changes:\(turnId)", collapsing: wasOpen)
-                let nowOpen = timeline.toggleTurnChangeFileExpanded(key)
-                if nowOpen {
-                    loadTurnChangesNeeds(turnId: turnId, filePath: path)
-                }
-                requestRender(immediateWake: true)
+        if let action = turnChangeFileActions[id] {
+            let turnId = action.turnId
+            let path = action.path
+            let key = Self.turnChangeFileKey(turnId: turnId, path: path)
+            let wasOpen = timeline.expandedTurnChangeFileKeys.contains(key)
+            pinRowForToggle("changes:\(turnId)", collapsing: wasOpen)
+            let nowOpen = timeline.toggleTurnChangeFileExpanded(key)
+            if nowOpen {
+                loadTurnChangesNeeds(turnId: turnId, filePath: path)
             }
+            requestRender(immediateWake: true)
             return
         }
         if id.hasPrefix("chg-retry:") {
@@ -1477,7 +1474,7 @@ import simd
         if let filePath {
             targetFiles = chg.files.filter { $0.path == filePath }
         } else if retryAllOpenFiles {
-            targetFiles = chg.files.filter { timeline.expandedTurnChangeFileKeys.contains("\(turnId):\($0.path)") }
+            targetFiles = openTurnChangeFiles(chg)
         } else {
             targetFiles = []
         }
@@ -1983,7 +1980,8 @@ import simd
             isExpanded: row.isExpanded,
             isDark: isDark,
             mermaidToggleGen: mermaidToggleGen,
-            assetGen: assetGeneration
+            assetGen: assetGeneration,
+            stateTag: rowStateTag(row)
         )
     }
 
@@ -2501,7 +2499,8 @@ import simd
             isExpanded: isExpanded,
             isDark: !palette.isLight,
             mermaidToggleGen: mermaidToggleGen,
-            assetGen: assetGeneration
+            assetGen: assetGeneration,
+            stateTag: ""
         )
         if let cached = userBubbleCache[cacheKey] {
             return cached
@@ -2763,7 +2762,7 @@ import simd
             return 28
 
         case .turnChanges(let chg):
-            return measureTurnChangesHeight(chg, isExpanded: row.isExpanded, isLoading: row.isLoading, widthPt: innerW, zoom: zoom, palette: palette, atlas: atlas)
+            return measureTurnChangesHeight(chg, isExpanded: row.isExpanded, widthPt: innerW, zoom: zoom, atlas: atlas)
 
         case .toolCall(let tc):
             var h: Float = 26
@@ -4370,48 +4369,89 @@ import simd
         return path
     }
 
-    private func resolvedPartsForTurnChanges(
+    /// Where a read for a changes card stands for something the card still misses: being read, or missing with
+    /// nothing reading it (a read that failed, or one that ended and left it missing), which offers Retry.
+    enum TurnChangesWait: Equatable {
+        case loading
+        case failed
+    }
+
+    /// The key of a changes card's open file: the turn and the path apart by a character neither holds.
+    static func turnChangeFileKey(turnId: String, path: String) -> String { "\(turnId)\u{1F}\(path)" }
+
+    /// The files of a changes card that are open, in the card's order.
+    private func openTurnChangeFiles(_ chg: ZeroKitChatTimeline.TurnChangesData) -> [ZeroKitChatTimeline.TurnChangesFile] {
+        chg.files.filter { timeline.expandedTurnChangeFileKeys.contains(Self.turnChangeFileKey(turnId: chg.turnId, path: $0.path)) }
+    }
+
+    /// The wait under an open file: its edits not held whole (absent, or heads) are being read, or could not be.
+    private func turnChangeDiffWait(_ file: ZeroKitChatTimeline.TurnChangesFile) -> TurnChangesWait? {
+        var missing = false
+        var busy = false
+        var failed = false
+        for p in file.parts {
+            if let item = timeline.itemsById[p.itemId], !isHeadItem(item) { continue }
+            missing = true
+            if timeline.loadingItemIds.contains(p.itemId) { busy = true }
+            if timeline.failedLoadIds.contains(p.itemId) { failed = true }
+        }
+        guard missing else { return nil }
+        return failed || !busy ? .failed : .loading
+    }
+
+    /// The wait under an open card's file list, read from the turn's runs with edits: being read, failed, or ended
+    /// with no file to list.
+    private func turnChangesFilesWait(_ chg: ZeroKitChatTimeline.TurnChangesData) -> TurnChangesWait? {
+        let runs = chg.editWorkRunIds
+        guard !runs.isEmpty else { return nil }
+        if timeline.failedLoadIds.contains("chg:\(chg.turnId)") || runs.contains(where: { timeline.failedLoadIds.contains($0) }) {
+            return .failed
+        }
+        if runs.contains(where: { timeline.loadingItemIds.contains($0) }) { return .loading }
+        return chg.files.isEmpty ? .failed : nil
+    }
+
+    /// What a row's layout depends on beyond its entry and its own open state: for an open changes card, which files
+    /// are open, what their edits hold, and where their reads stand.
+    private func rowStateTag(_ row: ZeroKitChatTimeline.DisplayRow) -> String {
+        guard case .turnChanges(let chg) = row.entry.kind, row.isExpanded else { return "" }
+        let files = openTurnChangeFiles(chg).map { f in
+            "\(f.path)#\(turnChangePartsTag(f))#\(Self.waitTag(turnChangeDiffWait(f)))"
+        }
+        return files.joined(separator: ",") + "|" + Self.waitTag(turnChangesFilesWait(chg))
+    }
+
+    private static func waitTag(_ wait: TurnChangesWait?) -> String {
+        switch wait {
+        case nil: return "-"
+        case .loading: return "l"
+        case .failed: return "f"
+        }
+    }
+
+    private func wrappedTurnChangeDiff(
         _ file: ZeroKitChatTimeline.TurnChangesFile,
         turnId: String,
         bodyW: Float,
         diffSz: CGFloat,
-        diffLineH: Float,
         atlas: GlyphAtlas?
-    ) -> (wrappedLines: [String], hasMissingHeads: Bool, hasFailure: Bool) {
-        let diff = turnChangeDiffLines(file, turnId: turnId)
-        guard !diff.lines.isEmpty else { return ([], diff.hasMissingHeads, diff.hasFailure) }
-        let key = "chgdiff:\(turnId):\(file.path)#\(turnChangePartsTag(file))#\(diff.lines.count)#\(Int(bodyW.rounded()))#\(zoomPercent)"
-        let wrapped = wrappedToolLines(cacheKey: key, rawLines: diff.lines, widthPt: bodyW, role: .mono, sizePt: diffSz, atlas: atlas)
-        return (wrapped, diff.hasMissingHeads, diff.hasFailure)
+    ) -> [String] {
+        let lines = turnChangeDiffLines(file)
+        guard !lines.isEmpty else { return [] }
+        let key = "chgdiff:\(turnId):\(file.path)#\(turnChangePartsTag(file))#\(lines.count)#\(Int(bodyW.rounded()))#\(zoomPercent)"
+        return wrappedToolLines(cacheKey: key, rawLines: lines, widthPt: bodyW, role: .mono, sizePt: diffSz, atlas: atlas)
     }
 
     /// The diff lines of a file in a turn-changes card, from the loaded edits that made it.
-    private func turnChangeDiffLines(
-        _ file: ZeroKitChatTimeline.TurnChangesFile,
-        turnId: String
-    ) -> (lines: [String], hasMissingHeads: Bool, hasFailure: Bool) {
+    private func turnChangeDiffLines(_ file: ZeroKitChatTimeline.TurnChangesFile) -> [String] {
         var rawLines: [String] = []
-        var missingHeads = false
-        var hasFailure = false
         for p in file.parts {
-            guard let item = timeline.itemsById[p.itemId] else {
-                missingHeads = true
-                if timeline.failedLoadIds.contains(p.itemId) { hasFailure = true }
-                continue
-            }
-            if isHeadItem(item) {
-                missingHeads = true
-                if timeline.failedLoadIds.contains(p.itemId) { hasFailure = true }
-                continue
-            }
+            guard let item = timeline.itemsById[p.itemId], !isHeadItem(item) else { continue }
             if case .toolCall(let tc) = item.kind, p.fileIndex < tc.diffFiles.count {
                 rawLines.append(contentsOf: tc.diffFiles[p.fileIndex].diffLines)
             }
         }
-        if timeline.failedLoadIds.contains("chg:\(turnId)") {
-            hasFailure = true
-        }
-        return (rawLines, missingHeads, hasFailure)
+        return rawLines
     }
 
     /// Changes when any edit behind a turn-changes file changes or finishes loading.
@@ -4424,10 +4464,8 @@ import simd
     private func measureTurnChangesHeight(
         _ chg: ZeroKitChatTimeline.TurnChangesData,
         isExpanded: Bool,
-        isLoading: Bool,
         widthPt: Float,
         zoom: Float,
-        palette: ResolvedColors,
         atlas: GlyphAtlas?
     ) -> Float {
         guard isExpanded else { return 34 }
@@ -4438,25 +4476,17 @@ import simd
 
         for file in chg.files {
             h += 26
-            let key = "\(chg.turnId):\(file.path)"
-            if timeline.expandedTurnChangeFileKeys.contains(key) {
-                let resolved = resolvedPartsForTurnChanges(file, turnId: chg.turnId, bodyW: bodyW, diffSz: diffSz, diffLineH: diffLineH, atlas: atlas)
-                if !resolved.wrappedLines.isEmpty {
-                    let contentH = Float(resolved.wrappedLines.count) * diffLineH + 10
-                    h += min(contentH, 210 * zoom)
-                }
-                if resolved.hasMissingHeads {
-                    h += 24
-                }
-                if model != nil {
-                    h += 24
-                }
+            guard timeline.expandedTurnChangeFileKeys.contains(Self.turnChangeFileKey(turnId: chg.turnId, path: file.path)) else { continue }
+            let wrapped = wrappedTurnChangeDiff(file, turnId: chg.turnId, bodyW: bodyW, diffSz: diffSz, atlas: atlas)
+            if !wrapped.isEmpty {
+                let contentH = Float(wrapped.count) * diffLineH + 10
+                h += min(contentH, 210 * zoom)
             }
+            if turnChangeDiffWait(file) != nil { h += 24 }
+            if model != nil { h += 24 }
         }
-        if chg.files.isEmpty && (isLoading || timeline.failedLoadIds.contains("chg:\(chg.turnId)") || !chg.editWorkRunIds.isEmpty) {
-            h += 26
-        } else if !chg.editWorkRunIds.isEmpty && (isLoading || timeline.failedLoadIds.contains("chg:\(chg.turnId)")) {
-            h += 24
+        if turnChangesFilesWait(chg) != nil {
+            h += chg.files.isEmpty ? 26 : 24
         }
         return h + 6
     }
@@ -4526,9 +4556,9 @@ import simd
 
         for file in chg.files {
             if curY > Float(rowClip.maxY) + 40 { break }
-            let fileKey = "\(chg.turnId):\(file.path)"
-            let fileOpen = timeline.expandedTurnChangeFileKeys.contains(fileKey)
+            let fileOpen = timeline.expandedTurnChangeFileKeys.contains(Self.turnChangeFileKey(turnId: chg.turnId, path: file.path))
             let fileHitId = "chg-file:\(chg.turnId):\(file.path)"
+            turnChangeFileActions[fileHitId] = (chg.turnId, file.path)
             let fileRect = CGRect(x: cardRect.minX + 2, y: CGFloat(curY), width: max(20, cardRect.width - 4), height: 26)
             if hoveredID == fileHitId {
                 ctx.addRect(fileRect, radiusPt: 5, fill: palette.codeHover.withAlpha(0.5), opacity: alpha, clipPt: rowClip, layer: .cards)
@@ -4574,9 +4604,9 @@ import simd
             curY += 26
 
             if fileOpen {
-                let resolved = resolvedPartsForTurnChanges(file, turnId: chg.turnId, bodyW: bodyW, diffSz: diffSz, diffLineH: diffLineH, atlas: ctx.atlas)
-                if !resolved.wrappedLines.isEmpty {
-                    let contentH = Float(resolved.wrappedLines.count) * diffLineH + 10
+                let wrapped = wrappedTurnChangeDiff(file, turnId: chg.turnId, bodyW: bodyW, diffSz: diffSz, atlas: ctx.atlas)
+                if !wrapped.isEmpty {
+                    let contentH = Float(wrapped.count) * diffLineH + 10
                     let bodyH = min(contentH, 210 * zoom)
                     let bodyRect = CGRect(x: cardRect.minX + 6, y: CGFloat(curY), width: max(20, cardRect.width - 12), height: CGFloat(bodyH))
                     ctx.addRect(bodyRect, radiusPt: 6, fill: palette.codeBg.withAlpha(0.75), border: palette.line.withAlpha(0.65),
@@ -4593,7 +4623,7 @@ import simd
                     }
                     let bodyClip = bodyRect.intersection(rowClip)
                     var dy = Float(bodyRect.minY) + 5 - scrollY
-                    for dl in resolved.wrappedLines {
+                    for dl in wrapped {
                         if dy + diffLineH >= Float(bodyRect.minY) - 4 && dy <= Float(bodyRect.maxY) + 4 {
                             let isAdd = dl.hasPrefix("+") && !dl.hasPrefix("+++")
                             let isDel = dl.hasPrefix("-") && !dl.hasPrefix("---")
@@ -4621,8 +4651,8 @@ import simd
                     curY += bodyH
                 }
 
-                if resolved.hasMissingHeads {
-                    drawTurnChangesWaitRow(turnId: chg.turnId, what: "the diff", failed: resolved.hasFailure,
+                if let wait = turnChangeDiffWait(file) {
+                    drawTurnChangesWaitRow(turnId: chg.turnId, what: "the diff", failed: wait == .failed,
                                            xPt: Float(cardRect.minX) + 14, yPt: curY, alpha: alpha, ctx: ctx, clip: rowClip, palette: palette, hoveredID: hoveredID)
                     curY += 24
                 }
@@ -4646,10 +4676,8 @@ import simd
             }
         }
 
-        let runsBusy = chg.editWorkRunIds.contains { timeline.loadingItemIds.contains($0) }
-        let runsFailed = chg.editWorkRunIds.contains { timeline.failedLoadIds.contains($0) } || timeline.failedLoadIds.contains("chg:\(chg.turnId)")
-        if (chg.files.isEmpty && !chg.editWorkRunIds.isEmpty) || runsBusy || runsFailed {
-            drawTurnChangesWaitRow(turnId: chg.turnId, what: "the files", failed: runsFailed,
+        if let wait = turnChangesFilesWait(chg) {
+            drawTurnChangesWaitRow(turnId: chg.turnId, what: "the files", failed: wait == .failed,
                                    xPt: Float(cardRect.minX) + 14, yPt: curY, alpha: alpha, ctx: ctx, clip: rowClip, palette: palette, hoveredID: hoveredID)
         }
     }
