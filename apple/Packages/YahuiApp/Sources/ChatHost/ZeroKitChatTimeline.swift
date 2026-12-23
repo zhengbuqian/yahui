@@ -247,8 +247,13 @@ public final class ZeroKitChatTimeline {
         public let head: Bool
         /// `display.plan`'s `body` (a plan review falls back to it).
         public var planBody: PlanBody? = nil
-        /// The opened view of a read, a search or a web search (`ToolView`); nil: the generic sections.
+        /// The opened view of a read, a search, a web search, a question, a skill, a sub-agent or a plan (`ToolView`);
+        /// nil: the generic sections.
         public var view: ToolView? = nil
+        /// What any call adds after its sections: its locations, "Output no longer available".
+        public var extraView: ToolView? = nil
+        /// A plan's document, drawn by the chat's Markdown drawing in its view.
+        public var planBlocks: [ZeroKitMarkdown.Block] = []
     }
 
     public static let userLongLines = 20
@@ -424,6 +429,8 @@ public final class ZeroKitChatTimeline {
                 h.combine(tc.view?.rows.count)
                 h.combine(tc.view?.rows.first?.text)
                 h.combine(tc.view?.count)
+                h.combine(tc.extraView?.rows.count)
+                h.combine(tc.planBlocks.count)
                 h.combine(tc.todoSteps.count)
                 h.combine(tc.images.count)
                 h.combine(tc.error)
@@ -1707,10 +1714,11 @@ public final class ZeroKitChatTimeline {
                 lines.append(sec.title)
                 lines.append(contentsOf: sec.lines)
             }
-            if let v = tc.view {
-                if let head = v.path ?? v.count { lines.append(head) }
+            for v in [tc.view, tc.extraView].compactMap({ $0 }) {
+                if let head = v.path ?? v.title ?? v.count { lines.append(head) }
                 lines.append(contentsOf: v.rows.filter(\.isSelectable).map { r in r.detail.map { "\(r.text) \($0)" } ?? r.text })
             }
+            if !tc.planBlocks.isEmpty { lines.append(ZeroKitMarkdown.SelectionText(blocks: tc.planBlocks).text) }
             for f in tc.diffFiles {
                 lines.append("\(f.op) \(f.path)")
                 lines.append(contentsOf: f.diffLines)
@@ -2271,19 +2279,6 @@ public final class ZeroKitChatTimeline {
         )
     }
 
-    private static func formatJSONIfValid(_ s: String) -> (text: String, isJSON: Bool) {
-        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.first == "{" || trimmed.first == "[",
-              let data = trimmed.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: data, options: []),
-              JSONSerialization.isValidJSONObject(parsed),
-              let pretty = try? JSONSerialization.data(withJSONObject: parsed, options: [.prettyPrinted, .withoutEscapingSlashes]),
-              let prettyStr = String(data: pretty, encoding: .utf8) else {
-            return (s, false)
-        }
-        return (prettyStr, true)
-    }
-
     private static func cappedLines(_ s: String, limit: Int = 2000) -> [String] {
         var split = s.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         if split.count > 1, split.last?.isEmpty == true {
@@ -2316,6 +2311,7 @@ public final class ZeroKitChatTimeline {
         var sections: [ToolSection] = []
         var images: [ZeroKitMarkdown.ImageSource] = []
         var view: ToolView?
+        var planBlocks: [ZeroKitMarkdown.Block] = []
 
         if let rawImages = obj["images"] as? [[String: Any]] {
             images = rawImages.compactMap { parseImageSource($0) }
@@ -2429,6 +2425,47 @@ public final class ZeroKitChatTimeline {
                 view = Self.webView(results: results)
             }
 
+        case "question":
+            view = Self.questionView(questions: disp?["questions"] as? [[String: Any]] ?? [],
+                                     answers: disp?["answers"] as? [[String: Any]] ?? [], state: state)
+            if let v = view, !v.rows.contains(where: { $0.picked }), let outRaw, !outRaw.isEmpty {
+                // Nothing chosen recorded: what the call returned, as it is.
+                sections.append(ToolSection(key: "out", style: .generic, title: "OUTPUT", copyText: outRaw, bodyCopyText: outRaw,
+                                            lines: Self.cappedLines(outRaw), isJSON: false))
+            }
+
+        case "skill":
+            let args = (disp?["args"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let body = args.map { Self.textRows($0) }
+            view = ToolView(kind: .skill, language: body?.language, title: (disp?["name"] as? String) ?? name,
+                            copyText: args, copyLabel: "Copy arguments", rows: body?.rows ?? [])
+            if let outRaw, !outRaw.isEmpty {
+                sections.append(ToolSection(key: "out", style: .generic, title: "OUTPUT", copyText: outRaw, bodyCopyText: outRaw,
+                                            lines: Self.cappedLines(outRaw), isJSON: false))
+            }
+
+        case "task":
+            // The model and the state are the live task's, read when drawn; the result is the call's output.
+            let facts = [(disp?["agent_type"] as? String) ?? "Sub-agent", (disp?["background"] as? Bool) == true ? "background" : nil]
+            view = ToolView(kind: .task, count: facts.compactMap { $0 }.joined(separator: " · "),
+                            copyText: outText, copyLabel: "Copy result", rows: outText.map { Self.textRows($0).rows } ?? [])
+
+        case "plan":
+            if let text = planBody(disp?["body"])?.text, !text.isEmpty {
+                var facts: [String] = []
+                if (disp?["edited_by_user"] as? Bool) == true { facts.append("Edited by you") }
+                if let d = obj["decision"] as? [String: Any], let outcome = d["outcome"] as? String {
+                    facts.append(([(d["label"] as? String) ?? outcome.replacingOccurrences(of: "_", with: " ").capitalized,
+                                   (d["text"] as? String)].compactMap { $0 }.filter { !$0.isEmpty }).joined(separator: ": "))
+                } else if state == "rejected" {
+                    facts.append("Rejected")
+                }
+                view = ToolView(kind: .plan, path: disp?["path"] as? String,
+                                count: facts.isEmpty ? nil : facts.joined(separator: " · "),
+                                copyText: text, copyLabel: "Copy plan", rows: [])
+                planBlocks = ZeroKitMarkdown.parse(text, allowHerdr: true)
+            }
+
         case "todo":
             if let entries = disp?["entries"] as? [[String: Any]] {
                 todoSteps = entries.compactMap { e in
@@ -2488,6 +2525,9 @@ public final class ZeroKitChatTimeline {
             ))
         }
 
+        var extra = Self.locationRows(obj["locations"] as? [[String: Any]] ?? [])
+        if (obj["output_cleared"] as? Bool) == true { extra.append(ToolViewRow(kind: .note, text: "Output no longer available")) }
+
         return .toolCall(ToolCallData(
             name: name,
             toolKind: toolKind,
@@ -2505,7 +2545,9 @@ public final class ZeroKitChatTimeline {
             durationMs: dur,
             head: head,
             planBody: dtype == "plan" ? planBody(disp?["body"]) : nil,
-            view: view
+            view: view,
+            extraView: extra.isEmpty ? nil : ToolView(kind: .other, rows: extra),
+            planBlocks: planBlocks
         ))
     }
 

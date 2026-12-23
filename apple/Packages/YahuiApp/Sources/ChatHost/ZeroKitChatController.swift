@@ -3007,7 +3007,8 @@ import simd
         }
 
         if let view = tc.view {
-            h += Self.toolViewHeaderH + toolViewBoxHeight(view, zoom: zoom).bodyH
+            h += toolViewCardHeight(view, tc, entryId: entryId, revision: revision, widthPt: detailW, zoom: zoom, palette: palette, atlas: atlas)
+            if !tc.sections.isEmpty { h += Self.toolCardGap }
         }
 
         if !tc.diffFiles.isEmpty {
@@ -3024,6 +3025,11 @@ import simd
 
         for imgSrc in tc.images {
             h += measureImageHeight(source: imgSrc, maxWidthPt: detailW - 12) + 8
+        }
+
+        if let extra = tc.extraView {
+            if h > 0 { h += Self.toolCardGap }
+            h += toolViewCardHeight(extra, tc, entryId: entryId, revision: revision, widthPt: detailW, zoom: zoom, palette: palette, atlas: atlas)
         }
 
         if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty && tc.view == nil, tc.error?.isEmpty == false {
@@ -4133,6 +4139,18 @@ import simd
         let lineH = 16.5 * zoom
         let now = CACurrentMediaTime()
 
+        // A view of its own first (a skill's arguments above what it returned), then the sections.
+        if let view = tc.view {
+            var lineOrd = 0
+            let cardH = toolViewCardHeight(view, tc, entryId: entryId, revision: revision, widthPt: Float(widthPt), zoom: zoom,
+                                           palette: palette, atlas: ctx.atlas)
+            drawToolView(view, tc, key: "view", entryId: entryId, revision: revision, blockIndex: blockIndex, lineOrd: &lineOrd,
+                         rect: CGRect(x: xPt, y: curY, width: widthPt, height: CGFloat(cardH)),
+                         alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
+            curY += CGFloat(cardH)
+            if !tc.sections.isEmpty { curY += CGFloat(Self.toolCardGap) }
+        }
+
         if tc.sections.count == 1 && tc.sections[0].style == .terminal {
             let sec = tc.sections[0]
             let headerH: Float = 28
@@ -4343,15 +4361,6 @@ import simd
             curY = cardRect.maxY
         }
 
-        if let view = tc.view {
-            var lineOrd = 0
-            let cardH = Self.toolViewHeaderH + toolViewBoxHeight(view, zoom: zoom).bodyH
-            drawToolView(view, entryId: entryId, blockIndex: blockIndex, lineOrd: &lineOrd,
-                         rect: CGRect(x: xPt, y: curY, width: widthPt, height: CGFloat(cardH)),
-                         alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
-            curY += CGFloat(cardH)
-        }
-
         if !tc.diffFiles.isEmpty {
             var lineOrd = 0
             for (fIdx, df) in tc.diffFiles.enumerated() {
@@ -4443,6 +4452,17 @@ import simd
             curY += CGFloat(ih) + 4
         }
 
+        if let extra = tc.extraView {
+            if curY > yPt { curY += CGFloat(Self.toolCardGap) }
+            var lineOrd = 1 << 19
+            let cardH = toolViewCardHeight(extra, tc, entryId: entryId, revision: revision, widthPt: Float(widthPt), zoom: zoom,
+                                           palette: palette, atlas: ctx.atlas)
+            drawToolView(extra, tc, key: "extra", entryId: entryId, revision: revision, blockIndex: blockIndex, lineOrd: &lineOrd,
+                         rect: CGRect(x: xPt, y: curY, width: widthPt, height: CGFloat(cardH)),
+                         alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
+            curY += CGFloat(cardH)
+        }
+
         if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty && tc.view == nil, let err = tc.error, !err.isEmpty {
             let errRect = CGRect(x: xPt, y: curY, width: widthPt, height: 30)
             ctx.addRect(errRect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.danger.withAlpha(0.5),
@@ -4464,6 +4484,8 @@ import simd
         switch row.kind {
         case .file: return (prev != nil && prev?.kind != .file ? 6 * zoom : 0, 21 * zoom)
         case .citation: return (prev != nil ? 4 * zoom : 0, (row.detail == nil ? 18 : 34) * zoom)
+        case .question: return (prev != nil ? 8 * zoom : 0, 20 * zoom)
+        case .choice: return (0, 19 * zoom)
         default: return (0, 17 * zoom)
         }
     }
@@ -4484,8 +4506,38 @@ import simd
 
     /// A read's, search's or web search's box: its rows' height and the height it shows (it scrolls inside past it).
     private func toolViewBoxHeight(_ view: ZeroKitChatTimeline.ToolView, zoom: Float) -> (contentH: Float, bodyH: Float) {
+        guard !view.rows.isEmpty else { return (0, 0) }
         let contentH = Self.toolRowsHeight(view.rows[...], zoom: zoom) + 2 * Self.toolRowsPad(zoom)
         return (contentH, min(contentH, 260 * zoom))
+    }
+
+    /// The space between two cards of one opened tool row.
+    static let toolCardGap: Float = 6
+
+    /// A view's card: its header line where it has one, then its box of rows, or a plan's document.
+    private func toolViewCardHeight(_ view: ZeroKitChatTimeline.ToolView, _ tc: ZeroKitChatTimeline.ToolCallData, entryId: String,
+                                    revision: String, widthPt: Float, zoom: Float, palette: ResolvedColors, atlas: GlyphAtlas?) -> Float {
+        let head = view.hasHeader ? Self.toolViewHeaderH : 0
+        guard view.kind == .plan else { return head + toolViewBoxHeight(view, zoom: zoom).bodyH }
+        return head + planDocumentHeight(tc.planBlocks, entryId: entryId, revision: revision, widthPt: widthPt, zoom: zoom, palette: palette, atlas: atlas)
+    }
+
+    /// A plan's document under its header: its blocks as a message's, padded inside the card.
+    private func planDocumentHeight(_ blocks: [ZeroKitMarkdown.Block], entryId: String, revision: String, widthPt: Float, zoom: Float,
+                                    palette: ResolvedColors, atlas: GlyphAtlas?) -> Float {
+        guard !blocks.isEmpty else { return 0 }
+        let textW = max(40, widthPt - 24)
+        var h: Float = 10 * zoom
+        for (i, b) in blocks.enumerated() {
+            h += measureMarkdownBlock(b, blockKey: "\(entryId):plan:\(i)", revision: revision, widthPt: textW, zoom: zoom, palette: palette, atlas: atlas)
+            if i + 1 < blocks.count { h += 6 }
+        }
+        return h + 10 * zoom
+    }
+
+    /// The text a tool view row is drawn with: a file as the conversation's folder sees it.
+    private func toolRowText(_ row: ZeroKitChatTimeline.ToolViewRow) -> String {
+        row.kind == .file ? displayPath(row.text) : row.text
     }
 
     /// A diff's body: the rows it shows, and its "Show more" bar while rows are left.
@@ -4497,12 +4549,17 @@ import simd
 
     /// The selectable text of an opened tool row, in the order it is drawn: sections, the view's rows, the diffs' shown rows.
     private func toolSelectionLines(_ tc: ZeroKitChatTimeline.ToolCallData, entryId: String) -> [String] {
-        var out = tc.sections.flatMap(\.lines)
-        if let v = tc.view { out += v.rows.filter(\.isSelectable).map(\.text) }
+        var out: [String] = []
+        if let v = tc.view { out += v.rows.filter(\.isSelectable).map(toolRowText) }
+        if !tc.planBlocks.isEmpty {
+            out += ZeroKitMarkdown.SelectionText(blocks: tc.planBlocks).text.components(separatedBy: "\n")
+        }
+        out += tc.sections.flatMap(\.lines)
         for (i, df) in tc.diffFiles.enumerated() where !df.rows.isEmpty {
             let n = ZeroKitChatTimeline.diffShownRows(df.rows.count, extra: timeline.toolExtraRows["\(entryId):\(i)"] ?? 0)
             out += df.rows.prefix(n).filter(\.isSelectable).map(\.text)
         }
+        if let v = tc.extraView { out += v.rows.filter(\.isSelectable).map(toolRowText) }
         return out
     }
 
@@ -4560,50 +4617,110 @@ import simd
         interactiveHitIds.insert(id)
     }
 
-    /// A read's, a search's or a web search's card: the header line (the read's path as a link, else the count line,
-    /// with a copy button), then the rows in a box that scrolls inside the card.
+    /// A tool view's card: the header line where it has one (a path as a link, else its title and its quiet facts; a
+    /// sub-agent's Open; a copy button), then the rows in a box that scrolls inside the card, or a plan's document.
     private func drawToolView(
-        _ view: ZeroKitChatTimeline.ToolView, entryId: String, blockIndex: Int, lineOrd: inout Int, rect: CGRect,
+        _ view: ZeroKitChatTimeline.ToolView, _ tc: ZeroKitChatTimeline.ToolCallData, key: String, entryId: String, revision: String,
+        blockIndex: Int, lineOrd: inout Int, rect: CGRect,
         alpha: Float, ctx: RenderContext, clip: CGRect, palette: ResolvedColors, zoom: Float, hoveredID: String?
     ) {
         ctx.addRect(rect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.line,
                     borderWidthPt: 0.75, opacity: alpha, continuous: true, clipPt: clip, layer: .cards)
-        let headRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: CGFloat(Self.toolViewHeaderH))
-        var rightX = headRect.maxX - 8
-        if let copy = view.copyText, !copy.isEmpty {
-            drawToolCopyButton("copy:tool:\(entryId):view", text: copy, label: view.copyLabel, midY: headRect.midY, rightX: rightX,
-                               ctx: ctx, clip: clip, palette: palette, alpha: alpha, hoveredID: hoveredID)
-            rightX -= 28
+        let headH = CGFloat(view.hasHeader ? Self.toolViewHeaderH : 0)
+        let headRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: headH)
+        if view.hasHeader {
+            var rightX = headRect.maxX - 8
+            if let copy = view.copyText, !copy.isEmpty {
+                drawToolCopyButton("copy:tool:\(entryId):\(key)", text: copy, label: view.copyLabel, midY: headRect.midY, rightX: rightX,
+                                   ctx: ctx, clip: clip, palette: palette, alpha: alpha, hoveredID: hoveredID)
+                rightX -= 28
+            }
+            var count = view.count
+            if view.kind == .task, let entry = timeline.itemsById[entryId] {
+                // The sub-agent's model and state are the live task's.
+                let tid = entry.subagentTarget?.taskId
+                if let task = timeline.header.tasks.first(where: { (tid != nil && $0.id == tid) || $0.launchedBy == entryId }) {
+                    count = ([count, task.model, task.state?.replacingOccurrences(of: "_", with: " ")].compactMap { $0 }
+                        .filter { !$0.isEmpty }).joined(separator: " · ")
+                }
+                if let sub = timeline.childConversation(for: entry) {
+                    let openId = "subagent:\(entryId):view"
+                    let label = "Open"
+                    let w = CGFloat(ctx.atlas.measureWidth(text: label, role: .medium, sizePt: CGFloat(11.5 * zoom))) + 12
+                    let btn = CGRect(x: rightX - w, y: headRect.midY - 9.5, width: w, height: 19)
+                    if hoveredID == openId {
+                        ctx.addRect(btn, radiusPt: 5, fill: palette.codeHover, opacity: alpha, clipPt: clip, layer: .cards)
+                    }
+                    ctx.drawText(label, xPt: Float(btn.minX) + 6, lineTopPt: Float(headRect.midY) - 7.5 * zoom, role: .medium,
+                                 sizePt: CGFloat(11.5 * zoom), color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
+                    subagentActions[openId] = sub
+                    registerButton(ctx, HitRegion(id: openId, rectPt: btn, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
+                                   radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
+                    interactiveHitIds.insert(openId)
+                    rightX = btn.minX - 6
+                }
+            }
+            var headX = Float(headRect.minX) + 10
+            let headTop = Float(headRect.midY) - 7.5 * zoom
+            let headSz = CGFloat(11.5 * zoom)
+            if let path = view.path {
+                let shown = middleTruncated(displayPath(path), maxW: Float(rightX) - headX - 4, role: .mono, sizePt: headSz, atlas: ctx.atlas)
+                let w = ctx.drawText(shown, xPt: headX, lineTopPt: headTop, role: .mono, sizePt: headSz, color: palette.link,
+                                     opacity: alpha, clipPt: clip, layer: .cards)
+                registerToolLink("link:toolview:\(entryId)", url: path, line: view.line, label: path,
+                                 rect: CGRect(x: CGFloat(headX) - 2, y: headRect.minY + 3, width: CGFloat(w) + 4, height: headRect.height - 6),
+                                 underlineW: CGFloat(w), underlineY: CGFloat(headTop + 15 * zoom), ctx: ctx, clip: clip, palette: palette,
+                                 alpha: alpha, hoveredID: hoveredID)
+                headX += w + 8
+            } else if let title = view.title {
+                let shown = middleTruncated(title, maxW: Float(rightX) - headX - 4, role: .monoMedium, sizePt: headSz, atlas: ctx.atlas)
+                headX += ctx.drawText(shown, xPt: headX, lineTopPt: headTop, role: .monoMedium, sizePt: headSz, color: palette.textPrimary,
+                                      opacity: alpha, clipPt: clip, layer: .cards) + 8
+            }
+            if let count, !count.isEmpty, Float(rightX) - headX > 30 {
+                ctx.drawText(count, xPt: headX, lineTopPt: headTop, role: .regular, sizePt: headSz, color: palette.textSecondary,
+                             opacity: alpha, maxWidthPt: CGFloat(Float(rightX) - headX - 4), clipPt: clip, layer: .cards)
+            }
         }
-        let headX = Float(headRect.minX) + 10
-        let headTop = Float(headRect.midY) - 7.5 * zoom
-        let headSz = CGFloat(11.5 * zoom)
-        if let path = view.path {
-            let shown = middleTruncated(displayPath(path), maxW: Float(rightX) - headX - 4, role: .mono, sizePt: headSz, atlas: ctx.atlas)
-            let w = ctx.drawText(shown, xPt: headX, lineTopPt: headTop, role: .mono, sizePt: headSz, color: palette.link,
-                                 opacity: alpha, clipPt: clip, layer: .cards)
-            registerToolLink("link:toolview:\(entryId)", url: path, line: view.line, label: path,
-                             rect: CGRect(x: CGFloat(headX) - 2, y: headRect.minY + 3, width: CGFloat(w) + 4, height: headRect.height - 6),
-                             underlineW: CGFloat(w), underlineY: CGFloat(headTop + 15 * zoom), ctx: ctx, clip: clip, palette: palette,
-                             alpha: alpha, hoveredID: hoveredID)
-        } else if let count = view.count {
-            ctx.drawText(count, xPt: headX, lineTopPt: headTop, role: .regular, sizePt: headSz, color: palette.textSecondary,
-                         opacity: alpha, maxWidthPt: max(30, CGFloat(Float(rightX) - headX - 4)), clipPt: clip, layer: .cards)
+
+        if view.kind == .plan {
+            guard !tc.planBlocks.isEmpty else { return }
+            if view.hasHeader {
+                ctx.addRect(CGRect(x: rect.minX, y: headRect.maxY, width: rect.width, height: 0.75),
+                            fill: palette.line, opacity: alpha, clipPt: clip, layer: .cards)
+            }
+            let textW = max(40, Float(rect.width) - 24)
+            var y = Float(headRect.maxY) + 10 * zoom
+            for (i, b) in tc.planBlocks.enumerated() {
+                let sub = "\(entryId):plan:\(i)"
+                let bh = measureMarkdownBlock(b, blockKey: sub, revision: revision, widthPt: textW, zoom: zoom, palette: palette, atlas: ctx.atlas)
+                if y + bh >= Float(clip.minY) - 80 && y <= Float(clip.maxY) + 80 {
+                    var ord = (i + 1) << 20
+                    _ = drawMarkdownBlock(b, blockID: entryId, blockSubKey: sub, revision: revision, blockIndex: blockIndex, lineOrd: &ord,
+                                          xPt: Float(rect.minX) + 12, yPt: y, widthPt: textW, alpha: alpha, ctx: ctx, clip: clip,
+                                          palette: palette, zoom: zoom, hoveredID: hoveredID)
+                }
+                y += bh + (i + 1 < tc.planBlocks.count ? 6 : 0)
+            }
+            return
         }
-        ctx.addRect(CGRect(x: rect.minX, y: headRect.maxY, width: rect.width, height: 0.75),
-                    fill: palette.line, opacity: alpha, clipPt: clip, layer: .cards)
 
         let box = toolViewBoxHeight(view, zoom: zoom)
+        guard box.bodyH > 0 else { return }
+        if view.hasHeader {
+            ctx.addRect(CGRect(x: rect.minX, y: headRect.maxY, width: rect.width, height: 0.75),
+                        fill: palette.line, opacity: alpha, clipPt: clip, layer: .cards)
+        }
         let bodyRect = CGRect(x: rect.minX, y: headRect.maxY, width: rect.width, height: CGFloat(box.bodyH))
-        let scrollId = "tool-scroll:\(entryId):view"
+        let scrollId = "tool-scroll:\(entryId):\(key)"
         let maxOff = max(0, box.contentH - box.bodyH)
         var scrollY: Float = 0
         if maxOff > 0.5 {
             scrollY = nestedDrawOffset(scrollId, maxOffset: maxOff)
             nestedVerticalZones.append(NestedScrollZone(id: scrollId, rectPt: bodyRect, maxOffsetY: maxOff))
         }
-        drawToolViewRows(view.rows[...], key: "\(entryId):view", entryId: entryId, blockIndex: blockIndex, lineOrd: &lineOrd,
-                         language: view.kind == .read ? view.language : nil, twoColumns: false, bodyRect: bodyRect, scrollY: scrollY,
+        drawToolViewRows(view.rows[...], key: "\(entryId):\(key)", entryId: entryId, blockIndex: blockIndex, lineOrd: &lineOrd,
+                         language: view.language, twoColumns: false, bodyRect: bodyRect, scrollY: scrollY,
                          alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
         if maxOff > 0.5 {
             drawNestedScrollbarIfNeeded(zoneRect: bodyRect, scrollOffset: scrollY, contentH: box.contentH, ctx: ctx, clip: clip, palette: palette, alpha: alpha)
@@ -4774,7 +4891,7 @@ import simd
             case .file:
                 let fx = minX + 10
                 let maxW = Float(bodyRect.maxX) - 10 - fx
-                let shown = middleTruncated(row.text, maxW: maxW, role: .monoMedium, sizePt: sz, atlas: ctx.atlas)
+                let shown = middleTruncated(toolRowText(row), maxW: maxW, role: .monoMedium, sizePt: sz, atlas: ctx.atlas)
                 let w = ctx.drawText(shown, xPt: fx, lineTopPt: lineTop, role: .monoMedium, sizePt: sz, color: palette.link,
                                      opacity: alpha, clipPt: bodyClip, layer: .cards)
                 let textRect = CGRect(x: CGFloat(fx), y: CGFloat(rowTop), width: CGFloat(w), height: CGFloat(m.h))
@@ -4783,8 +4900,39 @@ import simd
                                      rect: textRect.insetBy(dx: -2, dy: 0), underlineW: CGFloat(w), underlineY: CGFloat(lineTop + 15 * zoom),
                                      ctx: ctx, clip: bodyClip, palette: palette, alpha: alpha, hoveredID: hoveredID)
                 }
-                registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd, text: row.text,
+                registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd, text: toolRowText(row),
                                                       rectPt: textRect, role: .monoMedium, sizePt: sz))
+                lineOrd += 1
+
+            case .question:
+                let qSz = CGFloat(12 * zoom)
+                let qTop = rowTop + (m.h - 17 * zoom) * 0.5 + 1 * zoom
+                let w = ctx.drawText(row.text, xPt: minX + 10, lineTopPt: qTop, role: .medium, sizePt: qSz, color: palette.textPrimary,
+                                     opacity: alpha, maxWidthPt: CGFloat(Float(bodyRect.maxX) - 20 - minX), clipPt: bodyClip, layer: .cards)
+                registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd, text: row.text,
+                                                      rectPt: CGRect(x: CGFloat(minX + 10), y: CGFloat(qTop), width: CGFloat(w), height: CGFloat(16 * zoom)),
+                                                      role: .medium, sizePt: qSz))
+                lineOrd += 1
+
+            case .choice:
+                let cSz = CGFloat(12 * zoom)
+                let cTop = rowTop + (m.h - 17 * zoom) * 0.5 + 1 * zoom
+                _ = ctx.drawSymbol(row.picked ? "checkmark.circle.fill" : "circle", centerXPt: minX + 18 * zoom, centerYPt: rowTop + m.h * 0.5,
+                                   pointSize: CGFloat(10.5 * zoom), role: .medium, color: row.picked ? palette.success : palette.textSecondary.withAlpha(0.6),
+                                   opacity: alpha, clipPt: bodyClip, layer: .cards)
+                let cx = minX + 30 * zoom
+                let maxW = Float(bodyRect.maxX) - 10 - cx
+                let w = ctx.drawText(row.text, xPt: cx, lineTopPt: cTop, role: row.picked ? .medium : .regular, sizePt: cSz,
+                                     color: row.picked ? palette.textPrimary : palette.textSecondary, opacity: alpha,
+                                     maxWidthPt: CGFloat(maxW), clipPt: bodyClip, layer: .cards)
+                if let about = row.detail, maxW - w > 40 {
+                    ctx.drawText(about, xPt: cx + w + 8, lineTopPt: cTop + 0.5 * zoom, role: .regular, sizePt: CGFloat(11 * zoom),
+                                 color: palette.textSecondary.withAlpha(0.8), opacity: alpha, maxWidthPt: CGFloat(maxW - w - 8),
+                                 clipPt: bodyClip, layer: .cards)
+                }
+                registerSelectableLine(SelectableLine(blockID: entryId, blockIndex: blockIndex, lineOrdinal: lineOrd, text: row.text,
+                                                      rectPt: CGRect(x: CGFloat(cx), y: CGFloat(cTop), width: CGFloat(w), height: CGFloat(16 * zoom)),
+                                                      role: row.picked ? .medium : .regular, sizePt: cSz))
                 lineOrd += 1
 
             case .citation:

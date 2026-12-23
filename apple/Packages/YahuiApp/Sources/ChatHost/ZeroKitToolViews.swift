@@ -19,6 +19,10 @@ extension ZeroKitChatTimeline {
             /// A web search result: its number (`new`), its title (`text`), its URL (`detail`, `link`); one without a title
             /// is its URL alone (`text`, `link`).
             case citation
+            /// A question the agent asked.
+            case question
+            /// One of a question's choices (`detail`: its description), or an answer given in words; `picked`: chosen.
+            case choice
         }
 
         public let kind: Kind
@@ -33,9 +37,11 @@ extension ZeroKitChatTimeline {
         public var link: String? = nil
         public var linkLine: Int? = nil
         public var detail: String? = nil
+        public var picked: Bool = false
 
         public init(kind: Kind, old: Int? = nil, new: Int? = nil, text: String, marks: [Range<Int>] = [],
-                    link: String? = nil, linkLine: Int? = nil, detail: String? = nil) {
+                    link: String? = nil, linkLine: Int? = nil, detail: String? = nil, picked: Bool = false) {
+            self.picked = picked
             self.kind = kind
             self.old = old
             self.new = new
@@ -52,22 +58,28 @@ extension ZeroKitChatTimeline {
         public var scrollsSideways: Bool { kind == .code || kind == .add || kind == .remove || kind == .hunk }
     }
 
-    /// A read's, a search's or a web search's opened view: a header line (the read's path as a link, else the count
-    /// line), then its rows in a box that scrolls inside the card.
+    /// A tool call's opened view: a header line (a path as a link, else a title and the quiet count line; none when
+    /// there is nothing to say or copy), then its rows in a box that scrolls inside the card. A plan's document is
+    /// drawn under its header from `ToolCallData.planBlocks`; `other` holds what any call adds (its locations, a
+    /// dropped output) and is drawn after the generic sections.
     public struct ToolView: Equatable, Hashable, Sendable {
-        public enum Kind: Equatable, Hashable, Sendable { case read, search, web }
+        public enum Kind: Equatable, Hashable, Sendable { case read, search, web, question, skill, task, plan, other }
         public let kind: Kind
         /// The read file: the header's link, opened at `line`.
         public var path: String? = nil
         public var line: Int? = nil
-        /// The highlighter's language of the read file.
+        /// The highlighter's language of the rows of code (a read file's, JSON arguments).
         public var language: String? = nil
+        /// What the header names in the primary text (a skill's name).
+        public var title: String? = nil
         /// The quiet count line ("3 matches in 2 files", "4 results").
         public var count: String? = nil
         /// What the header's copy button copies (the path, the pattern).
         public var copyText: String? = nil
         public var copyLabel: String = "Copy"
-        public let rows: [ToolViewRow]
+        public var rows: [ToolViewRow]
+
+        public var hasHeader: Bool { path != nil || title != nil || count != nil || copyText?.isEmpty == false }
     }
 
     /// The first rows of a diff drawn; "Show more" adds `diffMoreStep` at a time.
@@ -219,6 +231,93 @@ extension ZeroKitChatTimeline {
         }
         guard !rows.isEmpty else { return nil }
         return ToolView(kind: .web, count: "\(rows.count) \(rows.count == 1 ? "result" : "results")", rows: rows)
+    }
+
+    /// The lines of a tool's text as rows of code without numbers (JSON pretty printed), with the language to
+    /// highlight them in.
+    static func textRows(_ text: String, cap: Int = 2000) -> (rows: [ToolViewRow], language: String?) {
+        let formatted = formatJSONIfValid(text)
+        var lines = formatted.text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        while lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
+        var rows = lines.prefix(cap).map { ToolViewRow(kind: .code, text: $0) }
+        if lines.count > cap {
+            let rest = lines.count - cap
+            rows.append(ToolViewRow(kind: .note, text: "\(rest.formatted()) more \(rest == 1 ? "line" : "lines")"))
+        }
+        return (rows, formatted.isJSON ? "json" : nil)
+    }
+
+    /// A question call's history: each question, its choices with the chosen ones picked, an answer given in words
+    /// as a picked choice of its own; a question without an answer says why (`state`: the call's). Answers pair with
+    /// questions by `question_id`, else by the question's text, else by place; one left over is a question of its own.
+    static func questionView(questions: [[String: Any]], answers: [[String: Any]], state: String) -> ToolView? {
+        var used = Set<Int>()
+        func find(_ match: (Int, [String: Any]) -> Bool) -> Int? {
+            answers.indices.first { !used.contains($0) && match($0, answers[$0]) }
+        }
+        var pairs: [(q: [String: Any], a: [String: Any]?)] = []
+        for (i, q) in questions.enumerated() {
+            let qid = q["id"] as? String
+            let qtext = q["text"] as? String
+            var k = qid.flatMap { id in find { _, a in (a["question_id"] as? String) == id } }
+            if k == nil, let qtext { k = find { _, a in a["question_id"] == nil && (a["question"] as? String) == qtext } }
+            if k == nil, i < answers.count, !used.contains(i), answers[i]["question_id"] == nil, answers[i]["question"] == nil { k = i }
+            if let k { used.insert(k) }
+            pairs.append((q, k.map { answers[$0] }))
+        }
+        for (j, a) in answers.enumerated() where !used.contains(j) { pairs.append((["text": a["question"] as? String ?? ""], a)) }
+        guard !pairs.isEmpty else { return nil }
+
+        let unanswered: String = switch state {
+        case "rejected": "Declined"
+        case "cancelled": "Cancelled"
+        case "interrupted": "Interrupted"
+        case "running", "preparing": "Waiting for an answer"
+        default: "No answer recorded"
+        }
+        var rows: [ToolViewRow] = []
+        for (q, a) in pairs {
+            let text = (q["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (q["header"] as? String) ?? ""
+            if !text.isEmpty { rows.append(ToolViewRow(kind: .question, text: text)) }
+            let secret = (a?["secret"] as? Bool) == true
+            let chosen = secret ? [] : (a?["answers"] as? [String] ?? [])
+            let options = (q["options"] as? [[String: Any]] ?? []).compactMap { o -> (String, String?)? in
+                guard let label = o["label"] as? String, !label.isEmpty else { return nil }
+                return (label, (o["description"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+            }
+            for (label, about) in options {
+                rows.append(ToolViewRow(kind: .choice, text: label, detail: about, picked: chosen.contains(label)))
+            }
+            for words in chosen where !options.contains(where: { $0.0 == words }) {
+                rows.append(ToolViewRow(kind: .choice, text: words, picked: true))
+            }
+            if secret { rows.append(ToolViewRow(kind: .note, text: "Hidden")) }
+            else if chosen.isEmpty { rows.append(ToolViewRow(kind: .note, text: a == nil ? unanswered : "No answer recorded")) }
+        }
+        let answered = pairs.filter { $0.a != nil }.count
+        return ToolView(kind: .question, count: pairs.count > 1 ? "\(answered) of \(pairs.count) answered" : nil, rows: rows)
+    }
+
+    /// A tool call's locations (`[{path, line}]`) as links to the files at their lines.
+    static func locationRows(_ locations: [[String: Any]]) -> [ToolViewRow] {
+        locations.compactMap { l in
+            guard let path = l["path"] as? String, !path.isEmpty else { return nil }
+            let line = l["line"] as? Int
+            return ToolViewRow(kind: .file, text: line.map { "\(path):\($0)" } ?? path, link: path, linkLine: line)
+        }
+    }
+
+    static func formatJSONIfValid(_ s: String) -> (text: String, isJSON: Bool) {
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.first == "{" || trimmed.first == "[",
+              let data = trimmed.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: []),
+              JSONSerialization.isValidJSONObject(parsed),
+              let pretty = try? JSONSerialization.data(withJSONObject: parsed, options: [.prettyPrinted, .withoutEscapingSlashes]),
+              let prettyStr = String(data: pretty, encoding: .utf8) else {
+            return (s, false)
+        }
+        return (prettyStr, true)
     }
 
     /// A diff's rows from its unified text. Numbers come only from a hunk header that gives them: a header without
