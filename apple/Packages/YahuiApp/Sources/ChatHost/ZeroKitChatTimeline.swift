@@ -254,6 +254,8 @@ public final class ZeroKitChatTimeline {
         public var extraView: ToolView? = nil
         /// A plan's document, drawn by the chat's Markdown drawing in its view.
         public var planBlocks: [ZeroKitMarkdown.Block] = []
+        /// The call's input and output held by reference, each a view of its own (`ToolView.content`).
+        public var contentViews: [ToolView] = []
     }
 
     public static let userLongLines = 20
@@ -431,6 +433,8 @@ public final class ZeroKitChatTimeline {
                 h.combine(tc.view?.count)
                 h.combine(tc.extraView?.rows.count)
                 h.combine(tc.planBlocks.count)
+                h.combine(tc.view?.content)
+                h.combine(tc.contentViews)
                 h.combine(tc.todoSteps.count)
                 h.combine(tc.images.count)
                 h.combine(tc.error)
@@ -693,12 +697,17 @@ public final class ZeroKitChatTimeline {
         public let options: [PendingQuestionChoice]
     }
 
-    /// A body held by reference (`content`), read whole on demand.
-    public struct ContentRef: Equatable, Sendable {
+    /// A body held by reference (`content`), read on demand.
+    public struct ContentRef: Equatable, Hashable, Sendable {
         public let id: String
         public let version: String
         public let size: UInt64
-        public init(id: String, version: String, size: UInt64) { self.id = id; self.version = version; self.size = size }
+        public let mime: String?
+        public init(id: String, version: String, size: UInt64, mime: String? = nil) {
+            self.id = id; self.version = version; self.size = size; self.mime = mime
+        }
+        /// One version of one body: what is read of it is kept under this.
+        public var key: String { "\(id)@\(version)" }
     }
 
     /// A plan document: its Markdown as carried (its text, else its preview), else the reference it is read from.
@@ -878,6 +887,8 @@ public final class ZeroKitChatTimeline {
     public private(set) var loadingItemIds: Set<String> = []
     /// The ids a read that failed asked for, until a new read of them begins.
     public private(set) var failedLoadIds: Set<String> = []
+    /// The bodies held by reference read so far, by `ContentRef.key`.
+    public private(set) var loadedContent: [String: LoadedContent] = [:]
     public private(set) var mermaidShowSourceIds: Set<String> = []
     public private(set) var revisionCounter: UInt64 = 0
 
@@ -1010,6 +1021,17 @@ public final class ZeroKitChatTimeline {
         guard let ids = readsInFlight.removeValue(forKey: read.seq) else { return }
         if failed { failedLoadIds.formUnion(ids) }
         readsChanged()
+    }
+
+    /// A part of a body read from `offset`: kept when it follows what is read (a part of an earlier read is not).
+    /// The body ends at its end, at its size, or where a read did not move on.
+    public func storeContent(_ ref: ContentRef, offset: UInt64, data: Data, nextOffset: UInt64, eof: Bool) {
+        var loaded = loadedContent[ref.key] ?? LoadedContent()
+        guard loaded.bytes == offset, !loaded.eof else { return }
+        loaded.append(data, nextOffset: max(offset, nextOffset), eof: eof || nextOffset <= offset || nextOffset >= ref.size)
+        loadedContent[ref.key] = loaded
+        invalidateVisibleRows()
+        revisionCounter &+= 1
     }
 
     private func readsChanged() {
@@ -2101,7 +2123,7 @@ public final class ZeroKitChatTimeline {
         case "user_message":
             let rawBlocks = obj["blocks"] as? [[String: Any]] ?? []
             let joinedText = rawBlocks
-                .filter { ($0["type"] as? String) == "text" }
+                .filter { ($0["type"] as? String) == "text" && contentBody($0["body"]) == nil }
                 .compactMap { bodyText($0["body"]) }
                 .joined(separator: "\n\n")
             if !joinedText.isEmpty { rawMarkdown = joinedText }
@@ -2133,7 +2155,7 @@ public final class ZeroKitChatTimeline {
         case "assistant_message":
             let rawBlocks = obj["blocks"] as? [[String: Any]] ?? []
             let joinedMd = rawBlocks
-                .filter { ($0["type"] as? String) == "text" }
+                .filter { ($0["type"] as? String) == "text" && contentBody($0["body"]) == nil }
                 .compactMap { bodyText($0["body"]) }
                 .joined(separator: "\n\n")
             if !joinedMd.isEmpty { rawMarkdown = joinedMd }
@@ -2317,10 +2339,14 @@ public final class ZeroKitChatTimeline {
             images = rawImages.compactMap { parseImageSource($0) }
         }
 
-        let inRaw = bodyText(obj["input"])
-        let outRaw = bodyText(obj["output"])
-        // The output's own text (whole, or its preview): a body held only by reference has none to lay out as a view.
-        let outText = (obj["output"] as? [String: Any]).flatMap { ($0["text"] ?? $0["preview"]) as? String }
+        // A body held by reference is its own view, read when drawn; only an inline one is laid out here.
+        let inBody = contentBody(obj["input"])
+        let outBody = contentBody(obj["output"])
+        let inRaw = inBody == nil ? bodyText(obj["input"]) : nil
+        let outRaw = outBody == nil ? bodyText(obj["output"]) : nil
+        let outText = outBody == nil ? (obj["output"] as? [String: Any]).flatMap { $0["text"] as? String } : nil
+        var outPath: String?
+        var outStart: Int?
 
         switch dtype {
         case "shell":
@@ -2393,6 +2419,7 @@ public final class ZeroKitChatTimeline {
             if let outText, !outText.isEmpty {
                 view = Self.readView(path: path, startLine: startL, text: outText)
             }
+            (outPath, outStart) = (path, startL)
 
         case "search":
             let pat = disp?["pattern"] as? String
@@ -2451,7 +2478,10 @@ public final class ZeroKitChatTimeline {
                             copyText: outText, copyLabel: "Copy result", rows: outText.map { Self.textRows($0).rows } ?? [])
 
         case "plan":
-            if let text = planBody(disp?["body"])?.text, !text.isEmpty {
+            // A plan held by reference is read when opened and drawn as the same Markdown.
+            let ref = contentBody(disp?["body"])
+            let text = ref == nil ? planBody(disp?["body"])?.text : nil
+            if ref != nil || text?.isEmpty == false {
                 var facts: [String] = []
                 if (disp?["edited_by_user"] as? Bool) == true { facts.append("Edited by you") }
                 if let d = obj["decision"] as? [String: Any], let outcome = d["outcome"] as? String {
@@ -2462,8 +2492,8 @@ public final class ZeroKitChatTimeline {
                 }
                 view = ToolView(kind: .plan, path: disp?["path"] as? String,
                                 count: facts.isEmpty ? nil : facts.joined(separator: " · "),
-                                copyText: text, copyLabel: "Copy plan", rows: [])
-                planBlocks = ZeroKitMarkdown.parse(text, allowHerdr: true)
+                                copyText: text, copyLabel: "Copy plan", rows: [], content: ref)
+                planBlocks = text.map { ZeroKitMarkdown.parse($0, allowHerdr: true) } ?? []
             }
 
         case "todo":
@@ -2482,7 +2512,18 @@ public final class ZeroKitChatTimeline {
             break
         }
 
-        if sections.isEmpty && diffFiles.isEmpty && todoSteps.isEmpty && view == nil {
+        let generic = sections.isEmpty && diffFiles.isEmpty && todoSteps.isEmpty && view == nil
+        var contentViews: [ToolView] = []
+        if generic, let inBody {
+            contentViews.append(ToolView(kind: .content, title: (dtype == "mcp" || dtype == "skill") ? "ARGUMENTS" : "INPUT", rows: [], content: inBody))
+        }
+        if let outBody {
+            let outTitle = (dtype == "mcp" || dtype == "task" || dtype == "web") ? "RESULT" : "OUTPUT"
+            contentViews.append(ToolView(kind: .content, path: outPath, line: outStart,
+                                         language: outPath.map { ZeroKitViewerLanguage.detect(path: $0).id },
+                                         title: outPath == nil ? outTitle : nil, rows: [], content: outBody))
+        }
+        if generic {
             let argFallback = disp?["args"] as? String
             if let rawIn = (inRaw?.isEmpty == false ? inRaw : argFallback), !rawIn.isEmpty {
                 let formatted = Self.formatJSONIfValid(rawIn)
@@ -2512,7 +2553,7 @@ public final class ZeroKitChatTimeline {
             }
         }
 
-        if sections.isEmpty && diffFiles.isEmpty && todoSteps.isEmpty && images.isEmpty && view == nil,
+        if sections.isEmpty && diffFiles.isEmpty && todoSteps.isEmpty && images.isEmpty && view == nil && contentViews.isEmpty,
            let error, !error.isEmpty {
             sections.append(ToolSection(
                 key: "err",
@@ -2547,7 +2588,8 @@ public final class ZeroKitChatTimeline {
             planBody: dtype == "plan" ? planBody(disp?["body"]) : nil,
             view: view,
             extraView: extra.isEmpty ? nil : ToolView(kind: .other, rows: extra),
-            planBlocks: planBlocks
+            planBlocks: planBlocks,
+            contentViews: contentViews
         ))
     }
 
@@ -2591,11 +2633,7 @@ public final class ZeroKitChatTimeline {
     private static func bodyText(_ raw: Any?) -> String? {
         guard let b = raw as? [String: Any] else { return nil }
         if let t = b["text"] as? String { return t }
-        if let p = b["preview"] as? String { return p }
-        if let c = b["content"] as? [String: Any], let size = c["size"] as? Int {
-            return "[\(size) bytes]"
-        }
-        return nil
+        return b["preview"] as? String
     }
 
     private static func parseMessageBlocks(_ rawBlocks: [[String: Any]], asMarkdown: Bool) -> (blocks: [ZeroKitMarkdown.Block], attachments: [UserAttachment]) {
@@ -2604,6 +2642,8 @@ public final class ZeroKitChatTimeline {
         for b in rawBlocks {
             let type = b["type"] as? String ?? ""
             switch type {
+            case "text" where contentBody(b["body"]) != nil, "paste" where contentBody(b["body"]) != nil:
+                if let body = contentBody(b["body"]) { blocks.append(.referenced(body)) }
             case "text":
                 if let text = bodyText(b["body"]), !text.isEmpty {
                     if asMarkdown {
@@ -2634,7 +2674,8 @@ public final class ZeroKitChatTimeline {
                 }
             case "paste":
                 if let text = bodyText(b["body"]), !text.isEmpty {
-                    blocks.append(.codeBlock(language: "paste", lines: Array(text.components(separatedBy: "\n").prefix(60)), isClosed: true))
+                    // Folded past its first lines like any long code block ("Show all N lines").
+                    blocks.append(.codeBlock(language: "paste", lines: text.components(separatedBy: "\n"), isClosed: true))
                 }
             case "command":
                 let name = (b["name"] as? String) ?? ""

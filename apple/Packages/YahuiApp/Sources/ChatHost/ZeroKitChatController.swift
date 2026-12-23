@@ -496,6 +496,16 @@ import simd
     private var actionLinkLines: [String: Int] = [:]
     /// "Show more" bars of long diffs: hit id → the diff's key in `toolExtraRows`.
     private var toolMoreKeys: [String: String] = [:]
+    /// Retry of a body's failed read: hit id → the body and whether it is read whole.
+    private var contentRetries: [String: (ref: ZeroKitChatTimeline.ContentRef, whole: Bool)] = [:]
+    /// Reads of bodies asked for by a drawn card, until they begin.
+    private var contentReadsAsked: Set<String> = []
+    /// A body's view and a plan's document as far as they are read, by the body and how much is read.
+    private var contentViewCache: [String: ZeroKitChatTimeline.ToolView] = [:]
+    private var contentBlocksCache: [String: [ZeroKitMarkdown.Block]] = [:]
+    /// Reads a part of a body held by reference (`ref`, `offset`, `maxBytes`); nil: the session's `agent.content.read`.
+    typealias ContentReader = @MainActor (ZeroKitChatTimeline.ContentRef, UInt64, UInt64) async throws -> (data: Data, nextOffset: UInt64, eof: Bool)
+    var contentReader: ContentReader?
     private var actionHerdr: [String: String] = [:]
     private var copyCodeBodies: [String: String] = [:]
     private var codeCollapseToggleKeys: [String: String] = [:]
@@ -848,7 +858,7 @@ import simd
         case .assistantMessage(_, _, _, _, let ending) where Self.answerFolded(ending: ending, row: row):
             built = RowSelectionText(lines: [])
         case .userMessage(let blocks, _, _, _, _), .assistantMessage(let blocks, _, _, _, _):
-            built = RowSelectionText(blocks: ZeroKitMarkdown.SelectionText(blocks: blocks), markdown: cachedEntryMeta(entry).markdown)
+            built = RowSelectionText(blocks: ZeroKitMarkdown.SelectionText(blocks: selectableBlocks(blocks)), markdown: cachedEntryMeta(entry).markdown)
         case .turnStatus(let line):
             built = RowSelectionText(lines: line.details.map { [$0] } ?? [])
         case .toolCall(let tc):
@@ -1192,6 +1202,7 @@ import simd
         actionLinks.removeAll(keepingCapacity: true)
         actionLinkLines.removeAll(keepingCapacity: true)
         toolMoreKeys.removeAll(keepingCapacity: true)
+        contentRetries.removeAll(keepingCapacity: true)
         actionHerdr.removeAll(keepingCapacity: true)
         copyCodeBodies.removeAll(keepingCapacity: true)
         mermaidToggleKeys.removeAll(keepingCapacity: true)
@@ -1343,6 +1354,11 @@ import simd
         }
         if let url = actionLinks[id] {
             openLink(url, line: actionLinkLines[id])
+            return
+        }
+        if let retry = contentRetries[id] {
+            readContent(retry.ref, whole: retry.whole)
+            requestRender(immediateWake: true)
             return
         }
         if let key = toolMoreKeys[id] {
@@ -1577,6 +1593,97 @@ import simd
             self.timeline.endRead(read, failed: err != nil)
             self.requestRender(immediateWake: true)
         }
+    }
+
+    /// Reads the next part of a body held by reference, from where what is read of it ends; `whole`: on to its end (a
+    /// body drawn at once, a plan's document). Tracked like an item's read: Loading while it is in flight, Retry after
+    /// it failed. A read in flight is left to itself; a row reads at most `contentRowLimit` of a body.
+    private func readContent(_ ref: ZeroKitChatTimeline.ContentRef, whole: Bool) {
+        let id = ZeroKitChatTimeline.contentReadId(ref)
+        let loaded = timeline.loadedContent[ref.key]
+        let offset = loaded?.bytes ?? 0
+        guard !timeline.loadingItemIds.contains(id), loaded?.eof != true, offset < ZeroKitChatTimeline.contentRowLimit else { return }
+        let reader: ContentReader = contentReader ?? { [weak self] ref, offset, maxBytes in
+            guard let session = self?.session else { throw ChatSendError(code: "no_session", message: "") }
+            let r = try await session.readContent(id: ref.id, version: ref.version, size: ref.size, offset: offset, maxBytes: maxBytes)
+            return (r.data, r.nextOffset, r.eof)
+        }
+        let chunk = ZeroKitChatTimeline.contentChunkBytes
+        let maxBytes = ref.size > offset ? min(chunk, ref.size - offset) : chunk
+        let read = timeline.beginRead([id])
+        Task { @MainActor [weak self] in
+            var failed = false
+            do {
+                let r = try await reader(ref, offset, maxBytes)
+                self?.timeline.storeContent(ref, offset: offset, data: r.data, nextOffset: r.nextOffset, eof: r.eof)
+            } catch {
+                failed = true
+            }
+            guard let self else { return }
+            self.timeline.endRead(read, failed: failed)
+            self.requestRender(immediateWake: true)
+            if whole && !failed { self.readContent(ref, whole: true) }
+        }
+    }
+
+    /// A drawn card asks for the body it shows: its first part when none is read, the next as the reader reaches the
+    /// end of what is read (`atEnd`), all of it for a body drawn at once (`whole`). After a failed read it waits for Retry.
+    private func wantContent(_ ref: ZeroKitChatTimeline.ContentRef, whole: Bool, atEnd: Bool) {
+        let id = ZeroKitChatTimeline.contentReadId(ref)
+        guard !timeline.loadingItemIds.contains(id), !timeline.failedLoadIds.contains(id), !contentReadsAsked.contains(ref.key) else { return }
+        if let loaded = timeline.loadedContent[ref.key] {
+            guard !loaded.eof, whole || atEnd, loaded.bytes < ZeroKitChatTimeline.contentRowLimit else { return }
+        }
+        // Begun after the frame: a read changes the rows being drawn.
+        contentReadsAsked.insert(ref.key)
+        Task { @MainActor [weak self] in
+            self?.contentReadsAsked.remove(ref.key)
+            self?.readContent(ref, whole: whole)
+        }
+    }
+
+    /// A view as far as its body held by reference is read: a body's rows and facts, and its copy once it is whole;
+    /// a plan's copy once its document is read. Any other view as it is.
+    private func resolvedView(_ view: ZeroKitChatTimeline.ToolView) -> ZeroKitChatTimeline.ToolView {
+        guard let body = view.content else { return view }
+        let loaded = timeline.loadedContent[body.content.key]
+        let key = "\(view.kind)#\(body.content.key)#\(loaded?.bytes ?? 0)#\(loaded?.eof == true)#\(view.line ?? 1)"
+        if let v = contentViewCache[key] { return v }
+        var v = view
+        if view.kind == .content {
+            v.rows = ZeroKitChatTimeline.contentRows(loaded, preview: body.preview, startLine: view.line)
+            v.count = ZeroKitChatTimeline.contentFacts(loaded, size: body.content.size)
+        }
+        if let loaded, loaded.eof { v.copyText = loaded.text }
+        if contentViewCache.count > 64 { contentViewCache.removeAll(keepingCapacity: true) }
+        contentViewCache[key] = v
+        return v
+    }
+
+    /// A plan's document: its Markdown as carried, else as read of its reference once it is read whole.
+    private func planBlocks(_ view: ZeroKitChatTimeline.ToolView, _ tc: ZeroKitChatTimeline.ToolCallData?) -> [ZeroKitMarkdown.Block] {
+        guard let body = view.content else { return tc?.planBlocks ?? [] }
+        guard let loaded = timeline.loadedContent[body.content.key], loaded.eof else { return [] }
+        let key = "\(body.content.key)#\(loaded.bytes)"
+        if let b = contentBlocksCache[key] { return b }
+        let b = ZeroKitMarkdown.parse(loaded.text, allowHerdr: true)
+        if contentBlocksCache.count > 32 { contentBlocksCache.removeAll(keepingCapacity: true) }
+        contentBlocksCache[key] = b
+        return b
+    }
+
+    /// A message's blocks as selecting them copies: a body held by reference as the lines its card shows.
+    private func selectableBlocks(_ blocks: [ZeroKitMarkdown.Block]) -> [ZeroKitMarkdown.Block] {
+        blocks.map { b in
+            guard case .referenced(let body) = b else { return b }
+            let rows = resolvedView(Self.messageContentView(body)).rows.filter(\.isSelectable)
+            return .codeBlock(language: nil, lines: rows.map(\.text), isClosed: true)
+        }
+    }
+
+    /// A message's text or pasted block held by reference, as a card of its own.
+    private static func messageContentView(_ body: ZeroKitChatTimeline.ContentBody) -> ZeroKitChatTimeline.ToolView {
+        ZeroKitChatTimeline.ToolView(kind: .content, rows: [], content: body)
     }
 
     private func loadTurnChangesNeeds(turnId: String, filePath: String? = nil, retryAllOpenFiles: Bool = false) {
@@ -2666,7 +2773,8 @@ import simd
             isDark: !palette.isLight,
             mermaidToggleGen: mermaidToggleGen,
             assetGen: assetGeneration,
-            stateTag: tag ?? ""
+            stateTag: (tag ?? "") + "|" + timeline.contentStateTag(ZeroKitChatTimeline.referencedBodies(blocks))
+                + "|" + blocks.indices.filter { timeline.expandedCodeBlockKeys.contains("code:\(entryId):\($0)") }.map(String.init).joined(separator: ",")
         )
         if let cached = userBubbleCache[cacheKey] {
             return cached
@@ -2871,7 +2979,7 @@ import simd
                 mw = max(mw, w)
             }
             return min(maxWidthPt, mw)
-        case .table, .mermaid, .mathBlock, .image:
+        case .table, .mermaid, .mathBlock, .image, .referenced:
             return maxWidthPt
         case .thematicBreak:
             return 80
@@ -3041,6 +3149,11 @@ import simd
             if !tc.sections.isEmpty { h += Self.toolCardGap }
         }
 
+        for cv in tc.contentViews {
+            if h > 0 { h += Self.toolCardGap }
+            h += toolViewCardHeight(cv, tc, entryId: entryId, revision: revision, widthPt: detailW, zoom: zoom, palette: palette, atlas: atlas)
+        }
+
         if !tc.diffFiles.isEmpty {
             for (fIdx, df) in tc.diffFiles.enumerated() {
                 if fIdx > 0 { h += 6 }
@@ -3062,7 +3175,8 @@ import simd
             h += toolViewCardHeight(extra, tc, entryId: entryId, revision: revision, widthPt: detailW, zoom: zoom, palette: palette, atlas: atlas)
         }
 
-        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty && tc.view == nil, tc.error?.isEmpty == false {
+        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty && tc.view == nil && tc.contentViews.isEmpty,
+           tc.error?.isEmpty == false {
             h += 30
         }
         return max(26, h)
@@ -3287,6 +3401,10 @@ import simd
 
         case .image(let source, _):
             return measureImageHeight(source: source, maxWidthPt: widthPt) + 6
+
+        case .referenced(let body):
+            return toolViewCardHeight(Self.messageContentView(body), nil, entryId: "", revision: revision, widthPt: widthPt, zoom: zoom,
+                                      palette: palette, atlas: atlas) + 4
 
         case .thematicBreak:
             return 14
@@ -3515,7 +3633,7 @@ import simd
             } else {
                 for (bIdx, b) in layout.effectiveBlocks.enumerated() {
                     let blockDrawW: Float = switch b {
-                    case .codeBlock, .thematicBreak: textW
+                    case .codeBlock, .thematicBreak, .referenced: textW
                     default: layout.wrapWidthPt
                     }
                     seekSelectionCursor(toBlock: bIdx)
@@ -4391,6 +4509,17 @@ import simd
             curY = cardRect.maxY
         }
 
+        var contentOrd = 1 << 18
+        for (i, cv) in tc.contentViews.enumerated() {
+            if curY > yPt { curY += CGFloat(Self.toolCardGap) }
+            let cardH = toolViewCardHeight(cv, tc, entryId: entryId, revision: revision, widthPt: Float(widthPt), zoom: zoom,
+                                           palette: palette, atlas: ctx.atlas)
+            drawToolView(cv, tc, key: "body\(i)", entryId: entryId, revision: revision, blockIndex: blockIndex, lineOrd: &contentOrd,
+                         rect: CGRect(x: xPt, y: curY, width: widthPt, height: CGFloat(cardH)),
+                         alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
+            curY += CGFloat(cardH)
+        }
+
         if !tc.diffFiles.isEmpty {
             var lineOrd = 0
             for (fIdx, df) in tc.diffFiles.enumerated() {
@@ -4493,7 +4622,8 @@ import simd
             curY += CGFloat(cardH)
         }
 
-        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty && tc.view == nil, let err = tc.error, !err.isEmpty {
+        if tc.sections.isEmpty && tc.diffFiles.isEmpty && tc.todoSteps.isEmpty && tc.images.isEmpty && tc.view == nil && tc.contentViews.isEmpty,
+           let err = tc.error, !err.isEmpty {
             let errRect = CGRect(x: xPt, y: curY, width: widthPt, height: 30)
             ctx.addRect(errRect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.danger.withAlpha(0.5),
                         borderWidthPt: 0.75, opacity: alpha, clipPt: clip, layer: .cards)
@@ -4545,11 +4675,14 @@ import simd
     static let toolCardGap: Float = 6
 
     /// A view's card: its header line where it has one, then its box of rows, or a plan's document.
-    private func toolViewCardHeight(_ view: ZeroKitChatTimeline.ToolView, _ tc: ZeroKitChatTimeline.ToolCallData, entryId: String,
+    private func toolViewCardHeight(_ view: ZeroKitChatTimeline.ToolView, _ tc: ZeroKitChatTimeline.ToolCallData?, entryId: String,
                                     revision: String, widthPt: Float, zoom: Float, palette: ResolvedColors, atlas: GlyphAtlas?) -> Float {
+        let view = resolvedView(view)
         let head = view.hasHeader ? Self.toolViewHeaderH : 0
-        guard view.kind == .plan else { return head + toolViewBoxHeight(view, zoom: zoom).bodyH }
-        return head + planDocumentHeight(tc.planBlocks, entryId: entryId, revision: revision, widthPt: widthPt, zoom: zoom, palette: palette, atlas: atlas)
+        let tail: Float = view.content.flatMap { timeline.contentTail($0.content) } != nil ? Self.readWaitLineH + 2 : 0
+        guard view.kind == .plan else { return head + toolViewBoxHeight(view, zoom: zoom).bodyH + tail }
+        return head + planDocumentHeight(planBlocks(view, tc), entryId: entryId, revision: revision, widthPt: widthPt, zoom: zoom,
+                                         palette: palette, atlas: atlas) + tail
     }
 
     /// A plan's document under its header: its blocks as a message's, padded inside the card.
@@ -4580,11 +4713,14 @@ import simd
     /// The selectable text of an opened tool row, in the order it is drawn: sections, the view's rows, the diffs' shown rows.
     private func toolSelectionLines(_ tc: ZeroKitChatTimeline.ToolCallData, entryId: String) -> [String] {
         var out: [String] = []
-        if let v = tc.view { out += v.rows.filter(\.isSelectable).map(toolRowText) }
-        if !tc.planBlocks.isEmpty {
-            out += ZeroKitMarkdown.SelectionText(blocks: tc.planBlocks).text.components(separatedBy: "\n")
+        if let v = tc.view.map(resolvedView) {
+            out += v.rows.filter(\.isSelectable).map(toolRowText)
+            if v.kind == .plan, case let blocks = planBlocks(v, tc), !blocks.isEmpty {
+                out += ZeroKitMarkdown.SelectionText(blocks: blocks).text.components(separatedBy: "\n")
+            }
         }
         out += tc.sections.flatMap(\.lines)
+        for cv in tc.contentViews { out += resolvedView(cv).rows.filter(\.isSelectable).map(toolRowText) }
         for (i, df) in tc.diffFiles.enumerated() where !df.rows.isEmpty {
             let n = ZeroKitChatTimeline.diffShownRows(df.rows.count, extra: timeline.toolExtraRows["\(entryId):\(i)"] ?? 0)
             out += df.rows.prefix(n).filter(\.isSelectable).map(\.text)
@@ -4650,10 +4786,11 @@ import simd
     /// A tool view's card: the header line where it has one (a path as a link, else its title and its quiet facts; a
     /// sub-agent's Open; a copy button), then the rows in a box that scrolls inside the card, or a plan's document.
     private func drawToolView(
-        _ view: ZeroKitChatTimeline.ToolView, _ tc: ZeroKitChatTimeline.ToolCallData, key: String, entryId: String, revision: String,
+        _ view: ZeroKitChatTimeline.ToolView, _ tc: ZeroKitChatTimeline.ToolCallData?, key: String, entryId: String, revision: String,
         blockIndex: Int, lineOrd: inout Int, rect: CGRect,
         alpha: Float, ctx: RenderContext, clip: CGRect, palette: ResolvedColors, zoom: Float, hoveredID: String?
     ) {
+        let view = resolvedView(view)
         ctx.addRect(rect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.line,
                     borderWidthPt: 0.75, opacity: alpha, continuous: true, clipPt: clip, layer: .cards)
         let headH = CGFloat(view.hasHeader ? Self.toolViewHeaderH : 0)
@@ -4672,22 +4809,6 @@ import simd
                 if let task = timeline.header.tasks.first(where: { (tid != nil && $0.id == tid) || $0.launchedBy == entryId }) {
                     count = ([count, task.model, task.state?.replacingOccurrences(of: "_", with: " ")].compactMap { $0 }
                         .filter { !$0.isEmpty }).joined(separator: " · ")
-                }
-                if let sub = timeline.childConversation(for: entry) {
-                    let openId = "subagent:\(entryId):view"
-                    let label = "Open"
-                    let w = CGFloat(ctx.atlas.measureWidth(text: label, role: .medium, sizePt: CGFloat(11.5 * zoom))) + 12
-                    let btn = CGRect(x: rightX - w, y: headRect.midY - 9.5, width: w, height: 19)
-                    if hoveredID == openId {
-                        ctx.addRect(btn, radiusPt: 5, fill: palette.codeHover, opacity: alpha, clipPt: clip, layer: .cards)
-                    }
-                    ctx.drawText(label, xPt: Float(btn.minX) + 6, lineTopPt: Float(headRect.midY) - 7.5 * zoom, role: .medium,
-                                 sizePt: CGFloat(11.5 * zoom), color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
-                    subagentActions[openId] = sub
-                    registerButton(ctx, HitRegion(id: openId, rectPt: btn, clipRectPt: clip, zOrder: 9, role: .button, label: "Open \(sub.title)"),
-                                   radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
-                    interactiveHitIds.insert(openId)
-                    rightX = btn.minX - 6
                 }
             }
             var headX = Float(headRect.minX) + 10
@@ -4714,14 +4835,20 @@ import simd
         }
 
         if view.kind == .plan {
-            guard !tc.planBlocks.isEmpty else { return }
+            if let body = view.content {
+                wantContent(body.content, whole: true, atEnd: true)
+                drawContentTail(body, whole: true, retryId: "content-retry:\(entryId):\(key)", xPt: Float(rect.minX) + 10,
+                                yPt: Float(rect.maxY) - Self.readWaitLineH - 1, alpha: alpha, ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
+            }
+            let blocks = planBlocks(view, tc)
+            guard !blocks.isEmpty else { return }
             if view.hasHeader {
                 ctx.addRect(CGRect(x: rect.minX, y: headRect.maxY, width: rect.width, height: 0.75),
                             fill: palette.line, opacity: alpha, clipPt: clip, layer: .cards)
             }
             let textW = max(40, Float(rect.width) - 24)
             var y = Float(headRect.maxY) + 10 * zoom
-            for (i, b) in tc.planBlocks.enumerated() {
+            for (i, b) in blocks.enumerated() {
                 let sub = "\(entryId):plan:\(i)"
                 let bh = measureMarkdownBlock(b, blockKey: sub, revision: revision, widthPt: textW, zoom: zoom, palette: palette, atlas: ctx.atlas)
                 if y + bh >= Float(clip.minY) - 80 && y <= Float(clip.maxY) + 80 {
@@ -4730,12 +4857,20 @@ import simd
                                           xPt: Float(rect.minX) + 12, yPt: y, widthPt: textW, alpha: alpha, ctx: ctx, clip: clip,
                                           palette: palette, zoom: zoom, hoveredID: hoveredID)
                 }
-                y += bh + (i + 1 < tc.planBlocks.count ? 6 : 0)
+                y += bh + (i + 1 < blocks.count ? 6 : 0)
             }
             return
         }
 
         let box = toolViewBoxHeight(view, zoom: zoom)
+        if let body = view.content {
+            // The next part is read as the reader reaches the end of what is read.
+            let maxOff = max(0, box.contentH - box.bodyH)
+            let atEnd = maxOff <= 0.5 || nestedDrawOffset("tool-scroll:\(entryId):\(key)", maxOffset: maxOff) >= maxOff - 60 * zoom
+            wantContent(body.content, whole: false, atEnd: atEnd)
+            drawContentTail(body, whole: false, retryId: "content-retry:\(entryId):\(key)", xPt: Float(rect.minX) + 10,
+                            yPt: Float(rect.maxY) - Self.readWaitLineH - 1, alpha: alpha, ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
+        }
         guard box.bodyH > 0 else { return }
         if view.hasHeader {
             ctx.addRect(CGRect(x: rect.minX, y: headRect.maxY, width: rect.width, height: 0.75),
@@ -5227,14 +5362,19 @@ import simd
         case .toolCall(let tc):
             // The rows a long diff shows ("Show more").
             let extra = tc.diffFiles.indices.map { String(timeline.toolExtraRows["\(row.entry.id):\($0)"] ?? 0) }
-            return Self.waitTag(itemDetailWait(row)) + extra.joined(separator: ",")
+            let bodies = row.isExpanded ? timeline.contentStateTag(ZeroKitChatTimeline.referencedBodies(row.entry.kind)) : ""
+            return Self.waitTag(itemDetailWait(row)) + extra.joined(separator: ",") + "|" + bodies
         case .reasoning:
             return Self.waitTag(itemDetailWait(row))
         case .workRun:
             return Self.waitTag(foldWait(row))
-        case .assistantMessage:
-            // The turn's usage under its answer adds the footer line.
-            return row.usage?.words ?? ""
+        case .assistantMessage(let blocks, _, _, _, _):
+            // The turn's usage under its answer adds the footer line; its bodies held by reference grow as they are read.
+            return (row.usage?.words ?? "") + "|" + timeline.contentStateTag(ZeroKitChatTimeline.referencedBodies(blocks))
+        case .userMessage(let blocks, _, _, _, _):
+            // Its bodies held by reference as they are read; its long pasted blocks folded or open.
+            let open = blocks.indices.filter { timeline.expandedCodeBlockKeys.contains("code:\(row.entry.id):\($0)") }
+            return timeline.contentStateTag(ZeroKitChatTimeline.referencedBodies(blocks)) + "|" + open.map(String.init).joined(separator: ",")
         case .turnChanges(let chg) where row.isExpanded:
             let files = openTurnChangeFiles(chg).map { f in
                 "\(f.path)#\(turnChangePartsTag(f))#\(Self.waitTag(turnChangeDiffWait(f)))"
@@ -5602,6 +5742,27 @@ import simd
     }
 
     /// "Loading…" while a read is in flight; failed, "Couldn't load <what> · Retry", Retry being `retryId`.
+    /// The line under a body's card while it is not read whole: Loading… while a read is in flight, Couldn't load ·
+    /// Retry after one failed, else how much of it is read (the rest comes as the reader scrolls on) or shown.
+    private func drawContentTail(_ body: ZeroKitChatTimeline.ContentBody, whole: Bool, retryId: String, xPt: Float, yPt: Float,
+                                 alpha: Float, ctx: RenderContext, clip: CGRect, palette: ResolvedColors, hoveredID: String?) {
+        guard let tail = timeline.contentTail(body.content) else { return }
+        switch tail {
+        case .loading:
+            drawReadWaitLine(.loading, what: "", retryId: retryId, xPt: xPt, yPt: yPt, alpha: alpha, ctx: ctx, clip: clip,
+                             palette: palette, hoveredID: hoveredID)
+        case .failed:
+            contentRetries[retryId] = (body.content, whole)
+            let what = timeline.loadedContent[body.content.key] == nil ? (whole ? "the plan" : "the content") : "the rest"
+            drawReadWaitLine(.failed, what: what, retryId: retryId, xPt: xPt, yPt: yPt, alpha: alpha, ctx: ctx, clip: clip,
+                             palette: palette, hoveredID: hoveredID)
+        case .partial(let read, let size, let atLimit):
+            let f = { (n: UInt64) in ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) }
+            ctx.drawText(atLimit ? "Showing \(f(read)) of \(f(size))" : "Read \(f(read)) of \(f(size))", xPt: xPt, yPt: yPt + 4,
+                         role: .regular, sizePt: 11.5, color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
+        }
+    }
+
     private func drawReadWaitLine(
         _ wait: ReadWait,
         what: String,
@@ -5697,7 +5858,7 @@ import simd
             // The block's whole box plus the gap below it, so the zones of consecutive text blocks touch.
             let box = CGRect(x: CGFloat(xPt), y: CGFloat(yPt), width: CGFloat(widthPt), height: CGFloat(h + 6))
             addTextBlockZone(box.intersection(clip))
-        case .mermaid, .image, .thematicBreak:
+        case .mermaid, .image, .thematicBreak, .referenced:
             break
         }
         return h
@@ -5842,6 +6003,14 @@ import simd
             ctx.addRect(CGRect(x: CGFloat(xPt), y: CGFloat(yPt + 6), width: CGFloat(widthPt), height: 1),
                         radiusPt: 0, fill: palette.line, opacity: alpha, clipPt: clip, layer: .cards)
             return 14
+
+        case .referenced(let body):
+            let view = Self.messageContentView(body)
+            let h = toolViewCardHeight(view, nil, entryId: blockID, revision: revision, widthPt: widthPt, zoom: zoom, palette: palette, atlas: ctx.atlas)
+            drawToolView(view, nil, key: blockSubKey, entryId: blockID, revision: revision, blockIndex: blockIndex, lineOrd: &lineOrd,
+                         rect: CGRect(x: CGFloat(xPt), y: CGFloat(yPt + 2), width: CGFloat(widthPt), height: CGFloat(h)),
+                         alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
+            return h + 4
         }
     }
 

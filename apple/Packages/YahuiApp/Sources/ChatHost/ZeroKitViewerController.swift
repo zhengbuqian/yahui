@@ -2337,6 +2337,10 @@ struct ZeroKitViewerSelectionText {
         case .codeBlock(_, let rawLines, _):
             return (rawLines, Float(max(1, rawLines.count)) * 18.5 + 22)
 
+        case .referenced:
+            // Only a chat message holds a body by reference; a file's Markdown never does.
+            return ([], 0)
+
         case .quote(_, let inner):
             let text = inlinesPlainText(inner)
             let lines = wrapProseLine(text, role: .regular, sizePt: 13.0, maxWidthPt: maxWidth - 20, atlas: atlas)
@@ -2529,6 +2533,9 @@ struct ZeroKitViewerSelectionText {
             } else {
                 ctx.drawText("Rendering diagram…", xPt: x + 12, yPt: y + 16, role: .regular, sizePt: 12.5, color: palette.textSecondary, clipPt: vpRect, layer: .cards)
             }
+
+        case .referenced:
+            break
 
         case .image(let source, _):
             if case .ready(let asset) = ZeroKitImageStore.shared.state(for: source, machineId: tab.file.machineId, paneId: "", session: nil, model: viewer?.model, onReady: {}),

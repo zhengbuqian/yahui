@@ -63,7 +63,8 @@ extension ZeroKitChatTimeline {
     /// drawn under its header from `ToolCallData.planBlocks`; `other` holds what any call adds (its locations, a
     /// dropped output) and is drawn after the generic sections.
     public struct ToolView: Equatable, Hashable, Sendable {
-        public enum Kind: Equatable, Hashable, Sendable { case read, search, web, question, skill, task, plan, other }
+        /// `content`: a body held by reference, its rows read when drawn.
+        public enum Kind: Equatable, Hashable, Sendable { case read, search, web, question, skill, task, plan, content, other }
         public let kind: Kind
         /// The read file: the header's link, opened at `line`.
         public var path: String? = nil
@@ -78,6 +79,9 @@ extension ZeroKitChatTimeline {
         public var copyText: String? = nil
         public var copyLabel: String = "Copy"
         public var rows: [ToolViewRow]
+        /// The body the view shows held by reference (a `content` view's rows, a plan's document): drawn as far as
+        /// it is read (`LoadedContent`).
+        public var content: ContentBody? = nil
 
         public var hasHeader: Bool { path != nil || title != nil || count != nil || copyText?.isEmpty == false }
     }

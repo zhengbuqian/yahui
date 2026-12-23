@@ -36,6 +36,8 @@ public enum ZeroKitRichCopy {
                     + String(repeating: "</blockquote>", count: d)
             case .codeBlock(let language, let lines, _):
                 out += code(lines.joined(separator: "\n"), language: language)
+            case .referenced(let body):
+                out += code(body.preview ?? "", language: nil)
             case .mermaid(let source):
                 out += code(source, language: "mermaid")
             case .mathBlock(let tex):

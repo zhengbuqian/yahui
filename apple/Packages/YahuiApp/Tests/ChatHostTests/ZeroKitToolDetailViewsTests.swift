@@ -103,8 +103,8 @@ struct ZeroKitToolDetailViewsTests {
     // MARK: Drawn
 
     /// Opened: questions and choices are drawn as text (no JSON); the plan's Markdown is drawn with its outcome; the
-    /// skill's name and arguments; the sub-agent's Open opens its conversation; locations are links to their lines;
-    /// a dropped output one quiet line. Every row is laid out at its measured height, closed and opened.
+    /// skill's name and arguments; the sub-agent's row has the one Open, which opens its conversation; locations are
+    /// links to their lines; a dropped output one quiet line. Every row is laid out at its measured height, closed and opened.
     @Test func openedDetailViewsDrawTheirContent() throws {
         for mode in F.modes {
             let f = try F.Fixture(items: [Self.question, Self.declined, Self.plan, Self.skill, Self.task, Self.located, Self.cleared],
@@ -126,11 +126,13 @@ struct ZeroKitToolDetailViewsTests {
             #expect(F.hit(hits, "copy:tool:k1:view")?.label == "Copy arguments")
             #expect(f.lines("k1").map(\.text).prefix(3) == ["{", #"  "version" : "1.2.0""#, "}"])
 
-            let open = try #require(F.hit(hits, "subagent:t1:view"))
+            // One Open: the row's; the opened view adds none.
+            #expect(F.hit(hits, "subagent:t1:view") == nil, "\(mode.name): no second Open inside the opened view")
+            let open = try #require(F.hit(hits, "subagent:t1"))
             #expect(open.label == "Open Find the slow query")
             var opened: String?
             f.controller.onOpenSubagent = { cid, _ in opened = cid }
-            f.click("subagent:t1:view")
+            f.click("subagent:t1")
             #expect(opened == "child-1", "Open opens the sub-agent")
             #expect(f.lines("t1").map(\.text) == ["The slow query is in Sources/App/Report.swift:88.", "It reads every row twice."])
 

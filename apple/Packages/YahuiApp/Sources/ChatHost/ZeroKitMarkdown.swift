@@ -105,6 +105,8 @@ public enum ZeroKitMarkdown {
         case table(headers: [[InlineNode]], alignments: [TableAlignment], rows: [[[InlineNode]]])
         case image(source: ImageSource, alt: String)
         case thematicBreak
+        /// A message's text or pasted block held by reference: drawn as a card of its lines as far as they are read.
+        case referenced(ZeroKitChatTimeline.ContentBody)
 
         public var plainText: String {
             switch self {
@@ -117,6 +119,8 @@ public enum ZeroKitMarkdown {
                 return String(repeating: "> ", count: max(1, depth)) + inlines.map(\.plainText).joined()
             case .codeBlock(_, let lines, _):
                 return lines.joined(separator: "\n")
+            case .referenced(let body):
+                return body.preview ?? ""
             case .mermaid(let source):
                 return source
             case .mathBlock(let tex):
@@ -151,6 +155,8 @@ public enum ZeroKitMarkdown {
             case .codeBlock(let language, let lines, _):
                 let fence = lines.contains(where: { $0.contains("```") }) ? "````" : "```"
                 return "\(fence)\(language ?? "")\n" + lines.joined(separator: "\n") + "\n\(fence)"
+            case .referenced(let body):
+                return "```\n\(body.preview ?? "")\n```"
             case .mermaid(let source):
                 return "```mermaid\n\(source)\n```"
             case .mathBlock(let tex):
@@ -222,6 +228,9 @@ public enum ZeroKitMarkdown {
                     cells = nil
                 case .codeBlock(_, let lines, _):
                     body = lines.joined(separator: "\n")
+                    cells = nil
+                case .referenced(let b):
+                    body = b.preview ?? ""
                     cells = nil
                 case .mermaid(let source):
                     body = source
