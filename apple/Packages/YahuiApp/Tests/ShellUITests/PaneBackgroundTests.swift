@@ -80,6 +80,24 @@ struct PaneBackgroundTests {
         }
     }
 
+    /// A plate under a canvas that redraws as a whole (a natively drawn chat) is flat in every option and at
+    /// every glass level: glass under it would be composited again for each of the canvas's frames.
+    @Test func aPlateUnderACanvasIsFlatInEveryOption() {
+        for option in Option.allCases {
+            let background = mac(option, 0.7)
+            for level in GlassAppearance.allCases {
+                #expect(SurfaceToken.plate.style(level, background, underCanvas: true) == .flat(fill: .nativeCanvas, opacity: .pane(lift: 0)),
+                        "\(option) \(level)")
+                #expect(SurfaceToken.plateFocused.style(level, background, underCanvas: true)
+                        == .flat(fill: .nativeCanvas, opacity: .pane(lift: 0.08)), "\(option) \(level)")
+                for token in small {
+                    #expect(token.style(level, background, underCanvas: true) == token.style(level, background), "\(token) has no flat style")
+                }
+            }
+        }
+        #expect(SurfaceToken.plate.style(.standard, mac(.liquidGlass)) == SurfaceToken.plate.style(.standard), "a plate over anything else keeps its glass")
+    }
+
     /// The peek floats over pane content: a translucent fill let the terminal text run into its rows.
     @Test func thePeekIsSolidInBothFlatOptionsAtAnyOpacity() {
         for option in [Option.translucent, .opaque] {

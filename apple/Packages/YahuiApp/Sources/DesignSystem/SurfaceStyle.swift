@@ -36,12 +36,13 @@ extension SurfaceStyle.MaterialVariant {
 private struct ThemedSurface<S: Shape>: ViewModifier {
     let token: SurfaceToken
     let shape: S
+    let underCanvas: Bool
     @Environment(\.theme) private var theme
     @Environment(\.glassAppearance) private var glassAppearance
     @Environment(\.paneBackground) private var paneBackground
 
     @ViewBuilder func body(content: Content) -> some View {
-        let style = token.style(glassAppearance, paneBackground)
+        let style = token.style(glassAppearance, paneBackground, underCanvas: underCanvas)
         switch style {
         case .material(let variant):
             content.background(variant.material, in: shape)
@@ -75,8 +76,9 @@ extension View {
     /// `.yahuiSurface(.tabCapsule, in: Capsule())`: glass via `glassEffect`,
     /// materials as a background in the shape, flat fills in the shape, at the
     /// environment's theme, glass appearance level and pane background. Never
-    /// stack glass on glass.
-    public func yahuiSurface(_ token: SurfaceToken, in shape: some Shape) -> some View {
-        modifier(ThemedSurface(token: token, shape: shape))
+    /// stack glass on glass. `underCanvas`: the surface lies under a canvas that
+    /// redraws as a whole and takes its flat style (`SurfaceToken.style`).
+    public func yahuiSurface(_ token: SurfaceToken, in shape: some Shape, underCanvas: Bool = false) -> some View {
+        modifier(ThemedSurface(token: token, shape: shape, underCanvas: underCanvas))
     }
 }

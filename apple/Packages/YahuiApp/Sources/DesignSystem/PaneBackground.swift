@@ -19,6 +19,10 @@ import SwiftUI
 /// Liquid Glass belongs to controls that float over content; glass the size of a pane over the
 /// window's own live blur is a second blur composited for every plate.
 ///
+/// A surface under a canvas that redraws as a whole (a pane whose chat is drawn natively) takes its
+/// flat style in every option: the window server composites glass again wherever the layers above
+/// it change, so glass under such a canvas is rendered again, pane-sized, for each of its frames.
+///
 /// Only a window with a behind-window layer has the setting (`hasBehindWindowLayer`: the Mac).
 /// The iPad's backdrop is the canvas: there is no setting; its plates are an opaque canvas fill
 /// (PaneLayout `plateSurface`), and its other surfaces keep Liquid Glass.
@@ -104,9 +108,10 @@ extension PaneBackground {
 
 extension SurfaceToken {
     /// The style the surface is drawn with: its flat style while the pane background draws flat
-    /// surfaces (a surface without one keeps its own), else the glass appearance level's.
-    public func style(_ appearance: GlassAppearance, _ background: PaneBackground) -> SurfaceStyle {
-        if background.flatSurfaces, let flat = flatStyle { return flat }
+    /// surfaces or the surface lies `underCanvas` (a surface without one keeps its own), else the
+    /// glass appearance level's.
+    public func style(_ appearance: GlassAppearance, _ background: PaneBackground, underCanvas: Bool = false) -> SurfaceStyle {
+        if background.flatSurfaces || underCanvas, let flat = flatStyle { return flat }
         return style(appearance)
     }
 }

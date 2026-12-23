@@ -238,7 +238,7 @@ public struct PaneGrid: View {
                         ZStack(alignment: .topLeading) {
                             ForEach(plates.panes) { plate in
                                 let d = drawn(plate)
-                                PlateGlass(focused: focusedId == plate.id)
+                                PlateGlass(focused: focusedId == plate.id, underCanvas: drawsCanvas(plate.id))
                                     .frame(width: max(0, plate.rect.width), height: max(0, d.height))
                                     .modifier(PinchedGlass(tabId: tab.id, paneId: plate.id))
                                     .offset(x: plate.rect.x, y: d.y)
@@ -428,6 +428,12 @@ public struct PaneGrid: View {
         .modifier(IgnoresKeyboard())
         // A header drag under way ends with the grid, nothing sent.
         .onDisappear { drag.cancel() }
+    }
+
+    /// The pane's content is a canvas that redraws as a whole: its chat drawn by ZeroKit (alone or beside the page).
+    private func drawsCanvas(_ paneId: String) -> Bool {
+        let machineId = model.window.selectedWorkspace?.machineId ?? ""
+        return model.drawsChat(machineId, paneId) && model.chatRenderer(machineId, paneId) != .web
     }
 
     /// The docked keyboard's top edge in the grid's space, while it covers part of the grid.
@@ -1262,11 +1268,12 @@ private struct BadgeView: View {
 }
 
 /// One plate's ground (`plateSurface`): on the Mac `.plate` or `.plateFocused`
-/// (glass, or the canvas with a flat pane background); on a touch screen
-/// opaque. A deeper shadow when focused, outlined by a 1pt hairline (the old
-/// WorkspacePlate).
+/// (glass, or the canvas with a flat pane background or under a canvas that
+/// redraws as a whole); on a touch screen opaque. A deeper shadow when focused,
+/// outlined by a 1pt hairline (the old WorkspacePlate).
 struct PlateGlass: View {
     let focused: Bool
+    var underCanvas = false
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1275,7 +1282,7 @@ struct PlateGlass: View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.plate, style: .circular)
         Color.clear.animation(reduceMotion ? nil : .timingCurve(DesignTokens.Easing.easeStandard, duration: DesignTokens.Motion.durFast)) { content in
             content
-                .plateSurface(focused: focused, in: shape)
+                .plateSurface(focused: focused, underCanvas: underCanvas, in: shape)
                 .overlay(shape.strokeBorder(theme.color(.nativeSeparator), lineWidth: DesignTokens.Layout.macSeparator))
                 .yahuiShadow(focused ? .plateFocused : .plate)
         }
