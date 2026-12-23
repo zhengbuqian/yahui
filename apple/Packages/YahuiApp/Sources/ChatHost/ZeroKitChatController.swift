@@ -256,9 +256,9 @@ import simd
     public var scroll = ScrollAxisState()
     public var isAutoFollow: Bool = true
     /// The view's rise to the end as an own send's bubble or a send's line is added there (`ZeroKitEndRise`), and
-    /// whether the next hold of the end begins one (rows that rise were laid out).
+    /// the rows the next hold of the end raises (laid out new while following; empty: no rise is due).
     var endRise: ZeroKitEndRise?
-    private var riseDue = false
+    private var risingRowIds: Set<String> = []
     public private(set) var maxAnchorDriftPt: Float = 0
     var lastScrollWasPrecise: Bool = true
     var isDirectTouchGestureActive: Bool = false
@@ -581,6 +581,9 @@ import simd
     /// The time the hand-over, the line's bound and a link label's wait are measured by.
     var clock: () -> Date = { Date() }
     private var handOverWake: DispatchWorkItem?
+    /// When the sends' next change by time wakes the canvas (the waiting line's start or end, a bubble's wait for
+    /// the record); nil: none due.
+    private(set) var sendsWake: Date?
     private var userAttachmentPaths: [String: String] = [:]
     private var subagentActions: [String: (conversationId: String, title: String)] = [:]
     var interactiveHitIds: Set<String> = []
@@ -1038,10 +1041,11 @@ import simd
         wake(at: drawn.wake, now: now)
     }
 
-    /// A layout again when a send's bubble or line ends by time.
+    /// A layout again, the canvas woken, when a send's bubble or line changes by time (`sendsWake`: when).
     private func wake(at next: Date?, now: Date) {
         handOverWake?.cancel()
         handOverWake = nil
+        sendsWake = next
         guard let next else { return }
         let item = DispatchWorkItem { [weak self] in
             self?.timeline.bumpLayoutRevision()
@@ -2577,11 +2581,20 @@ import simd
 
     /// Keeps the end of the content on screen: at once, or, while the host's scroll view moves, by moving the offset
     /// as far as the end moved since the layout before (its motion runs on, as far from the end as it was).
+    /// A rise begins where the end was before its rows, in this layout: the new end less the height they add. Rows
+    /// above measured again in the same layout (estimates after a long load) move the end too, and are not part of it:
+    /// the frame that lays the rows out shows the content as it was, and only the new rows come up.
     private func holdBottom() {
-        if riseDue && endRise == nil && scroll.maxOffset - scroll.offset > 0.5 {
-            endRise = ZeroKitEndRise(from: scroll.offset, to: scroll.maxOffset)
+        if !risingRowIds.isEmpty && endRise == nil && rowTopY.count == cachedRows.count && rowHeights.count == cachedRows.count {
+            var added: Float = 0
+            for (i, row) in cachedRows.enumerated() where risingRowIds.contains(row.id) {
+                let end = rowTopY[i] + rowHeights[i]
+                added += end - (i > 0 ? rowTopY[i - 1] + rowHeights[i - 1] : rowTopY[i])
+            }
+            let from = max(0, scroll.maxOffset - added)
+            if scroll.maxOffset - from > 0.5 { endRise = ZeroKitEndRise(from: from, to: scroll.maxOffset) }
         }
-        riseDue = false
+        risingRowIds.removeAll()
         if let rise = endRise {
             endRise = rise.retargeted(scroll.maxOffset, now: lastStepNow)
             let y = endRise?.offset(at: lastStepNow) ?? scroll.maxOffset
@@ -2597,7 +2610,7 @@ import simd
     /// The reader's own touch or scroll during a rise: it stops where it is, and the view follows the end again only
     /// from the end.
     public func stopEndRise() {
-        riseDue = false
+        risingRowIds.removeAll()
         guard endRise != nil else { return }
         endRise = nil
         if scroll.maxOffset - scroll.offset > 0.5 {
@@ -2706,7 +2719,9 @@ import simd
 
                 // A recorded message that took a bubble's place keeps the bubble's frame: no fade, no move.
                 if let prev = rowAnimById[row.id] ?? replaced[row.id].flatMap({ rowAnimById[$0] }) {
-                    let animH = snapExistingHeights ? measured : prev.animatedHeight
+                    // A row that had only an estimate (never drawn with it) takes its measured height at once: its
+                    // change is not a motion anyone saw, and a rise to the end goes on over it.
+                    let animH = snapExistingHeights || pendingDeferredRowIds.contains(row.id) ? measured : prev.animatedHeight
                     let alphaVal: Float = (snapExistingHeights || isBulkBatch) ? 1.0 : prev.alpha
                     nextAnims[row.id] = RowAnim(measuredHeight: measured, animatedHeight: animH, alpha: alphaVal)
                     if abs(animH - measured) > 0.3 || alphaVal < 0.995 {
@@ -2718,7 +2733,7 @@ import simd
                 } else if !snapExistingHeights && !isBulkBatch && (row.sent != nil || row.entry.id == "working") {
                     // A send's bubble and its line come in their own look and rise with the view (`ZeroKitEndRise`).
                     nextAnims[row.id] = RowAnim(measuredHeight: measured, animatedHeight: measured, alpha: 1.0)
-                    if isAutoFollow { riseDue = true }
+                    if isAutoFollow { risingRowIds.insert(row.id) }
                 } else {
                     let initialAlpha: Float = (snapExistingHeights || isBulkBatch) ? 1.0 : 0.15
                     nextAnims[row.id] = RowAnim(measuredHeight: measured, animatedHeight: measured, alpha: initialAlpha)

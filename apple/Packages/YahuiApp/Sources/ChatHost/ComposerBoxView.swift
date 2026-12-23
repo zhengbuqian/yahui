@@ -357,7 +357,8 @@ public struct ComposerBoxView: View {
 /// attachment policy as their answers come), and SwiftUI runs an `onChange` action at most once per frame:
 /// with the box following `stateJSON` through `onChange`, the last of them was sometimes never drawn (the
 /// capsule kept the raw model id, "+" did not come). The model watches the link itself and takes its
-/// latest state after every change.
+/// latest state after every change, in the turn of the change (`ChatComposerLink.watch`): a send's empty box is
+/// drawn in the frame its bubble is.
 @MainActor @Observable final class ComposerBoxModel {
     private(set) var box = ComposerBox.initial
     /// The field's text.
@@ -371,35 +372,21 @@ public struct ComposerBoxView: View {
     var contextOpen = false
     @ObservationIgnored private var sync = ComposerTextSync()
     @ObservationIgnored private weak var link: ChatComposerLink?
-    /// The state and page load last taken; `watching` tells this link's watch from an earlier link's.
+    /// The state and page load last taken.
     @ObservationIgnored private var taken: (json: String?, epoch: Int)?
-    @ObservationIgnored private var watching = 0
 
     func attach(_ l: ChatComposerLink) {
         guard l !== link else { return }
+        link?.unwatch(self)
         link = l
         sync = ComposerTextSync()
         taken = nil
-        watching += 1
+        l.watch(self) { [weak self] in self?.refresh() }
         refresh()
-        watch(watching)
-    }
-
-    private func watch(_ id: Int) {
-        guard let l = link else { return }
-        withObservationTracking {
-            _ = l.stateJSON; _ = l.epoch; _ = l.focusPending
-        } onChange: { [weak self] in
-            // Called before the change is made: the state is read after it, with any made in the same turn.
-            Task { @MainActor [weak self] in
-                guard let self, id == self.watching else { return }
-                self.refresh()
-                self.watch(id)
-            }
-        }
     }
 
     private func refresh() {
+        defer { noteField() }
         guard let l = link else { return }
         if l.focusPending { l.focusPending = false; focusTick += 1 }
         let json = l.stateJSON, epoch = l.epoch
@@ -420,9 +407,17 @@ public struct ComposerBoxView: View {
     /// takes no edits the field shows the page's text again. Run after the field has drawn the change, so
     /// putting the page's text back redraws it.
     func edited() {
+        defer { noteField() }
         let e = sync.edit(text, state: box)
         if e.field != text { text = e.field }
         if let r = e.report { link?.input(r) }
+    }
+
+    /// The field's text as the box holds it now (the UI tests' reading of a send, `ComposerGeometry.fields`).
+    private func noteField() {
+        #if DEBUG
+        if let key = link?.paneKey { ComposerGeometry.fields[key] = text }
+        #endif
     }
 }
 
@@ -431,6 +426,8 @@ public struct ComposerBoxView: View {
 @MainActor public enum ComposerGeometry {
     public static var glass = CGRect.null
     public static var box = CGRect.null
+    /// The text each box's field holds, by `machine/pane`.
+    public static var fields: [String: String] = [:]
     /// The shown box's model value in the capsule: the width it is drawn and the width it takes whole.
     public static var capsuleModel: (shown: CGFloat, whole: CGFloat) = (0, 0)
 }

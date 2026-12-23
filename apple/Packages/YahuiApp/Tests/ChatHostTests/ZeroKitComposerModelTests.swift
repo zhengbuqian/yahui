@@ -57,6 +57,18 @@ import Testing
     }
 }
 
+/// The conversation a box sends into: the box's text (`read`) when each bubble began.
+@MainActor final class BoxAtTheBubble: ZeroKitSentBubbles {
+    let read: () -> String
+    var box: [String] = []
+    init(read: @escaping () -> String) { self.read = read }
+    func beginSend(_ text: String, attachments: [String], attachmentIds: [String]) -> String {
+        box.append(read())
+        return "sent:local-\(box.count)"
+    }
+    func endSend(_ id: String, receipt: SendReceipt, withdraw: Bool) {}
+}
+
 /// Dismissed task keys kept as the app's chat store keeps them (observed).
 @MainActor @Observable final class DismissedStore { var keys: [String] = [] }
 
@@ -123,6 +135,18 @@ struct ZeroKitComposerModelTests {
         m.input("")
         #expect(box(m).control.look == .stopping)
         _ = s
+    }
+
+    /// The box is empty when its send's bubble begins: the box's state and the bubble change in one frame.
+    @Test func theBoxIsEmptyWhenItsBubbleBegins() async {
+        let (m, s) = make(header(), draft: "Rebuild the index")
+        var published: String?
+        m.onState = { published = $0 }
+        let bubbles = BoxAtTheBubble { published.flatMap(ComposerBox.decode)?.text ?? "?" }
+        m.bubbles = bubbles
+        await m.sendOrStop()?.value
+        #expect(bubbles.box == [""], "the box's text as published when the bubble began: \(bubbles.box)")
+        #expect(s.calls == ["send:Rebuild the index:false"])
     }
 
     @Test func stopSendsTheInterrupt() async {

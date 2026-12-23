@@ -1627,19 +1627,20 @@ public struct ZeroKitChatPaneContent: View {
         }
         queuedSendAfterUpload = false
         let original = draftText
-        // The bubble appears in the frame the box clears in, in its final place (`ZeroKitPromptSend`).
-        guard let sent = ZeroKitPromptSend.begin(text, files: attachmentManager, bubbles: ctrl) else {
+        // The box clears, then the bubble appears in its final place: one frame (`ZeroKitPromptSend`).
+        guard let sent = ZeroKitPromptSend.begin(text, files: attachmentManager, bubbles: ctrl, clearBox: {
+            ownSend = ComposerPrimaryButton.OwnSend(stop: ComposerPrimaryButton.canInterrupt(sendBox, caps: headerState.capabilities, own: ownSend))
+            sending = true
+            sendError = nil
+            overridableRefusal = nil
+            draftText = ""
+            slashClosedFor = nil
+            mentionClosedFor = nil
+            mentionCompleter.clear()
+        }) else {
             sendError = "An attachment is not ready yet"
             return
         }
-        ownSend = ComposerPrimaryButton.OwnSend(stop: ComposerPrimaryButton.canInterrupt(sendBox, caps: headerState.capabilities, own: ownSend))
-        sending = true
-        sendError = nil
-        overridableRefusal = nil
-        draftText = ""
-        slashClosedFor = nil
-        mentionClosedFor = nil
-        mentionCompleter.clear()
         sendTask = Task { @MainActor in
             let (receipt, giveBack) = await sent.finish(
                 session: session, force: force, files: attachmentManager, machineId: machineId,

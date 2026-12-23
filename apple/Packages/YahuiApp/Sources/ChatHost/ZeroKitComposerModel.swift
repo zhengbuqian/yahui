@@ -827,16 +827,18 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         }
         queued = nil
         let text = draft, files = attachments, mid = machineId ?? ""
-        guard let sent = ZeroKitPromptSend.begin(text, files: files, bubbles: bubbles) else { return nil }
-        // The box clears in the frame its bubble appears in, and stays editable; only Send waits for the receipt.
-        own = ComposerPrimaryButton.OwnSend(stop: canInterrupt)
-        draft = ""
-        receipt = nil
-        sending = true
+        // The box clears before its bubble begins (both in one frame), and stays editable; only Send waits for the
+        // receipt.
+        guard let sent = ZeroKitPromptSend.begin(text, files: files, bubbles: bubbles, clearBox: {
+            own = ComposerPrimaryButton.OwnSend(stop: canInterrupt)
+            draft = ""
+            receipt = nil
+            sending = true
+            onDraft?(draft)
+            publish()
+        }) else { return nil }
         sendSeq += 1
         let seq = sendSeq
-        onDraft?(draft)
-        publish()
         let task = Task { @MainActor [weak self] in
             let (r, giveBack) = await sent.finish(session: session, force: force, files: files, machineId: mid,
                                                   boxEmpty: { [weak self] in self?.blank ?? true })

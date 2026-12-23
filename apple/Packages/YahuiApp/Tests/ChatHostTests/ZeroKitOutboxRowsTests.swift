@@ -325,7 +325,8 @@ struct ZeroKitOutboxRowsTests {
     func theLineOfASend(_ k: LineCase) throws {
         let h = try Harness(working: k == .held)
         try h.draw()
-        let before = h.c.cachedRows.map(\.id)
+        // A working agent's line is at the end before the send too.
+        let before = h.c.cachedRows.map(\.id).filter { $0 != "working" }
         let sid = h.c.beginSend("Rebuild the index", attachments: [])
         h.c.applyPush(.outbox([entry("c1", receipt: k == .refused ? "refused" : "pending")]))
         try h.draw()
@@ -719,10 +720,10 @@ struct ZeroKitOutboxRowsTests {
             #expect(r.fromEnd == held.fromEnd && r.height == held.height && r.alpha > 0.99, "\(step)")
             #expect(h.frame("working")?.fromEnd == line.fromEnd && h.c.cachedRows.suffix(2).map(\.id) == ["working", "u-new"], "\(step)")
         }
-        // The agent answers it: the answer is under it.
+        // The agent answers it: the answer is under it, and the working line under the answer while the agent works.
         h.push(Self.header(working: true), [Self.assistantItem("a-new", 5100, "Rebuilding the docs.")])
         try h.draw()
-        #expect(h.c.cachedRows.suffix(2).map(\.id) == ["u-new", "a-new"])
+        #expect(h.c.cachedRows.suffix(3).map(\.id) == ["u-new", "a-new", "working"])
     }
 
     /// Taken by the agent before the record shows it: the bubble keeps its line and frame, and the record's message
@@ -798,7 +799,7 @@ struct ZeroKitOutboxRowsTests {
             try #require(s.uploads["notes.txt"]).ready("att-1")
             for _ in 0..<400 where files.chips.first?.state != "ready" { try? await Task.sleep(for: .milliseconds(5)) }
             s.sendReceipt = SendReceipt(receipt: "refused", reason: "agent_busy", commandId: "c1", overridable: true)
-            let sent = try #require(ZeroKitPromptSend.begin("Rebuild the index", files: files, bubbles: h.c))
+            let sent = try #require(ZeroKitPromptSend.begin("Rebuild the index", files: files, bubbles: h.c, clearBox: {}))
             // The click: the bubble with its attachment at the end, the chips out of the box.
             try h.draw(settle: false)
             let bubble = h.c.cachedRows.last { $0.sent != nil }?.sent
@@ -927,6 +928,193 @@ struct ZeroKitOutboxRowsTests {
                 #expect(try h.draw(shot: "\(name)-\(tag)").contains(hit))
             }
         }
+    }
+    /// At the end, an own send's bubble rises from the end as it was: in the frame that lays it out the last row is
+    /// where it was on screen and the bubble below it by its own height, also when rows above are still estimated
+    /// after a long load (`measured` false: that layout measures them); then the offset eases to the new end within
+    /// `ZeroKitEndRise.duration`, only growing, never past it, a frame asked for on every step until it is there and
+    /// none once at rest. A second send during the motion retargets it from where it is at the speed it has (no jump
+    /// back, no restart). The first frames after a long idle time still rise.
+    @MainActor
+    @Test(arguments: [true, false])
+    func anOwnSendRisesToTheEnd(_ measured: Bool) throws {
+        let h = try Harness()
+        h.scale = 1
+        h.push(Self.header(working: false), (8..<30).map { Self.assistantItem("a\($0)", ($0 + 1) * 100, "Answer \($0): more of it.") })
+        try h.draw()
+        if measured {
+            h.c.finishDeferredMeasurementForTesting()
+            try h.draw()
+        }
+        var offsets: [Float] = []
+        var asked: [Bool] = []
+        func step(_ n: Int) {
+            for _ in 0..<n {
+                asked.append(h.c.step(dt: 1.0 / 60.0, viewportPt: h.viewport, now: h.now))
+                h.now += 1.0 / 60.0
+                offsets.append(h.c.scroll.offset)
+            }
+        }
+        // A long idle time since the last frame: the motion does not start in the past.
+        h.now += 5
+        let oldEnd = h.c.scroll.offset
+        #expect(oldEnd == h.c.scroll.maxOffset)
+        let lastId = try #require(h.c.cachedRows.last?.id)
+        let lastBefore = try #require(h.c.rowReadingForTesting(lastId))
+        let sid = h.c.beginSend("Rebuild the index", attachments: [])
+        try h.draw(settle: false)
+        let end1 = h.c.scroll.maxOffset
+        let last = try #require(h.c.rowReadingForTesting(lastId)), bubble = try #require(h.c.rowReadingForTesting(sid))
+        #expect(abs(last.bottom - lastBefore.bottom) < 0.01, "the first frame shows the end as it was: \(last.bottom) for \(lastBefore.bottom); offset \(h.c.scroll.offset) of \(end1), before \(oldEnd)")
+        #expect(end1 - h.c.scroll.offset > 10 && abs(end1 - h.c.scroll.offset - (bubble.bottom - last.bottom)) < 0.5,
+                "the bubble below it by its height: \(end1 - h.c.scroll.offset) for \(bubble.bottom - last.bottom)")
+        step(6)
+        let mid = h.c.scroll.offset
+        #expect(mid > end1 - (bubble.bottom - last.bottom) + 1 && mid < end1 - 1, "on its way after 0.1 s: \(offsets)")
+        let speed = offsets[5] - offsets[4]
+        _ = h.c.beginSend("Then rebuild the docs", attachments: [])
+        try h.draw(settle: false)
+        let end2 = h.c.scroll.maxOffset
+        #expect(end2 > end1 + 10 && abs(h.c.scroll.offset - mid) < 0.01, "the second send: on from where it is")
+        offsets = [mid]
+        asked = []
+        while h.c.endRise != nil && asked.count < 60 { step(1) }
+        #expect(offsets[1] - offsets[0] >= speed * 0.8, "at the speed it had: \(offsets[1] - offsets[0]) for \(speed)")
+        #expect(zip(offsets, offsets.dropFirst()).allSatisfy { $0 <= $1 } && offsets.allSatisfy { $0 <= end2 }, "only growing, never past the end: \(offsets)")
+        #expect(h.c.scroll.offset == end2 && h.c.isAutoFollow, "at the new end, following")
+        #expect(asked.count >= Int(ZeroKitEndRise.duration * 60) - 1 && asked.allSatisfy { $0 }, "a frame asked for on every step of the rise: \(asked)")
+        asked = []
+        step(3)
+        #expect(asked.last == false, "none once at rest: \(asked)")
+    }
+
+    /// The reader stops a rise where it is, no longer following: by the wheel (the Mac) or by the finger moving the
+    /// touch scroll view (`setExternalOffset` by the user); nothing moves it on after that.
+    @MainActor
+    @Test(arguments: ["wheel", "touch"])
+    func theReaderStopsARise(_ by: String) throws {
+        let h = try Harness()
+        if by == "touch" { h.c.inputIdiom = .touch }
+        h.scale = 1
+        h.push(Self.header(working: false), (8..<30).map { Self.assistantItem("a\($0)", ($0 + 1) * 100, "Answer \($0): more of it.") })
+        try h.draw()
+        h.c.finishDeferredMeasurementForTesting()
+        try h.draw()
+        _ = h.c.beginSend("Rebuild the index", attachments: [])
+        try h.draw(settle: false)
+        for _ in 0..<5 { _ = h.c.step(dt: 1.0 / 60.0, viewportPt: h.viewport, now: h.now); h.now += 1.0 / 60.0 }
+        #expect(h.c.endRise != nil && h.c.scroll.offset < h.c.scroll.maxOffset - 1, "rising")
+        if by == "wheel" {
+            h.c.handleVerticalScroll(deltaY: -12, isPrecise: true, began: true, ended: false, isMomentum: false, isStatelessPrecise: false, viewportPt: h.viewport)
+            h.c.handleVerticalScroll(deltaY: 0, isPrecise: true, began: false, ended: true, isMomentum: false, isStatelessPrecise: false, viewportPt: h.viewport)
+        } else {
+            _ = h.c.takeExternalScrollChange()
+            h.c.setExternalOffset(h.c.scroll.offset - 12, byUser: true)
+        }
+        #expect(h.c.endRise == nil && !h.c.isAutoFollow, "\(by): stopped, not following")
+        for _ in 0..<60 { _ = h.c.step(dt: 1.0 / 60.0, viewportPt: h.viewport, now: h.now); h.now += 1.0 / 60.0 }
+        let stopped = h.c.scroll.offset
+        try h.draw()
+        #expect(h.c.scroll.offset == stopped && h.c.scroll.offset < h.c.scroll.maxOffset - 1 && !h.c.isAutoFollow, "\(by): where the reader left it")
+    }
+
+    /// A timed change wakes the canvas at its time: after the delivery the sends' wake is the waiting line's start;
+    /// laid out then, the line rises with a frame asked for on every step until it is at the end, and the wake is its
+    /// end (`lineWait`).
+    @MainActor
+    @Test func theWaitingLineWakesTheCanvasAtItsTimeAndRisesFrameByFrame() throws {
+        let h = try Harness()
+        h.scale = 1
+        try h.draw()
+        let sid = h.c.beginSend("Rebuild the index", attachments: [])
+        h.c.applyPush(.outbox([entry("c1", receipt: "pending")]))
+        try h.draw()
+        let delivered = h.time
+        h.c.applyPush(.outbox([entry("c1", receipt: "delivered")]))
+        try h.draw()
+        let shows = delivered.addingTimeInterval(ZeroKitSends.waitingDelay)
+        #expect(h.c.sendsWake == shows, "the wake at the wait's end: \(String(describing: h.c.sendsWake))")
+        h.at(shows)
+        try h.draw(settle: false)
+        #expect(h.c.cachedRows.suffix(2).map(\.id) == [sid, "working"] && h.c.endRise != nil, "the line, rising")
+        #expect(h.c.sendsWake == shows.addingTimeInterval(ZeroKitSends.lineWait), "then the wake at its end")
+        var asked: [Bool] = []
+        while h.c.endRise != nil && asked.count < 60 {
+            asked.append(h.c.step(dt: 1.0 / 60.0, viewportPt: h.viewport, now: h.now))
+            h.now += 1.0 / 60.0
+        }
+        #expect(asked.count >= Int(ZeroKitEndRise.duration * 60) - 1 && asked.allSatisfy { $0 }, "a frame on every step of the rise: \(asked)")
+        #expect(h.c.scroll.offset == h.c.scroll.maxOffset)
+    }
+
+    /// From the moment a send's line is at the end, the end shows the running turn until the turn ends: the answer's
+    /// first part comes above the line, which stays at the end in its frame (no fade, no second motion), in its words
+    /// for the answer ("Writing…") and with the same timer; the turn's end takes it. A turn started elsewhere gets the
+    /// same row from the live state alone.
+    @MainActor
+    @Test func theLineStaysAtTheEndUntilTheTurnEndsWhenTheAnswerComes() throws {
+        for (light, width) in [(true, CGFloat(720)), (false, CGFloat(380))] {
+            let h = try Harness(width: width, light: light)
+            let tag = "\(light ? "light" : "dark")-\(Int(width))"
+            _ = h.c.beginSend("Rebuild the index", attachments: [])
+            h.c.applyPush(.outbox([entry("c1", receipt: "delivered")]))
+            let since = Self.secondsAgo(2)
+            h.push(Self.header(working: true, turn: true, since: since), [Self.recordedItem(turn: true)])
+            try h.draw()
+            #expect(h.c.cachedRows.suffix(2).map(\.id) == ["u-new", "working"])
+            let line = try #require(h.frame("working"))
+            try h.draw(shot: "answer-0-working-\(tag)")
+            let answer = Self.assistantItem("a-new", 5100, "Done. The sealed segments were kept.")
+                .replacingOccurrences(of: #""kind":"assistant_message""#, with: #""turn_id":"t9","kind":"assistant_message""#)
+            h.push(Self.header(working: true, turn: true, since: since), [answer])
+            try h.draw(settle: false)
+            #expect(h.c.cachedRows.suffix(3).map(\.id) == ["u-new", "a-new", "working"], "the answer above the line: \(h.c.cachedRows.suffix(3).map(\.id))")
+            let first = h.frame("working")
+            #expect(first.map { $0.fromEnd == line.fromEnd && $0.height == line.height && $0.alpha > 0.99 } == true,
+                    "in its frame at the end, no fade: \(String(describing: first)) for \(line)")
+            #expect(h.workingLine?.label == "Writing…" && h.workingLine?.since == since, "its words, the same timer: \(String(describing: h.workingLine))")
+            try h.draw(shot: "answer-1-writing-\(tag)")
+            #expect(h.c.cachedRows.suffix(3).map(\.id) == ["u-new", "a-new", "working"])
+            h.push(Self.header(working: false, turn: true).replacingOccurrences(of: #""state":"running""#, with: #""state":"ended""#))
+            try h.draw()
+            #expect(h.workingLine == nil, "gone with the turn")
+        }
+        let h = try Harness(working: true)
+        h.push(Self.header(working: true), [Self.userItem("u-x", 5000, "From elsewhere"), Self.assistantItem("a-x", 5100, "On it.")])
+        try h.draw()
+        #expect(h.c.cachedRows.suffix(2).map(\.id) == ["a-x", "working"] && h.workingLine?.label == "Writing…",
+                "the live state's line under the answer: \(h.c.cachedRows.suffix(2).map(\.id)) \(String(describing: h.workingLine))")
+    }
+
+    /// Several sends in a row to an idle agent: one line, under the last bubble, in its place at the end.
+    @MainActor
+    @Test func severalSendsInARowHaveOneLine() throws {
+        let h = try Harness()
+        try h.draw()
+        let before = h.c.cachedRows.map(\.id)
+        let first = h.c.beginSend("Rebuild the index", attachments: [])
+        h.c.applyPush(.outbox([entry("c1", receipt: "delivered")]))
+        try h.draw()
+        h.at(h.time.addingTimeInterval(ZeroKitSends.waitingDelay))
+        try h.draw()
+        #expect(h.c.cachedRows.map(\.id) == before + [first, "working"])
+        let line = try #require(h.frame("working"))
+        let second = h.c.beginSend("Then rebuild the docs", attachments: [])
+        h.c.applyPush(.outbox([entry("c1", receipt: "delivered"), entry("c2", receipt: "delivered", text: "Then rebuild the docs")]))
+        func oneLine(_ step: String) {
+            let lines = h.c.cachedRows.filter { if case .workingStatus = $0.entry.kind { return true }; return false }
+            #expect(lines.count == 1 && h.c.cachedRows.map(\.id) == before + [first, second, "working"], "\(step): \(h.c.cachedRows.suffix(3).map(\.id))")
+            #expect(h.frame("working").map { $0.fromEnd == line.fromEnd && $0.alpha > 0.99 } == true, "\(step): the line in its place")
+        }
+        for settle in [false, true] {
+            try h.draw(settle: settle)
+            oneLine(settle ? "the second send, settled" : "the second send")
+        }
+        h.at(h.time.addingTimeInterval(ZeroKitSends.waitingDelay))
+        h.push(Self.header(working: true, since: Self.secondsAgo(0)))
+        try h.draw()
+        oneLine("working")
+        #expect(h.workingLine?.since != nil)
     }
     #endif
 }

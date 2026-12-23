@@ -74,6 +74,10 @@ import UniformTypeIdentifiers
     /// Where the box's actions go; nil: nowhere (the box shows its initial state).
     @ObservationIgnored public var backend: (any ChatComposerBackend)?
     @ObservationIgnored private var thumbs: [String: CGImage] = [:]
+    /// The boxes that draw this link, each told after every change of the state, a page load or a focus request, in
+    /// the turn it was made in: a box draws a change in the frame the conversation draws it (a send's bubble with the
+    /// box empty).
+    @ObservationIgnored private var watchers: [ObjectIdentifier: @MainActor () -> Void] = [:]
 
     init() {}
 
@@ -82,9 +86,18 @@ import UniformTypeIdentifiers
     /// `machine/pane` of the chat: which chat holds the keyboard (KeyboardHandoff).
     var paneKey: String? { pane.map { "\($0.machineId)/\($0.paneId)" } }
 
-    func pageLoaded() { epoch += 1; stateJSON = nil }
-    func update(_ json: String) { if json != stateJSON { stateJSON = json } }
-    func requestFocus() { focusPending = true }
+    func pageLoaded() { epoch += 1; stateJSON = nil; changed() }
+    func update(_ json: String) {
+        guard json != stateJSON else { return }
+        stateJSON = json
+        changed()
+    }
+    func requestFocus() { focusPending = true; changed() }
+
+    /// `owner` is told of each change (`watchers`) until it stops watching.
+    func watch(_ owner: AnyObject, _ changed: @escaping @MainActor () -> Void) { watchers[ObjectIdentifier(owner)] = changed }
+    func unwatch(_ owner: AnyObject) { watchers[ObjectIdentifier(owner)] = nil }
+    private func changed() { for w in Array(watchers.values) { w() } }
 
     func setFiles(_ chips: [AttachmentChip]) {
         var keep: [String: CGImage] = [:]

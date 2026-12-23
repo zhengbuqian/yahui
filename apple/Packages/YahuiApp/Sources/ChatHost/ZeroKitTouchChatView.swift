@@ -440,8 +440,9 @@ final class ZeroKitChatScrollView: UIScrollView {
     /// From a message box's send on (`ZeroKitChatController.sendBegunAt`), each frame built that differs from the one
     /// before: ms since the send, then how far the scroll view's offset is from its end, the Latest pill, an animation
     /// of the scroll view's own, following, the send's row (`b` its bubble or `m` the record's message, its bottom
-    /// against the top of what lies over the chat's bottom, its opacity in percent), the content's height and the line
-    /// (`w` waiting, no timer; `W` working, timed; `-` none).
+    /// against the top of what lies over the chat's bottom, its opacity in percent), the content's height, the line
+    /// (`w` waiting, no timer; `W` working, timed; `-` none) and the message box's field (`e` empty, `t` text, `-` not
+    /// known).
     private var sendLog: [String] = []
     private var sendLogSince: CFTimeInterval?
     private var lastSendEntry = ""
@@ -461,8 +462,9 @@ final class ZeroKitChatScrollView: UIScrollView {
         if case .workingStatus(_, _, let since)? = chat.cachedRows.last(where: { $0.entry.id == "working" })?.entry.kind {
             line = since == nil ? "w" : "W"
         }
-        let entry = String(format: "%.0f,%d,%d,%d,%@,%.0f,%@", gap, chat.showsLatestPill ? 1 : 0, animating ? 1 : 0,
-                           chat.isAutoFollow ? 1 : 0, rowPart, sv.contentSize.height, line)
+        let field = ComposerGeometry.fields["\(chat.machineId)/\(chat.paneId)"].map { $0.isEmpty ? "e" : "t" } ?? "-"
+        let entry = String(format: "%.0f,%d,%d,%d,%@,%.0f,%@,%@", gap, chat.showsLatestPill ? 1 : 0, animating ? 1 : 0,
+                           chat.isAutoFollow ? 1 : 0, rowPart, sv.contentSize.height, line, field)
         guard entry != lastSendEntry, sendLog.count < 240 else { return }
         lastSendEntry = entry
         sendLog.append("\(Int((CACurrentMediaTime() - since) * 1000)):" + entry)

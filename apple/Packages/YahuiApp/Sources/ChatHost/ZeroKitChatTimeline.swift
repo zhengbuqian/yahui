@@ -1654,44 +1654,42 @@ public final class ZeroKitChatTimeline {
                     if case .userMessage = $0.kind { return true }
                     return false
                 }
-                let hasActiveTurn = lastTurnId.flatMap { turnsById[$0]?.state == "active" } ?? false
                 let isCompacting = header.activityLabel == "compacting"
-                let lastIsCompletedAssistant: Bool = {
-                    if case .assistantMessage(_, _, let streaming, _, _) = entries.last?.kind {
-                        return !streaming
-                    }
+                // The answer last (not a step's commentary): it is being written, or the turn ends with it. The line
+                // stays under it until the turn ends, so the end of the conversation shows the running turn throughout.
+                let writing: Bool = {
+                    if case .assistantMessage(_, let phase, _, _, _) = entries.last?.kind { return phase != "commentary" }
                     return false
                 }()
                 let waits = onlyPrompt || sendLine.map { l in l.message.map { $0 == entries.last?.id } ?? true } == true
-                // Working while it holds a message: the line goes above the held bubbles.
-                let holds = sent.contains(where: \.held)
-                if !header.isWorking || hasActiveTurn || waits || holds || isCompacting || !lastIsCompletedAssistant {
-                    let label: String
-                    if isCompacting {
-                        label = "Compacting context…"
-                    } else if waits {
-                        label = "Waiting for \(header.agentName ?? "the agent")…"
-                    } else {
-                        label = "Thinking…"
-                    }
-                    // Not working, the activity's `since` is the idle state's. A send's line has no timer while it
-                    // waits; working, the live state's `since`, else the start of the turn the record shows running.
-                    var since = header.isWorking ? header.activitySince ?? lastTurnId.flatMap { turnsById[$0]?.startedAt } : nil
-                    if let line = sendLine {
-                        let running = lastTurnId.flatMap { turnsById[$0] }.flatMap { $0.state == "ended" ? nil : $0.startedAt }
-                        since = line.working ? (header.isWorking ? header.activitySince : nil) ?? running : nil
-                    }
-                    // One id across turns: the line stays where it is when the record takes the sent message.
-                    let workEntry = Entry(
-                        id: "working",
-                        position: "zzzzzz",
-                        revision: "\(revisionCounter)",
-                        turnId: lastTurnId,
-                        createdAt: since,
-                        kind: .workingStatus(label: label, isWaitingDots: waits && !isCompacting, startedAt: since)
-                    )
-                    working = DisplayRow(entry: workEntry, indented: false, isExpanded: false, isLoading: true)
+                let label: String
+                if isCompacting {
+                    label = "Compacting context…"
+                } else if waits {
+                    label = "Waiting for \(header.agentName ?? "the agent")…"
+                } else if writing {
+                    label = "Writing…"
+                } else {
+                    label = "Thinking…"
                 }
+                // Not working, the activity's `since` is the idle state's. A send's line has no timer while it
+                // waits; working, the live state's `since`, else the start of the turn the record shows running.
+                var since = header.isWorking ? header.activitySince ?? lastTurnId.flatMap { turnsById[$0]?.startedAt } : nil
+                if let line = sendLine {
+                    let running = lastTurnId.flatMap { turnsById[$0] }.flatMap { $0.state == "ended" ? nil : $0.startedAt }
+                    since = line.working ? (header.isWorking ? header.activitySince : nil) ?? running : nil
+                }
+                // One id across turns: the line stays where it is when the record takes the sent message, and when
+                // the answer comes above it.
+                let workEntry = Entry(
+                    id: "working",
+                    position: "zzzzzz",
+                    revision: "\(revisionCounter)",
+                    turnId: lastTurnId,
+                    createdAt: since,
+                    kind: .workingStatus(label: label, isWaitingDots: waits && !isCompacting, startedAt: since)
+                )
+                working = DisplayRow(entry: workEntry, indented: false, isExpanded: false, isLoading: true)
             }
         }
         // The working line stands before every message the agent holds at the end, recorded or not: the record

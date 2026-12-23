@@ -412,11 +412,16 @@ public struct ZeroKitSends: Equatable, Sendable {
     private weak var bubbles: (any ZeroKitSentBubbles)?
 
     /// At the click, with the box's chips all ready (nil: one is not).
-    static func begin(_ text: String, files: ZeroKitAttachmentManager, bubbles: (any ZeroKitSentBubbles)?) -> ZeroKitPromptSend? {
+    /// The click (nil while an attachment is not ready: nothing changes): the box empties first (`clearBox`, then its
+    /// chips), and only then does the bubble begin, so the box's state is the empty one when the conversation builds
+    /// the bubble's first frame, in the same turn: both change in one frame.
+    static func begin(_ text: String, files: ZeroKitAttachmentManager, bubbles: (any ZeroKitSentBubbles)?,
+                      clearBox: () -> Void) -> ZeroKitPromptSend? {
         guard let p = files.prepareSentPayload() else { return nil }
-        let id = bubbles?.beginSend(text, attachments: p.sentPairs.map(\.1.name), attachmentIds: p.attachmentIds)
         let key = files.draftKey
+        clearBox()
         files.takeForSend(p.chipIds)
+        let id = bubbles?.beginSend(text, attachments: p.sentPairs.map(\.1.name), attachmentIds: p.attachmentIds)
         return ZeroKitPromptSend(text: text, bubble: id, attachmentIds: p.attachmentIds, sentPairs: p.sentPairs, draftKey: key,
                                  bubbles: bubbles)
     }
