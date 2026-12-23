@@ -8,68 +8,139 @@ import SwiftUI
 /// while all is well one meter per shown provider (one per account), its
 /// mark and one bar per window (the short one on top); while a machine
 /// reconnects one ring for the worst window after the pill; offline nothing
-/// (it can't be current). No text until a window reaches 80 %. Hovering a
-/// meter or the ring (`UsageHover`) shows at once its card above the slot (`UsageCard`,
-/// not the system tooltip), kept inside the window (`UsageCardPlacement`). It redraws only where its words change: each
-/// minute before a reset (each second in the last one) and at the reset,
-/// when the window reads empty and the meter flashes once.
-struct UsageSlotView: View {
+/// (it can't be current). No text until a window reaches 80 %. Hovering
+/// anywhere on the meters or the ring (`UsageHover`) shows at once one card
+/// above the slot with every shown provider (`UsageCard`, not the system
+/// tooltip), kept inside the window (`UsageCardPlacement`). It redraws only
+/// where its words change: each minute before a reset (each second in the
+/// last one) and at the reset, when the window reads empty and the meter
+/// flashes once.
+///
+/// The slot takes the footer's free room, then `lead` (the footer's pills, at
+/// their own width), then the meters. The meters show their numbers only
+/// while the room left of them and their own width hold every number
+/// (`UsageNumbers`); otherwise no meter shows one, and the bars narrow with
+/// the room down to `UsageNumbers.barMinWidth`.
+struct UsageSlotView<Lead: View>: View {
     /// `UsageStore.shown`.
     let shown: [ProviderUsageInfo]
     let slot: UsageSlot
     /// A machine's name (`AppModel.machineName`; a meter names its machines when the same agent shows twice).
     let machineName: (String) -> String
+    @ViewBuilder let lead: Lead
     /// The meter or the ring the pointer is on (`UsageHover`).
     @State private var hover = UsageHover()
     /// The slot's frame in the window, and the shown card's height (`UsageCardPlacement`).
     @State private var slotFrame: CGRect = .zero
     @State private var cardHeight: CGFloat = 0
+    /// The free room left of the pills, the meters' width and the width of the widest number ("100%").
+    @State private var spare: CGFloat = 0
+    @State private var metersWidth: CGFloat = 0
+    @State private var numberWidth: CGFloat = 0
+    /// Whether the numbers are shown (`UsageNumbers.shown`; nil: not decided yet), laid out, and drawn.
+    @State private var numbers: Bool?
+    @State private var numbersLaidOut = false
+    @State private var numbersDrawn = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private typealias Layout = DesignTokens.Layout
+
     var body: some View {
-        if slot != .hidden, !shown.isEmpty {
-            TimelineView(UsageTicks(providers: shown)) { context in
-                let now = context.date
-                Group {
-                    if slot == .ring {
-                        if let bar = UsageMeters.ring(shown, now: now) {
-                            UsageRing(bar: bar, label: shown.map { title($0) }.joined(separator: ", "))
-                                .usageHoverTarget(UsageHover.ring)
-                        }
-                    } else {
-                        HStack(spacing: DesignTokens.Layout.macStatusSlotSpacing) {
-                            ForEach(shown) { p in
-                                UsageMeter(provider: p, now: now, title: title(p), machineName: machineName)
-                                    .usageHoverTarget(p.id)
-                            }
-                        }
-                    }
-                }
-                // One hover region: the meters (or the ring) and the gaps between them.
-                .contentShape(Rectangle())
-                .onContinuousHover(coordinateSpace: .global) { phase in
-                    switch phase {
-                    case .active(let at): hover.pointer(at)
-                    case .ended: hover.pointer(nil)
-                    }
-                }
-                .onPreferenceChange(UsageHoverTargets.self) { hover.drawn($0) }
-                .onDisappear { hover.pointer(nil) }
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { slotFrame = $0 }
-                .overlay(alignment: .topTrailing) {
-                    let card = hover.card(shown)
-                    if !card.isEmpty {
-                        let place = UsageCardPlacement(cardHeight: cardHeight, slotTop: slotFrame.minY, slotBottom: slotFrame.maxY)
-                        UsageCard(providers: card, now: now, title: title, machineName: machineName, maxHeight: place.maxHeight)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
-                            .offset(y: place.offset)
-                            .allowsHitTesting(false)
-                            .transition(.opacity)
-                    }
-                }
-                .animation(reduceMotion ? nil : .easeOut(duration: DesignTokens.Motion.durFast), value: hover.target)
+        HStack(spacing: Layout.macStatusPillSpacing) {
+            Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { spare = $0 }
+            lead.fixedSize()
+            if slot != .hidden, !shown.isEmpty {
+                usage.layoutPriority(1)
             }
-            .debugFrame("usage-slot")
+        }
+        .onChange(of: room) { _, _ in decideNumbers() }
+        .onChange(of: shown.count) { _, _ in decideNumbers() }
+    }
+
+    private var usage: some View {
+        TimelineView(UsageTicks(providers: shown)) { context in
+            let now = context.date
+            Group {
+                if slot == .ring {
+                    if let bar = UsageMeters.ring(shown, now: now) {
+                        UsageRing(bar: bar, label: shown.map { title($0) }.joined(separator: ", "))
+                            .usageHoverTarget(UsageHover.ring)
+                    }
+                } else {
+                    HStack(spacing: Layout.macStatusSlotSpacing) {
+                        ForEach(shown) { p in
+                            UsageMeter(provider: p, now: now, title: title(p), machineName: machineName,
+                                       numbers: numbersLaidOut, numbersDrawn: numbersDrawn)
+                                .usageHoverTarget(p.id)
+                        }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { metersWidth = $0 }
+                    .background {
+                        // The widest number, measured as the meters draw it.
+                        UsageMeter.numberText(UsageMeters.percentText(100)).hidden().fixedSize()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { numberWidth = $0 }
+                    }
+                }
+            }
+            // One hover region: the meters (or the ring) and the gaps between them.
+            .contentShape(Rectangle())
+            .onContinuousHover(coordinateSpace: .global) { phase in
+                switch phase {
+                case .active(let at): hover.pointer(at)
+                case .ended: hover.pointer(nil)
+                }
+            }
+            .onPreferenceChange(UsageHoverTargets.self) { hover.drawn($0) }
+            .onDisappear { hover.pointer(nil) }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { slotFrame = $0 }
+            .overlay(alignment: .topTrailing) {
+                let card = hover.card(shown)
+                if !card.isEmpty {
+                    let place = UsageCardPlacement(cardHeight: cardHeight, slotTop: slotFrame.minY, slotBottom: slotFrame.maxY)
+                    UsageCard(providers: card, now: now, title: title, machineName: machineName, maxHeight: place.maxHeight)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                        .offset(y: place.offset)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: DesignTokens.Motion.durFast), value: hover.isOn)
+        }
+        .debugFrame("usage-slot")
+    }
+
+    /// The meters' room: the free room and their own width, with the widest number's width.
+    private struct Room: Equatable {
+        var width: CGFloat
+        var numberWidth: CGFloat
+    }
+
+    private var room: Room { Room(width: spare + metersWidth, numberWidth: numberWidth) }
+
+    /// Lays the numbers out or takes them away (`UsageNumbers.shown`). The first decision is drawn at once. A
+    /// change moves the meters while the numbers are not drawn, and fades the numbers where they stay: shown, the
+    /// meters make room, then the numbers fade in; hidden, the numbers fade out, then the meters close up.
+    private func decideNumbers() {
+        guard numberWidth > 0, metersWidth > 0 else { return }
+        let next = UsageNumbers.shown(width: room.width, providers: shown.count, numberWidth: numberWidth, shownNow: numbers)
+        guard next != numbers else { return }
+        let first = numbers == nil
+        numbers = next
+        if first || reduceMotion {
+            numbersLaidOut = next
+            numbersDrawn = next
+            return
+        }
+        let fade = Animation.easeOut(duration: DesignTokens.Motion.durFast)
+        if next {
+            withAnimation(fade) { numbersLaidOut = true } completion: {
+                if numbers == true { withAnimation(fade) { numbersDrawn = true } }
+            }
+        } else {
+            withAnimation(fade) { numbersDrawn = false } completion: {
+                if numbers == false { withAnimation(fade) { numbersLaidOut = false } }
+            }
         }
     }
 
@@ -78,33 +149,68 @@ struct UsageSlotView: View {
     }
 }
 
-/// The slot's hover: the meters (or the ring) are one hover region, and the card is the one of the
-/// view the pointer is on. A view that goes away while the pointer rests on it reports no leave (the
-/// slot switches between the ring and the meters, a provider leaves the shown list, the ring's last
-/// window resets, the slot hides): its card goes with it and does not come back with it.
+/// Whether the footer's meters show their numbers. Decided from the room and the number of meters only, never
+/// from the values: every meter is counted at its full bar width with the widest number ("100%"), so a value that
+/// changes or a new reading never shows or hides them. Shown, they hide below that width; hidden, they come back
+/// only `margin` above it, so a width that moves back and forth around it (the sidebar's edge being dragged) does
+/// not toggle them.
+enum UsageNumbers {
+    /// The room above the width needed before hidden numbers come back.
+    static let margin: CGFloat = 10
+    /// The narrowest a bar gets while the room is short.
+    static let barMinWidth: CGFloat = DesignTokens.Layout.meterWidth / 2
+    /// A meter's padding on each side, and the gap between its mark, its bars and its number.
+    static let meterPadding: CGFloat = 5
+    static let meterGap: CGFloat = 5
+
+    /// The width `providers` meters take at full bar width, each with a number `numberWidth` wide.
+    static func needed(providers: Int, numberWidth: CGFloat) -> CGFloat {
+        guard providers > 0 else { return 0 }
+        let L = DesignTokens.Layout.self
+        let meter = 2 * meterPadding + L.macUsageMark + meterGap + L.meterWidth + meterGap + numberWidth
+        return CGFloat(providers) * meter + CGFloat(providers - 1) * L.macStatusSlotSpacing
+    }
+
+    /// Whether the numbers are shown in `width`, given whether they are now (nil: not yet decided).
+    static func shown(width: CGFloat, providers: Int, numberWidth: CGFloat, shownNow: Bool?) -> Bool {
+        let need = needed(providers: providers, numberWidth: numberWidth)
+        return width >= (shownNow == false ? need + margin : need)
+    }
+}
+
+/// The slot's hover: the meters (or the ring) and the gaps between them are one hover region, and its card is
+/// every shown provider's; moving from one meter to another keeps it. A view that goes away while the pointer
+/// rests on it reports no leave (the slot switches between the ring and the meters, a provider leaves the shown
+/// list, the ring's last window resets, the slot hides): when the pointer is no longer on what is drawn, the card
+/// goes, and it does not come back until the pointer moves onto the slot again.
 struct UsageHover {
     /// The ring's id (a meter's is its provider's).
     static let ring = "\u{1F}ring"
-    /// The view the pointer is on: a meter's provider id or `ring`; nil: none.
-    private(set) var target: String?
+    /// Whether the card shows.
+    private(set) var isOn = false
     /// The meters and the ring drawn now, by id, with their frames in the pointer's space.
     private var frames: [String: CGRect] = [:]
+    /// Where the pointer is in the slot; nil: not in it.
+    private var at: CGPoint?
+
+    /// The region the pointer is on the slot in: what is drawn, and the gaps between.
+    private var region: CGRect { frames.values.reduce(CGRect.null) { $0.union($1) } }
 
     /// The pointer moved in the slot (nil: it left the slot, or the slot went away).
     mutating func pointer(_ at: CGPoint?) {
-        target = at.flatMap { p in frames.first { $0.value.contains(p) }?.key }
+        self.at = at
+        isOn = at.map { region.contains($0) } ?? false
     }
 
-    /// The views drawn now: the pointer's view, gone, takes its card along.
+    /// The views drawn now: a pointer no longer on them takes the card along.
     mutating func drawn(_ frames: [String: CGRect]) {
         self.frames = frames
-        if let t = target, frames[t] == nil { target = nil }
+        if isOn, !(at.map { region.contains($0) } ?? false) { isOn = false }
     }
 
-    /// The card's providers: the ring's are every shown provider, a meter's its own.
+    /// The card's providers: every shown provider while the pointer is on the slot.
     func card(_ shown: [ProviderUsageInfo]) -> [ProviderUsageInfo] {
-        guard let target else { return [] }
-        return target == Self.ring ? shown : shown.filter { $0.id == target }
+        isOn ? shown : []
     }
 }
 
@@ -157,12 +263,15 @@ private struct UsageTicks: TimelineSchedule {
     }
 }
 
-/// One provider: its mark, its bars, the worst percent from 80 %.
+/// One provider: its mark, its bars, the worst percent from 80 % while the slot lays its numbers out (`numbers`;
+/// `numbersDrawn`: drawn, else transparent while the meters move). The number keeps to one line.
 private struct UsageMeter: View {
     let provider: ProviderUsageInfo
     let now: Date
     let title: String
     let machineName: (String) -> String
+    let numbers: Bool
+    let numbersDrawn: Bool
     @State private var flashing = false
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -172,19 +281,20 @@ private struct UsageMeter: View {
     var body: some View {
         let state = UsageMeters.state(provider, now: now)
         let lines = UsageMeters.lines(provider, now: now, machineName: machineName) { UsageMeters.clockText($0, now: now) }
-        HStack(spacing: 5) {   // `.um`: gap 5, padding 3 × 5
+        HStack(spacing: UsageNumbers.meterGap) {   // `.um`: gap 5, padding 3 × 5
             AgentMark(kind: provider.agentKind, size: Layout.macUsageMark, tint: .nativeText)
             VStack(spacing: 3) {
                 ForEach(state.bars, id: \.window) { UsageBarView(bar: $0).debugFrame("usage-bar:\(provider.id):\($0.window)") }
             }
-            if let label = state.label {
-                Text(label)
-                    .font(.yahui(.macCaption)).fontWeight(.semibold).monospacedDigit()
+            if numbers, let label = state.label {
+                Self.numberText(label)
                     .foregroundStyle(theme.color(UsageBarTrack.fill(state.level)))
+                    .opacity(numbersDrawn ? 1 : 0)
                     .transition(.opacity)
+                    .debugFrame("usage-number:\(provider.id)")
             }
         }
-        .padding(.horizontal, 5)
+        .padding(.horizontal, UsageNumbers.meterPadding)
         .padding(.vertical, 3)
         .background {
             RoundedRectangle(cornerRadius: 7).fill(theme.color(.flashFill)).opacity(flashing ? 1 : 0)
@@ -206,9 +316,17 @@ private struct UsageMeter: View {
         .debugFrame("usage-meter")
         .debugFrame("usage-meter:\(provider.id)")
     }
+
+    /// A number as the meter draws it: on one line, at its own width.
+    static func numberText(_ text: String) -> some View {
+        Text(text)
+            .font(.yahui(.macCaption)).fontWeight(.semibold).monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+    }
 }
 
-/// One window: a meter-width × meter-height track, filled to its percent, with the period mark.
+/// One window: a meter-width (narrower while the room is short) × meter-height track, filled to its percent, with the period mark.
 private struct UsageBarView: View {
     let bar: UsageBar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -217,7 +335,8 @@ private struct UsageBarView: View {
 
     var body: some View {
         UsageBarTrack(percent: bar.percent, level: bar.level, elapsed: bar.elapsed)
-            .frame(width: Layout.meterWidth, height: Layout.meterHeight)
+            .frame(minWidth: UsageNumbers.barMinWidth, idealWidth: Layout.meterWidth, maxWidth: Layout.meterWidth)
+            .frame(height: Layout.meterHeight)
             .animation(reduceMotion ? nil : .timingCurve(DesignTokens.Easing.easeStandard, duration: DesignTokens.Motion.durBase),
                        value: bar.percent)
     }
@@ -251,7 +370,7 @@ private struct UsageRing: View {
 /// account was read on several,
 /// then per window its name, a bar, the percent and its reset, and when it
 /// was read. It takes no clicks and no hover of its own.
-private struct UsageCard: View {
+struct UsageCard: View {
     let providers: [ProviderUsageInfo]
     let now: Date
     let title: (ProviderUsageInfo) -> String

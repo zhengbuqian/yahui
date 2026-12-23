@@ -4,9 +4,10 @@ import CoreGraphics
 import Testing
 @testable import ShellUI
 
-/// The usage slot is one hover region: the card is the one of the meter or the ring the pointer is
-/// on, and it goes when the pointer leaves the slot or when that view goes away while the pointer
-/// rests on it (such a view reports no leave). It does not come back with the view.
+/// The usage slot is one hover region, the gaps between the meters included: its card is every shown
+/// provider's, kept while the pointer moves from one meter to another. It goes when the pointer leaves the slot
+/// or when what is drawn no longer lies under the pointer (such a view reports no leave), and it does not come
+/// back until the pointer moves onto the slot again.
 @Suite("Usage hover")
 struct UsageHoverTests {
     /// Two meters side by side, and the ring, in the window (the pointer's space).
@@ -26,14 +27,13 @@ struct UsageHoverTests {
         return h
     }
 
-    @Test func theCardIsTheOneOfTheMeterThePointerIsOn() {
+    @Test func theCardIsEveryShownProviderAnywhereOnTheMeters() {
         var h = onFirstMeter()
-        #expect(h.card(shown) == [shown[0]])
-        h.pointer(on(b))
-        #expect(h.card(shown) == [shown[1]])
+        #expect(h.card(shown) == shown)
         h.pointer(CGPoint(x: 143, y: 611))
-        #expect(h.card(shown).isEmpty, "between the meters")
-        h.pointer(on(a))
+        #expect(h.card(shown) == shown, "between the meters")
+        h.pointer(on(b))
+        #expect(h.card(shown) == shown)
         h.pointer(nil)
         #expect(h.card(shown).isEmpty, "out of the slot")
     }
@@ -45,12 +45,20 @@ struct UsageHoverTests {
         #expect(h.card(shown) == shown)
     }
 
-    @Test func aMeterThatLeavesTheListTakesItsCardAlong() {
+    @Test func aMeterThatLeavesFromUnderThePointerTakesTheCardAlong() {
         var h = onFirstMeter()
         h.drawn([shown[1].id: b])
         #expect(h.card(shown).isEmpty, "gone while the pointer rests on it")
         h.drawn([shown[0].id: a, shown[1].id: b])
-        #expect(h.card(shown).isEmpty, "back, the pointer elsewhere")
+        #expect(h.card(shown).isEmpty, "back, the pointer not moved")
+    }
+
+    @Test func aMeterThatLeavesElsewhereKeepsTheCard() {
+        var h = UsageHover()
+        h.drawn([shown[0].id: a, shown[1].id: b])
+        h.pointer(on(b))
+        h.drawn([shown[1].id: b])
+        #expect(h.card(shown) == shown, "the pointer still on what is drawn")
     }
 
     @Test func theSlotSwitchingToTheRingAndBackLeavesNoCard() {
@@ -78,10 +86,10 @@ struct UsageHoverTests {
         #expect(h.card(shown).isEmpty)
     }
 
-    @Test func aMeterThatMovesKeepsItsCard() {
+    @Test func aMeterThatMovesKeepsTheCard() {
         var h = onFirstMeter()
         h.drawn([shown[0].id: a.offsetBy(dx: -30, dy: 0), shown[1].id: b])
-        #expect(h.card(shown) == [shown[0]], "its percent appeared and it grew")
+        #expect(h.card(shown) == shown, "its percent appeared and it grew")
     }
 }
 #endif

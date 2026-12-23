@@ -1251,44 +1251,45 @@ private struct SidebarFooter: View {
                 .debugFrame("footer-settings")
                 // Update: only while an update of the app is offered (UpdateStore.showsButton).
                 if let updates = model.updates, updates.showsButton { UpdateButton(store: updates) }
-                Spacer(minLength: 0)
-                // ⇄ n: only while a forward exists (localhost links of other machines; 01.06).
-                if !model.forwards.forwards.isEmpty {
-                    let n = model.forwards.forwards.count
-                    Button { showForwards.toggle() } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.left.arrow.right").font(.system(size: 10, weight: .semibold))
-                            Text("\(n)").font(.yahui(.macCaption)).monospacedDigit()
-                        }
-                        .padding(.horizontal, Layout.macStatusPillPadding)
-                        .frame(height: Layout.macStatusPillHeight)
-                        .background(Capsule().fill(theme.color(.nativeHoverFill)))
-                        .foregroundStyle(theme.color(.nativeSecondary))
-                    }
-                    .buttonStyle(.plain)
-                    .help(n == 1 ? L10n.t("forward.indicatorOne") : L10n.t("forward.indicator", n))
-                    .accessibilityLabel(n == 1 ? L10n.t("forward.indicatorOne") : L10n.t("forward.indicator", n))
-                    .popover(isPresented: $showForwards, arrowEdge: .top) { ForwardsPopover(model: model) }
-                    .debugFrame("forwards-pill")
-                }
-                if let text = slot.text {
-                    let tone: ColorToken = slot == .offline ? .danger : .attention
-                    Button { showDetails.toggle() } label: {
-                        HStack(spacing: 5) {
-                            if case .reconnecting = slot { ProgressView().controlSize(.mini) }
-                            Text(text).font(.yahui(.macCaption)).lineLimit(1)
-                        }
-                        .padding(.horizontal, Layout.macStatusPillPadding)
-                        .frame(height: Layout.macStatusPillHeight)
-                        .background(Capsule().fill(theme.color(tone).opacity(DesignTokens.Opacity.macStatusPillFill)))
-                        .foregroundStyle(theme.color(tone))
-                    }
-                    .buttonStyle(.plain)
-                    .popover(isPresented: $showDetails, arrowEdge: .top) { StatusPopover(shell: shell, close: { showDetails = false }) }
-                    .debugFrame("connection-pill")
-                }
+                // The free room, the pills and the usage meters, at the trailing end (`UsageSlotView`).
                 UsageSlotView(shown: model.usage.shown, slot: UsageMeters.slot(slot),
-                              machineName: { [model] in model.machineName($0) })
+                              machineName: { [model] in model.machineName($0) }) {
+                    // ⇄ n: only while a forward exists (localhost links of other machines; 01.06).
+                    if !model.forwards.forwards.isEmpty {
+                        let n = model.forwards.forwards.count
+                        Button { showForwards.toggle() } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.left.arrow.right").font(.system(size: 10, weight: .semibold))
+                                Text("\(n)").font(.yahui(.macCaption)).monospacedDigit()
+                            }
+                            .padding(.horizontal, Layout.macStatusPillPadding)
+                            .frame(height: Layout.macStatusPillHeight)
+                            .background(Capsule().fill(theme.color(.nativeHoverFill)))
+                            .foregroundStyle(theme.color(.nativeSecondary))
+                        }
+                        .buttonStyle(.plain)
+                        .help(n == 1 ? L10n.t("forward.indicatorOne") : L10n.t("forward.indicator", n))
+                        .accessibilityLabel(n == 1 ? L10n.t("forward.indicatorOne") : L10n.t("forward.indicator", n))
+                        .popover(isPresented: $showForwards, arrowEdge: .top) { ForwardsPopover(model: model) }
+                        .debugFrame("forwards-pill")
+                    }
+                    if let text = slot.text {
+                        let tone: ColorToken = slot == .offline ? .danger : .attention
+                        Button { showDetails.toggle() } label: {
+                            HStack(spacing: 5) {
+                                if case .reconnecting = slot { ProgressView().controlSize(.mini) }
+                                Text(text).font(.yahui(.macCaption)).lineLimit(1)
+                            }
+                            .padding(.horizontal, Layout.macStatusPillPadding)
+                            .frame(height: Layout.macStatusPillHeight)
+                            .background(Capsule().fill(theme.color(tone).opacity(DesignTokens.Opacity.macStatusPillFill)))
+                            .foregroundStyle(theme.color(tone))
+                        }
+                        .buttonStyle(.plain)
+                        .popover(isPresented: $showDetails, arrowEdge: .top) { StatusPopover(shell: shell, close: { showDetails = false }) }
+                        .debugFrame("connection-pill")
+                    }
+                }
             }
             .padding(.leading, Layout.macSidebarRowInset - (Layout.macGearButton - 16) / 2)
             .padding(.trailing, Layout.macSidebarInset + 4)

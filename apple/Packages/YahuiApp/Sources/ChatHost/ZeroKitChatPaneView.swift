@@ -100,6 +100,10 @@ public struct ZeroKitChatPaneContent: View {
     @State private var slashClosedFor: String?
     @State private var mentionClosedFor: String?
     @State private var popupSelectionIndex: Int = 0
+    /// The model or effort option the pointer is on.
+    @State private var hoveredPopupRow: String?
+    /// The pointer over the `/` or `@` popup.
+    @State private var popupPointer = ZeroKitPopupSelection.Pointer()
     @State private var activeChipPopover: String?
     @State private var chipFilterQuery: String = ""
     @State private var settingBusyCategory: String?
@@ -716,91 +720,101 @@ public struct ZeroKitChatPaneContent: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                 } else if let matches = slashMatches, !matches.isEmpty {
-                    let visible = Array(matches.prefix(8))
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(Array(visible.enumerated()), id: \.element.id) { idx, match in
-                                let selected = idx == min(popupSelectionIndex, visible.count - 1)
-                                Button {
-                                    applySlashMatch(match, controller: ctrl)
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: match.item.origin == "skill" ? "sparkles" : "command")
-                                            .font(.caption)
-                                            .foregroundStyle(theme.color(.link))
-                                            .frame(width: 14)
-                                        Text(match.item.text)
-                                            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(theme.color(.text))
-                                        if let hint = match.item.argumentHint, !hint.isEmpty {
-                                            Text(hint)
-                                                .font(.caption2)
-                                                .foregroundStyle(theme.color(.secondary))
-                                        }
-                                        if let desc = match.item.description, !desc.isEmpty {
-                                            Text(desc)
-                                                .font(.caption)
-                                                .foregroundStyle(theme.color(.secondary))
-                                                .lineLimit(1)
-                                        }
-                                        Spacer(minLength: 4)
-                                        if let tag = slashBehaviorTag(match.item.behavior) {
-                                            Text(tag)
-                                                .font(.caption2)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(theme.color(.code), in: Capsule())
-                                                .foregroundStyle(theme.color(.secondary))
-                                        }
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(selected ? theme.color(.link).opacity(0.18) : Color.clear,
-                                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
+                    popupList(count: matches.count, onPick: { applySlashMatch(matches[$0], controller: ctrl) }) { idx in
+                        let match = matches[idx]
+                        HStack(spacing: 8) {
+                            Image(systemName: match.item.origin == "skill" ? "sparkles" : "command")
+                                .font(.caption)
+                                .foregroundStyle(theme.color(.link))
+                                .frame(width: 14)
+                            Text(match.item.text)
+                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(theme.color(.text))
+                            if let hint = match.item.argumentHint, !hint.isEmpty {
+                                Text(hint)
+                                    .font(.caption2)
+                                    .foregroundStyle(theme.color(.secondary))
+                            }
+                            if let desc = match.item.description, !desc.isEmpty {
+                                Text(desc)
+                                    .font(.caption)
+                                    .foregroundStyle(theme.color(.secondary))
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            if let tag = slashBehaviorTag(match.item.behavior) {
+                                Text(tag)
+                                    .font(.caption2)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(theme.color(.code), in: Capsule())
+                                    .foregroundStyle(theme.color(.secondary))
                             }
                         }
-                        .padding(6)
                     }
-                    .frame(maxHeight: 230)
                 }
             } else if activeMentionPopup {
-                let visible = Array(mentionCompleter.candidates.prefix(8))
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(visible.enumerated()), id: \.element.id) { idx, cand in
-                            let selected = idx == min(popupSelectionIndex, visible.count - 1)
-                            Button {
-                                applyMentionCandidate(cand, controller: ctrl)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: cand.isDirectory ? "folder.fill" : "doc.text")
-                                        .font(.caption)
-                                        .foregroundStyle(cand.isDirectory ? theme.color(.link) : theme.color(.secondary))
-                                        .frame(width: 14)
-                                    Text(cand.insertPath + (cand.isDirectory ? "/" : ""))
-                                        .font(.system(size: 12.5, design: .monospaced))
-                                        .foregroundStyle(theme.color(.text))
-                                        .lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(selected ? theme.color(.link).opacity(0.18) : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                let candidates = mentionCompleter.candidates
+                popupList(count: candidates.count, onPick: { applyMentionCandidate(candidates[$0], controller: ctrl) }) { idx in
+                    let cand = candidates[idx]
+                    HStack(spacing: 8) {
+                        Image(systemName: cand.isDirectory ? "folder.fill" : "doc.text")
+                            .font(.caption)
+                            .foregroundStyle(cand.isDirectory ? theme.color(.link) : theme.color(.secondary))
+                            .frame(width: 14)
+                        Text(cand.insertPath + (cand.isDirectory ? "/" : ""))
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundStyle(theme.color(.text))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
                     }
-                    .padding(6)
                 }
-                .frame(maxHeight: 230)
             }
         }
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    /// The `/` and `@` popups' rows, in a list that scrolls: one highlighted row (`ZeroKitPopupSelection`), for the
+    /// keys and the pointer alike, kept in view.
+    private func popupList<Row: View>(count: Int, onPick: @escaping (Int) -> Void,
+                                      @ViewBuilder row: @escaping (Int) -> Row) -> some View {
+        let current = ZeroKitPopupSelection.row(popupSelectionIndex, count: count)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(0..<count, id: \.self) { idx in
+                        Button {
+                            onPick(idx)
+                        } label: {
+                            row(idx)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(popupRowFill(idx == current), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onContinuousHover(coordinateSpace: .global) { phase in
+                            if case .active(let at) = phase, let r = popupPointer.over(row: idx, at: at) {
+                                popupSelectionIndex = r
+                            }
+                        }
+                        .id(idx)
+                    }
+                }
+                .padding(6)
+            }
+            .frame(maxHeight: 230)
+            .onHover { inside in
+                if !inside { popupPointer.left() }
+            }
+            .onChange(of: current) { _, row in proxy.scrollTo(row) }
+        }
+    }
+
+    /// A popup row's fill: the highlighted row's, else none.
+    private func popupRowFill(_ highlighted: Bool) -> Color {
+        highlighted ? theme.color(.link).opacity(0.18) : Color.clear
     }
 
     private func slashBehaviorTag(_ behavior: String?) -> String? {
@@ -1302,6 +1316,7 @@ public struct ZeroKitChatPaneContent: View {
                 set: { val in
                     if val {
                         chipFilterQuery = ""
+                        hoveredPopupRow = nil
                         activeChipPopover = category
                     } else if activeChipPopover == category {
                         activeChipPopover = nil
@@ -1317,6 +1332,7 @@ public struct ZeroKitChatPaneContent: View {
                 switch action {
                 case .menu:
                     chipFilterQuery = ""
+                    hoveredPopupRow = nil
                     activeChipPopover = (activeChipPopover == category) ? nil : category
                 case .terminal(let cmd):
                     runPickerInTerminal(cmd)
@@ -1374,6 +1390,9 @@ public struct ZeroKitChatPaneContent: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(filtered) { opt in
                         let selected = (opt.value == current)
+                        let rowID = "setting:\(category):\(opt.value)"
+                        // One highlighted row: the one under the pointer, else the current option.
+                        let highlighted = hoveredPopupRow.map { $0 == rowID } ?? selected
                         Button {
                             activeChipPopover = nil
                             applySetting(category: category, value: opt.value, activeModelValue: activeModelValue)
@@ -1397,8 +1416,9 @@ public struct ZeroKitChatPaneContent: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(selected ? theme.color(.link).opacity(0.14) : Color.clear,
+                            .background(popupRowFill(highlighted),
                                         in: RoundedRectangle(cornerRadius: 6))
+                            .popupRowHover(rowID, hovered: $hoveredPopupRow)
                         }
                         .buttonStyle(.plain)
                     }
@@ -1533,24 +1553,23 @@ public struct ZeroKitChatPaneContent: View {
     private func movePopupSelection(delta: Int) {
         let count: Int
         if isSlashPopupShowing, let m = slashMatches {
-            count = min(8, m.count)
+            count = m.count
         } else if activeMentionPopup {
-            count = min(8, mentionCompleter.candidates.count)
+            count = mentionCompleter.candidates.count
         } else {
             count = 0
         }
         guard count > 0 else { return }
-        popupSelectionIndex = (popupSelectionIndex + delta + count) % count
+        popupSelectionIndex = ZeroKitPopupSelection.moved(popupSelectionIndex, by: delta, count: count)
     }
 
     private func acceptPopupSelection(controller ctrl: ZeroKitChatController) {
         if isSlashPopupShowing, let m = slashMatches, !m.isEmpty {
-            let visible = Array(m.prefix(8))
-            applySlashMatch(visible[min(popupSelectionIndex, visible.count - 1)], controller: ctrl)
+            applySlashMatch(m[ZeroKitPopupSelection.row(popupSelectionIndex, count: m.count)], controller: ctrl)
         } else if activeMentionPopup {
-            let visible = Array(mentionCompleter.candidates.prefix(8))
-            if !visible.isEmpty {
-                applyMentionCandidate(visible[min(popupSelectionIndex, visible.count - 1)], controller: ctrl)
+            let candidates = mentionCompleter.candidates
+            if !candidates.isEmpty {
+                applyMentionCandidate(candidates[ZeroKitPopupSelection.row(popupSelectionIndex, count: candidates.count)], controller: ctrl)
             }
         }
     }
@@ -1817,6 +1836,20 @@ private struct ZeroKitSubagentPanelState: Equatable {
             && lhs.title == rhs.title
             && lhs.error == rhs.error
             && lhs.session === rhs.session
+    }
+}
+
+extension View {
+    /// A popup row: the whole row takes the pointer and clicks; `hovered` names the row the pointer is on.
+    fileprivate func popupRowHover(_ id: String, hovered: Binding<String?>) -> some View {
+        contentShape(Rectangle())
+            .onHover { inside in
+                if inside {
+                    hovered.wrappedValue = id
+                } else if hovered.wrappedValue == id {
+                    hovered.wrappedValue = nil
+                }
+            }
     }
 }
 
@@ -2174,7 +2207,8 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
                 super.keyDown(with: event)
                 return
             }
-            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            // Only the modifiers a person holds: the arrow keys carry the numeric-pad and function flags, Caps Lock its own.
+            let mods = event.modifierFlags.intersection([.shift, .control, .option, .command])
             if hasPopup && mods.isEmpty {
                 switch event.keyCode {
                 case 125: // Down

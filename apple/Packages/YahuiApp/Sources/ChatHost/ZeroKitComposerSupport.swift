@@ -593,6 +593,43 @@ public final class ZeroKitMentionCompleter {
     }
 }
 
+/// The highlighted row of the `/` and `@` popups: one row, for the keys and the pointer alike. Every row is listed
+/// (the list scrolls); Up and Down move the highlight one row, from the last row to the first and back; the list
+/// scrolls to keep the highlighted row in view. The pointer moving onto a row highlights it (`Pointer`).
+public enum ZeroKitPopupSelection {
+    /// The pointer over the list. Only a move of the pointer highlights the row under it: the list scrolling under a
+    /// resting pointer (the keys moved the highlight) leaves the highlight where the keys put it.
+    public struct Pointer: Equatable {
+        /// Where the pointer was last seen over the list, in the window; nil: not over it.
+        private var at: CGPoint?
+
+        public init() {}
+
+        /// The pointer is over `row` at `point` (in the window): the row to highlight, or nil when the pointer
+        /// has not moved.
+        public mutating func over(row: Int, at point: CGPoint) -> Int? {
+            defer { at = point }
+            return at == point ? nil : row
+        }
+
+        /// The pointer left the list.
+        public mutating func left() {
+            at = nil
+        }
+    }
+
+    /// The row highlighted for `index` among `count` rows (an index past the last row is the last row).
+    public static func row(_ index: Int, count: Int) -> Int {
+        max(0, min(index, count - 1))
+    }
+
+    /// The row highlighted after Up (`delta` -1) or Down (+1) from `index` among `count` rows.
+    public static func moved(_ index: Int, by delta: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return ((row(index, count: count) + delta) % count + count) % count
+    }
+}
+
 /// What attaching files asks of a conversation (`ChatSession`): its limits (nil: it takes no attachments) and the
 /// uploads.
 @MainActor public protocol ZeroKitAttachmentSession: AnyObject {
