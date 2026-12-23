@@ -889,6 +889,10 @@ pub enum Move {
     Type(String),
     /// Press this key: it sends the answer; the dialog should then go.
     Submit(&'static str),
+    /// Press this key: it sends one answer of several and the dialog stays
+    /// for the next one (Codex's queued questions, [`codex::QueueWalk`]);
+    /// read the screen and ask again. A stop after it is `partly_answered`.
+    Sends(&'static str),
     /// The screen still shows what it showed before the last step (not
     /// redrawn yet, or the step did nothing): read it again; after the
     /// caller's wait, give up with [`Walk::stalled`].

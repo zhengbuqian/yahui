@@ -550,6 +550,12 @@ open_enum! {
         /// row's number under a dialog the reader does not know). The
         /// record's answer stands.
         AnswerDiffers => "answer_differs",
+        /// The answers of several questions go one key at a time (Codex's
+        /// queued questions: each Enter sends the one shown), and the walk
+        /// stopped after some had gone: the agent took those, the request
+        /// stays with the questions that are left (the same request id, its
+        /// questions' ids unchanged).
+        PartlyAnswered => "partly_answered",
     }
 }
 

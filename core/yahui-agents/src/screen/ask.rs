@@ -312,7 +312,7 @@ pub(crate) struct Want {
 /// refused before any key: an answer that does not fit (`option_gone`), text
 /// where the form takes none or that does not fit one line
 /// (`text_unsupported`).
-fn wants(questions: &[Question], answers: &[AnswerItem], types_text: bool) -> Result<Vec<Want>, (NotSentReason, &'static str)> {
+pub(crate) fn wants(questions: &[Question], answers: &[AnswerItem], types_text: bool) -> Result<Vec<Want>, (NotSentReason, &'static str)> {
     if answers.len() != questions.len() || answers.iter().any(|a| !questions.iter().any(|q| q.id == a.question_id)) {
         return Err((NotSentReason::OptionGone, "the answers are not one for each question"));
     }

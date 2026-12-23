@@ -53,6 +53,7 @@
     text_unsupported: 'This answer needs text: answer it in the terminal',
     selection_not_confirmed: "Not answered: Yahui couldn't confirm the choice in the terminal",
     answer_differs: '{agent} recorded a different answer than the one chosen. Check the terminal',
+    partly_answered: '{agent} took some of the answers. Answer the rest.',
     not_delivered: 'Not answered: it never reached the machine',
     not_sent: 'Not answered: the connection failed',
     // A launch (03.03 §2.2): why it needs the terminal (`signed_out`, `screen_unknown` above), and an answer or

@@ -20,7 +20,8 @@
     "answer_in_terminal",
     "text_unsupported",
     "selection_not_confirmed",
-    "answer_differs"
+    "answer_differs",
+    "partly_answered"
   ],
   "unavailable": [
     "view_only",

@@ -176,7 +176,13 @@ impl ScreenObs {
 /// The id of the request a dialog is: the same while the same dialog is
 /// shown to the same binding.
 pub(super) fn request_id(token: &str, d: &Dialog) -> RequestId {
-    let fp = format!("{token}\u{1f}{}", d.fingerprint());
+    // Several queued questions are answered from the front: named by the
+    // last one, the request keeps its id while the ones before it go
+    // (a stop after some answers gives the rest back on the same card).
+    let fp = match d.subject.last().filter(|_| several(d)) {
+        Some(last) => format!("{token}\u{1f}queue\u{1f}{}", squash_ws(last)),
+        None => format!("{token}\u{1f}{}", d.fingerprint()),
+    };
     RequestId::from(format!("rq_{}", yahui_agents::follower::short_hash(fp.as_bytes()).trim_start_matches('g')))
 }
 
@@ -301,27 +307,27 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
             in_terminal: None,
         });
     }
-    // Several collapsed questions (answered in the terminal): each one from
-    // the record.
-    let several = d.kind == DialogKind::Question && !d.subject.is_empty() && d.progress.as_deref().is_some_and(|p| p.ends_with(" questions"));
+    // Several collapsed questions: each one from the record, answered
+    // together with the submit option (one after the other in the editor,
+    // [`scr::codex::QueueWalk`]) unless the panel is answered in the terminal.
+    let several = several(d);
+    let queue = several && d.answerable();
+    if queue {
+        options = vec![RequestOption {
+            id: OptionId::from(SUBMIT_OPTION),
+            label: "Submit".into(),
+            kind: OptionKind::Submit,
+            description: None,
+            takes_text: None,
+            scope: None,
+            rule: None,
+            in_terminal: None,
+        }];
+    }
     let questions = if let Some(qs) = paged.clone() {
         qs
     } else if several {
-        let all = record.map(pending_async).unwrap_or_default();
-        // The ones the screen counts (`fill_collapsed`): the last ones.
-        let skip = all.len().saturating_sub(d.subject.len() + 1);
-        all.into_iter()
-            .skip(skip)
-            .enumerate()
-            .map(|(k, (_, mut q))| {
-                q.id = QuestionId::from(format!("q{}", k + 1));
-                for (j, o) in q.options.iter_mut().enumerate() {
-                    o.id = if k == 0 { option_id(j) } else { OptionId::from(format!("q{}o{}", k + 1, j + 1)) };
-                }
-                q.allows_text = None;
-                q
-            })
-            .collect()
+        queued(d, record)
     } else if d.kind == DialogKind::Question {
         vec![Question {
             id: QuestionId::from("q1"),
@@ -378,7 +384,7 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
         types_text: ((paged.is_some() && (d.pages.as_ref().is_some_and(|p| p.types_text) || d.form.as_ref().is_some_and(|f| f.types_text)))
             || (d.opens_with.is_some() && d.answerable() && d.options.iter().any(|o| o.takes_text)))
         .then_some(true),
-        answer_by: paged.is_some().then_some(AnswerBy::Questions),
+        answer_by: (paged.is_some() || queue).then_some(AnswerBy::Questions),
     }
 }
 
@@ -445,6 +451,39 @@ pub(super) fn pending_async(p: &yahui_agents::Projection) -> Vec<(ItemId, Questi
     out
 }
 
+/// Several questions collapsed in Codex's queue panel (filled from the
+/// record: [`fill_collapsed`] puts the ones after the first in `subject`).
+fn several(d: &Dialog) -> bool {
+    d.kind == DialogKind::Question && d.opens_with.is_some() && !d.subject.is_empty() && d.progress.as_deref().is_some_and(|p| p.ends_with(" questions"))
+}
+
+fn squash_ws(t: &str) -> String {
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The questions of several queued ones ([`several`]): the record's
+/// pending ones the panel counts (the last ones), each with an id made of
+/// its call's and its own and option ids made of it, so they stay the same
+/// while the ones before it are answered; a typed answer where Yahui
+/// answers them ("Other", or the text alone on a question without
+/// options: [`scr::codex::QueueWalk`]).
+pub(super) fn queued(d: &Dialog, record: Option<&yahui_agents::Projection>) -> Vec<Question> {
+    let all = record.map(pending_async).unwrap_or_default();
+    let skip = all.len().saturating_sub(d.subject.len() + 1);
+    let answers = d.answerable();
+    all.into_iter()
+        .skip(skip)
+        .map(|(call, mut q)| {
+            q.id = QuestionId::from(format!("{call}/{}", q.id));
+            for (j, o) in q.options.iter_mut().enumerate() {
+                o.id = OptionId::from(format!("{}.o{}", q.id, j + 1));
+            }
+            q.allows_text = answers.then_some(true);
+            q
+        })
+        .collect()
+}
+
 /// Fills a collapsed question from the record: the first pending
 /// question's text and options (numbered as Codex shows them when opened,
 /// with Codex's "Other" last: a typed answer, given in the terminal), the
@@ -484,8 +523,14 @@ pub(super) fn fill_collapsed(d: &mut Dialog, record: Option<&yahui_agents::Proje
             ..Default::default()
         })
         .collect();
-    if d.options.is_empty() {
+    if d.options.is_empty() && n == 1 {
+        // One alone takes typed text in the terminal; one of several is
+        // answered by the queue walk.
         d.answer_in_terminal.get_or_insert("no_options");
+    } else if d.options.is_empty() {
+        // The editor's one row of a question without options, which takes
+        // the typed answer.
+        d.options.push(scr::ShownOption { label: "Type your answer".into(), takes_text: true, ..Default::default() });
     } else {
         let k = d.options.len() as u32 + 1;
         d.options.push(scr::ShownOption { label: "Other".into(), digit: Some(k), key: None, description: None, takes_text: true, ends_agent: false, ..Default::default() });
@@ -1558,6 +1603,9 @@ impl AgentService {
             .and_then(|a| a.option_ids.first())
             .map(|o| o.as_str().to_owned())
             .unwrap_or_else(|| ans.option_id.as_str().to_owned());
+        if several(&d) {
+            return self.answer_queue(adm, d).await;
+        }
         if let Some(open) = d.opens_with {
             // A collapsed question (filled from the record): press the key
             // the screen names, read again, and go on only when the opened
@@ -1756,6 +1804,32 @@ impl AgentService {
         self.answer_walk(&Bound(adm), Box::new(walk), d).await
     }
 
+    /// Answers several queued questions (Codex's panel, `d` the request,
+    /// checked answerable) with the submit option and one answer per
+    /// question (the record's: [`queued`]). Text needs a runtime that
+    /// pastes and is checked as a prompt's is before any key; a
+    /// [`scr::codex::QueueWalk`] does the keys, one answer per Enter.
+    async fn answer_queue(&self, adm: &Admitted, d: Dialog) -> Result<AnswerResult, ApiError> {
+        let ans = adm.answer.as_ref().expect("an answer");
+        if ans.option_id.as_str() != SUBMIT_OPTION {
+            return Err(not_sent(NotSentReason::OptionGone, None, "these questions are answered together, with the submit option"));
+        }
+        let questions = self.with_record(&adm.terminal, |p| queued(&d, p));
+        let paste = self.engine.locate(IdKind::Terminal, adm.terminal.as_str()).is_some_and(|(rt, _)| rt.capabilities.iter().any(|k| k == crate::backend::AGENT_PASTE_CAPABILITY));
+        let mut answers = ans.answers.clone();
+        for a in answers.iter_mut() {
+            if let Some(t) = a.text.as_deref().filter(|t| !t.is_empty()) {
+                if !paste {
+                    return Err(not_sent(NotSentReason::TextUnsupported, None, "this terminal cannot paste the answer's text; answer in the terminal"));
+                }
+                let t = scr::answer_text(t).map_err(|r| refusal(ApiErrorCode::Unknown("invalid_input".into()), &r.word(), "the answer's text cannot be typed"))?;
+                a.text = Some(t);
+            }
+        }
+        let walk = scr::codex::QueueWalk::answer(&d, &questions, &answers).map_err(|(r, m)| not_sent(r, None, m))?;
+        self.answer_walk(&Bound(adm), Box::new(walk), d).await
+    }
+
     /// Drives a walk ([`scr::Walk`]) from the dialog `d` (the request,
     /// checked): each step's keys or paste, a read after [`KEY_SETTLE`],
     /// again until [`PAGE_WAIT`] while the screen shows what it showed
@@ -1788,6 +1862,15 @@ impl AgentService {
                 scr::Move::Type(text) => {
                     debug!(terminal = %t.terminal(), chars = text.chars().count(), "answer walk: paste");
                     if t.input(self, AgentInput::Paste { text }).await.is_err() {
+                        let (r, m) = walk.stalled();
+                        break Err(not_sent(r, None, m));
+                    }
+                    moved = Instant::now();
+                }
+                scr::Move::Sends(k) => {
+                    // One answer of several: the walk goes on to the next.
+                    debug!(terminal = %t.terminal(), key = k, "answer walk: sends one");
+                    if t.input(self, AgentInput::Key { key: k }).await.is_err() {
                         let (r, m) = walk.stalled();
                         break Err(not_sent(r, None, m));
                     }
@@ -2024,11 +2107,11 @@ mod tests {
         // The card takes the text for "Other" (03.03 §9: `types_text`).
         let req = request_of(RequestId::from("rq_1"), "now", &d, Some(f.projection()));
         assert_eq!((req.types_text, req.options[2].takes_text), (Some(true), Some(true)));
-        // Several collapsed questions are answered in the terminal: no text.
+        // Several collapsed questions are answered from the card, typed answers too.
         let (_d2, f2) = async_record(true);
         let mut two = collapsed(2);
         fill_collapsed(&mut two, Some(f2.projection()));
-        assert_eq!(request_of(RequestId::from("rq_2"), "now", &two, Some(f2.projection())).types_text, None);
+        assert_eq!(request_of(RequestId::from("rq_2"), "now", &two, Some(f2.projection())).types_text, Some(true));
         // The opened editor is the question whatever "Other" holds; what it
         // holds is read, so the walk refuses to paste over it.
         let opened = opened_with_other("aux");
@@ -2101,9 +2184,11 @@ mod tests {
         let (_d, f) = async_calls(&[("call_1", first), ("call_2", first)], &[]);
         let mut d = collapsed(2);
         fill_collapsed(&mut d, Some(f.projection()));
-        assert_eq!((d.question.as_deref(), d.answer_in_terminal), (Some("Which color?"), Some("multiple_questions")));
+        assert_eq!((d.question.as_deref(), d.answer_in_terminal), (Some("Which color?"), None));
         let req = request_of(RequestId::from("rq_3"), "now", &d, Some(f.projection()));
         assert_eq!(req.questions.len(), 2);
+        // The same question in two calls: two questions, two ids.
+        assert_ne!(req.questions[0].id, req.questions[1].id);
         // Three pending in the record, two on the screen: the last two.
         let (_d, f) = async_calls(&[("call_1", first), ("call_2", second), ("call_3", first)], &[]);
         let mut d = collapsed(2);
@@ -2188,14 +2273,36 @@ mod tests {
         assert_eq!(d.answer_in_terminal, Some("question_not_in_record"));
         let req = request_of(RequestId::from("rq_1"), "now", &d, None);
         assert_eq!(req.unavailable, Some(UnavailableReason::AnswerInTerminal));
-        // Two in both: a card with both questions, answered in the terminal.
+        // Two in both: a card with both questions, answered from it.
         let (_d, f) = async_record(true);
         let mut d = collapsed(2);
         fill_collapsed(&mut d, Some(f.projection()));
         let req = request_of(RequestId::from("rq_2"), "now", &d, Some(f.projection()));
         assert_eq!(req.questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["Which color?", "Any title?"]);
-        assert_eq!(req.unavailable, Some(UnavailableReason::AnswerInTerminal));
-        assert_eq!(req.unavailable_detail.as_deref(), Some("multiple_questions"));
+        assert_eq!((req.unavailable, req.answer_by), (None, Some(AnswerBy::Questions)));
+    }
+
+    #[test]
+    fn four_queued_questions_are_one_card_whose_id_and_question_ids_survive_answers() {
+        let qs = r#"[{"title":"Colour — Which colour?","options":["Red","Blue"]},{"title":"Shape — Which shape?","options":["Circle","Square"]},{"title":"Name — What name?"},{"title":"Size — Which size?","options":["Small","Large"]}]"#;
+        let (_d, f) = async_calls(&[("call_q", qs)], &[]);
+        let mut d = collapsed(4);
+        fill_collapsed(&mut d, Some(f.projection()));
+        assert!(d.answerable(), "{d:?}");
+        let req = request_of(request_id("tok", &d), "now", &d, Some(f.projection()));
+        assert_eq!((req.unavailable.clone(), req.answer_by.clone(), req.types_text), (None, Some(AnswerBy::Questions), Some(true)));
+        assert_eq!(req.options.iter().map(|o| (o.id.as_str(), o.kind.clone())).collect::<Vec<_>>(), [("submit", OptionKind::Submit)]);
+        assert_eq!(req.questions.iter().map(|q| (q.text.as_str(), q.options.len(), q.allows_text)).collect::<Vec<_>>(),
+            [("Colour — Which colour?", 2, Some(true)), ("Shape — Which shape?", 2, Some(true)), ("Name — What name?", 0, Some(true)), ("Size — Which size?", 2, Some(true))]);
+        // Two answered (the panel counts two): the same request, the same ids for the two left.
+        let (_d2, f2) = async_calls(&[("call_q", qs)], &[("call_q", 0, "Colour — Which colour?", "Red"), ("call_q", 1, "Shape — Which shape?", "Square")]);
+        let mut left = collapsed(2);
+        fill_collapsed(&mut left, Some(f2.projection()));
+        let rest = request_of(request_id("tok", &left), "now", &left, Some(f2.projection()));
+        assert_eq!(request_id("tok", &left), request_id("tok", &d));
+        let ids = |r: &Request| r.questions.iter().map(|q| q.id.to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&rest), ids(&req)[2..].to_vec());
+        assert_eq!(rest.answer_by, Some(AnswerBy::Questions));
     }
 
     /// A Claude Code record whose last call asks two questions (Test Run's

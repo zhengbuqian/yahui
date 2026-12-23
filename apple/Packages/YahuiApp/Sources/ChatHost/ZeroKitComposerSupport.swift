@@ -423,6 +423,7 @@ public struct ZeroKitCommandCatalog: Equatable, Sendable {
         case "text_unsupported": "This answer needs text: answer it in the terminal"
         case "selection_not_confirmed": "Not answered: Yahui couldn't confirm the choice in the terminal"
         case "answer_differs": "{agent} recorded a different answer than the one chosen. Check the terminal"
+        case "partly_answered": "{agent} took some of the answers. Answer the rest."
         case "not_delivered": "Not answered: it never reached the machine"
         case "not_sent": "Not answered: the connection failed"
         case "first_run_setup": "{agent} shows its first-run setup: finish it in the terminal"

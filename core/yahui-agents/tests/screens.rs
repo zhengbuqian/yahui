@@ -183,9 +183,9 @@ fn codex_async_question_collapsed() {
     // Without the panel's header it is not the queue.
     let s = Screen::from_ansi(&raw.replacen("Queued follow-up inputs", "Something else", 1));
     assert_eq!(codex::read(&s), ScreenState::Input { input: InputBox::Empty });
-    // Two questions: answered in the terminal.
+    // Two questions: answered from one card, one after the other (`codex::QueueWalk`).
     let two = dialog(codex::read(&ansi("codex", "async-two-queued")));
-    assert_eq!((two.progress.as_deref(), two.answer_in_terminal), (Some("2 questions"), Some("multiple_questions")));
+    assert_eq!((two.progress.as_deref(), two.answer_in_terminal), (Some("2 questions"), None));
     // Answered: the queue is gone, the box is back ("↪ Re: …" in the transcript).
     assert_eq!(codex::read(&ansi("codex", "async-answered")), ScreenState::Input { input: InputBox::Empty });
 }
@@ -206,7 +206,7 @@ fn codex_async_question_live_172() {
             assert_eq!(d.answer_in_terminal, None, "{name}");
         }
         let two = dialog(codex::read(&read("codex", "live172-two-queued")));
-        assert_eq!((two.progress.as_deref(), two.answer_in_terminal), (Some("2 questions"), Some("multiple_questions")));
+        assert_eq!((two.progress.as_deref(), two.answer_in_terminal), (Some("2 questions"), None));
         // Opened with ⇧← (one of two, then the last): answerable as shown.
         let e = dialog(codex::read(&read("codex", "live172-editor-1of2")));
         assert_eq!((e.question.as_deref(), e.progress.as_deref()), (Some("Pick a colour"), Some("1 of 2")));
@@ -246,7 +246,7 @@ fn codex_async_question_editor() {
     // A question without options: typed only.
     let d = dialog(codex::read(&text("codex", "async-freeform")));
     assert_eq!(d.question.as_deref(), Some("What title should the poster have?"));
-    assert!(d.options.is_empty());
+    assert_eq!((labels(&d), d.options[0].takes_text, d.options[0].description.as_deref()), (vec!["Type your answer"], true, None));
     assert_eq!((d.progress.as_deref(), d.answer_in_terminal), (Some("2 of 2"), Some("no_options")));
 }
 
@@ -267,7 +267,8 @@ fn codex_async_question_editor() {
 fn codex_v177_four_async_questions() {
     let d = dialog(codex::read(&text("codex", "v177-async4-queued")));
     assert_eq!((d.kind, d.progress.as_deref(), d.opens_with), (DialogKind::Question, Some("4 questions"), Some("shift+left")));
-    assert_eq!(d.answer_in_terminal, Some("multiple_questions"));
+    // Answered from one card (`codex::QueueWalk`): no reason of its own.
+    assert_eq!(d.answer_in_terminal, None);
     for (name, progress, question, options) in [
         ("v177-async4-1of4", Some("1 of 4"), "Colour — Which colour should the test card use?", &["Red", "Blue", "Other"][..]),
         ("v177-async4-4of4", Some("4 of 4"), "Size — Which size should it be?", &["Small", "Large", "Other"][..]),
@@ -280,11 +281,16 @@ fn codex_v177_four_async_questions() {
         assert_eq!((d.progress.as_deref(), d.question.as_deref(), labels(&d)), (progress, Some(question), options.to_vec()), "{name}");
         assert!(d.answerable() && d.selected == Some(0) && d.options[options.len() - 1].takes_text, "{name}");
     }
-    // The text field, empty (faint placeholder) and holding pasted text.
-    for (s, progress) in [(text("codex", "v177-async4-3of4-text"), "3 of 4"), (ansi("codex", "v177-async4-3of4-text"), "3 of 4"), (text("codex", "v177-async4-text-typed"), "2 of 3")] {
+    // The text field, empty (faint placeholder) and holding pasted text:
+    // one row that takes text, the text as its description.
+    for (s, progress, held) in [
+        (text("codex", "v177-async4-3of4-text"), "3 of 4", None),
+        (ansi("codex", "v177-async4-3of4-text"), "3 of 4", None),
+        (text("codex", "v177-async4-text-typed"), "2 of 3", Some("violet test")),
+    ] {
         let d = dialog(codex::read(&s));
         assert_eq!(d.question.as_deref(), Some("Name — What short name should the test card have?"));
-        assert!(d.options.is_empty());
+        assert_eq!((labels(&d), d.options[0].takes_text, d.options[0].description.as_deref(), d.selected), (vec!["Type your answer"], true, held, Some(0)));
         assert_eq!((d.progress.as_deref(), d.answer_in_terminal), (Some(progress), Some("no_options")));
     }
     // Every question answered: the editor is gone, the turn still runs.

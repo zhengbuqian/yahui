@@ -65,7 +65,7 @@
 
 use super::composer::{self, Composer, Placeholder};
 use super::*;
-use yahui_protocol::agent::{NotSentReason, OptionKind, Question};
+use yahui_protocol::agent::{AnswerItem, NotSentReason, OptionKind, Question};
 
 const HINT_APPROVAL: &str = "Press enter to confirm or esc to cancel";
 
@@ -473,10 +473,9 @@ fn queued_questions(s: &Screen) -> Option<Dialog> {
     // view is open (`ChatWidget::handle_question_key` at `rust-v0.172.0`):
     // a draft in the box (or a box a text-only read cannot tell from the
     // placeholder) is kept and does not change what the key does. A menu
-    // over the box would take the key.
-    let answer_in_terminal = if n > 1 {
-        Some("multiple_questions")
-    } else if opens_with.is_none() {
+    // over the box would take the key. Several questions are answered one
+    // after the other in the editor the key opens ([`QueueWalk`]).
+    let answer_in_terminal = if opens_with.is_none() {
         Some("open_key_unknown")
     } else if matches!(input(s), ScreenState::Menu { .. }) {
         Some("menu_open")
@@ -513,10 +512,13 @@ fn queued_questions(s: &Screen) -> Option<Dialog> {
 /// "Other" ([`OtherWalk`]) replaces its label on the row; the row is read
 /// as "Other" all the same, the text as its description.
 fn question_editor(s: &Screen, h: usize) -> ScreenState {
+    // A question without options (observed 0.177.3) shows one text field,
+    // "Type your answer" (faint) until text is pasted: read as one row that
+    // takes text ([`FIELD`]), the text it holds as its description.
+    let mut field = None;
     let (first, opts) = match options_above(s, h) {
         Some(x) => x,
         None => {
-            // No options: the text field ("Type your answer").
             let mut i = h;
             while i > 0 && s.rows[i - 1].is_blank() {
                 i -= 1;
@@ -524,6 +526,12 @@ fn question_editor(s: &Screen, h: usize) -> ScreenState {
             if i == 0 {
                 return ScreenState::Unknown { why: "question_without_header" };
             }
+            let row = s.text(i - 1);
+            let t = row.trim();
+            let col = row.chars().count() - row.trim_start().chars().count();
+            // The placeholder is faint; a text-only read takes its words for it.
+            let placeholder = t == FIELD && s.rows[i - 1].faint_from(col) != Some(false);
+            field = Some((!placeholder).then(|| squash(t)));
             (i - 1, Vec::new())
         }
     };
@@ -584,8 +592,15 @@ fn question_editor(s: &Screen, h: usize) -> ScreenState {
             }
         })
         .collect();
-    let selected = opts.iter().position(|o| o.0);
-    let answer_in_terminal = if options.is_empty() {
+    let mut options = options;
+    let mut selected = opts.iter().position(|o| o.0);
+    if let Some(held) = field {
+        options.push(ShownOption { label: FIELD.into(), takes_text: true, description: held, ..Default::default() });
+        selected = Some(0);
+    }
+    // A question that takes typed text only: one queued alone is answered
+    // in the terminal; one of several by [`QueueWalk`].
+    let answer_in_terminal = if !options.iter().any(|o| o.digit.is_some()) {
         Some("no_options")
     } else if selected.is_none() {
         Some("selection_unreadable")
@@ -1539,6 +1554,197 @@ impl Walk for OtherWalk {
             OtherAt::Start | OtherAt::Moving => (NotSentReason::SelectionNotConfirmed, "the selection did not land on \"Other\"; nothing was sent"),
             OtherAt::Typed => (NotSentReason::AnswerInTerminal, "the typed text did not show in \"Other\"; nothing was sent: finish in the terminal"),
             OtherAt::Sent => (NotSentReason::AnswerInTerminal, "the answer was already sent"),
+        }
+    }
+}
+
+/// The row of a question without options in the question editor
+/// ([`question_editor`]): the words of its placeholder.
+const FIELD: &str = "Type your answer";
+
+/// Why a queue walk stopped after the agent took some of the answers.
+const PARTLY: &str = "Codex took some of the answers; the questions left stay on the card";
+
+/// Answering several queued questions (`request_user_input_async`) from one
+/// card in the question editor (observed 0.177.3: four questions, one
+/// without options, 120 columns):
+///
+/// - the panel's key ("⇧← to answer") opens the editor at "1 of N" on the
+///   first question;
+/// - Enter answers the question shown, and Codex takes that answer at once;
+///   the editor then shows the next one at "1 of N-1" (no "k of N" row with
+///   one left), and closes after the last;
+/// - an option: the arrows onto it, then Enter; typed text on a question
+///   with options: the cursor onto "Other", the paste (it takes the label's
+///   place), the row read back, Enter; on a question without options: the
+///   paste into its field, the field read back, Enter.
+///
+/// Each page is checked against the record's question before any key on
+/// it (its text, its options and "Other", or the field; the "1 of N" row);
+/// at the first screen it does not expect the walk presses nothing more.
+/// Each Enter sends, so a stop after one has gone is `partly_answered`
+/// and the request stays with the questions left. The last Enter is the
+/// walk's [`Move::Submit`]: done when the editor went. The editor's keys
+/// that move between pages are not used: they were seen only on pages with
+/// nothing typed, and the one back from the first page leaves the editor,
+/// so no check of every page goes before the first Enter.
+#[derive(Debug, Clone)]
+pub struct QueueWalk {
+    open: &'static str,
+    questions: Vec<Question>,
+    wants: Vec<ask::Want>,
+    /// Answers sent (each Enter but the last).
+    taken: usize,
+    at: QueueAt,
+    before: Option<Dialog>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueueAt {
+    Panel,
+    /// The key that opens the editor, or an Enter that sent, went: the
+    /// next page is due.
+    Arriving,
+    /// The arrows went to this row.
+    Moving(usize),
+    /// The text was pasted into this row.
+    Typed(usize),
+}
+
+impl QueueWalk {
+    /// The walk that answers the collapsed panel `d` (filled from the
+    /// record: "N questions" and the key that opens it) asking `questions`
+    /// with `answers` (one per question; text prepared with
+    /// [`super::answer_text`]). Refused before any key as [`ask::wants`]
+    /// says, or when the panel does not count these questions.
+    pub fn answer(d: &Dialog, questions: &[Question], answers: &[AnswerItem]) -> Result<QueueWalk, (NotSentReason, &'static str)> {
+        let counted = d.progress.as_deref() == Some(format!("{} questions", questions.len()).as_str());
+        let Some(open) = d.opens_with.filter(|_| counted && questions.len() > 1) else {
+            return Err((NotSentReason::AnswerInTerminal, "the panel does not show these questions; answer in the terminal"));
+        };
+        let wants = ask::wants(questions, answers, true)?;
+        Ok(QueueWalk { open, questions: questions.to_vec(), wants, taken: 0, at: QueueAt::Panel, before: None })
+    }
+
+    /// The answers Codex took so far.
+    pub fn taken(&self) -> usize {
+        self.taken
+    }
+
+    /// `d` is the editor at the question due: the first not answered, at
+    /// "1 of <left>" (no such row when one is left).
+    fn shows(&self, d: &Dialog) -> bool {
+        let Some(q) = self.questions.get(self.taken) else { return false };
+        let left = self.questions.len() - self.taken;
+        let rows = if q.options.is_empty() {
+            d.options.len() == 1 && d.options[0].takes_text && d.options[0].label == FIELD
+        } else {
+            d.options.len() == q.options.len() + 1
+                && d.options.iter().zip(&q.options).all(|(o, x)| !o.takes_text && squash(&o.label) == squash(&x.label))
+                && d.options.last().is_some_and(|o| o.takes_text && o.label == "Other")
+        };
+        d.kind == DialogKind::Question
+            && d.opens_with.is_none()
+            && d.form.is_none()
+            && d.progress == (left > 1).then(|| format!("1 of {left}"))
+            && d.question.as_deref().map(squash) == Some(squash(&q.text))
+            && rows
+    }
+
+    /// Stops: `partly_answered` once an answer went, else `why`.
+    fn stop(&self, why: (NotSentReason, &'static str)) -> Move {
+        let (r, m) = if self.taken > 0 { (NotSentReason::PartlyAnswered, PARTLY) } else { why };
+        Move::Stop(r, m)
+    }
+
+    /// Enter on the page `d`: one answer sent, or the last one.
+    fn enter(&mut self, d: &Dialog) -> Move {
+        self.before = Some(d.clone());
+        if self.taken + 1 == self.questions.len() {
+            return Move::Submit("enter");
+        }
+        self.taken += 1;
+        self.at = QueueAt::Arriving;
+        Move::Sends("enter")
+    }
+
+    /// The step on the page of the question due (`d` shows it).
+    fn on_page(&mut self, d: &Dialog) -> Move {
+        const MOVED: (NotSentReason, &str) = (NotSentReason::SelectionNotConfirmed, "the selection did not land on the answer; nothing more was pressed");
+        let w = self.wants[self.taken].clone();
+        let target = match (w.choices.as_slice(), &w.text) {
+            ([i], None) => *i,
+            ([], Some(_)) => d.options.len() - 1,
+            _ => return self.stop((NotSentReason::OptionGone, "a question takes one of its options or text")),
+        };
+        let held = d.options[target].description.as_deref().filter(|_| d.options[target].takes_text);
+        if let QueueAt::Typed(row) = self.at {
+            let t = w.text.as_deref().unwrap_or_default();
+            return match held {
+                Some(h) if row == target && d.selected == Some(row) && ask::bare(h) == ask::bare(t) => self.enter(d),
+                None => Move::Again,
+                Some(_) => self.stop((NotSentReason::AnswerInTerminal, "the answer's row does not show the text Yahui typed; nothing was sent: finish in the terminal")),
+            };
+        }
+        if let QueueAt::Moving(row) = self.at {
+            if d.selected != Some(row) {
+                return if self.before.as_ref() == Some(d) { Move::Again } else { self.stop(MOVED) };
+            }
+        }
+        if held.is_some() {
+            return self.stop((NotSentReason::AnswerInTerminal, "the question holds text typed in the terminal; finish in the terminal"));
+        }
+        match d.selected {
+            Some(c) if c == target => match w.text {
+                Some(t) => {
+                    self.at = QueueAt::Typed(target);
+                    self.before = Some(d.clone());
+                    Move::Type(t)
+                }
+                None => self.enter(d),
+            },
+            Some(c) => {
+                self.at = QueueAt::Moving(target);
+                self.before = Some(d.clone());
+                Move::Keys(arrows_for(d, c, target))
+            }
+            None => self.stop((NotSentReason::SelectionNotConfirmed, "the selection is not readable")),
+        }
+    }
+}
+
+impl Walk for QueueWalk {
+    fn next(&mut self, s: &ScreenState) -> Move {
+        if self.at == QueueAt::Panel {
+            return match s.dialog().filter(|d| d.opens_with == Some(self.open)) {
+                Some(d) => {
+                    self.before = Some(d.clone());
+                    self.at = QueueAt::Arriving;
+                    Move::Keys(vec![self.open])
+                }
+                None => Move::Stop(NotSentReason::RequestGone, "the questions went away"),
+            };
+        }
+        let Some(d) = s.dialog() else {
+            return self.stop((NotSentReason::RequestGone, "the questions went away"));
+        };
+        if !self.shows(d) {
+            if self.before.as_ref() == Some(d) {
+                return Move::Again;
+            }
+            return self.stop((NotSentReason::AnswerInTerminal, "the question shown is not the one the record asks next; nothing was sent: finish in the terminal"));
+        }
+        self.on_page(d)
+    }
+
+    fn stalled(&self) -> (NotSentReason, &'static str) {
+        if self.taken > 0 {
+            return (NotSentReason::PartlyAnswered, PARTLY);
+        }
+        match self.at {
+            QueueAt::Panel | QueueAt::Arriving => (NotSentReason::AnswerInTerminal, "the question editor did not open as Yahui expected; nothing was sent: finish in the terminal"),
+            QueueAt::Moving(_) => (NotSentReason::SelectionNotConfirmed, "the selection did not land on the answer; nothing was sent"),
+            QueueAt::Typed(_) => (NotSentReason::AnswerInTerminal, "the typed text did not show; nothing was sent: finish in the terminal"),
         }
     }
 }
