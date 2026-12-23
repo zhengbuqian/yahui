@@ -97,6 +97,43 @@ public enum ZeroKitRequestForm {
         }
     }
 
+    /// The kicker's line: the kicker, the title when there is one, and the sub-agent that asks.
+    public static func heading(_ r: Request, agentName: String) -> String {
+        let k = kicker(r, agentName: agentName)
+        return [k, r.title.isEmpty || r.title == k ? nil : r.title, r.requester.map { "from \($0)" }].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// How loud an option's button is: one primary per card (its first affirmative option), the other affirmative
+    /// ones quiet and tinted, a refusal in the danger tint (never louder than the primary), the rest plain.
+    public enum Tone: Equatable, Sendable { case primary, secondary, deny, plain }
+
+    public static func affirmative(_ o: Option) -> Bool { o.kind?.contains("allow") == true && !o.inTerminal }
+
+    public static func tone(_ r: Request, _ o: Option) -> Tone {
+        if affirmative(o) { return r.options.first(where: affirmative)?.id == o.id ? .primary : .secondary }
+        if (o.kind?.hasPrefix("reject") == true || o.kind?.hasPrefix("decline") == true) && r.kind != "question" { return .deny }
+        return .plain
+    }
+
+    /// What the form says about its answer: on its way, sent and waiting for the agent's record to take the
+    /// request away, sent but the request still open after `confirmWait`, or refused (with the reason).
+    public enum Status: Equatable, Sendable {
+        case answering(String), waiting(String), notConfirmed(String), refused(String)
+        public var text: String {
+            switch self { case .answering(let t), .waiting(let t), .notConfirmed(let t), .refused(let t): t }
+        }
+        /// Drawn with a spinner: the answer is still on its way.
+        public var inFlight: Bool {
+            switch self { case .answering, .waiting: true; case .notConfirmed, .refused: false }
+        }
+    }
+
+    /// How long a delivered answer waits for its request to leave before it says "not confirmed".
+    public static let confirmWait: TimeInterval = 4
+
+    /// A plan to read: none, its Markdown, being read, or a read that failed (Retry reads it again).
+    public enum PlanState: Equatable, Sendable { case none, text(String), loading, failed }
+
     /// Chosen only in the terminal (`in_terminal`), or text the source cannot type (`takes_text` without
     /// `types_text`): a press opens the terminal and answers nothing.
     public static func opensTerminal(_ r: Request, _ o: Option) -> Bool { o.inTerminal || (o.takesText && !r.typesText) }
@@ -301,8 +338,20 @@ public enum ZeroKitRequestForm {
     public private(set) var capabilities = ZeroKitChatTimeline.CapabilitiesState()
     public private(set) var agentName = "The agent"
     public private(set) var drafts: [String: Form.Draft] = [:]
-    /// The request whose answer is on its way.
-    public private(set) var sending: String?
+
+    /// The answer on its way: sent (`delivered`), it waits until its request leaves; still there after
+    /// `confirmWait`, it is `late` and the form can be answered again.
+    public struct Inflight: Equatable, Sendable {
+        public let requestId: String
+        public let optionId: String
+        public let label: String
+        public var delivered = false
+        public var late = false
+    }
+    public private(set) var inflight: Inflight?
+    /// The forms wait for the answer on its way.
+    public var busy: Bool { inflight.map { !$0.late } ?? false }
+    @ObservationIgnored public var confirmWait: TimeInterval = Form.confirmWait
     /// A refused answer's reason, by request: the form stays as it was.
     public private(set) var refusals: [String: String] = [:]
     /// Touch: the dock folded to one line (the conversation shows; nothing chosen or typed is lost).
@@ -315,12 +364,20 @@ public enum ZeroKitRequestForm {
     @ObservationIgnored public var onTerminal: (() -> Void)?
     @ObservationIgnored public var onOpenURL: ((String) -> Void)?
     @ObservationIgnored private var planDocs: [String: ZeroKitChatController] = [:]
+    /// Each request's plan: its own, else the plan of the tool call it is about.
+    public private(set) var plans: [String: ZeroKitChatTimeline.PlanBody] = [:]
+    /// Plans read by reference, by request: the reference read and how far the read is.
+    private struct PlanRead { let ref: ZeroKitChatTimeline.ContentRef; var text: String?; var failed = false }
+    private var planReads: [String: PlanRead] = [:]
+    /// Reads a body by reference whole, as text.
+    @ObservationIgnored public var readText: ((ZeroKitChatTimeline.ContentRef) async throws -> String)?
 
     public init() {}
 
     /// The conversation's header changed: its requests, capabilities and agent. A request that left takes its
-    /// form along.
-    public func update(_ header: ZeroKitChatTimeline.HeaderState) {
+    /// form along. `toolPlan`: the plan of a tool call, when the conversation holds it.
+    public func update(_ header: ZeroKitChatTimeline.HeaderState,
+                       toolPlan: (String) -> ZeroKitChatTimeline.PlanBody? = { _ in nil }) {
         if pending != header.requests { pending = header.requests }
         if capabilities != header.capabilities { capabilities = header.capabilities }
         let name = (header.agentName ?? "").isEmpty ? "The agent" : header.agentName!
@@ -330,8 +387,59 @@ public enum ZeroKitRequestForm {
         if refusals.keys.contains(where: { !ids.contains($0) }) { refusals = refusals.filter { ids.contains($0.key) } }
         planDocs = planDocs.filter { ids.contains($0.key) }
         if let s = sheet, !ids.contains(s) { sheet = nil }
-        if let s = sending, !ids.contains(s) { sending = nil }
+        // Answered: the request left. An answer not sent yet stays on its way until its receipt.
+        if let f = inflight, f.delivered, !ids.contains(f.requestId) { inflight = nil }
         if pending.isEmpty && collapsed { collapsed = false }
+        var found: [String: ZeroKitChatTimeline.PlanBody] = [:]
+        for r in pending where r.kind == "plan_approval" || r.kind == "mode_exit" {
+            if let p = r.plan ?? r.toolCallId.flatMap(toolPlan) { found[r.id] = p }
+        }
+        if plans != found { plans = found }
+        if planReads.keys.contains(where: { found[$0]?.content != planReads[$0]?.ref }) {
+            planReads = planReads.filter { found[$0.key]?.content == $0.value.ref }
+        }
+        for (id, p) in found where p.text == nil && planReads[id] == nil {
+            if let ref = p.content { readPlan(id, ref) }
+        }
+    }
+
+    /// The plan of `r` to read: carried as text, else read by its reference (Loading only while the read is in
+    /// flight; failed, Retry).
+    public func planState(_ r: Form.Request) -> Form.PlanState {
+        guard let p = plans[r.id] else { return .none }
+        if let t = p.text { return .text(t) }
+        guard let read = planReads[r.id] else { return p.content == nil ? .none : .loading }
+        if let t = read.text { return .text(t) }
+        return read.failed ? .failed : .loading
+    }
+
+    public func planText(_ r: Form.Request) -> String? {
+        if case .text(let t) = planState(r) { return t }
+        return nil
+    }
+
+    public func retryPlan(_ r: Form.Request) {
+        guard let read = planReads[r.id], read.failed else { return }
+        readPlan(r.id, read.ref)
+    }
+
+    private func readPlan(_ id: String, _ ref: ZeroKitChatTimeline.ContentRef) {
+        planReads[id] = PlanRead(ref: ref)
+        guard let readText else { planReads[id]?.failed = true; return }
+        Task { @MainActor [weak self] in
+            let text = try? await readText(ref)
+            guard let self, self.planReads[id]?.ref == ref else { return }
+            if let text { self.planReads[id]?.text = text } else { self.planReads[id]?.failed = true }
+        }
+    }
+
+    /// What the form of `r` says about its answer.
+    public func status(_ r: Form.Request) -> Form.Status? {
+        if let f = inflight, f.requestId == r.id {
+            if f.late { return .notConfirmed("\(f.label) · sent, not confirmed: the request is still open") }
+            return f.delivered ? .waiting("\(f.label) · sent, waiting for \(agentName)…") : .answering("Answering · \(f.label)…")
+        }
+        return refusals[r.id].map(Form.Status.refused)
     }
 
     public func mode(_ r: Form.Request) -> Form.Mode { Form.mode(r, capabilities: capabilities, agentName: agentName) }
@@ -374,23 +482,38 @@ public enum ZeroKitRequestForm {
         case .none: return
         case .terminal: onTerminal?()
         case .send(let a):
-            guard sending == nil, let send else { return }
-            sending = a.requestId
+            guard !busy, let send else { return }
+            let req = pending.first { $0.id == a.requestId }
+            let label = req?.options.first { $0.id == a.optionId }?.label ?? a.optionId
+            inflight = Inflight(requestId: a.requestId, optionId: a.optionId, label: label)
             refusals[a.requestId] = nil
             let r = await send(a)
-            if sending == a.requestId { sending = nil }
-            if r.receipt == "refused" {
-                refusals[a.requestId] = ZeroKitCommandCatalog.reasonDescription(r.reason, agentName: agentName, fallback: r.message).text
-            } else if let req = pending.first(where: { $0.id == a.requestId }) {
-                // A typed answer whose secrecy cannot be read is not kept once it went (03.03 §6, `secret_unknown`).
-                edit(req.id) { d in for q in req.questions where q.secretUnknown { d.other[q.id] = nil } }
+            guard inflight?.requestId == a.requestId else { return }
+            switch r.receipt {
+            case "delivered", "pending":
+                if let req {
+                    // A typed answer whose secrecy cannot be read is not kept once it went (03.03 §6, `secret_unknown`).
+                    edit(req.id) { d in for q in req.questions where q.secretUnknown { d.other[q.id] = nil } }
+                }
+                guard pending.contains(where: { $0.id == a.requestId }) else { inflight = nil; return }
+                inflight?.delivered = true
+                let wait = confirmWait
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard let self, self.inflight?.requestId == a.requestId, self.inflight?.delivered == true else { return }
+                    self.inflight?.late = true
+                }
+            default:
+                inflight = nil
+                let reason = r.receipt == "unknown" ? "outcome_unknown" : r.reason
+                refusals[a.requestId] = ZeroKitCommandCatalog.reasonDescription(reason, agentName: agentName, fallback: r.message).text
             }
         }
     }
 
     /// The plan of `r` as a document of its own, drawn by the chat's Markdown drawing: a chat of one message.
     public func planDocument(_ r: Form.Request) -> ZeroKitChatController? {
-        guard let text = r.plan else { return nil }
+        guard let text = planText(r) else { return nil }
         if let c = planDocs[r.id] { return c }
         let c = ZeroKitChatController(machineId: "plan", paneId: "plan:\(r.id)", model: nil)
         c.showsRequestsInNativeDock = true

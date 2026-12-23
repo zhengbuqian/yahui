@@ -54,7 +54,7 @@ import SwiftUI
             ZeroKitRequestKicker(request: r, agentName: requests.agentName, index: index, total: requests.pending.count,
                                  theme: theme, metrics: metrics)
             ZeroKitRequestSubject(request: r, requests: requests, theme: theme, metrics: metrics,
-                                  onOpenPlan: r.plan == nil ? nil : { plan = r.id })
+                                  onOpenPlan: { plan = r.id })
             ZeroKitRequestControls(request: r, requests: requests, theme: theme, metrics: metrics, questionsMaxHeight: 220)
         }
         .padding(12)

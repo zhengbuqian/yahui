@@ -11,11 +11,13 @@ struct ZeroKitRequestFormTests {
     typealias Form = ZeroKitRequestForm
 
     /// A chat whose live state holds `requests` (JSON objects), answerable from here.
-    static func chat(_ requests: [String], answerable: Bool = true) -> ZeroKitChatController {
+    static func chat(_ requests: [String], answerable: Bool = true, upserts: [String] = [],
+                     prepare: (ZeroKitChatController) -> Void = { _ in }) -> ZeroKitChatController {
         let c = ZeroKitChatController(machineId: "machine-a", paneId: "p1", model: nil)
+        prepare(c)
         let caps = answerable ? #"{"available":["request.answer"],"unavailable":{}}"# : #"{"available":[],"unavailable":{"request.answer":"answer_in_terminal"}}"#
         c.applyPush(.apply(headerJSON: #"{"info":{"title":"Requests"},"capabilities":"# + caps + #","live":{"requests":["#
-                           + requests.joined(separator: ",") + "]}}", upserts: [], removed: []))
+                           + requests.joined(separator: ",") + "]}}", upserts: upserts, removed: []))
         return c
     }
 
@@ -23,6 +25,11 @@ struct ZeroKitRequestFormTests {
     static let text = #"{"id":"r2","kind":"question","types_text":true,"questions":[{"id":"q1","text":"Which branch?","allows_text":true,"options":[{"id":"c1","label":"main"},{"id":"c2","label":"Other"}]}],"options":[{"id":"c1","label":"main","kind":"submit"},{"id":"c2","label":"Other","kind":"other","takes_text":true},{"id":"esc","label":"Cancel","kind":"cancel"}]}"#
     static let questions = #"{"id":"r3","kind":"question","answer_by":"questions","types_text":true,"questions":[{"id":"q1","text":"Which?","multi_select":true,"allows_text":true,"options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]},{"id":"q2","text":"When?","allows_text":true,"options":[{"id":"now","label":"Now"},{"id":"later","label":"Later"}]}],"options":[{"id":"submit","label":"Submit answers","kind":"submit"},{"id":"decline","label":"Chat about this","kind":"decline"}]}"#
     static let plan = ##"{"id":"r4","kind":"plan_approval","title":"Ready?","types_text":true,"deadline":"2026-12-01T10:05:00Z","default_option":"p2","subject":{"plan":{"text":"# Plan\n\n1. First step\n2. Second step\n"}},"options":[{"id":"p1","label":"Yes","kind":"allow_once"},{"id":"p2","label":"Keep planning","kind":"reject_once","takes_text":true}]}"##
+
+    /// Waits (up to 10 s) until `done` holds: other suites draw on the main actor meanwhile.
+    static func until(_ done: () -> Bool) async {
+        for _ in 0..<500 where !done() { try? await Task.sleep(for: .milliseconds(20)) }
+    }
 
     static func request(_ c: ZeroKitChatController, _ id: String) throws -> Form.Request {
         try #require(c.requests.pending.first { $0.id == id })
@@ -32,12 +39,12 @@ struct ZeroKitRequestFormTests {
         let c = Self.chat([Self.permission, Self.plan])
         let p = try Self.request(c, "r1"), r = try Self.request(c, "r4")
         #expect(p.url == "https://relay.example.com/a")
-        #expect(r.plan == "# Plan\n\n1. First step\n2. Second step\n")
+        #expect(r.plan?.text == "# Plan\n\n1. First step\n2. Second step\n")
         #expect(r.deadline == ISO8601DateFormatter().date(from: "2026-12-01T10:05:00Z"))
         #expect(r.defaultOption == "p2")
         #expect(Form.deadlineOption(r) == "p2")
         #expect(Form.deadlineOption(p) == nil)
-        #expect(Form.planSteps(r.plan!) == 2)
+        #expect(Form.planSteps(r.plan!.text!) == 2)
     }
 
     @Test func modesFollowTheRequest() throws {
@@ -146,10 +153,87 @@ struct ZeroKitRequestFormTests {
         #expect(sent == [Form.Answer(requestId: "r2", optionId: "c2", text: "release")])
         #expect(c.requests.draft("r2").texts["c2"] == "release")
         #expect(c.requests.refusals["r2"] == ZeroKitCommandCatalog.reasonDescription("request_changed", agentName: "The agent").text)
-        #expect(c.requests.sending == nil)
+        #expect(c.requests.inflight == nil && !c.requests.busy)
+        #expect(c.requests.status(r) == .refused(c.requests.refusals["r2"]!))
         // The request leaves: its form goes with it.
         c.applyPush(.apply(headerJSON: #"{"live":{"requests":[]}}"#, upserts: [], removed: []))
         #expect(c.requests.drafts.isEmpty && c.requests.refusals.isEmpty)
+    }
+
+    /// Sent: the form waits for the agent's record to take the request away; still there after the wait, it says
+    /// so and can be answered again; the request leaving ends it.
+    @Test func sentAnswerWaitsForTheRecordThenSaysNotConfirmed() async throws {
+        let c = Self.chat([Self.permission])
+        let r = try Self.request(c, "r1")
+        c.requests.confirmWait = 0.05
+        c.requests.send = { _ in ("delivered", nil, nil) }
+        var d = Form.Draft()
+        await c.requests.perform(Form.press(r, r.options[0], &d))
+        #expect(c.requests.status(r) == .waiting("Yes · sent, waiting for The agent…"))
+        #expect(c.requests.busy)
+        await Self.until { !c.requests.busy }
+        #expect(c.requests.status(r) == .notConfirmed("Yes · sent, not confirmed: the request is still open"))
+        #expect(!c.requests.busy, "it can be answered again")
+        c.applyPush(.apply(headerJSON: #"{"live":{"requests":[]}}"#, upserts: [], removed: []))
+        #expect(c.requests.inflight == nil)
+    }
+
+    /// A sub-agent's request says who asks; a request without a title has no second part in its kicker line.
+    @Test func kickerLineSaysWhoAsksAndNoDefaultTitle() throws {
+        let sub = #"{"id":"s1","kind":"permission","title":"Run a command","requester":{"name":"reviewer"},"options":[{"id":"o1","label":"Yes","kind":"allow_once"}]}"#
+        let bare = #"{"id":"b1","kind":"permission","options":[{"id":"o1","label":"Yes","kind":"allow_once"}]}"#
+        let c = Self.chat([sub, bare])
+        let s = try Self.request(c, "s1"), b = try Self.request(c, "b1")
+        #expect(s.requester == "reviewer")
+        #expect(Form.heading(s, agentName: "The agent") == "Needs permission · Run a command · from reviewer")
+        #expect(b.title.isEmpty)
+        #expect(Form.heading(b, agentName: "The agent") == "Needs permission")
+    }
+
+    /// One primary per card: the first affirmative option; the other affirmative ones are quiet, a refusal is
+    /// distinct, and an option chosen in the terminal is plain.
+    @Test func optionsHaveOnePrimary() throws {
+        let r = try Self.request(Self.chat([Self.permission]), "r1")
+        #expect(r.options.map { Form.tone(r, $0) } == [.primary, .secondary, .deny, .plain])
+    }
+
+    /// A plan held by reference is read (Loading only while the read is in flight; failed, Retry reads again); a
+    /// plan review without a plan of its own takes the plan of the tool call it is about.
+    @Test func planByReferenceIsReadAndFallsBackToTheToolCall() async throws {
+        let ref = #"{"content":{"id":"doc-1","version":"v1","size":24}}"#
+        let byRef = #"{"id":"p1","kind":"plan_approval","subject":{"plan":"# + ref + #"},"options":[{"id":"y","label":"Yes","kind":"allow_once"}]}"#
+        var fail = true
+        var reads = 0
+        let c = Self.chat([byRef]) { c in
+            c.requests.readText = { r in
+                reads += 1
+                try await Task.sleep(for: .milliseconds(60))
+                if fail { throw ChatSendError(code: "busy", message: "") }
+                return r.id == "doc-1" ? "# Read plan\n\n1. One\n" : ""
+            }
+        }
+        let r = try Self.request(c, "p1")
+        #expect(c.requests.planState(r) == .loading)
+        await Self.until { c.requests.planState(r) != .loading }
+        #expect(c.requests.planState(r) == .failed)
+        fail = false
+        c.requests.retryPlan(r)
+        #expect(c.requests.planState(r) == .loading)
+        await Self.until { c.requests.planState(r) != .loading }
+        #expect(c.requests.planState(r) == .text("# Read plan\n\n1. One\n"))
+        #expect(c.requests.planDocument(r) != nil)
+        #expect(reads == 2)
+
+        let tool = ##"{"id":"tc-plan","position":"100","revision":"1","kind":"tool_call","call_id":"call-1","name":"ExitPlanMode","tool_kind":"plan","state":"running","display":{"type":"plan","body":{"text":"# Tool plan\n\n1. Two\n"}}}"##
+        let toolRef = #"{"id":"tc-ref","position":"200","revision":"1","kind":"tool_call","call_id":"call-2","name":"ExitPlanMode","tool_kind":"plan","state":"running","display":{"type":"plan","body":"# + ref + #"}}"#
+        let viaTool = #"{"id":"t1","kind":"plan_approval","tool_call":"tc-plan","options":[{"id":"y","label":"Yes","kind":"allow_once"}]}"#
+        let viaToolRef = #"{"id":"t2","kind":"plan_approval","tool_call":"tc-ref","options":[{"id":"y","label":"Yes","kind":"allow_once"}]}"#
+        let d = Self.chat([viaTool, viaToolRef], upserts: [tool, toolRef]) { c in c.requests.readText = { _ in "# Read plan\n" } }
+        #expect(d.requests.planState(try Self.request(d, "t1")) == .text("# Tool plan\n\n1. Two\n"))
+        let t2 = try Self.request(d, "t2")
+        await Self.until { d.requests.planState(t2) != .loading }
+        #expect(d.requests.planState(try Self.request(d, "t2")) == .text("# Read plan\n"))
+        #expect(d.requests.planState(try Self.request(Self.chat([Self.permission]), "r1")) == .none)
     }
 
     @Test func planDocumentIsAChatOfOneMessage() throws {
@@ -189,8 +273,10 @@ struct ZeroKitRequestPictureTests {
         try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
     }
 
-    static func dock(_ requests: [String], _ appearance: ColorScheme, _ name: String) throws {
-        let c = ZeroKitRequestFormTests.chat(requests)
+    static func dock(_ requests: [String], _ appearance: ColorScheme, _ name: String,
+                     prepare: (ZeroKitChatController) -> Void = { _ in }, after: (ZeroKitChatController) async -> Void = { _ in }) async throws {
+        let c = ZeroKitRequestFormTests.chat(requests, prepare: prepare)
+        await after(c)
         let theme = Theme.system(for: appearance)
         let view = ZeroKitRequestDockView(requests: c.requests, theme: theme, preferences: AppPreferences(storage: MemoryStorage()),
                                           autoFocus: false, onLeave: {})
@@ -207,7 +293,8 @@ struct ZeroKitRequestPictureTests {
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: rep)
+        // Drawn outside the screen's pass, AppKit's controls take the drawing appearance of the moment: the window's.
+        window.appearance!.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: rep) }
         let image = try #require(rep.cgImage)
         #expect(image.height > 100)
         write(image, name, dark: appearance == .dark)
@@ -215,14 +302,30 @@ struct ZeroKitRequestPictureTests {
 
     static let due = ISO8601DateFormatter().string(from: Date().addingTimeInterval(272))
 
-    @Test func dockPictures() throws {
+    @Test func dockPictures() async throws {
         let link = #"{"id":"u1","kind":"url","title":"Sign in to the registry","deadline":""# + Self.due + #"","subject":{"url":"https://relay.example.com/device"},"options":[{"id":"o1","label":"Done","kind":"allow_once"},{"id":"o2","label":"Skip","kind":"skip"}]}"#
         let plan = #"{"id":"p1","kind":"plan_approval","title":"Ready to code?","types_text":true,"deadline":""# + Self.due + ##"","default_option":"n","subject":{"plan":{"text":"# Compaction plan\n\n1. List the sealed segments\n2. Merge the small ones\n3. Swap the index\n"}},"options":[{"id":"y","label":"Yes, start","kind":"allow_once"},{"id":"n","label":"Keep planning","kind":"reject_once","takes_text":true}]}"##
         for a in [ColorScheme.light, .dark] {
             let s = a == .light ? "light" : "dark"
-            try Self.dock([link, plan], a, "mac-dock-url-plan-\(s)")
-            try Self.dock([ZeroKitRequestFormTests.questions], a, "mac-dock-questions-\(s)")
-            try Self.dock([ZeroKitRequestFormTests.text, ZeroKitRequestFormTests.permission], a, "mac-dock-question-\(s)")
+            try await Self.dock([link, plan], a, "mac-dock-url-plan-\(s)")
+            try await Self.dock([ZeroKitRequestFormTests.questions], a, "mac-dock-questions-\(s)")
+            try await Self.dock([ZeroKitRequestFormTests.text, ZeroKitRequestFormTests.permission], a, "mac-dock-question-\(s)")
+            try await Self.dock([ZeroKitRequestFormTests.permission.replacingOccurrences(of: #""title":"Run a command""#, with: #""title":"Run a command","requester":{"name":"reviewer"}"#)],
+                                a, "mac-dock-not-confirmed-\(s)", after: { c in
+                c.requests.confirmWait = 0
+                c.requests.send = { _ in ("delivered", nil, nil) }
+                var d = ZeroKitRequestForm.Draft()
+                let r = c.requests.pending[0]
+                await c.requests.perform(ZeroKitRequestForm.press(r, r.options[0], &d))
+                await ZeroKitRequestFormTests.until { !c.requests.busy }
+            })
+            let byRef = #"{"id":"p2","kind":"plan_approval","title":"Ready to code?","subject":{"plan":{"content":{"id":"doc","version":"1","size":10}}},"options":[{"id":"y","label":"Yes, start","kind":"allow_once"},{"id":"n","label":"Keep planning","kind":"reject_once"}]}"#
+            try await Self.dock([byRef], a, "mac-dock-plan-loading-\(s)", prepare: { c in
+                c.requests.readText = { _ in try await Task.sleep(for: .seconds(30)); return "" }
+            })
+            try await Self.dock([byRef], a, "mac-dock-plan-failed-\(s)", prepare: { c in
+                c.requests.readText = { _ in throw ChatSendError(code: "busy", message: "") }
+            }, after: { c in await ZeroKitRequestFormTests.until { c.requests.planState(c.requests.pending[0]) == .failed } })
         }
     }
 

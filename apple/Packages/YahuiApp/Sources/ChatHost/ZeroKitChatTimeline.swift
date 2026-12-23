@@ -192,6 +192,8 @@ public final class ZeroKitChatTimeline {
         public let error: String?
         public let durationMs: Int?
         public let head: Bool
+        /// `display.plan`'s `body` (a plan review falls back to it).
+        public var planBody: PlanBody? = nil
     }
 
     public static let userLongLines = 20
@@ -544,10 +546,28 @@ public final class ZeroKitChatTimeline {
         public let options: [PendingQuestionChoice]
     }
 
+    /// A body held by reference (`content`), read whole on demand.
+    public struct ContentRef: Equatable, Sendable {
+        public let id: String
+        public let version: String
+        public let size: UInt64
+        public init(id: String, version: String, size: UInt64) { self.id = id; self.version = version; self.size = size }
+    }
+
+    /// A plan document: its Markdown as carried (its text, else its preview), else the reference it is read from.
+    public struct PlanBody: Equatable, Sendable {
+        public let text: String?
+        public let content: ContentRef?
+        public init(text: String?, content: ContentRef?) { self.text = text; self.content = content }
+    }
+
     public struct PendingRequest: Equatable, Sendable, Identifiable {
         public let id: String
         public let kind: String
+        /// Empty when the request has none.
         public let title: String
+        /// `requester.name`: the sub-agent that asks, when one does.
+        public let requester: String?
         public let summary: String?
         public let command: String?
         public let cwd: String?
@@ -556,8 +576,8 @@ public final class ZeroKitChatTimeline {
         public let diffLines: [String]
         /// `subject.url`: the address the request is about (shown, and opened on a press).
         public let url: String?
-        /// `subject.plan`: the plan document's Markdown, as the request carries it (a plan review).
-        public let plan: String?
+        /// `subject.plan`: the plan document, as the request carries it (a plan review).
+        public let plan: PlanBody?
         /// `deadline`: when the source answers by itself (`defaultOption`, else as it does); only when it says.
         public let deadline: Date?
         public let defaultOption: String?
@@ -573,7 +593,8 @@ public final class ZeroKitChatTimeline {
         public init(
             id: String,
             kind: String,
-            title: String,
+            title: String = "",
+            requester: String? = nil,
             summary: String? = nil,
             command: String? = nil,
             cwd: String? = nil,
@@ -581,7 +602,7 @@ public final class ZeroKitChatTimeline {
             messageText: String? = nil,
             diffLines: [String] = [],
             url: String? = nil,
-            plan: String? = nil,
+            plan: PlanBody? = nil,
             deadline: Date? = nil,
             defaultOption: String? = nil,
             unavailable: String? = nil,
@@ -596,6 +617,7 @@ public final class ZeroKitChatTimeline {
             self.id = id
             self.kind = kind
             self.title = title
+            self.requester = requester
             self.summary = summary
             self.command = command
             self.cwd = cwd
@@ -1651,11 +1673,16 @@ public final class ZeroKitChatTimeline {
         return out.sorted { rank($0.category) < rank($1.category) }
     }
 
-    /// A plan body's Markdown: its text, else its preview (a body held by reference shows what it carries inline).
-    private static func planText(_ raw: Any?) -> String? {
-        guard let b = raw as? [String: Any] else { return (raw as? String).flatMap { $0.isEmpty ? nil : $0 } }
-        let t = (b["text"] as? String) ?? (b["preview"] as? String)
-        return t.flatMap { $0.isEmpty ? nil : $0 }
+    /// A plan body: its Markdown (its text, else its preview), else its reference.
+    static func planBody(_ raw: Any?) -> PlanBody? {
+        if let t = raw as? String { return t.isEmpty ? nil : PlanBody(text: t, content: nil) }
+        guard let b = raw as? [String: Any] else { return nil }
+        let text = ((b["text"] as? String) ?? (b["preview"] as? String)).flatMap { $0.isEmpty ? nil : $0 }
+        let ref = (b["content"] as? [String: Any]).flatMap { c -> ContentRef? in
+            guard let id = c["id"] as? String, let v = c["version"] as? String else { return nil }
+            return ContentRef(id: id, version: v, size: (c["size"] as? NSNumber)?.uint64Value ?? 0)
+        }
+        return text == nil && ref == nil ? nil : PlanBody(text: text, content: ref)
     }
 
     /// An RFC 3339 time, with or without fractional seconds.
@@ -1670,7 +1697,7 @@ public final class ZeroKitChatTimeline {
     static func parsePendingRequest(_ r: [String: Any]) -> PendingRequest? {
         guard let id = r["id"] as? String else { return nil }
         let kind = r["kind"] as? String ?? "permission"
-        let title = (r["title"] as? String) ?? kind.capitalized
+        let title = (r["title"] as? String) ?? ""
         let subj = r["subject"] as? [String: Any]
         let paths = (subj?["paths"] as? [String]) ?? []
         let command = subj?["command"] as? String
@@ -1720,6 +1747,7 @@ public final class ZeroKitChatTimeline {
             id: id,
             kind: kind,
             title: title,
+            requester: (r["requester"] as? [String: Any])?["name"] as? String,
             summary: summary,
             command: command,
             cwd: cwd,
@@ -1727,7 +1755,7 @@ public final class ZeroKitChatTimeline {
             messageText: messageText,
             diffLines: diffLines,
             url: (subj?["url"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-            plan: planText(subj?["plan"]),
+            plan: planBody(subj?["plan"]),
             deadline: (r["deadline"] as? String).flatMap(Self.parseInstant),
             defaultOption: r["default_option"] as? String,
             unavailable: r["unavailable"] as? String,
@@ -2163,7 +2191,8 @@ public final class ZeroKitChatTimeline {
             images: images,
             error: error,
             durationMs: dur,
-            head: head
+            head: head,
+            planBody: dtype == "plan" ? planBody(disp?["body"]) : nil
         ))
     }
 

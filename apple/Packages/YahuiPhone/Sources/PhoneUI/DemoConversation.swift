@@ -65,8 +65,10 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
     }
 
     /// With `YAHUI_UITEST_DEMO_REQUESTS` (the ZeroKit touch chat's request tests): the requests of the kinds it names
-    /// (comma separated: `permission`, `text`, `questions`, `plan`, `url`) wait on the user. An answer is written to
-    /// `answer.out` in `YAHUI_CTL` and its request leaves; an answer naming the option `refuse` is refused.
+    /// (comma separated: `permission`, `text`, `questions`, `plan`, `url`; `planref`, a plan read by reference that
+    /// never arrives, `planfail`, one whose read fails; `sticky`, a sub-agent's permission that stays after its answer)
+    /// wait on the user. An answer is written to `answer.out` in `YAHUI_CTL` and its request leaves (`sticky` stays);
+    /// an answer naming the option `refuse` is refused.
     static let requestKinds = (ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_REQUESTS"] ?? "")
         .split(separator: ",").map(String.init)
 
@@ -79,9 +81,15 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         case "questions":
             return #"{"id":"questions","kind":"question","answer_by":"questions","types_text":true,"questions":[{"id":"q1","header":"Scope","text":"Which partitions should be compacted?","multi_select":true,"allows_text":true,"options":[{"id":"hot","label":"Hot"},{"id":"warm","label":"Warm"},{"id":"cold","label":"Cold"}]},{"id":"q2","header":"Timing","text":"When should it run?","allows_text":true,"options":[{"id":"now","label":"Now"},{"id":"night","label":"Tonight"}]}],"options":[{"id":"submit","label":"Submit answers","kind":"submit"},{"id":"decline","label":"Chat about this","kind":"decline"}]}"#
         case "plan":
-            let steps = (1...28).map { "\($0). Step \($0): move the sealed segments of partition \($0) to the new layout" }.joined(separator: #"\n"#)
+            let steps = (1...30).map { "\($0). Step \($0): move the sealed segments of partition \($0) to the new layout" }.joined(separator: #"\n"#)
             return ##"{"id":"plan","kind":"plan_approval","title":"Ready to code?","types_text":true,"subject":{"plan":{"text":"# Compaction plan\n\nThe old segments stay until the swap.\n\n"## + steps
                 + #"\n\n**Last**: swap the index and keep the old one for a day."}},"options":[{"id":"p1","label":"Yes, start","kind":"allow_once"},{"id":"p2","label":"Keep planning","kind":"reject_once","takes_text":true,"description":"Say what to change"}]}"#
+        case "planref", "planfail":
+            let ref = kind == "planref" ? "plan-slow" : "plan-gone"
+            return #"{"id":""# + kind + #"","kind":"plan_approval","title":"Ready to code?","subject":{"plan":{"content":{"id":""# + ref
+                + #"","version":"1","size":2048}}},"options":[{"id":"p1","label":"Yes, start","kind":"allow_once"},{"id":"p2","label":"Keep planning","kind":"reject_once"}]}"#
+        case "sticky":
+            return #"{"id":"sticky","kind":"permission","title":"Run a command","requester":{"name":"reviewer"},"subject":{"command":"cargo bench"},"options":[{"id":"o1","label":"Yes","kind":"allow_once"},{"id":"o2","label":"Always","kind":"allow_always"},{"id":"o3","label":"No","kind":"reject_once"}]}"#
         case "url":
             let due = ISO8601DateFormatter().string(from: Date().addingTimeInterval(600))
             return #"{"id":"url","kind":"url","title":"Sign in to the registry","subject":{"url":"https://relay.example.com/device"},"deadline":""# + due
@@ -89,6 +97,10 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         default: return nil
         }
     }
+
+    /// With `YAHUI_UITEST_DEMO_QUEUE` (the ZeroKit touch chat's request tests): two messages queued at the agent.
+    static let queue = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_QUEUE"] != nil
+    static let queueJSON = #"[{"id":"q1","delivery":"queued","text":"Then run the benchmark again"},{"id":"q2","delivery":"queued","text":"And compare it with last week"}]"#
 
     /// With `YAHUI_UITEST_DEMO_EARLIER` (the ZeroKit touch chat's tests): forty more items before the first, loaded
     /// all at once by the first "load earlier".
@@ -259,7 +271,7 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
                 conversationJSON: "{\"id\":\"\(conversationId)\",\"agent\":{\"kind\":\"claude\"},\"generation\":\"g1\"}", turnsJSON: turnsJSON,
                 infoJSON: "{\"cwd\":\"/Users/example/src/kingfish\",\"settings\":[{\"category\":\"model\",\"value\":\"\(model)\"},{\"category\":\"effort\",\"value\":\"\(effort)\"}],"
                     + "\"context\":{\"used_tokens\":52000,\"window_tokens\":200000}}",
-                liveJSON: "{\"activity\":{\"state\":\"\(working ? "working" : "idle")\"},\"requests\":[\(requests.map(\.json).joined(separator: ","))],\"queue\":[],\"schedules\":[],\"settings\":[],"
+                liveJSON: "{\"activity\":{\"state\":\"\(working ? "working" : "idle")\"},\"requests\":[\(requests.map(\.json).joined(separator: ","))],\"queue\":\(Self.queue ? Self.queueJSON : "[]"),\"schedules\":[],\"settings\":[],"
                     + "\"tasks\":\(conversationId == Self.id && Self.long ? Self.tasksJSON : "[]")}",
                 // Stop only while it works, as a source says it (03.03 §7.3).
                 capabilitiesJSON: !requests.isEmpty
@@ -293,6 +305,8 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         }
     }
     func readContent(id: String, version: String, size: UInt64, offset: UInt64, maxBytes: UInt64) async throws -> ContentChunkValue {
+        // The plan that never arrives: the read stays in flight.
+        if id == "plan-slow" { try await Task.sleep(for: .seconds(3600)) }
         throw ChatSendError(code: "not_found", message: "")
     }
     func outbox() -> [OutboxEntryValue] { lock.withLock { box } }
@@ -341,6 +355,7 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         if let dir = ProcessInfo.processInfo.environment["YAHUI_CTL"], let data = try? JSONSerialization.data(withJSONObject: record, options: .sortedKeys) {
             try? data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("answer.out"))
         }
+        if requestId == "sticky" { return SentValue(commandId: "a", receipt: "delivered") }
         lock.withLock { requests.removeAll { $0.id == requestId }; revision += 1 }
         emit(.patched)
         return SentValue(commandId: "a", receipt: "delivered")

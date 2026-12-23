@@ -104,8 +104,8 @@ struct ZeroKitChatTests {
             Issue.record("Expected paragraph")
         }
 
-        if case .listItem(let i0, _, let t0, _) = blocks[2],
-           case .listItem(let i1, _, let t1, _) = blocks[3] {
+        if case .listItem(let i0, _, let t0, _, _) = blocks[2],
+           case .listItem(let i1, _, let t1, _, _) = blocks[3] {
             #expect(i0 == 0 && t0 == .checked)
             #expect(i1 == 1 && t1 == .unchecked)
         } else {
@@ -943,7 +943,7 @@ struct ZeroKitChatTests {
     }
 
     @MainActor
-    @Test func richPendingRequestParsesTakesTextAndMultiQuestionAnswers() throws {
+    @Test func richPendingRequestParsesTakesTextAndMultiQuestionAnswers() async throws {
         let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
         let header = """
         {"capabilities":{"available":["request.answer"],"unavailable":{}},"live":{"requests":[{"id":"req-text","kind":"permission","title":"Run migration","subject":{"command":"alembic upgrade head","cwd":"/srv","diff":"--- a/db.py\\n+++ b/db.py\\n@@ -1 +1 @@\\n-v1\\n+v2"},"types_text":true,"options":[{"id":"allow","label":"Allow","kind":"allow_once"},{"id":"feedback","label":"Tell agent instead","takes_text":true}]},{"id":"req-multi","kind":"question","title":"Clarify rollout","answer_by":"questions","options":[{"id":"submit","label":"Submit"}],"questions":[{"id":"q1","header":"Region","text":"Which regions?","multi_select":true,"allows_text":true,"options":[{"id":"us","label":"US-East"},{"id":"eu","label":"EU-West"}]},{"id":"q2","header":"Secret","text":"Token mode","multi_select":false,"allows_text":false,"secret_unknown":true,"options":[{"id":"env","label":"From env"}]}]}]}}
@@ -976,13 +976,26 @@ struct ZeroKitChatTests {
         controller.canvasView = canvas
         canvas.layoutSubtreeIfNeeded()
 
+        // In the conversation each request is one card: a press brings its folded form back; its options are
+        // answered in the dock, through the requests' model.
         controller.showsRequestsInNativeDock = false
         let canvasDockSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
-        #expect(canvasDockSnap.scene.hitRegions.contains { $0.id == "req-opt:req-text:allow" })
+        let inline = Set(canvasDockSnap.scene.hitRegions.map(\.id))
+        #expect(inline.contains("req-card:req-text") && inline.contains("req-card:req-multi"))
+        #expect(!inline.contains { $0.hasPrefix("req-opt:") }, "no option buttons on the card")
+        controller.requests.collapsed = true
+        controller.handleAction(id: "req-card:req-text", pointPt: .zero, modifiers: [], clickCount: 1)
+        #expect(controller.requests.collapsed == false)
+        var sent: [ZeroKitRequestForm.Answer] = []
+        controller.requests.send = { a in sent.append(a); return ("accepted", nil, nil) }
+        let dockReq = try #require(controller.requests.pending.first { $0.id == "req-text" })
+        var draft = controller.requests.draft("req-text")
+        await controller.requests.perform(ZeroKitRequestForm.press(dockReq, dockReq.options[0], &draft))
+        #expect(sent == [ZeroKitRequestForm.Answer(requestId: "req-text", optionId: "allow")])
 
         controller.showsRequestsInNativeDock = true
         let nativeDockSnap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
-        #expect(!nativeDockSnap.scene.hitRegions.contains { $0.id == "req-opt:req-text:allow" })
+        #expect(!nativeDockSnap.scene.hitRegions.contains { $0.id.hasPrefix("req-card:") })
     }
 
     @MainActor
@@ -3212,7 +3225,7 @@ struct ZeroKitChatTests {
         let away = CGPoint(x: 2, y: 2)
         try #require(scene.hitTest(pointPt: away) == nil)
 
-        for id in ["req-opt:req-1:allow", "tool:tc1"] {
+        for id in ["req-card:req-1", "tool:tc1"] {
             let rect = try #require(scene.hitRegions.first { $0.id == id }).rectPt
             let inside = CGPoint(x: rect.midX, y: rect.midY)
             let plain = Self.fills(over: rect, in: scene)

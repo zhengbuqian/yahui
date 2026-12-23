@@ -859,7 +859,10 @@ import simd
 
     private func notifyComposer() {
         onComposerEvent?(timeline.header, timeline.outbox, timeline.composer)
-        requests.update(timeline.header)
+        requests.update(timeline.header) { [timeline] id in
+            if case .toolCall(let t)? = timeline.itemsById[id]?.kind { return t.planBody }
+            return nil
+        }
         // The composer model takes the conversation once per turn of the main queue: pushes come in bursts.
         guard !composerDue else { return }
         composerDue = true
@@ -926,6 +929,20 @@ import simd
             guard let session = self?.session else { return ("refused", "no_session", nil) }
             let r = await session.answer(requestId: a.requestId, optionId: a.optionId, text: a.text, answers: a.answers)
             return (r.receipt, r.reason, r.message)
+        }
+        requests.readText = { [weak self] ref in
+            guard let session = self?.session else { throw ChatSendError(code: "no_session", message: "") }
+            var data = Data()
+            var offset: UInt64 = 0
+            while true {
+                let r = try await session.readContent(id: ref.id, version: ref.version, size: ref.size, offset: offset,
+                                                      maxBytes: ref.size > offset ? ref.size - offset : 1)
+                data.append(r.data)
+                // Longer than one read: the rest from where this one stopped.
+                guard !r.eof, r.nextOffset > offset, r.nextOffset < ref.size else { break }
+                offset = r.nextOffset
+            }
+            return String(decoding: data, as: UTF8.self)
         }
         requests.onTerminal = { [weak self] in self?.composer.onOpenTerminal?() }
         requests.onOpenURL = { [weak self] url in self?.composer.onOpenLink?(url) }
@@ -2765,9 +2782,9 @@ import simd
             let sz = CGFloat(13.5 * zoom)
             let lines = wrapInlineNodes(inlines, widthPt: maxWidthPt, sizePt: sz, palette: palette, atlas: atlas, lineHeight: 19.5 * zoom)
             return lines.map(\.widthPt).max() ?? 40
-        case .listItem(let indent, _, _, let inlines):
+        case .listItem(let indent, let marker, _, let inlines, let column):
             let sz = CGFloat(13.5 * zoom)
-            let ind = Float(min(5, indent)) * 18 + 20
+            let ind = listItemLayout(indent: indent, marker: marker, column: column, sizePt: sz, atlas: atlas).text
             let lines = wrapInlineNodes(inlines, widthPt: max(100, maxWidthPt - ind), sizePt: sz, palette: palette, atlas: atlas, lineHeight: 19.5 * zoom)
             return min(maxWidthPt, (lines.map(\.widthPt).max() ?? 40) + ind)
         case .quote(let depth, let inlines):
@@ -3020,6 +3037,13 @@ import simd
         return CGSize(width: (srcW * scale).rounded(), height: (srcH * scale).rounded())
     }
 
+    /// A list item's marker edge and text edge at size `sizePt`, in its marker's face.
+    private func listItemLayout(indent: Int, marker: String, column: [String], sizePt: CGFloat, atlas: GlyphAtlas?) -> (markerRight: Float, text: Float) {
+        ZeroKitMarkdown.listLayout(indent: indent, marker: marker, column: column) {
+            Float(atlas?.measureWidth(text: $0, role: .semibold, sizePt: sizePt) ?? CGFloat($0.count) * sizePt * 0.55)
+        }
+    }
+
     private func wrappedTextBlock(
         _ inlines: [ZeroKitMarkdown.InlineNode],
         blockCacheKey: String,
@@ -3114,9 +3138,9 @@ import simd
             return wrappedTextBlock(inlines, blockCacheKey: cacheKey, widthPt: widthPt, sizePt: sz,
                                     lineHeight: 19.5 * zoom, extraHeight: 3, palette: palette, atlas: atlas).heightPt
 
-        case .listItem(let indent, _, _, let inlines):
+        case .listItem(let indent, let marker, _, let inlines, let column):
             let sz = CGFloat(13.5 * zoom)
-            let ind = Float(min(5, indent)) * 18 + 20
+            let ind = listItemLayout(indent: indent, marker: marker, column: column, sizePt: sz, atlas: atlas).text
             return wrappedTextBlock(inlines, blockCacheKey: cacheKey, widthPt: max(100, widthPt - ind), sizePt: sz,
                                     lineHeight: 19.5 * zoom, extraHeight: 3, palette: palette, atlas: atlas).heightPt
 
@@ -4969,9 +4993,10 @@ import simd
             }
             return (cy - yPt) + 3
 
-        case .listItem(let indent, let marker, let task, let inlines):
+        case .listItem(let indent, let marker, let task, let inlines, let column):
             let sz = CGFloat(13.5 * zoom)
-            let ind = Float(min(5, indent)) * 18 + 20
+            let layout = listItemLayout(indent: indent, marker: marker, column: column, sizePt: sz, atlas: ctx.atlas)
+            let ind = layout.text
             let lines = wrappedTextBlock(inlines, blockCacheKey: blockCacheKey, widthPt: max(100, widthPt - ind), sizePt: sz,
                                          lineHeight: 19.5 * zoom, extraHeight: 3, palette: palette, atlas: ctx.atlas).lines
             // The marker sits on the first line's text line and baseline, also when a formula makes that line taller.
@@ -4983,14 +5008,15 @@ import simd
                 _ = ctx.drawSymbol(sym, centerXPt: xPt + ind - 10, centerYPt: markerTop + 9.5 * zoom, pointSize: 12.5 * CGFloat(zoom),
                                    role: .medium, color: col, opacity: alpha, clipPt: clip, layer: .cards)
             } else {
-                ctx.drawText(marker, xPt: xPt + ind - 15, baselinePt: markerBaseline, role: .semibold, sizePt: sz,
+                let mw = Float(ctx.atlas.measureWidth(text: marker, role: .semibold, sizePt: sz))
+                let markerX = xPt + layout.markerRight - mw
+                ctx.drawText(marker, xPt: markerX, baselinePt: markerBaseline, role: .semibold, sizePt: sz,
                              color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
                 if drawnInlinePieces != nil {
-                    let mw = CGFloat(ctx.atlas.measureWidth(text: marker, role: .semibold, sizePt: sz))
                     let markerY = markerBaseline - Float(CTFontGetAscent(ctx.atlas.font(role: .semibold, sizePt: sz)))
                     drawnInlinePieces?.append(DrawnInlinePiece(
                         blockID: blockID, line: lineOrd, kind: .marker, text: marker,
-                        rectPt: CGRect(x: CGFloat(xPt + ind - 15), y: CGFloat(markerY), width: mw, height: sz),
+                        rectPt: CGRect(x: CGFloat(markerX), y: CGFloat(markerY), width: CGFloat(mw), height: sz),
                         baselinePt: markerBaseline, lineRectPt: .zero, image: nil))
                 }
             }
@@ -6347,7 +6373,7 @@ import simd
         ctx.addRect(rect, radiusPt: 12, fill: hoveredID == cardId ? palette.codeHover : palette.codeBg, border: palette.link.withAlpha(0.55),
                     borderWidthPt: 1.0, continuous: true, clipPt: clip, layer: .cards)
         if launchAsk {
-            let title = [req.title, req.summary].compactMap { $0 }.joined(separator: " · ")
+            let title = [req.title, req.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             ctx.drawText(title, xPt: Float(rect.minX) + 14, yPt: Float(rect.minY) + 10, role: .semibold,
                          sizePt: CGFloat(12.5 * zoom), color: palette.textPrimary, maxWidthPt: rect.width - 28, clipPt: clip, layer: .cards)
             var ox = Float(rect.minX) + 14
@@ -6371,10 +6397,9 @@ import simd
             return
         }
         let agent = (timeline.header.agentName ?? "").isEmpty ? "The agent" : timeline.header.agentName!
-        let kicker = ZeroKitRequestForm.kicker(req, agentName: agent)
         ctx.addRect(CGRect(x: rect.minX + 14, y: rect.minY + 14.5, width: 7, height: 7), radiusPt: 3.5,
                     fill: req.blocking ? palette.link : palette.textSecondary, clipPt: clip, layer: .cards)
-        let head = [kicker, req.title == kicker ? nil : req.title].compactMap { $0 }.joined(separator: " · ")
+        let head = ZeroKitRequestForm.heading(req, agentName: agent)
         ctx.drawText(head, xPt: Float(rect.minX) + 26, yPt: Float(rect.minY) + 10, role: .semibold,
                      sizePt: CGFloat(12.5 * zoom), color: palette.textPrimary, maxWidthPt: rect.width - 40, clipPt: clip, layer: .cards)
         let sub = req.questions.first?.text ?? req.summary ?? (req.plan != nil ? "Plan to review" : "Waiting for your answer")

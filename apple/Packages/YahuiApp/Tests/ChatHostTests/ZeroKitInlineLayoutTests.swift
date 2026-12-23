@@ -35,16 +35,16 @@ struct ZeroKitInlineLayoutTests {
     static let noLineStart = Set("、。，．：；！？）］｝〕〉》」』】〗〙〛〞〟’”…‥・ー々ゝゞヽヾ,.;:!?)]}%")
     static let noLineEnd = Set("（［｛〔〈《「『【〖〘〚〝‘“([{")
 
-    private func makeCanvas(width: CGFloat, light: Bool) throws -> (ZeroKitCanvasView, ZeroKitChatController) {
+    private func makeCanvas(width: CGFloat, light: Bool, text: String = Self.fixture, height: CGFloat = 1800) throws -> (ZeroKitCanvasView, ZeroKitChatController) {
         let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
         controller.theme = Theme.system(for: light ? .light : .dark)
         let item: [String: Any] = [
             "id": "a1", "position": "100", "revision": "1", "kind": "assistant_message",
-            "blocks": [["type": "text", "body": ["text": Self.fixture]]]
+            "blocks": [["type": "text", "body": ["text": text]]]
         ]
         let json = String(decoding: try JSONSerialization.data(withJSONObject: item), as: UTF8.self)
         controller.applyPush(.apply(headerJSON: #"{"info":{"title":"Inline"}}"#, upserts: [json], removed: []))
-        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: CGSize(width: width, height: 1800)))
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: CGSize(width: width, height: height)))
         canvas.isLightMode = light
         canvas.controller = controller
         controller.canvasView = canvas
@@ -123,6 +123,48 @@ struct ZeroKitInlineLayoutTests {
         guard let flat = ctx.makeImage(), let png = ZeroKitRichBlockRasterizer.encodePNG(flat) else { return }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+    }
+
+    /// A list's markers sit in a column as wide as the widest marker of their level: in a list of 1 to 120 and in
+    /// a nested list, each marker ends before its text, the texts of a level start at one edge, the dots line up,
+    /// and a nested level starts under its parent's text.
+    @Test func listMarkersFitTheWidestMarkerOfTheirLevel() throws {
+        let flat = (1...120).map { "\($0). Step \($0) of the list" }.joined(separator: "\n")
+        let nested = "1. Top\n  1. Inner one\n  2. Inner two\n    - Deep\n" + (2...12).map { "\($0). Item \($0)" }.joined(separator: "\n")
+        let blocks = ZeroKitMarkdown.parse(nested)
+        guard case .listItem(_, _, _, _, let deep) = blocks[3], case .listItem(_, _, _, _, let top) = blocks[0] else {
+            Issue.record("a nested list"); return
+        }
+        #expect(top == ["00."] && deep == ["00.", "0.", "•"])
+
+        var items: [(marker: Piece, text: Piece)] = []
+        for (text, name) in [(flat, "list-markers-120"), (nested, "list-markers-nested")] {
+            let (canvas, controller) = try makeCanvas(width: 720, light: true, text: text, height: text == flat ? 3800 : 700)
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 1.0)
+            controller.drawnInlinePieces = []
+            let snap = try canvas.captureHeadlessSnapshot(scaleOverride: 1.0)
+            saveShot(snap.image, light: true, name: name)
+            let pieces = controller.drawnInlinePieces ?? []
+            let lines = linesByOrdinal(pieces)
+            for m in pieces where m.kind == .marker {
+                guard let t = lines[m.line]?.first(where: { $0.kind == .text }) else { Issue.record("the text of \(m.text)"); continue }
+                #expect(m.rectPt.maxX + 3 <= t.rectPt.minX, "\(m.text) ends before its text")
+                items.append((m, t))
+            }
+        }
+        try #require(items.count == 120 + 4 + 11)
+        func sameEdge(_ xs: [CGFloat], _ what: String) {
+            #expect((xs.max() ?? 0) - (xs.min() ?? 0) < 0.5, "\(what)")
+        }
+        let list = Array(items.prefix(120)), outer = [items[120]] + Array(items.suffix(11)), inner = Array(items[121...122])
+        #expect(list.map(\.marker.text) == (1...120).map { "\($0)." })
+        sameEdge(list.map(\.text.rectPt.minX), "the texts of the list")
+        sameEdge(list.map(\.marker.rectPt.maxX), "the dots of the list")
+        sameEdge(outer.map(\.text.rectPt.minX), "the texts of the outer level")
+        sameEdge(inner.map(\.text.rectPt.minX), "the texts of the inner level")
+        #expect(inner[0].marker.rectPt.minX >= outer[0].text.rectPt.minX - 3, "a nested level starts under its parent's text")
+        #expect(items[123].marker.rectPt.minX >= inner[0].text.rectPt.minX - 3)
+        #expect(outer[0].text.rectPt.minX < list[0].text.rectPt.minX, "a list of two digits takes less room than one of three")
     }
 
     @Test func inlineMathLinesKeepTheTextLineHeightChipsMarkersAndSpacing() async throws {

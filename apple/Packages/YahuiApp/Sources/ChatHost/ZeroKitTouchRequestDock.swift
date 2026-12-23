@@ -78,7 +78,7 @@ public struct ZeroKitTouchRequestDock: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     ZeroKitRequestSubject(request: r, requests: requests, theme: theme, metrics: metrics, messageLines: 3,
-                                          onOpenPlan: r.plan == nil ? nil : { requests.sheet = r.id })
+                                          onOpenPlan: { requests.sheet = r.id })
                     if sheet {
                         summary(r)
                     } else {
@@ -105,20 +105,20 @@ public struct ZeroKitTouchRequestDock: View {
     private func summary(_ r: Form.Request) -> some View {
         let d = requests.draft(r.id)
         let answered = r.questions.filter { Form.answer(r, $0, d) != nil }.count
-        return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(r.questions.first?.text ?? r.title).font(.body.weight(.medium)).foregroundStyle(theme.color(.text)).lineLimit(2)
-                if r.questions.count > 1 {
-                    Text("\(answered) of \(r.questions.count) answered").font(.footnote).foregroundStyle(theme.color(.secondary))
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(r.questions.first?.text ?? r.title).font(.body.weight(.medium)).foregroundStyle(theme.color(.text)).lineLimit(2)
+                    if r.questions.count > 1 {
+                        Text("\(answered) of \(r.questions.count) answered").font(.footnote).foregroundStyle(theme.color(.secondary))
+                    }
                 }
+                Spacer(minLength: 6)
+                Button { requests.sheet = r.id } label: { Text(answered > 0 ? "Continue" : "Answer").frame(minWidth: 72) }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .accessibilityIdentifier("request.open")
             }
-            Spacer(minLength: 6)
-            Button { requests.sheet = r.id } label: { Text(answered > 0 ? "Continue" : "Answer").frame(minWidth: 72) }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .accessibilityIdentifier("request.open")
-            if let why = requests.refusals[r.id] {
-                Text(why).font(.footnote).foregroundStyle(theme.color(.danger))
-            }
+            if let status = requests.status(r) { ZeroKitRequestStatusLine(status: status, theme: theme, metrics: metrics) }
         }
     }
 
@@ -129,6 +129,7 @@ public struct ZeroKitTouchRequestDock: View {
                 Text(Form.kicker(r, agentName: requests.agentName)).font(.subheadline.weight(.semibold)).foregroundStyle(theme.color(.text))
                     .lineLimit(1)
                 if !r.title.isEmpty { Text("· \(r.title)").font(.subheadline).foregroundStyle(theme.color(.secondary)).lineLimit(1) }
+                if let who = r.requester { Text("· from \(who)").font(.subheadline).foregroundStyle(theme.color(.secondary)).lineLimit(1) }
                 Spacer(minLength: 4)
                 if let at = r.deadline {
                     ZeroKitRequestCountdown(deadline: at, tip: Form.deadlineTip(r), theme: theme, font: .footnote)
@@ -203,13 +204,13 @@ struct ZeroKitTouchRequestSheet: View {
                 if mode == .questions, let sub = Form.submitOption(request) {
                     ToolbarItem(placement: .confirmationAction) {
                         Button(sub.label) { requests.submit(request) }
-                            .disabled(requests.sending != nil || !Form.isComplete(request, requests.draft(request.id)))
+                            .disabled(requests.busy || !Form.isComplete(request, requests.draft(request.id)))
                             .accessibilityIdentifier("request.sheet.submit")
                     }
                 }
             }
         }
-        .presentationDetents(request.plan != nil ? [.large] : [.medium, .large])
+        .presentationDetents(requests.planText(request) != nil ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("request.sheet")
     }

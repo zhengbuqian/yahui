@@ -39,6 +39,14 @@ struct ZeroKitRequestKicker: View {
                     .foregroundStyle(theme.color(.secondary))
                     .lineLimit(1)
             }
+            if let who = request.requester {
+                Text("· from \(who)")
+                    .font(metrics.small)
+                    .foregroundStyle(theme.color(.secondary))
+                    .lineLimit(1)
+                    .layoutPriority(-1)
+                    .accessibilityIdentifier("request.requester")
+            }
             Spacer(minLength: 4)
             if let at = request.deadline, ZeroKitRequestForm.deadlineOption(request) == nil {
                 ZeroKitRequestCountdown(deadline: at, tip: ZeroKitRequestForm.deadlineTip(request), theme: theme, font: metrics.tiny)
@@ -114,7 +122,14 @@ struct ZeroKitRequestSubject: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !request.diffLines.isEmpty { diff }
-            if let plan = request.plan, let onOpenPlan { planRow(plan, open: onOpenPlan) }
+            if let onOpenPlan {
+                switch requests.planState(request) {
+                case .none: EmptyView()
+                case .text(let plan): planRow(plan, open: onOpenPlan)
+                case .loading: planWait(failed: false)
+                case .failed: planWait(failed: true)
+                }
+            }
         }
     }
 
@@ -177,6 +192,35 @@ struct ZeroKitRequestSubject: View {
         }
     }
 
+    /// A plan held by reference: Loading while it is read; failed, Couldn't load the plan and Retry.
+    private func planWait(failed: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checklist").font(metrics.small).foregroundStyle(theme.color(.secondary))
+            Text("Plan").font(metrics.small.weight(.medium)).foregroundStyle(theme.color(.text))
+            if failed {
+                Text("· Couldn't load the plan").font(metrics.small).foregroundStyle(theme.color(.secondary)).lineLimit(1)
+                Spacer(minLength: 6)
+                Button("Retry") { requests.retryPlan(request) }
+                    .buttonStyle(.plain)
+                    .font(metrics.small.weight(.medium))
+                    .foregroundStyle(theme.color(.link))
+                    .frame(minWidth: metrics.row, minHeight: metrics.row)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("request.plan.retry")
+            } else {
+                Text("· Loading…").font(metrics.small).foregroundStyle(theme.color(.secondary))
+                Spacer(minLength: 6)
+                ProgressView().controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, minHeight: metrics.row, alignment: .leading)
+        .background(theme.color(.code), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(failed ? "request.plan.failed" : "request.plan.loading")
+    }
+
     private func planRow(_ plan: String, open: @escaping () -> Void) -> some View {
         let steps = ZeroKitRequestForm.planSteps(plan)
         let first = plan.split(separator: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -222,7 +266,7 @@ struct ZeroKitRequestControls: View {
 
     private var mode: Form.Mode { requests.mode(request) }
     private var draft: Form.Draft { requests.draft(request.id) }
-    private var busy: Bool { requests.sending != nil }
+    private var busy: Bool { requests.busy }
 
     var body: some View {
         VStack(alignment: .leading, spacing: metrics.gap) {
@@ -232,21 +276,7 @@ struct ZeroKitRequestControls: View {
             case .question: questionBody
             case .options: optionsBody
             }
-            if requests.sending == request.id {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Answering…").font(metrics.small).foregroundStyle(theme.color(.secondary))
-                }
-                .accessibilityIdentifier("request.sending")
-            } else if let why = requests.refusals[request.id] {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").font(metrics.tiny)
-                    Text(why).font(metrics.small).fixedSize(horizontal: false, vertical: true)
-                }
-                .foregroundStyle(theme.color(.danger))
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("request.refused")
-            }
+            if let status = requests.status(request) { ZeroKitRequestStatusLine(status: status, theme: theme, metrics: metrics) }
         }
         .onChange(of: entry) { _, e in editing?.wrappedValue = e != nil }
     }
@@ -424,8 +454,7 @@ struct ZeroKitRequestControls: View {
     }
 
     private func optionButton(_ o: Form.Option, number: Int?) -> some View {
-        let primary = o.kind?.contains("allow") == true && !o.inTerminal
-        let danger = (o.kind?.hasPrefix("reject") == true || o.kind?.hasPrefix("decline") == true) && request.kind != "question"
+        let tone = Form.tone(request, o)
         let terminal = Form.opensTerminal(request, o)
         let marked = draft.keyed == o.id || draft.typing == o.id
         let due = Form.deadlineOption(request) == o.id ? request.deadline : nil
@@ -437,12 +466,11 @@ struct ZeroKitRequestControls: View {
         }
         .frame(maxWidth: metrics.touch ? .infinity : nil)
         return Group {
-            if primary {
-                Button { requests.press(request, o) } label: { label }.buttonStyle(.borderedProminent)
-            } else if danger {
-                Button { requests.press(request, o) } label: { label }.buttonStyle(.bordered).tint(theme.color(.danger))
-            } else {
-                Button { requests.press(request, o) } label: { label }.buttonStyle(.bordered)
+            switch tone {
+            case .primary: Button { requests.press(request, o) } label: { label }.buttonStyle(.borderedProminent)
+            case .secondary: Button { requests.press(request, o) } label: { label }.buttonStyle(.bordered).tint(theme.color(.link))
+            case .deny: Button { requests.press(request, o) } label: { label }.buttonStyle(.bordered).tint(theme.color(.danger))
+            case .plain: Button { requests.press(request, o) } label: { label }.buttonStyle(.bordered)
             }
         }
         .controlSize(metrics.control)
@@ -514,5 +542,26 @@ struct ZeroKitRequestControls: View {
         .onSubmit(onReturn)
         .disabled(busy)
         .accessibilityIdentifier(id)
+    }
+}
+
+/// The answer's line under a form: on its way (with a spinner), sent but not confirmed, or refused.
+struct ZeroKitRequestStatusLine: View {
+    let status: ZeroKitRequestForm.Status
+    let theme: Theme
+    let metrics: ZeroKitRequestMetrics
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            switch status {
+            case .answering, .waiting: ProgressView().controlSize(.small)
+            case .notConfirmed: Image(systemName: "exclamationmark.circle").font(metrics.tiny)
+            case .refused: Image(systemName: "exclamationmark.triangle.fill").font(metrics.tiny)
+            }
+            Text(status.text).font(metrics.small).fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(theme.color(status == .refused(status.text) ? .danger : .secondary))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(status.inFlight ? "request.sending" : status == .refused(status.text) ? "request.refused" : "request.unconfirmed")
     }
 }

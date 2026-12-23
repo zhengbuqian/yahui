@@ -95,7 +95,9 @@ public enum ZeroKitMarkdown {
     public enum Block: Equatable, Sendable {
         case heading(level: Int, inlines: [InlineNode])
         case paragraph(inlines: [InlineNode])
-        case listItem(indent: Int, marker: String, task: TaskCheckState?, inlines: [InlineNode])
+        /// `column`: for each level up to the item's, the widest marker of that level in its list (digits as 0;
+        /// empty for task items), so every item of a level puts its text at one edge (`listLayout`).
+        case listItem(indent: Int, marker: String, task: TaskCheckState?, inlines: [InlineNode], column: [String])
         case quote(depth: Int, inlines: [InlineNode])
         case codeBlock(language: String?, lines: [String], isClosed: Bool)
         case mermaid(source: String)
@@ -108,7 +110,7 @@ public enum ZeroKitMarkdown {
             switch self {
             case .heading(_, let inlines): return inlines.map(\.plainText).joined()
             case .paragraph(let inlines): return inlines.map(\.plainText).joined()
-            case .listItem(_, let marker, let task, let inlines):
+            case .listItem(_, let marker, let task, let inlines, _):
                 let prefix = task.map { $0 == .checked ? "[x] " : "[ ] " } ?? "\(marker) "
                 return prefix + inlines.map(\.plainText).joined()
             case .quote(let depth, let inlines):
@@ -140,7 +142,7 @@ public enum ZeroKitMarkdown {
                 return String(repeating: "#", count: max(1, min(6, level))) + " " + inlines.map(\.markdownText).joined()
             case .paragraph(let inlines):
                 return inlines.map(\.markdownText).joined()
-            case .listItem(let indent, let marker, let task, let inlines):
+            case .listItem(let indent, let marker, let task, let inlines, _):
                 let pad = String(repeating: "  ", count: max(0, indent))
                 let prefix = task.map { $0 == .checked ? "- [x] " : "- [ ] " } ?? "\(marker) "
                 return pad + prefix + inlines.map(\.markdownText).joined()
@@ -215,7 +217,7 @@ public enum ZeroKitMarkdown {
                 let cells: [[String]]?
                 let body: String
                 switch block {
-                case .heading(_, let inlines), .paragraph(let inlines), .listItem(_, _, _, let inlines), .quote(_, let inlines):
+                case .heading(_, let inlines), .paragraph(let inlines), .listItem(_, _, _, let inlines, _), .quote(_, let inlines):
                     body = inlines.map(\.plainText).joined()
                     cells = nil
                 case .codeBlock(_, let lines, _):
@@ -282,7 +284,7 @@ public enum ZeroKitMarkdown {
                 } else {
                     let local = NSRange(location: lo - piece.range.location, length: hi - lo)
                     switch piece.block {
-                    case .heading(_, let inlines), .paragraph(let inlines), .listItem(_, _, _, let inlines), .quote(_, let inlines):
+                    case .heading(_, let inlines), .paragraph(let inlines), .listItem(_, _, _, let inlines, _), .quote(_, let inlines):
                         part = Self.markdown(of: inlines, in: local)
                     case .table(let headers, let alignments, let rows):
                         part = Self.tableMarkdown(rows: [headers] + rows, alignments: alignments, cellRanges: piece.cellRanges,
@@ -576,7 +578,7 @@ public enum ZeroKitMarkdown {
                     }
                 }
                 blocks.append(.listItem(indent: firstItem.indent, marker: firstItem.marker, task: firstItem.task,
-                                        inlines: parseInline(itemText, allowHerdr: allowHerdr)))
+                                        inlines: parseInline(itemText, allowHerdr: allowHerdr), column: []))
                 continue
             }
 
@@ -620,7 +622,48 @@ public enum ZeroKitMarkdown {
             }
         }
 
-        return blocks
+        return withListColumns(blocks)
+    }
+
+    /// Each list (a run of list items) gets the widest marker of each of its levels.
+    static func withListColumns(_ blocks: [Block]) -> [Block] {
+        var out = blocks
+        var i = 0
+        while i < out.count {
+            guard case .listItem = out[i] else { i += 1; continue }
+            var j = i
+            var widest: [String] = []
+            while j < out.count, case .listItem(let indent, let marker, let task, _, _) = out[j] {
+                let template = task == nil ? String(marker.map { $0.isNumber ? "0" : $0 }) : ""
+                while widest.count <= indent { widest.append("") }
+                if template.count > widest[indent].count { widest[indent] = template }
+                j += 1
+            }
+            for k in i..<j {
+                if case .listItem(let indent, let marker, let task, let inlines, _) = out[k] {
+                    out[k] = .listItem(indent: indent, marker: marker, task: task, inlines: inlines, column: Array(widest.prefix(indent + 1)))
+                }
+            }
+            i = j
+        }
+        return out
+    }
+
+    /// Where a list item's marker ends and its text starts, from the left of its list: a level's column holds its
+    /// widest marker after a 5 pt lead and before a 5 pt gap (at least 20 pt); a nested level starts 2 pt before its
+    /// parent's text. Markers are drawn flush right, so the dots of 9. and 10. line up.
+    public static func listLayout(indent: Int, marker: String, column: [String], measure: (String) -> Float) -> (markerRight: Float, text: Float) {
+        var start: Float = 0
+        var right: Float = 5
+        var text: Float = 20
+        for level in 0...max(0, indent) {
+            var w = level < column.count && !column[level].isEmpty ? measure(column[level]) : 0
+            if level == indent { w = max(w, measure(marker)) }
+            right = start + 5 + w
+            text = start + max(20, w + 10)
+            start = text - 2
+        }
+        return (right, text)
     }
 
     // MARK: - Block Line Helpers

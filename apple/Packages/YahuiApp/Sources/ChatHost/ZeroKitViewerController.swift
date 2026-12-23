@@ -2351,10 +2351,10 @@ struct ZeroKitViewerSelectionText {
             let lines = wrapProseLine(text, role: .regular, sizePt: 13.0, maxWidthPt: maxWidth - 20, atlas: atlas)
             return (lines, Float(max(1, lines.count)) * 19.5 + 10)
 
-        case .listItem(let indent, _, _, let inlines):
+        case .listItem(let indent, let marker, _, let inlines, let column):
             let text = inlinesPlainText(inlines)
-            let indentPt = Float(min(4, indent)) * 16.0
-            let lines = wrapProseLine(text, role: .regular, sizePt: 13.5, maxWidthPt: max(80, maxWidth - 22 - indentPt), atlas: atlas)
+            let textX = listItemLayout(indent: indent, marker: marker, column: column, atlas: atlas).text
+            let lines = wrapProseLine(text, role: .regular, sizePt: 13.5, maxWidthPt: max(80, maxWidth - textX), atlas: atlas)
             return (lines, Float(max(1, lines.count)) * 20.0)
 
         case .thematicBreak:
@@ -2475,18 +2475,19 @@ struct ZeroKitViewerSelectionText {
                 cy += 19.5
             }
 
-        case .listItem(let indent, let marker, let task, _):
-            let indentPt = Float(min(4, indent)) * 16.0
+        case .listItem(let indent, let marker, let task, _, let column):
             let bullet: String
             if let task {
                 bullet = (task == .checked) ? "☑" : "☐"
             } else {
                 bullet = marker.isEmpty ? "•" : marker
             }
-            ctx.drawText(bullet, xPt: x + indentPt + 4, yPt: y, role: .medium, sizePt: 13.5, color: palette.textSecondary, clipPt: vpRect, layer: .cards)
+            let layout = listItemLayout(indent: indent, marker: bullet, column: column, atlas: ctx.atlas)
+            let bw = Float(ctx.atlas.measureWidth(text: bullet, role: .medium, sizePt: 13.5))
+            ctx.drawText(bullet, xPt: x + layout.markerRight - bw, yPt: y, role: .medium, sizePt: 13.5, color: palette.textSecondary, clipPt: vpRect, layer: .cards)
             var cy = y
             for line in item.lines {
-                ctx.drawText(line, xPt: x + indentPt + 22, yPt: cy, role: .regular, sizePt: 13.5, color: palette.textPrimary, maxWidthPt: CGFloat(max(80, width - 22 - indentPt)), clipPt: vpRect, layer: .cards)
+                ctx.drawText(line, xPt: x + layout.text, yPt: cy, role: .regular, sizePt: 13.5, color: palette.textPrimary, maxWidthPt: CGFloat(max(80, width - layout.text)), clipPt: vpRect, layer: .cards)
                 cy += 20.0
             }
 
@@ -3140,6 +3141,13 @@ struct ZeroKitViewerSelectionText {
         }
         if !cur.isEmpty { result.append(cur) }
         return result.isEmpty ? [""] : result
+    }
+
+    /// A list item's marker edge and text edge, in the markers' face.
+    private func listItemLayout(indent: Int, marker: String, column: [String], atlas: GlyphAtlas) -> (markerRight: Float, text: Float) {
+        ZeroKitMarkdown.listLayout(indent: indent, marker: marker, column: column) {
+            Float(atlas.measureWidth(text: $0, role: .medium, sizePt: 13.5))
+        }
     }
 
     private func wrapProseLine(_ line: String, role: FontRole, sizePt: CGFloat, maxWidthPt: Float, atlas: GlyphAtlas) -> [String] {

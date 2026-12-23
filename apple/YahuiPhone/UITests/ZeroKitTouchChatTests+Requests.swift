@@ -126,6 +126,41 @@ extension ZeroKitTouchChatTests {
         shot("request-url-light")
     }
 
+    /// A plan read by reference (Loading while the read is in flight, then a failed read with Retry), a sub-agent's
+    /// request answered but not confirmed, and the dock over messages queued at the agent; light and dark.
+    func testRequestPlanByReferenceNotConfirmedAndQueue() {
+        for theme in ["light", "dark"] {
+            openRequests("planref", theme: theme)
+            wait(el("request.plan.loading"), 5, "Loading while the plan is read")
+            shot("request-plan-loading-\(theme)")
+            app.terminate()
+            openRequests("planfail", theme: theme)
+            wait(el("request.plan.failed"), 5, "the failed read")
+            XCTAssertTrue(el("request.plan.retry").isHittable, "Retry")
+            shot("request-plan-failed-\(theme)")
+            app.terminate()
+            openRequests("sticky", theme: theme)
+            XCTAssertTrue(el("request.requester").exists, "from the sub-agent")
+            shot("request-permission-\(theme)-subagent")
+            el("request.option.o1").tap()
+            wait(el("request.sending"), 3, "sent, waiting")
+            wait(el("request.unconfirmed"), 8, "sent, not confirmed")
+            XCTAssertTrue(el("request.option.o1").isEnabled, "answered again after the wait")
+            shot("request-not-confirmed-\(theme)")
+            app.terminate()
+            _ = openChat(["YAHUI_UITEST_DEMO_REQUESTS": "permission", "YAHUI_UITEST_DEMO_QUEUE": "1", "YAHUI_CTL": env["YAHUI_CTL"] ?? ""], theme: theme)
+            wait(el("request.dock"), 10, "the request dock")
+            XCTAssertLessThanOrEqual(el("request.dock").frame.maxY, el("composer.box").frame.minY + 1, "the dock over the message box")
+            el("request.dock.fold").tap()
+            wait(el("request.dock.folded"), 5, "the folded dock")
+            shot("request-queue-folded-\(theme)")
+            el("request.dock.folded").tap()
+            wait(el("request.option.o1"), 5, "the dock again")
+            shot("request-queue-\(theme)")
+            app.terminate()
+        }
+    }
+
     /// Each kind in dark: the dock, the plan sheet, the questions sheet, the entry with the keyboard up, the address.
     func testRequestPicturesDark() {
         openRequests("plan,url", theme: "dark")
