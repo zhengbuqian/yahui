@@ -50,13 +50,16 @@ public struct ZeroKitTouchChatView: UIViewRepresentable {
 /// it takes (`ZeroKitChatController.setExternalOffset`), past the ends while it rubber-bands. The system gives it the
 /// finger, the deceleration, the rubber band, catching a motion with a touch, its scroll indicator and the status bar
 /// tap to the start. Touches hit the scroll view (the canvas takes none); its coordinates are the content's, so the
-/// scroll views over wide blocks and boxes are its subviews where those are drawn and move with it.
+/// scroll views over wide blocks and boxes are placed where those are drawn and move with it. Over the whole content
+/// lies the conversation's text for the system's selection (`ZeroKitTouchTextView`), and the scroll views over wide
+/// blocks and boxes are its subviews, so the selection's handles are dragged over them too.
 /// The canvas is suspended while the app is in the background, where no GPU work is allowed: from did-enter-background
 /// to will-enter-foreground. While the app is only inactive (Control Centre, a banner, the app switcher opening) it keeps
 /// drawing, so the last frame shown, which the system's snapshot takes, is current.
 public final class ZeroKitTouchChatHostView: UIView {
     private let canvas: ZeroKitIOSCanvasView?
     private let scrollView = ZeroKitChatScrollView()
+    private let textView = ZeroKitTouchTextView(frame: .zero)
     private let adapter = ZeroKitTouchChatAdapter()
     private var observers: [NSObjectProtocol] = []
     #if DEBUG
@@ -75,6 +78,9 @@ public final class ZeroKitTouchChatHostView: UIView {
         guard let canvas else { return }
         adapter.canvas = canvas
         adapter.scrollView = scrollView
+        adapter.textView = textView
+        textView.canvas = canvas
+        textView.touches = adapter
         canvas.followSystemAppearance = false
         canvas.controller = adapter
         canvas.isUserInteractionEnabled = false
@@ -82,6 +88,7 @@ public final class ZeroKitTouchChatHostView: UIView {
         insertSubview(canvas, at: 0)
         scrollView.delegate = adapter
         scrollView.touchTarget = adapter
+        scrollView.addSubview(textView)
         addSubview(scrollView)
         setSuspended(UIApplication.shared.applicationState == .background)
         let center = NotificationCenter.default
@@ -120,6 +127,7 @@ public final class ZeroKitTouchChatHostView: UIView {
         if adapter.chat !== controller {
             if let old = adapter.chat, old.canvasHost === canvas { old.canvasHost = nil }
             adapter.chat = controller
+            textView.chat = controller
             controller?.resetExternalScroll(to: Float(scrollView.contentOffset.y))
         }
         if let controller, controller.canvasHost !== canvas { controller.canvasHost = canvas }
@@ -141,6 +149,7 @@ public final class ZeroKitTouchChatHostView: UIView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         if scrollView.frame != bounds { scrollView.frame = bounds }
+        adapter.fitTextView()
         guard let canvas else { return }
         if canvas.frame != bounds { canvas.frame = bounds }
         makeTransparent(canvas)
@@ -206,6 +215,11 @@ final class ZeroKitChatScrollView: UIScrollView {
     weak var chat: ZeroKitChatController?
     weak var canvas: ZeroKitIOSCanvasView?
     weak var scrollView: ZeroKitChatScrollView?
+    /// The conversation's text for the system's selection, as large as the content; the zones' scroll views are in it.
+    weak var textView: ZeroKitTouchTextView?
+    /// The touch selection's change count when the first finger came down: a touch that made a selection taps
+    /// nothing and leaves the keyboard alone.
+    private var selectionAtDown = 0
     /// The scroll views are being set from the controller: their offsets are not the user's.
     private var applying = false
     /// The conversation's scroll view runs an animation of its own (the Latest pill, a status bar tap).
@@ -216,6 +230,13 @@ final class ZeroKitChatScrollView: UIScrollView {
     /// keyboard away.
     private var press = ZeroKitTouchPress()
     private var pressTouch: ObjectIdentifier?
+    /// The first finger, while the chat has it.
+    private weak var pressing: UITouch?
+    /// Whether that finger has lifted: its lift is being recognised (a tap), not a held press.
+    var fingerLifted: Bool {
+        guard let t = pressing else { return false }
+        return t.phase == .ended || t.phase == .cancelled
+    }
     private var putsKeyboardAway = false
     #if DEBUG
     /// The UI tests' reading (`ZeroKitTouchStateProbe`): touches down, taps acted on and
@@ -283,7 +304,9 @@ final class ZeroKitChatScrollView: UIScrollView {
         chat.buildScene(ctx: ctx, viewportPt: viewportPt, scale: scale, isLightMode: isLightMode,
                         hoveredID: nil, focusedID: nil, pointerPt: nil)
         apply()
+        fitTextView()
         placeZones(chat)
+        textView?.controllerDidDraw()
         #if DEBUG
         frames += 1
         noteContentPosition(chat)
@@ -337,6 +360,13 @@ final class ZeroKitChatScrollView: UIScrollView {
         }
     }
 
+    /// The text view covers the content (at least the view), in the content's coordinates.
+    func fitTextView() {
+        guard let sv = scrollView, let tv = textView else { return }
+        let frame = CGRect(x: 0, y: 0, width: sv.bounds.width, height: max(sv.contentSize.height, sv.bounds.height))
+        if tv.frame != frame { tv.frame = frame }
+    }
+
     #if DEBUG
     /// How a shift is applied, for comparing (`YAHUI_UITEST_SHIFT_BY`: `contentOffset`, `setContentOffset`; else the
     /// bounds' origin).
@@ -362,11 +392,11 @@ final class ZeroKitChatScrollView: UIScrollView {
         apply()
     }
 
-    /// Scroll views over the sideways zones and boxes the frame drew, where they were drawn, in the conversation's
-    /// scroll view (its coordinates are the content's), each with its content's size and the offset the controller
-    /// draws: the system scrolls them (axis lock, nesting, rubber band) and their offsets go to the controller.
+    /// Scroll views over the sideways zones and boxes the frame drew, where they were drawn, in the text view over
+    /// the conversation's content (its coordinates are the content's), each with its content's size and the offset the
+    /// controller draws: the system scrolls them (axis lock, nesting, rubber band) and their offsets go to the controller.
     private func placeZones(_ chat: ZeroKitChatController) {
-        guard let sv = scrollView else { return }
+        guard let sv = scrollView, let container = textView else { return }
         let top = sv.bounds.origin.y
         var seen = Set<String>()
         func place(_ id: String, sideways: Bool, _ rect: CGRect, extra: CGFloat, offset: CGFloat) {
@@ -381,7 +411,7 @@ final class ZeroKitChatScrollView: UIScrollView {
                 child.delegate = self
                 child.touchTarget = self
                 zones[id] = child
-                sv.addSubview(child)
+                container.addSubview(child)
             }
             let moving = child.isTracking || child.isDecelerating
             applying = true
@@ -473,6 +503,8 @@ final class ZeroKitChatScrollView: UIScrollView {
         let p = touch.location(in: canvas)
         let hit = stopped ? nil : canvas.lastScene?.hitTest(pointPt: p)
         pressTouch = ObjectIdentifier(touch)
+        pressing = touch
+        selectionAtDown = chat.touchSelectionGeneration
         press.down(hit?.id, at: CACurrentMediaTime())
         putsKeyboardAway = !stopped && !(hit.map { ZeroKitTouchTargets.acts($0.role) } ?? false)
         if stopped {
@@ -492,14 +524,17 @@ final class ZeroKitChatScrollView: UIScrollView {
     }
 
     /// The first finger lifted (or the system took it, as when a scroll begins): lifted over the region it pressed,
-    /// it taps that; lifted on a region that acts on no tap (or none), the keyboard goes.
+    /// it taps that; lifted on a region that acts on no tap (or none), the keyboard goes. A touch that selected text
+    /// (the system's long press or double tap) does neither.
     func touchesEnded(_ touches: Set<UITouch>, cancelled: Bool) {
         guard let touch = touches.first(where: { ObjectIdentifier($0) == pressTouch }), let canvas, let chat else { return }
         pressTouch = nil
-        let away = putsKeyboardAway && !cancelled
+        pressing = nil
+        let selected = chat.touchSelectionGeneration != selectionAtDown && chat.touchSelection != nil
+        let away = putsKeyboardAway && !cancelled && !selected
         putsKeyboardAway = false
         noteMotion(fingerUp: true)
-        if cancelled {
+        if cancelled || selected {
             press.cancel()
         } else {
             let p = touch.location(in: canvas)
@@ -510,6 +545,8 @@ final class ZeroKitChatScrollView: UIScrollView {
                 #endif
                 chat.handleAction(id: id, pointPt: p, modifiers: [], clickCount: 1)
                 apply()
+                // A control that acted ends the selection, as a tap elsewhere does.
+                if chat.touchSelection != nil, textView?.isFirstResponder == true { _ = textView?.resignFirstResponder() }
             }
             // A message's body taps too (its region acts on none): the keyboard still goes.
             if away { canvas.window?.endEditing(true) }
@@ -572,7 +609,8 @@ final class ZeroKitChatScrollView: UIScrollView {
             + "framesAtSuspend=\(framesAtSuspend) framesAtResume=\(framesAtResume) offsetAtSuspend=\(f(offsetAtSuspend)) "
             + "shiftsDec=\(shiftsWhileDecelerating) keptDec=\(keptDecelerating) v0=\(f(speedBeforeShift)) v1=\(f(speedAfterShift)) step=\(f(stepAfterShift)) "
             + "drift=\(f(chat.maxAnchorDriftPt)) pastStart=\(f(pastStart)) pastEnd=\(f(pastEnd)) jump=\(f(maxJump)) items=\(chat.timeline.orderedEntries.count) hx=\(zoneOffsets.joined(separator: ",")) "
-            + "lastItem=\(Self.oneWord(chat.timeline.orderedEntries.last?.rawMarkdown ?? ""))"
+            + "lastItem=\(Self.oneWord(chat.timeline.orderedEntries.last?.rawMarkdown ?? "")) "
+            + (textView?.debugState ?? "sel=none")
     }
 
     /// The scroll views in the window a status bar tap may scroll (`scrollsToTop`, shown): type, top and height.

@@ -331,7 +331,16 @@ import simd
     private var inlineAtomsCache: [InlineAtomsKey: [InlineAtom]] = [:]
     private var codeBlockCache: [CodeBlockCacheKey: CachedCodeBlock] = [:]
     private var entryMetaCache: [String: (revision: String, contentSignature: Int, plain: String, markdown: String, timeLabel: String?)] = [:]
-    private var cachedRows: [ZeroKitChatTimeline.DisplayRow] = []
+    private(set) var cachedRows: [ZeroKitChatTimeline.DisplayRow] = [] {
+        didSet {
+            rowsGeneration &+= 1
+            rowIndexByID = nil
+        }
+    }
+    /// Counts the changes of `cachedRows`; the touch selection checks its text again after one.
+    private(set) var rowsGeneration = 0
+    /// The rows' indices by id, built when first asked after a change of the rows.
+    var rowIndexByID: [String: Int]?
     private var rowTopY: [Float] = []
     private var rowHeights: [Float] = []
     private var rowAlphas: [Float] = []
@@ -434,6 +443,14 @@ import simd
         var atPieceStart: Bool
     }
     private var selectionCursor: SelectionCursor?
+    /// The touch host's selection (`setTouchSelection`); nil on the Mac and while nothing is selected.
+    var touchSelection: TouchSelection?
+    /// Counts the changes of `touchSelection`, so the host sees one it did not make.
+    var touchSelectionGeneration = 0
+    /// The rows' change the touch selection's text was last checked at.
+    var touchSelectionCheckedRows = 0
+    /// The scroll offset the last frame drew the rows at: the registered lines are at their document y less it.
+    private(set) var lastDrawnScrollOffset: Float = 0
 
     // Interactive targets registered per frame
     private var actionLinks: [String: String] = [:]
@@ -549,6 +566,7 @@ import simd
             horizontalOffsets.removeAll()
             horizontalMaxOffsets.removeAll()
             textSelection.clear()
+            dropTouchSelection()
             anchoredRowID = nil
             anchoredRowScreenY = 0
             if let s = newSession {
@@ -598,6 +616,7 @@ import simd
             invalidateMeasureCaches()
             horizontalOffsets.removeAll()
             textSelection.clear()
+            dropTouchSelection()
             isAutoFollow = true
             taskDoneSeen.removeAll()
         } else if wasNearBottom {
@@ -733,7 +752,7 @@ import simd
     }
 
     /// The selectable text of a row in its current state (which parts are open).
-    private func rowSelectionText(_ row: ZeroKitChatTimeline.DisplayRow) -> RowSelectionText {
+    func rowSelectionText(_ row: ZeroKitChatTimeline.DisplayRow) -> RowSelectionText {
         let entry = row.entry
         var version = "\(entry.revision)|\(entry.contentSignature)|\(row.isExpanded)"
         var openFiles: [ZeroKitChatTimeline.TurnChangesFile] = []
@@ -763,7 +782,7 @@ import simd
     }
 
     /// The selectable text of row `index`, which the selection offsets in that row refer to.
-    private func rowSelectionText(at index: Int) -> RowSelectionText? {
+    func rowSelectionText(at index: Int) -> RowSelectionText? {
         guard index >= 0, index < cachedRows.count else { return nil }
         return rowSelectionText(cachedRows[index])
     }
@@ -1102,6 +1121,7 @@ import simd
             let zoom = Float(max(70, min(200, zoomPercent))) / 100.0
 
             recomputeLayoutIfNeeded(widthPt: layoutWidth, viewportPt: viewportPt, palette: palette, atlas: ctx.atlas)
+            resolveTouchSelection()
 
             let clip = vpRect
             if cachedRows.isEmpty && drawnOutbox.isEmpty && timeline.header.requests.isEmpty {
@@ -3105,6 +3125,7 @@ import simd
         hoveredID: String?
     ) {
         let curScroll = scroll.offset
+        lastDrawnScrollOffset = curScroll
         let topCull = Float(vpRect.minY) - Self.drawCullMarginPt
         let botCull = Float(vpRect.maxY) + Self.drawCullMarginPt
 
@@ -6299,7 +6320,7 @@ import simd
         return rectsInRow[min(target.occurrenceInRow, rectsInRow.count - 1)]
     }
 
-    private func xOffsetInSelectableLine(_ line: SelectableLine, utf16Index: Int, atlas: GlyphAtlas) -> CGFloat {
+    func xOffsetInSelectableLine(_ line: SelectableLine, utf16Index: Int, atlas: GlyphAtlas) -> CGFloat {
         guard !line.runs.isEmpty else {
             return atlas.xOffset(in: line.text, utf16Index: utf16Index, role: line.role, sizePt: line.sizePt)
         }

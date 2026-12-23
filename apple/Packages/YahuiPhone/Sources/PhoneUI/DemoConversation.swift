@@ -56,6 +56,7 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
                 text: "It stopped an hour ago. The bench run in studio:w5:t1:p1 waits on you; studio:w9:t1:p1 is not there any more.")
         }
         if Self.long { addLongTranscript() }
+        if Self.kinds { addKinds() }
         if Self.earlier { holdEarlier() }
         if Self.stream { startStreaming() }
     }
@@ -174,6 +175,24 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         items[id] = "{\"id\":\"\(id)\",\"turn_id\":\"\(turn)\",\"position\":\"\(n * 256)\",\"revision\":\"1\",\(json)}"
         order.append(id)
         if !turns.contains(where: { $0.id == turn }) { turns.append((turn, n * 256 - 1)) }
+    }
+
+    /// With `YAHUI_UITEST_DEMO_KINDS` (the ZeroKit touch chat's selection tests): one turn more whose messages each
+    /// begin with another kind of text: a heading, a quote, inline code and a formula, a list, a table, a wide code
+    /// block, Chinese, and a line in Arabic.
+    static let kinds = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_KINDS"] != nil
+
+    private func addKinds() {
+        add(id: "ku1", kind: "user_message", turn: "K1", text: "Bubble words to select, then the rest of the question.")
+        add(id: "kh", kind: "assistant_message", turn: "K1", text: "## Heading words\n\nThe paragraph under the heading.")
+        add(id: "kq", kind: "assistant_message", turn: "K1", text: "> Quoted words from the plan.\n\nThe paragraph after the quote.")
+        add(id: "kc", kind: "assistant_message", turn: "K1", text: "Inline `segment_size` and $a^2 + b^2$ in one line.")
+        add(id: "kl", kind: "assistant_message", turn: "K1", text: "- Listed words in the first item\n- The second item")
+        add(id: "kt", kind: "assistant_message", turn: "K1", text: "| Tabled | Value |\n| --- | --- |\n| events | 412 |")
+        add(id: "kw", kind: "assistant_message", turn: "K1", text: "```text\nwidecode " + (1...24).map { "column\($0)" }.joined(separator: " ")
+            + "\nsecond line of the wide block\n```")
+        add(id: "kz", kind: "assistant_message", turn: "K1", text: "压缩任务先列出每个分区的段，再把小段合并成组。")
+        add(id: "ka", kind: "assistant_message", turn: "K1", text: "مرحبا بالعالم and English after it.")
     }
 
     /// With `YAHUI_UITEST_DEMO_LINKS` (HerdrLinkTests): a second turn whose messages hold Herdr addresses: meadow's logs
