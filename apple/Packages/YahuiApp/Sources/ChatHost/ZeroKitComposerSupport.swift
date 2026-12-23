@@ -52,12 +52,15 @@ public struct ZeroKitCommandCatalog: Equatable, Sendable {
         public let label: String
         public let description: String?
         public let efforts: [String]?
+        /// The model an alias runs now (`resolved_model`): what the session's model setting names it by.
+        public let resolvedModel: String?
 
-        public init(value: String, label: String, description: String? = nil, efforts: [String]? = nil) {
+        public init(value: String, label: String, description: String? = nil, efforts: [String]? = nil, resolvedModel: String? = nil) {
             self.value = value
             self.label = label
             self.description = description
             self.efforts = efforts
+            self.resolvedModel = resolvedModel
         }
     }
 
@@ -154,7 +157,8 @@ public struct ZeroKitCommandCatalog: Equatable, Sendable {
                     value: val,
                     label: label,
                     description: o["description"] as? String,
-                    efforts: o["efforts"] as? [String]
+                    efforts: o["efforts"] as? [String],
+                    resolvedModel: o["resolved_model"] as? String
                 )
             }
             return SettingDefinition(
@@ -278,11 +282,22 @@ public struct ZeroKitCommandCatalog: Equatable, Sendable {
         settings.first { $0.category == category }
     }
 
+    /// The option a reading names (the current option, 03.03 §9; commands.js `option`): the first of these steps any
+    /// option passes decides, and only when exactly one does (several: none, never a guess): its value; the model it
+    /// resolves to (`resolved_model`, an alias); its label; its value with or without a provider prefix.
     public func option(in definition: SettingDefinition?, matching value: String?) -> SettingOption? {
         guard let definition, let value, !value.isEmpty else { return nil }
-        return definition.options.first { $0.value == value }
-            ?? definition.options.first { $0.label == value }
-            ?? definition.options.first { $0.value.hasSuffix("/" + value) || value.hasSuffix("/" + $0.value) }
+        let steps: [(SettingOption) -> Bool] = [
+            { $0.value == value },
+            { $0.resolvedModel == value },
+            { $0.label == value },
+            { $0.value.hasSuffix("/" + value) || value.hasSuffix("/" + $0.value) },
+        ]
+        for step in steps {
+            let found = definition.options.filter(step)
+            if !found.isEmpty { return found.count == 1 ? found[0] : nil }
+        }
+        return nil
     }
 
     public func resolvedChip(category: String, header: ZeroKitChatTimeline.HeaderState) -> ResolvedSettingChip? {

@@ -103,14 +103,22 @@
   }
 
   /**
-   * The option a reading names: its value, its label, or the value with or
-   * without a provider prefix (`router/codex/x` read as `x`). Null if none.
+   * The option a reading names (the current option, 03.03 §9): the first of
+   * these steps any option passes decides, and only when exactly one does
+   * (several: none, never a guess): its value; the model it resolves to
+   * (`resolved_model`, an alias); its label; its value with or without a
+   * provider prefix (`router/codex/x` read as `x`). Null if none.
    */
   function option(choices, value) {
     const opts = (choices && choices.options) || [];
     if (value == null) return null;
-    return opts.find(x => x.value === value) || opts.find(x => x.label && x.label === value) ||
-      opts.find(x => x.value.endsWith('/' + value) || value.endsWith('/' + x.value)) || null;
+    const steps = [x => x.value === value, x => x.resolved_model === value, x => !!x.label && x.label === value,
+      x => x.value.endsWith('/' + value) || value.endsWith('/' + x.value)];
+    for (const step of steps) {
+      const found = opts.filter(step);
+      if (found.length) return found.length === 1 ? found[0] : null;
+    }
+    return null;
   }
 
   /**

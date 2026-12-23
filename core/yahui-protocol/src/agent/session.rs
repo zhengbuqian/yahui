@@ -84,7 +84,11 @@ open_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setting {
     pub category: SettingCategory,
-    /// The raw value as recorded ("acceptEdits", "on-request").
+    /// The raw value as recorded ("acceptEdits", "on-request"). A model:
+    /// the model the session asked for, as the agent records it (an alias
+    /// already resolved: Claude Code's `requestedModel`), else the model
+    /// that answered; the form `SettingOption.resolved_model` uses, so the
+    /// current option is found by it (03.03 §9 "The current option").
     pub value: String,
     /// The source's display words, when it has them.
     #[serde(default, skip_serializing_if = "Option::is_none")]

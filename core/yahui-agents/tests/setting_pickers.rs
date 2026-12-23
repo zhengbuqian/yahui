@@ -717,6 +717,131 @@ fn what_a_local_command_says_it_set() {
     assert!(s("Cancelled").is_empty());
 }
 
+// ---------------------------------------------------------------------------
+// Claude Code's record and catalog: which model option is current
+
+/// The catalog's answer as 2.1.332 gives it behind a gateway (names
+/// normalised): the default resolves with `[1m]`, three aliases to one
+/// gateway model, a first-party alias to its id, a gateway row to itself.
+fn gateway_catalog() -> Vec<yahui_protocol::agent::SettingOption> {
+    let m = |v: &str, r: &str, l: &str| json!({"value": v, "resolvedModel": r, "displayName": l, "supportedEffortLevels": ["low", "medium", "high"]});
+    let answer = json!({"type": "control_response", "response": {"subtype": "success", "response": {"models": [
+        m("default", "router/model-a[1m]", "Default (recommended)"),
+        m("opus", "router/model-a", "router/model-a"),
+        m("fable", "claude-fable-5-2", "Fable"),
+        m("sonnet", "router/model-a", "router/model-a"),
+        m("haiku", "router/model-a", "router/model-a"),
+        m("router/model-b", "router/model-b", "Model B"),
+    ]}}});
+    let c = yahui_agents::commands::claude_catalog(&format!("{answer}\n")).expect("a catalog");
+    c.into_iter().find(|c| c.category == SettingCategory::Model).unwrap().options
+}
+
+/// The protocol's rule for the current option (03.03 §9 "The current
+/// option"), as the GUIs apply it: the first step any option passes
+/// decides, and only when exactly one does.
+fn current(options: &[yahui_protocol::agent::SettingOption], value: &str) -> Option<String> {
+    let steps: [&dyn Fn(&yahui_protocol::agent::SettingOption) -> bool; 4] = [
+        &|o| o.value == value,
+        &|o| o.resolved_model.as_deref() == Some(value),
+        &|o| o.label.as_deref() == Some(value),
+        &|o| o.value.ends_with(&format!("/{value}")) || value.ends_with(&format!("/{}", o.value)),
+    ];
+    for step in steps {
+        let found: Vec<_> = options.iter().filter(|o| step(o)).collect();
+        if !found.is_empty() {
+            return (found.len() == 1).then(|| found[0].value.clone());
+        }
+    }
+    None
+}
+
+/// A reply as 2.1.332 writes it: `requestedModel` is the model the session
+/// asked for with an alias already resolved (`opus` → the model it stands
+/// for; no model chosen → the default's, with `[1m]`; a full id as given),
+/// `message.model` the one that answered (without `[1m]`). Observed in
+/// test sessions; no record names the alias itself.
+fn reply(n: &str, ts: &str, requested: Option<&str>, answered: &str) -> serde_json::Value {
+    let mut r = cc(n, ts, json!({"type": "assistant", "effort": "low", "message": {"id": format!("r{n}"), "model": answered, "role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "OK"}]}}));
+    if let Some(q) = requested {
+        r["requestedModel"] = json!(q);
+    }
+    r
+}
+
+/// The model setting is what the session asked for, in the form the
+/// catalog's options resolve to, so the GUIs' rule finds the option the
+/// session runs on: the default (only its resolution has `[1m]`), a
+/// first-party alias, a gateway row by its own value; none where several
+/// aliases resolve to the model asked for, or none resolves to it. A reply
+/// without `requestedModel` keeps the model that answered. Before: the
+/// answering model, which is never the default's and matched no alias.
+#[test]
+fn the_model_setting_names_what_the_session_asked_for() {
+    let options = gateway_catalog();
+    let model = |f: &Follower| setting(f, SettingCategory::Model).map(|s| s.0).unwrap();
+    for (requested, answered, value, option) in [
+        // No model chosen: the default's resolution.
+        (Some("router/model-a[1m]"), "router/model-a", "router/model-a[1m]", Some("default")),
+        // `opus` (or `sonnet`, or the id itself) asked for: one model, three aliases.
+        (Some("router/model-a"), "router/model-a", "router/model-a", None),
+        // A first-party alias resolved to its id.
+        (Some("claude-fable-5-2"), "claude-fable-5-2", "claude-fable-5-2", Some("fable")),
+        // A gateway row asked for by its id.
+        (Some("router/model-b"), "router/model-b", "router/model-b", Some("router/model-b")),
+        // A model no option resolves to.
+        (Some("router/model-c"), "router/model-c", "router/model-c", None),
+        // An older record without `requestedModel`: the model that answered.
+        (None, "router/model-b", "router/model-b", Some("router/model-b")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let mut f = Follower::new(&path, claude::factory);
+        append(&path, &[reply("a1", "2026-12-09T10:00:00.000Z", requested, answered)]);
+        f.poll().unwrap();
+        assert_eq!(model(&f), value, "{requested:?}");
+        assert_eq!(current(&options, &model(&f)).as_deref(), option, "{requested:?}");
+    }
+}
+
+/// A `/model` answer and the reply after it name the same option: the
+/// default row's answer is its resolution, a first-party display name
+/// becomes the id the reply asks for (with `[1m]` for its 1M context), a
+/// gateway id stays. Before: `Fable 5.2` matched no option until the reply.
+#[test]
+fn a_model_switch_and_the_next_reply_name_one_option() {
+    let options = gateway_catalog();
+    for (out, requested, option) in [
+        ("Set model to router/model-a[1m] (default) for this session only with low effort", "router/model-a[1m]", Some("default")),
+        ("Set model to Fable 5.2 for this session only with low effort", "claude-fable-5-2", Some("fable")),
+        ("Set model to `router/model-b` for this session only", "router/model-b", Some("router/model-b")),
+        ("Set model to `router/model-a` for this session only", "router/model-a", None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let mut f = Follower::new(&path, claude::factory);
+        append(&path, &model_switch("m1", "2026-12-09T10:00:00.000Z", out));
+        f.poll().unwrap();
+        let switched = setting(&f, SettingCategory::Model).unwrap();
+        assert_eq!((switched.0.as_str(), current(&options, &switched.0).as_deref()), (requested, option), "{out}");
+        append(&path, &[reply("a1", "2026-12-09T10:00:05.000Z", Some(requested), requested.trim_end_matches("[1m]"))]);
+        f.poll().unwrap();
+        assert_eq!(setting(&f, SettingCategory::Model), Some(switched), "the reply keeps the value and its time: {out}");
+    }
+}
+
+#[test]
+fn a_switch_answers_model_in_the_requested_form() {
+    let r = claude::requested_form;
+    assert_eq!(r("Sonnet 5.5"), "claude-sonnet-5-5");
+    assert_eq!(r("Opus 5.5 (1M context)"), "claude-opus-5-5[1m]");
+    assert_eq!(r("Fable 5.2"), "claude-fable-5-2");
+    // Ids and other names as printed.
+    for n in ["router/model-a[1m]", "claude-opus-5-5", "Router model 6", "Model B", "Fable", "Opus 5.5 beta", "sonnet"] {
+        assert_eq!(r(n), n);
+    }
+}
+
 /// A walk that left the confirmation closes the picker with Esc, and
 /// Claude Code records `Cancelled` as the command's output: no setting,
 /// and the one recorded before keeps its value and time.

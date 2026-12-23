@@ -299,6 +299,38 @@ struct ZeroKitComposerModelTests {
         #expect(box(m).chip("model")?.action == "none")
     }
 
+    /// An alias is current by the model it resolves to (`resolved_model`), as the source lists aliases (the default
+    /// with `[1m]`, several aliases on one model); a model several aliases resolve to marks none, also by their
+    /// repeated label. The effort menu follows the matched model. Constructed protocol data.
+    @Test func anAliasIsCurrentByTheModelItResolvesTo() {
+        let json = """
+        {"settings": [
+          {"category": "model", "switch": "command", "options": [
+            {"value": "default", "label": "Default (recommended)", "resolved_model": "router/model-a[1m]"},
+            {"value": "opus", "label": "router/model-a", "resolved_model": "router/model-a"},
+            {"value": "fable", "label": "Fable", "description": "Fable 5.2 · Most capable", "resolved_model": "claude-fable-5-2", "efforts": ["low", "high"]},
+            {"value": "sonnet", "label": "router/model-a", "resolved_model": "router/model-a"}]},
+          {"category": "effort", "switch": "command", "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]}]}
+        """
+        let checked = { (b: ComposerBox) -> [String] in
+            guard case .options(let rows) = b.choice("model") else { return ["no menu"] }
+            return rows.filter(\.checked).map(\.value)
+        }
+        for (model, label, marked) in [("claude-fable-5-2", "Fable", ["fable"]), ("router/model-a[1m]", "Default (recommended)", ["default"]),
+                                       ("router/model-a", "router/model-a", [String]())] {
+            var h = header(available: ["prompt.submit", "setting.set"])
+            h.infoSettings = [.init(category: "model", value: model, label: model), .init(category: "effort", value: "low", label: "low")]
+            let (m, _) = make(h)
+            m.setCatalog(ZeroKitCommandCatalog.parse(json))
+            let b = box(m)
+            #expect(b.chip("model")?.label == label, "\(model)")
+            #expect(checked(b) == marked, "\(model)")
+        }
+        let catalog = ZeroKitCommandCatalog.parse(json)
+        #expect(catalog?.efforts(forModel: "claude-fable-5-2") == ["low", "high"])
+        #expect(catalog?.efforts(forModel: "router/model-a") == nil)
+    }
+
     @Test func aRefusedSettingMarksTheChipFailed() async {
         var h = header(available: ["prompt.submit", "setting.set"])
         h.infoSettings = [.init(category: "model", value: "model-a", label: "model-a")]

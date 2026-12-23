@@ -856,7 +856,7 @@ pub fn claude_settings(_home: &Path) -> Vec<SettingChoices> {
         },
         SettingChoices {
             category: SettingCategory::Effort,
-            options: ["low", "medium", "high", "xhigh", "max"].iter().map(|l| SettingOption { value: (*l).to_owned(), label: None, description: None, efforts: None }).collect(),
+            options: ["low", "medium", "high", "xhigh", "max"].iter().map(|l| SettingOption { value: (*l).to_owned(), label: None, description: None, efforts: None, resolved_model: None }).collect(),
             source: Some("Claude Code's effort levels (2.1.332 slider)".to_owned()),
             unknown: Some("a typed /effort level is saved as the default; in the slider, s applies it to this session only".to_owned()),
             switch: SwitchMethod::Terminal,
@@ -887,8 +887,9 @@ pub struct CatalogDef {
 }
 
 /// Claude Code (2.1.332, 2.1.339): the SDK's `initialize` control request
-/// in print mode answers with `models[]` (`value`, `displayName`,
-/// `description`, `supportedEffortLevels`) in the picker's order. No
+/// in print mode answers with `models[]` (`value`, `resolvedModel`,
+/// `displayName`, `description`, `supportedEffortLevels`) in the picker's
+/// order. No
 /// session is written (`--no-session-persistence`), no MCP server starts
 /// (`--strict-mcp-config` without a config) and no hook runs
 /// (`disableAllHooks`).
@@ -930,7 +931,7 @@ fn effort_union(models: &[SettingOption]) -> Vec<SettingOption> {
         }
     }
     all.sort_by_key(|e| effort_rank(e));
-    all.into_iter().map(|value| SettingOption { value, label: None, description: None, efforts: None }).collect()
+    all.into_iter().map(|value| SettingOption { value, label: None, description: None, efforts: None, resolved_model: None }).collect()
 }
 
 /// The `models` array anywhere in a JSON value (the control response
@@ -971,6 +972,9 @@ pub fn claude_catalog(out: &str) -> Option<Vec<SettingChoices>> {
                 .get("supportedEffortLevels")
                 .and_then(|x| x.as_array())
                 .map(|a| a.iter().filter_map(|e| e.as_str().map(str::to_owned)).collect()),
+            // What the session's record then names (`requestedModel`): the
+            // alias resolved, `[1m]` kept (2.1.332, test sessions).
+            resolved_model: m.get("resolvedModel").and_then(|x| x.as_str()).filter(|r| !r.is_empty() && *r != value).map(str::to_owned),
         });
     }
     if models.is_empty() {
@@ -1031,7 +1035,7 @@ pub fn agy_catalog(out: &str) -> Option<Vec<SettingChoices>> {
                         e.sort_by_key(|x| effort_rank(x));
                     }
                 }
-                None => models.push(SettingOption { value: name.to_owned(), label: None, description: None, efforts: Some(vec![effort]) }),
+                None => models.push(SettingOption { value: name.to_owned(), label: None, description: None, efforts: Some(vec![effort]), resolved_model: None }),
             }
         } else if !models.iter().any(|m| m.value == id) {
             models.push(SettingOption {
@@ -1039,6 +1043,7 @@ pub fn agy_catalog(out: &str) -> Option<Vec<SettingChoices>> {
                 label: (display != id && !display.is_empty()).then(|| display.to_owned()),
                 description: None,
                 efforts: Some(Vec::new()),
+                resolved_model: None,
             });
         }
     }
@@ -1474,6 +1479,7 @@ pub fn codex_settings_from(cache: &Path) -> Vec<SettingChoices> {
                 label: m.get("display_name").and_then(|s| s.as_str()).map(str::to_owned),
                 description: None,
                 efforts: own,
+                resolved_model: None,
             });
             for e in m.get("supported_reasoning_levels").and_then(|x| x.as_array()).into_iter().flatten() {
                 let Some(w) = e.get("effort").and_then(|s| s.as_str()) else { continue };
@@ -1483,6 +1489,7 @@ pub fn codex_settings_from(cache: &Path) -> Vec<SettingChoices> {
                         label: None,
                         description: e.get("description").and_then(|s| s.as_str()).map(str::to_owned),
                         efforts: None,
+                        resolved_model: None,
                     });
                 }
             }
@@ -1544,7 +1551,7 @@ pub fn omp_settings(_home: &Path) -> Vec<SettingChoices> {
         },
         SettingChoices {
             category: SettingCategory::Effort,
-            options: PI_LEVELS.iter().map(|l| SettingOption { value: (*l).to_owned(), label: None, description: None, efforts: None }).collect(),
+            options: PI_LEVELS.iter().map(|l| SettingOption { value: (*l).to_owned(), label: None, description: None, efforts: None, resolved_model: None }).collect(),
             source: Some("omp's thinking levels".to_owned()),
             unknown: Some("omp refuses a level the current model does not support".to_owned()),
             switch: SwitchMethod::Command,
@@ -1566,6 +1573,7 @@ fn pi_like_settings(models_json: &Path, agent: &str) -> Vec<SettingChoices> {
                     label: m.get("name").and_then(|s| s.as_str()).map(str::to_owned),
                     description: None,
                     efforts: None,
+                    resolved_model: None,
                 });
                 if let Some(map) = m.get("thinkingLevelMap").and_then(|x| x.as_object()) {
                     for l in PI_LEVELS {
@@ -1595,7 +1603,7 @@ fn pi_like_settings(models_json: &Path, agent: &str) -> Vec<SettingChoices> {
         },
         SettingChoices {
             category: SettingCategory::Effort,
-            options: levels.iter().map(|l| SettingOption { value: (*l).to_owned(), label: None, description: None, efforts: None }).collect(),
+            options: levels.iter().map(|l| SettingOption { value: (*l).to_owned(), label: None, description: None, efforts: None, resolved_model: None }).collect(),
             source: Some(if found { format!("{agent}'s thinking levels, limited by models.json") } else { format!("{agent}'s thinking levels") }),
             unknown: Some(format!("{agent} offers only the levels the current model supports")),
             switch: SwitchMethod::Command,
@@ -1752,21 +1760,29 @@ mod tests {
     /// Claude Code's `initialize` answer (the shape 2.1.332 printed, with
     /// a gateway's aliases): one option per row in its order, repeated
     /// display names kept apart by value and description, each model's
-    /// efforts; applied for this session only.
+    /// efforts and the model each alias resolves to (the default with
+    /// `[1m]`, a gateway's row to itself: then none); applied for this
+    /// session only.
     #[test]
     fn claude_catalog_from_its_initialize_answer() {
         let all = json!(["low", "medium", "high", "xhigh", "max"]);
-        let m = |v: &str, l: &str, d: &str, e: serde_json::Value| json!({"value": v, "resolvedModel": "router/gpt-6-luna", "displayName": l, "description": d, "supportedEffortLevels": e});
+        let m = |v: &str, r: &str, l: &str, d: &str, e: serde_json::Value| json!({"value": v, "resolvedModel": r, "displayName": l, "description": d, "supportedEffortLevels": e});
         let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "yahui-catalog", "response": {
             "commands": [], "models": [
-                m("default", "Default (recommended)", "Use the default model (currently router/gpt-6-luna[1m])", all.clone()),
-                m("opus", "router/gpt-6-luna", "Custom Opus model", all.clone()),
-                m("sonnet", "router/gpt-6-luna", "Custom Sonnet model", json!(["low", "medium", "high"])),
-                m("haiku", "router/gpt-6-luna", "Custom Haiku model", json!([])),
+                m("default", "router/gpt-6-luna[1m]", "Default (recommended)", "Use the default model (currently router/gpt-6-luna[1m])", all.clone()),
+                m("opus", "router/gpt-6-luna", "router/gpt-6-luna", "Custom Opus model", all.clone()),
+                m("sonnet", "router/gpt-6-luna", "router/gpt-6-luna", "Custom Sonnet model", json!(["low", "medium", "high"])),
+                m("haiku", "router/gpt-6-luna", "router/gpt-6-luna", "Custom Haiku model", json!([])),
+                m("fable", "claude-fable-5-2", "Fable", "Fable 5.2 · Most capable", all.clone()),
+                m("router/gpt-6-terra", "router/gpt-6-terra", "GPT-6 Terra", "via provider", all.clone()),
             ]}}});
         let out = format!("{}\n{answer}\n", json!({"type": "system", "subtype": "init"}));
         let c = claude_catalog(&out).expect("a catalog");
-        assert_eq!(c[0].options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(), ["default", "opus", "sonnet", "haiku"]);
+        assert_eq!(c[0].options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(), ["default", "opus", "sonnet", "haiku", "fable", "router/gpt-6-terra"]);
+        assert_eq!(
+            c[0].options.iter().map(|o| o.resolved_model.as_deref()).collect::<Vec<_>>(),
+            [Some("router/gpt-6-luna[1m]"), Some("router/gpt-6-luna"), Some("router/gpt-6-luna"), Some("router/gpt-6-luna"), Some("claude-fable-5-2"), None]
+        );
         assert_eq!(c[0].options[2].label.as_deref(), Some("router/gpt-6-luna"));
         assert_eq!(c[0].options[2].description.as_deref(), Some("Custom Sonnet model"));
         assert_eq!(c[0].options[2].efforts.as_deref(), Some(&["low", "medium", "high"].map(String::from)[..]));

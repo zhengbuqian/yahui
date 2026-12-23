@@ -470,6 +470,28 @@ pub fn switched(out: &str) -> Vec<(SettingCategory, String)> {
     found
 }
 
+/// A `/model` answer's model ([`switched`]) in the form the next reply's
+/// `requestedModel` names it, so the model setting means one thing
+/// before and after that reply: an id as printed (a gateway's
+/// `router/model-a[1m]`, the default row's name without its mark); a
+/// first-party model's display name (a family and a version) as its id,
+/// its 1M context as `[1m]` (`Sonnet 5.5` → `claude-sonnet-5-5`, `Opus 5.5
+/// (1M context)` → `claude-opus-5-5[1m]`). Any other name (a gateway
+/// row's display name) stays as printed.
+pub fn requested_form(name: &str) -> String {
+    const FAMILIES: &[&str] = &["opus", "sonnet", "haiku", "fable", "mythos"];
+    let lower = name.trim().to_ascii_lowercase();
+    let (base, one_m) = match lower.strip_suffix("(1m context)") {
+        Some(b) => (b.trim(), true),
+        None => (lower.as_str(), false),
+    };
+    let version = |v: &str| v.split('.').all(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+    match base.split(' ').collect::<Vec<_>>()[..] {
+        [family, v] if FAMILIES.contains(&family) && version(v) => format!("claude-{family}-{}{}", v.replace('.', "-"), if one_m { "[1m]" } else { "" }),
+        _ => name.to_owned(),
+    }
+}
+
 /// A local command's output that refuses the change its command asked for
 /// ([`switched`] reads the ones that made it): an environment variable fixes
 /// the value for the session, `NAME=value overrides …` anywhere in the
@@ -1784,6 +1806,7 @@ impl Claude {
                     if c == SettingCategory::Model {
                         self.window(p, Some(&v), None);
                     }
+                    let v = if c == SettingCategory::Model { requested_form(&v) } else { v };
                     Self::switched_setting(p, c, &v, ts);
                 }
                 // Or the change refused.
@@ -2082,8 +2105,11 @@ impl Claude {
         let model = rec.str("/message/model").filter(|m| *m != "<synthetic>");
         let stop = rec.str("/message/stop_reason");
         if let Some(m) = model {
-            Self::setting(p, SettingCategory::Model, m, ts);
+            // The model the session asked for (`requestedModel`: an alias
+            // already resolved, `[1m]` kept), the form the catalog names its
+            // options by (`resolved_model`); else the one that answered.
             let requested = rec.str("/requestedModel").filter(|r| !r.is_empty());
+            Self::setting(p, SettingCategory::Model, requested.unwrap_or(m), ts);
             self.window(p, requested, Some(m));
         }
         if let Some(e) = rec.str("/effort") {

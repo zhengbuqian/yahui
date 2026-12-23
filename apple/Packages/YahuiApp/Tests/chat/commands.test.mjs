@@ -154,6 +154,32 @@ test("efforts per model: the effort menu keeps the model's, [] offers none, abse
   assert.equal(C.effortAfter(l, 'p/a', null), null, 'the current effort not known');
 });
 
+test('the current option: an alias by the model it resolves to; several options named alike mark none', () => {
+  // Aliases whose model is `resolved_model`, as the source lists them (the default with `[1m]`,
+  // three aliases on one model, an option that is its own model); the record names the model asked for.
+  const l = {settings: [
+    {category: 'model', switch: 'command', options: [
+      {value: 'default', label: 'Default (recommended)', resolved_model: 'router/model-a[1m]', efforts: ['low', 'medium', 'high']},
+      {value: 'opus', label: 'router/model-a', resolved_model: 'router/model-a'},
+      {value: 'fable', label: 'Fable', description: 'Fable 5.2 · Most capable', resolved_model: 'claude-fable-5-2', efforts: ['low', 'high']},
+      {value: 'sonnet', label: 'router/model-a', resolved_model: 'router/model-a'},
+      {value: 'router/model-b', label: 'Model B'},
+    ]},
+    {category: 'effort', switch: 'command', options: [{value: 'low'}, {value: 'medium'}, {value: 'high'}]},
+  ]};
+  const chip = value => C.chip('model', {settings: [{category: 'model', value}, {category: 'effort', value: 'low'}]}, null, l);
+  const marked = value => { const a = C.chipAction(chip(value), true, true); return [chip(value).label, a.options.filter(o => o.value === a.current).map(o => o.value)]; };
+  assert.deepEqual(marked('claude-fable-5-2'), ['Fable', ['fable']], 'the alias whose model the session runs');
+  assert.deepEqual(marked('router/model-a[1m]'), ['Default (recommended)', ['default']]);
+  assert.deepEqual(marked('router/model-b'), ['Model B', ['router/model-b']], 'an option that is its own model, by its value');
+  assert.deepEqual(marked('router/model-a'), ['router/model-a', []], 'three aliases resolve to it: no guess (not by their repeated label either)');
+  assert.deepEqual(marked('router/model-c'), ['router/model-c', []], 'not among the options: the raw value');
+  // The effort menu follows the matched model's efforts; the default's too.
+  assert.deepEqual(C.efforts(l, chip('claude-fable-5-2').value), ['low', 'high']);
+  assert.deepEqual(C.efforts(l, chip('router/model-a[1m]').value), ['low', 'medium', 'high']);
+  assert.equal(C.efforts(l, chip('router/model-a').value), undefined, 'no option: every effort');
+});
+
 test('a chip menu of ten options or more takes a filter; the filter keeps the options whose label or value holds every word, in order', () => {
   const opts = n => Array.from({length: n}, (_, i) => ({value: `provider/route/model-${i}`}));
   const chipOf = n => C.chip('model', {settings: [{category: 'model', value: 'provider/route/model-0'}]}, null,

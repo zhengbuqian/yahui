@@ -94,6 +94,14 @@ pub struct SettingOption {
     /// changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub efforts: Option<Vec<String>>,
+    /// A model option only: the model this choice runs now, as the
+    /// session's model setting names it (`Setting.value`), when that is not
+    /// `value` itself (an alias the agent resolves: Claude Code's
+    /// `default`, `opus`). Several options may resolve to one model. It
+    /// decides which option is current (03.03 §9 "The current option");
+    /// absent: `value` is the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
 }
 
 /// How a setting of this agent is changed.
@@ -192,8 +200,29 @@ mod tests {
         assert_eq!(c.options[2].efforts, None);
         assert_eq!(serde_json::to_value(&c).unwrap(), wire, "re-encodes exactly");
 
-        let o = SettingOption { value: "low".into(), label: None, description: None, efforts: None };
+        let o = SettingOption { value: "low".into(), label: None, description: None, efforts: None, resolved_model: None };
         assert_eq!(serde_json::to_value(&o).unwrap(), json!({"value": "low"}));
+    }
+
+    /// An alias says the model it runs now (`resolved_model`); an option
+    /// that is its own model leaves it out. Two aliases may name one model.
+    #[test]
+    fn a_model_option_says_the_model_an_alias_runs() {
+        let wire = json!({
+            "category": "model",
+            "options": [
+                {"value": "default", "label": "Default (recommended)", "resolved_model": "router/model-a[1m]"},
+                {"value": "opus", "label": "router/model-a", "resolved_model": "router/model-a"},
+                {"value": "sonnet", "label": "router/model-a", "resolved_model": "router/model-a"},
+                {"value": "router/model-b"}
+            ],
+            "switch": "command"
+        });
+        let c: SettingChoices = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(c.options[0].resolved_model.as_deref(), Some("router/model-a[1m]"));
+        assert_eq!(c.options[1].resolved_model, c.options[2].resolved_model);
+        assert_eq!(c.options[3].resolved_model, None);
+        assert_eq!(serde_json::to_value(&c).unwrap(), wire, "re-encodes exactly");
     }
 
     /// How long a change Yahui applies lasts: `session` or `default`;
