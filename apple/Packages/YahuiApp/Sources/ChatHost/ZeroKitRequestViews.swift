@@ -24,29 +24,11 @@ struct ZeroKitRequestKicker: View {
     let metrics: ZeroKitRequestMetrics
 
     var body: some View {
-        let kicker = ZeroKitRequestForm.kicker(request, agentName: agentName)
         HStack(spacing: 6) {
             Circle()
                 .fill(request.blocking ? theme.color(.link) : theme.color(.secondary))
                 .frame(width: 7, height: 7)
-            Text(kicker)
-                .font(metrics.small.weight(.semibold))
-                .foregroundStyle(theme.color(.text))
-                .lineLimit(1)
-            if !request.title.isEmpty && request.title != kicker {
-                Text("· \(request.title)")
-                    .font(metrics.small)
-                    .foregroundStyle(theme.color(.secondary))
-                    .lineLimit(1)
-            }
-            if let who = request.requester {
-                Text("· from \(who)")
-                    .font(metrics.small)
-                    .foregroundStyle(theme.color(.secondary))
-                    .lineLimit(1)
-                    .layoutPriority(-1)
-                    .accessibilityIdentifier("request.requester")
-            }
+            ZeroKitRequestHeading(request: request, agentName: agentName, theme: theme, font: metrics.small)
             Spacer(minLength: 4)
             if let at = request.deadline, ZeroKitRequestForm.deadlineOption(request) == nil {
                 ZeroKitRequestCountdown(deadline: at, tip: ZeroKitRequestForm.deadlineTip(request), theme: theme, font: metrics.tiny)
@@ -55,6 +37,36 @@ struct ZeroKitRequestKicker: View {
                 Text("\(index + 1) of \(total)")
                     .font(metrics.tiny.monospacedDigit())
                     .foregroundStyle(theme.color(.secondary))
+            }
+        }
+    }
+}
+
+/// What a request waits on, its title and the sub-agent that asks, in one line: where the line is too narrow the
+/// title goes first (the subject under it says the same), then who asks; never a word cut short.
+struct ZeroKitRequestHeading: View {
+    let request: ZeroKitRequestForm.Request
+    let agentName: String
+    let theme: Theme
+    let font: Font
+
+    var body: some View {
+        let kicker = ZeroKitRequestForm.kicker(request, agentName: agentName)
+        let title = request.title.isEmpty || request.title == kicker ? nil : request.title
+        ViewThatFits(in: .horizontal) {
+            line(kicker, title: title, who: request.requester)
+            if title != nil, request.requester != nil { line(kicker, title: nil, who: request.requester) }
+            line(kicker, title: nil, who: nil)
+        }
+    }
+
+    private func line(_ kicker: String, title: String?, who: String?) -> some View {
+        HStack(spacing: 6) {
+            Text(kicker).font(font.weight(.semibold)).foregroundStyle(theme.color(.text)).lineLimit(1)
+            if let title { Text("· \(title)").font(font).foregroundStyle(theme.color(.secondary)).lineLimit(1) }
+            if let who {
+                Text("· from \(who)").font(font).foregroundStyle(theme.color(.secondary)).lineLimit(1)
+                    .accessibilityIdentifier("request.requester")
             }
         }
     }
@@ -361,9 +373,10 @@ struct ZeroKitRequestControls: View {
         let on = Form.otherOn(request, q, draft)
         let text = Binding<String>(get: { requests.draft(request.id).other[q.id] ?? "" },
                                    set: { v in requests.edit(request.id) { Form.setOther(q, v, &$0) } })
-        return HStack(spacing: 8) {
+        // The entry starts where the choices' labels do.
+        return HStack(spacing: metrics.touch ? 12 : 8) {
             Button { requests.edit(request.id) { Form.toggleOther(q, &$0) } } label: {
-                mark(on: on, multi: q.multiSelect).frame(minWidth: metrics.row, minHeight: metrics.row, alignment: .leading).contentShape(Rectangle())
+                mark(on: on, multi: q.multiSelect).frame(minHeight: metrics.row).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Other answer")
@@ -531,12 +544,19 @@ struct ZeroKitRequestControls: View {
                 TextField(prompt, text: text)
             }
         }
-        .textFieldStyle(.roundedBorder)
-        .controlSize(metrics.control)
         .autocorrectionDisabled()
         #if os(iOS)
+        // Drawn in the theme's colours: the system's rounded field is a black well on a dark sheet.
+        .textFieldStyle(.plain)
         .textInputAutocapitalization(.never)
+        .foregroundStyle(theme.color(.text))
         .frame(minHeight: metrics.row)
+        .padding(.horizontal, 12)
+        .background(theme.color(.code), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.color(.line), lineWidth: 0.75))
+        #else
+        .textFieldStyle(.roundedBorder)
+        .controlSize(metrics.control)
         #endif
         .focused($entry, equals: key)
         .onSubmit(onReturn)

@@ -106,6 +106,49 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
     private static let agents = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_AGENTS"] != nil
     private static let launchers = [LauncherInfo(agent: "claude", name: "Claude Code"), LauncherInfo(agent: "codex", name: "Codex")]
 
+    /// With `YAHUI_UITEST_DEMO_LAUNCH` set to a launch's state (`starting`, `asking`, `needs_terminal`, `signed_out`;
+    /// ZeroKitTouchChatTests): kingfish's agent is being started, no conversation bound yet. `launch.answer` writes the
+    /// answer to `answer.out` in `YAHUI_CTL`, and the launch goes on starting.
+    private static let launchState = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_LAUNCH"]
+
+    private static func launch(_ state: String) -> TerminalLaunchInfo {
+        let json: String
+        var reason: String?
+        switch state {
+        case "asking":
+            json = #"{"id":"l1","agent":"claude","name":"Claude Code","state":"asking","ask":{"id":"trust","kind":"question","title":"Trust the files in this folder?","options":[{"id":"yes","label":"Yes, continue","kind":"allow_once"},{"id":"no","label":"No, exit","kind":"reject_once"}]}}"#
+        case "needs_terminal":
+            reason = "screen_unknown"
+            json = #"{"id":"l1","agent":"claude","name":"Claude Code","state":"needs_terminal","reason":"screen_unknown","overridable":true,"detail":"An unfamiliar prompt","diagnosis":{"screen_shape":"rule(─,full)\nprompt(›,bold)\nhint(dim)","agent_version":"2.0.1"}}"#
+        case "signed_out":
+            reason = "signed_out"
+            json = #"{"id":"l1","agent":"claude","name":"Claude Code","state":"needs_terminal","reason":"signed_out","detail":"Run /login in the terminal"}"#
+        default:
+            json = #"{"id":"l1","agent":"claude","name":"Claude Code","state":"starting"}"#
+        }
+        let word = state == "signed_out" ? "needs_terminal" : state
+        return TerminalLaunchInfo(id: "l1", agent: "claude", name: "Claude Code", state: .init(word: word), reason: reason, json: json)
+    }
+
+    /// `launch.answer`: the answer written to `answer.out` in `YAHUI_CTL`; the ask goes, the launch starts on.
+    private func answerLaunch(_ machineId: String, _ input: [String: Any]) throws -> SubmitOutcome {
+        guard let terminal = input["terminal_id"] as? String else { throw Unavailable() }
+        let record: [String: Any] = ["request": input["request_id"] as Any? ?? NSNull(), "option": input["option_id"] as Any? ?? NSNull()]
+        if let dir = ProcessInfo.processInfo.environment["YAHUI_CTL"], let data = try? JSONSerialization.data(withJSONObject: record, options: .sortedKeys) {
+            try? data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("answer.out"))
+        }
+        let signal: AsyncStream<ClientSignal>.Continuation? = lock.withLock {
+            guard var c = catalogs[machineId], let i = c.terminals.firstIndex(where: { $0.id == terminal }), c.terminals[i].launch != nil else { return nil }
+            c.terminals[i].launch = Self.launch("starting")
+            c.revision = String((Int(c.revision) ?? 1) + 1)
+            catalogs[machineId] = c
+            return continuation
+        }
+        guard let signal else { throw Unavailable() }
+        signal.yield(.catalogs([machineId]))
+        return SubmitOutcome(commandId: "demo-launch.answer", status: .accepted)
+    }
+
     /// Under `lock`: pane swaps and moves change them.
     private var catalogs: [String: CatalogSnapshot]
     private let lock = NSLock()
@@ -164,6 +207,10 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
                     var t = TerminalInfo(id: xid, runtimeId: rt, label: p.agent ?? "zsh", cwd: "/Users/example/src/\(w.label)",
                                          agentKind: p.agent, status: p.status, paneIds: [pid], workspaceId: wid)
                     if p.chat, let kind = p.agent { t.chatBinding = .bound(conversationId: p.conversation, token: "demo", agentKind: kind, agentName: nil) }
+                    if let state = Self.launchState, w.label == "kingfish", ti == 0 {
+                        t.chatBinding = nil
+                        t.launch = Self.launch(state)
+                    }
                     c.terminals.append(t)
                 }
                 c.workspaces.append(WorkspaceInfo(id: wid, runtimeId: rt, label: w.label, order: wi, tabIds: tabIds,
@@ -329,8 +376,8 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
     /// iPad's pane drags); what they do not allow is refused as a runtime refuses it. `tab.move` reorders the tabs
     /// (the iPad's tab strip); `tab.create` adds a shell tab at the end (the strip's room by touch); `workspace.create`,
     /// `workspace.rename`, `workspace.close` and `workspace.move` change the workspaces (`manageWorkspace`); `tab.mute`
-    /// and `terminal.mute` set their flags (`mute`); `terminal.seen` turns a `done` terminal `idle` (`seen`). Other
-    /// commands fail.
+    /// and `terminal.mute` set their flags (`mute`); `terminal.seen` turns a `done` terminal `idle` (`seen`);
+    /// `launch.answer` answers a launch's ask (`answerLaunch`). Other commands fail.
     func submit(machineId: String, kind: String, inputJSON: String, runtimeId: String?, timeoutMs: UInt32) async throws -> SubmitOutcome {
         if kind == "pane.rename", let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
            let pane = input["pane_id"] as? String, let title = input["title"] as? String {
@@ -348,6 +395,9 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
            let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
            let muted = input["muted"] as? Bool {
             return try mute(machineId, kind, input, muted)
+        }
+        if kind == "launch.answer", let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any] {
+            return try answerLaunch(machineId, input)
         }
         if kind == "terminal.seen", let input = (try? JSONSerialization.jsonObject(with: Data(inputJSON.utf8))) as? [String: Any],
            let terminal = input["terminal_id"] as? String {

@@ -522,6 +522,9 @@ public enum ZeroKitRequestForm {
         if let data = try? JSONSerialization.data(withJSONObject: item) {
             c.applyPush(.apply(headerJSON: #"{"info":{"title":"Plan"}}"#, upserts: [String(decoding: data, as: UTF8.self)], removed: []))
         }
+        // A document opens at its start, not at its end as a conversation does.
+        c.isDocument = true
+        c.isAutoFollow = false
         planDocs[r.id] = c
         return c
     }

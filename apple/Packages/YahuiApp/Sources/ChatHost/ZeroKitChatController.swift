@@ -154,6 +154,8 @@ import simd
     public var onDismissFindBar: (() -> Void)?
     public var onSearchStateChanged: ((Int, Int) -> Void)?
     public var showsRequestsInNativeDock: Bool = false
+    /// A document read from its start (a plan), not a conversation that grows at its end: no Latest pill.
+    public var isDocument = false
 
     public struct SearchMatch: Equatable, Sendable {
         public let rowId: String
@@ -6594,8 +6596,8 @@ import simd
     }
 
     /// A pending request in the conversation (touch: its form is the dock over the message box): its kicker, title
-    /// and subject, the time left; a press brings the form back when it was folded away. A launch's ask has no dock:
-    /// its options are buttons on the card.
+    /// and subject, the time left; a press brings the form back when it was folded away. (A launch's ask is a card of
+    /// its own: `launchAskCard`.)
     func drawPendingRequest(
         _ req: ZeroKitChatTimeline.PendingRequest,
         rect: CGRect,
@@ -6603,36 +6605,11 @@ import simd
         clip: CGRect,
         palette: ResolvedColors,
         zoom: Float,
-        hoveredID: String?,
-        launchAsk: Bool = false
+        hoveredID: String?
     ) {
         let cardId = "req-card:\(req.id)"
         ctx.addRect(rect, radiusPt: 12, fill: hoveredID == cardId ? palette.codeHover : palette.codeBg, border: palette.link.withAlpha(0.55),
                     borderWidthPt: 1.0, continuous: true, clipPt: clip, layer: .cards)
-        if launchAsk {
-            let title = [req.title, req.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            ctx.drawText(title, xPt: Float(rect.minX) + 14, yPt: Float(rect.minY) + 10, role: .semibold,
-                         sizePt: CGFloat(12.5 * zoom), color: palette.textPrimary, maxWidthPt: rect.width - 28, clipPt: clip, layer: .cards)
-            var ox = Float(rect.minX) + 14
-            let oy = Float(rect.minY) + 34
-            for opt in req.options.prefix(4) where !opt.takesText {
-                let optId = "launch-opt:\(req.id):\(opt.id)"
-                let ow = Float(ctx.atlas.measureWidth(text: opt.label, role: .medium, sizePt: 12)) + 20
-                let pill = CGRect(x: CGFloat(ox), y: CGFloat(oy), width: CGFloat(ow), height: 24)
-                let isAllow = opt.kind?.contains("allow") == true
-                let fill = hoveredID == optId ? palette.codeHover : (isAllow ? palette.link.withAlpha(0.20) : palette.codeBg)
-                ctx.addRect(pill, radiusPt: 7, fill: fill, border: isAllow ? palette.link : palette.line,
-                            borderWidthPt: 0.75, clipPt: clip, layer: .cards)
-                ctx.drawText(opt.label, xPt: ox + 10, yPt: oy + 5, role: .medium, sizePt: 12,
-                             color: isAllow ? palette.link : palette.textPrimary, clipPt: clip, layer: .cards)
-                sessionActions[optId] = .launchAnswer(requestId: req.id, optionId: opt.id, inTerminal: opt.inTerminal)
-                registerButton(ctx, HitRegion(id: optId, rectPt: pill, clipRectPt: clip, zOrder: 9, role: .button, label: opt.label),
-                                   radiusPt: 7, ink: palette.textPrimary)
-                interactiveHitIds.insert(optId)
-                ox += ow + 8
-            }
-            return
-        }
         let agent = (timeline.header.agentName ?? "").isEmpty ? "The agent" : timeline.header.agentName!
         ctx.addRect(CGRect(x: rect.minX + 14, y: rect.minY + 14.5, width: 7, height: 7), radiusPt: 3.5,
                     fill: req.blocking ? palette.link : palette.textSecondary, clipPt: clip, layer: .cards)
@@ -6664,7 +6641,7 @@ import simd
     }
 
     private func drawLatestPillIfNeeded(ctx: RenderContext, vpRect: CGRect, palette: ResolvedColors, hoveredID: String?) {
-        guard !isAutoFollow && (scroll.maxOffset - scroll.offset) > 24 else { return }
+        guard !isDocument && !isAutoFollow && (scroll.maxOffset - scroll.offset) > 24 else { return }
         let label = "↓ Latest"
         let w = Float(ctx.atlas.measureWidth(text: label, role: .semibold, sizePt: 12)) + 24
         let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: vpRect.maxY - CGFloat(contentInsetBottom) - 28 - 10,

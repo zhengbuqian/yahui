@@ -282,6 +282,30 @@ struct ZeroKitSessionViewsTests {
         }
     }
 
+    /// A card's buttons go on to the next line where one line is too narrow for them; none leaves the card.
+    @Test func cardButtonsWrapInsideTheCard() throws {
+        let f = try Fixture(width: 390, launch: Self.overridable, attached: false)
+        f.click("launch-details")
+        _ = try f.settle()
+        let card = f.controller.needsTerminalCard(try #require(ZeroKitLaunch.parse(Self.overridable)))
+        #expect(card.buttons.count >= 2)
+        let places = f.controller.cardButtonPlaces(card, width: 200, zoom: 1)
+        #expect(places.allSatisfy { $0.x + $0.width <= 200 - 32 }, "\(places)")
+        #expect(Set(places.map(\.row)).count == card.buttons.count, "one a line at this width")
+        #expect(f.controller.noticeCardHeight(card, width: 200, zoom: 1) > f.controller.noticeCardHeight(card, width: 700, zoom: 1))
+    }
+
+    /// A launch's ask is answered on its card: its options are the card's buttons, the affirmative one filled.
+    @Test func launchAskIsACardOfItsOptions() throws {
+        let f = try Fixture(width: 390, launch: Self.asking, attached: false)
+        let l = try #require(ZeroKitLaunch.parse(Self.asking))
+        let card = f.controller.launchAskCard(l, try #require(l.ask))
+        #expect(card.buttons.map(\.id) == ["launch-opt:ask1:yes", "launch-opt:ask1:no"])
+        #expect(card.primary == 0)
+        #expect(card.title == "Trust the files in this folder?" && card.kicker == "Example")
+        #expect(card.mark == .ask)
+    }
+
     /// The needs-terminal card says what is wrong in one sentence and opens the screen's diagnosis behind Details.
     @Test func needsTerminalCardOpensItsDiagnosis() throws {
         let l = try #require(ZeroKitLaunch.parse(Self.needsTerminal))

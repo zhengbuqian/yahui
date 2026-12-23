@@ -284,7 +284,9 @@ struct ZeroKitRequestPictureTests {
             .frame(width: 640)
             .environment(\.theme, theme)
             .environment(\.colorScheme, theme.appearance.colorScheme)
-        // In a window, as the pane hosts it (controls and glass are drawn by AppKit).
+        // In a window, as the pane hosts it. Drawn by `cacheDisplay`, away from the screen and from an active app, the
+        // controls inside the card's glass come out as white plates without their symbols, and a filled or tinted
+        // button looks as in a window in the background: their colours in these pictures are not the app's.
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(x: 0, y: 0, width: 640, height: 10)
         host.frame.size.height = host.fittingSize.height
@@ -293,8 +295,7 @@ struct ZeroKitRequestPictureTests {
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        // Drawn outside the screen's pass, AppKit's controls take the drawing appearance of the moment: the window's.
-        window.appearance!.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: rep) }
+        host.cacheDisplay(in: host.bounds, to: rep)
         let image = try #require(rep.cgImage)
         #expect(image.height > 100)
         write(image, name, dark: appearance == .dark)
@@ -327,6 +328,24 @@ struct ZeroKitRequestPictureTests {
                 c.requests.readText = { _ in throw ChatSendError(code: "busy", message: "") }
             }, after: { c in await ZeroKitRequestFormTests.until { c.requests.planState(c.requests.pending[0]) == .failed } })
         }
+    }
+
+    /// A plan longer than its sheet opens at its start, with no Latest pill.
+    @Test func aLongPlanOpensAtItsStart() throws {
+        let steps = (1...40).map { "\($0). Step \($0)" }.joined(separator: "\\n")
+        let c = ZeroKitRequestFormTests.chat([##"{"id":"r9","kind":"plan_approval","subject":{"plan":{"text":"# Plan\n\n"## + steps
+            + #""}},"options":[{"id":"y","label":"Yes","kind":"allow_once"}]}"#])
+        let doc = try #require(c.requests.planDocument(try ZeroKitRequestFormTests.request(c, "r9")))
+        let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: CGSize(width: 600, height: 300)))
+        canvas.controller = doc
+        doc.canvasView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        _ = try canvas.captureHeadlessSnapshot(scaleOverride: 1.0)
+        let snap = try canvas.captureHeadlessSnapshot(scaleOverride: 1.0)
+        #expect(doc.scroll.maxOffset > 300)
+        #expect(doc.scroll.offset == 0)
+        #expect(!snap.scene.hitRegions.contains { $0.id == "latest-pill" }, "a document has no Latest pill")
+        doc.canvasView = nil
     }
 
     @Test func planDocumentPictures() throws {

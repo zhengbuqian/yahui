@@ -338,8 +338,10 @@ extension ZeroKitChatController {
                          color: palette.textPrimary, maxWidthPt: colRect.width - ring, clipPt: clip, layer: .cards)
         case .ask:
             guard let ask = l.ask else { break }
-            let card = CGRect(x: cardX, y: midY - 34, width: cardW, height: 68)
-            drawPendingRequest(ask, rect: card, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID, launchAsk: true)
+            let c = launchAskCard(l, ask)
+            let h = noticeCardHeight(c, width: Float(cardW), zoom: zoom)
+            drawNoticeCard(c, rect: CGRect(x: cardX, y: midY - CGFloat(h) / 2, width: cardW, height: CGFloat(h)),
+                           ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
         case .signIn:
             let c = signInCard(name: l.name, auth: ZeroKitAuth(state: "signed_out", detail: l.detail))
             let h = noticeCardHeight(c, width: Float(cardW), zoom: zoom)
@@ -362,15 +364,34 @@ extension ZeroKitChatController {
     }
 
     /// A card of the session views: a kicker with its mark, a title, a detail line, a screen's diagnosis behind
-    /// Details, and its buttons (the first one primary).
+    /// Details, and its buttons (one filled, `primary`), on as many lines as the card's width needs.
     struct NoticeCard {
-        enum Mark { case bad, spinner }
+        /// Something is wrong, something is under way, or the agent asks.
+        enum Mark { case bad, spinner, ask }
         var mark: Mark
         var kicker: String
         var title: String?
         var detail: String?
         var diagnosis: [String]?
         var buttons: [(id: String, label: String, action: SessionAction)]
+        /// The filled button's index (nil: none is).
+        var primary: Int? = 0
+    }
+
+    /// A launch's ask: what it asks, and its options as the card's buttons (the first affirmative one filled); it is
+    /// answered on the card, with no dock. Options that take text are answered in the terminal.
+    func launchAskCard(_ l: ZeroKitLaunch, _ ask: ZeroKitChatTimeline.PendingRequest) -> NoticeCard {
+        let options = Array(ask.options.filter { !$0.takesText }.prefix(4))
+        let title = [ask.title, ask.questions.first?.text ?? ""].first { !$0.isEmpty }
+        // Waiting for its answer, the card takes no second one.
+        let buttons = launchAnswering != nil ? [] : options.map { o in
+            (id: "launch-opt:\(ask.id):\(o.id)", label: o.label,
+             action: SessionAction.launchAnswer(requestId: ask.id, optionId: o.id, inTerminal: o.inTerminal))
+        }
+        let answering = launchAnswering.flatMap { id in options.first { $0.id == id }?.label }
+        return NoticeCard(mark: answering == nil ? .ask : .spinner, kicker: answering.map { "Answering · \($0)…" } ?? l.name,
+                          title: title, detail: ask.summary.flatMap { $0.isEmpty ? nil : $0 }, diagnosis: nil, buttons: buttons,
+                          primary: options.firstIndex { ZeroKitRequestForm.tone(ask, $0) == .primary })
     }
 
     func signInCard(name: String, auth: ZeroKitAuth) -> NoticeCard {
@@ -413,22 +434,43 @@ extension ZeroKitChatController {
         let detail = cardDetailLines(c, width: width, zoom: zoom)
         if !detail.isEmpty { h += 8 + Float(detail.count) * 16 * zoom }
         if let d = c.diagnosis { h += 10 + Float(min(d.count, 14)) * 15 * zoom + 12 }
-        if !c.buttons.isEmpty { h += 14 + 30 }
+        let rows = Set(cardButtonPlaces(c, width: width, zoom: zoom).map(\.row)).count
+        if rows > 0 { h += 14 + Float(rows) * 30 + Float(rows - 1) * 8 }
         return h + Self.cardPad
+    }
+
+    /// Each button's line and x from the card's text edge: in order, a button that does not fit on its line starts
+    /// the next one.
+    func cardButtonPlaces(_ c: NoticeCard, width: Float, zoom: Float) -> [(row: Int, x: Float, width: Float)] {
+        let room = width - Self.cardPad * 2
+        var out: [(row: Int, x: Float, width: Float)] = []
+        var row = 0, x: Float = 0
+        for b in c.buttons {
+            let w = Float(lastAtlas?.measureWidth(text: b.label, role: .semibold, sizePt: CGFloat(12.5 * zoom)) ?? CGFloat(b.label.count) * 7.5) + 28
+            if x > 0 && x + w > room { row += 1; x = 0 }
+            out.append((row, x, w))
+            x += w + 8
+        }
+        return out
     }
 
     func drawNoticeCard(_ c: NoticeCard, rect: CGRect, ctx: RenderContext, clip: CGRect, palette: ResolvedColors,
                         zoom: Float, hoveredID: String?) {
         let width = Float(rect.width)
-        ctx.addRect(rect, radiusPt: 12, fill: palette.codeBg, border: c.mark == .bad ? palette.danger.withAlpha(0.45) : palette.line,
-                    borderWidthPt: 0.75, continuous: true, clipPt: clip, layer: .cards)
+        let border = switch c.mark {
+        case .bad: palette.danger.withAlpha(0.45)
+        case .ask: palette.link.withAlpha(0.55)
+        case .spinner: palette.line
+        }
+        ctx.addRect(rect, radiusPt: 12, fill: palette.codeBg, border: border, borderWidthPt: c.mark == .ask ? 1 : 0.75, continuous: true,
+                    clipPt: clip, layer: .cards)
         let x = Float(rect.minX) + Self.cardPad
         var y = Float(rect.minY) + Self.cardPad
         let kSize = CGFloat(12 * zoom)
         switch c.mark {
-        case .bad:
-            ctx.addRect(CGRect(x: CGFloat(x), y: CGFloat(y + 4 * zoom), width: 8, height: 8), radiusPt: 4, fill: palette.danger,
-                        clipPt: clip, layer: .cards)
+        case .bad, .ask:
+            ctx.addRect(CGRect(x: CGFloat(x), y: CGFloat(y + 4 * zoom), width: 8, height: 8), radiusPt: 4,
+                        fill: c.mark == .bad ? palette.danger : palette.link, clipPt: clip, layer: .cards)
         case .spinner:
             drawSpinnerRing(ctx: ctx, centerX: x + 4, centerY: y + 8 * zoom, radius: 4.5, dotSize: 2, color: palette.textSecondary,
                             alpha: 1, clip: clip)
@@ -469,22 +511,19 @@ extension ZeroKitChatController {
         }
         guard !c.buttons.isEmpty else { return }
         y += 14
-        var bx = x
-        for (i, b) in c.buttons.enumerated() {
-            let primary = i == 0
-            let bw = CGFloat(ctx.atlas.measureWidth(text: b.label, role: .semibold, sizePt: CGFloat(12.5 * zoom))) + 28
-            let pill = CGRect(x: CGFloat(bx), y: CGFloat(y), width: bw, height: 30)
+        for (i, (b, place)) in zip(c.buttons, cardButtonPlaces(c, width: width, zoom: zoom)).enumerated() {
+            let primary = i == c.primary
+            let pill = CGRect(x: CGFloat(x + place.x), y: CGFloat(y + Float(place.row) * 38), width: CGFloat(place.width), height: 30)
             let hover = hoveredID == b.id
             ctx.addRect(pill, radiusPt: 8, fill: primary ? palette.link.withAlpha(hover ? 0.85 : 1) : (hover ? palette.codeHover : palette.codeBg),
                         border: primary ? palette.link : palette.line, borderWidthPt: 0.75, continuous: true, clipPt: clip, layer: .cards)
-            ctx.drawText(b.label, xPt: bx + 14, yPt: y + 7.5, role: .semibold, sizePt: CGFloat(12.5 * zoom),
+            ctx.drawText(b.label, xPt: Float(pill.minX) + 14, yPt: Float(pill.minY) + 7.5, role: .semibold, sizePt: CGFloat(12.5 * zoom),
                          color: primary ? (palette.isLight ? SIMD4(1, 1, 1, 1) : SIMD4(0.05, 0.05, 0.07, 1)) : palette.textPrimary,
                          clipPt: clip, layer: .cards)
             sessionActions[b.id] = b.action
             registerButton(ctx, HitRegion(id: b.id, rectPt: pill, clipRectPt: clip, zOrder: 12, role: .button, label: b.label),
                            radiusPt: 8, ink: palette.textPrimary, continuous: true)
             interactiveHitIds.insert(b.id)
-            bx += Float(bw) + 8
         }
     }
 

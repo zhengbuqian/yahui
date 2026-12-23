@@ -126,10 +126,7 @@ public struct ZeroKitTouchRequestDock: View {
         Button { unfold() } label: {
             HStack(spacing: 8) {
                 Circle().fill(r.blocking ? theme.color(.link) : theme.color(.secondary)).frame(width: 7, height: 7)
-                Text(Form.kicker(r, agentName: requests.agentName)).font(.subheadline.weight(.semibold)).foregroundStyle(theme.color(.text))
-                    .lineLimit(1)
-                if !r.title.isEmpty { Text("· \(r.title)").font(.subheadline).foregroundStyle(theme.color(.secondary)).lineLimit(1) }
-                if let who = r.requester { Text("· from \(who)").font(.subheadline).foregroundStyle(theme.color(.secondary)).lineLimit(1) }
+                ZeroKitRequestHeading(request: r, agentName: requests.agentName, theme: theme, font: .subheadline)
                 Spacer(minLength: 4)
                 if let at = r.deadline {
                     ZeroKitRequestCountdown(deadline: at, tip: Form.deadlineTip(r), theme: theme, font: .footnote)

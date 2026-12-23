@@ -161,6 +161,44 @@ extension ZeroKitTouchChatTests {
         }
     }
 
+    /// An agent being started, drawn in place of the conversation (`YAHUI_UITEST_DEMO_LAUNCH`): starting; its ask, with
+    /// no dock, answered by a tap on the card's option; needing the terminal, its Details open; signed out. Light and dark.
+    func testLaunchCardsAndTheAskAnsweredOnTheCard() {
+        let ctl = env["YAHUI_CTL"] ?? ""
+        for theme in ["light", "dark"] {
+            openChat(["YAHUI_UITEST_DEMO_LAUNCH": "starting"], theme: theme)
+            Thread.sleep(forTimeInterval: 0.5)
+            shot("launch-starting-\(theme)")
+            app.terminate()
+
+            if !ctl.isEmpty { FileManager.default.createFile(atPath: ctl + "/answer.out", contents: Data()) }
+            openChat(["YAHUI_UITEST_DEMO_LAUNCH": "asking", "YAHUI_CTL": ctl], theme: theme)
+            let yes = wait(region("launch-opt:trust:yes"), 10, "the ask's option on its card")
+            XCTAssertFalse(el("request.dock").exists, "no dock for a launch's ask")
+            XCTAssertGreaterThanOrEqual(yes.frame.height, 43.5, "a finger-sized option")
+            shot("launch-ask-\(theme)")
+            // A region of the canvas: tapped where it is (XCTest finds no hit point of its own for it).
+            point(yes.frame.midX, yes.frame.midY).tap()
+            let a = sentAnswer()
+            XCTAssertEqual(a?["request"] as? String, "trust")
+            XCTAssertEqual(a?["option"] as? String, "yes")
+            XCTAssertTrue(waitFor(5) { !self.region("launch-opt:").exists }, "the ask left; the launch starts on")
+            app.terminate()
+
+            openChat(["YAHUI_UITEST_DEMO_LAUNCH": "needs_terminal"], theme: theme)
+            let details = wait(region("launch-details"), 10, "Details")
+            point(details.frame.midX, details.frame.midY).tap()
+            XCTAssertTrue(waitFor(3) { self.region("launch-details").label == "Hide details" }, "Details open")
+            shot("launch-terminal-details-\(theme)")
+            app.terminate()
+
+            openChat(["YAHUI_UITEST_DEMO_LAUNCH": "signed_out"], theme: theme)
+            Thread.sleep(forTimeInterval: 0.5)
+            shot("launch-sign-in-\(theme)")
+            app.terminate()
+        }
+    }
+
     /// Each kind in dark: the dock, the plan sheet, the questions sheet, the entry with the keyboard up, the address.
     func testRequestPicturesDark() {
         openRequests("plan,url", theme: "dark")
