@@ -1,12 +1,15 @@
 #if os(macOS)
+import AppKit
 import AppState
 import DesignSystem
 import SwiftUI
 
 /// The Mac's dock of pending requests over the message box: one card each (approvals, plan reviews, questions).
-/// A card holds the keyboard when a request comes while the message box is empty, or once clicked: a number
-/// chooses, Return answers as a click on Submit (or on the option the number marked) does, Esc gives the keyboard
-/// back to the message box.
+/// A card holds the keyboard when a request comes while the message box is empty, or once clicked outside its
+/// text fields: a number chooses, Return answers as a click on Submit (or on the option the number marked) does,
+/// Esc gives the keyboard back to the message box. A click into a card's text field keeps the keyboard there. Once
+/// the card that holds the keyboard (or its text field) sends its answer, the keyboard goes back to the message
+/// box. The card has one border whatever holds the keyboard: where the keys go is the selected option's mark.
 @MainActor struct ZeroKitRequestDockView: View {
     let requests: ZeroKitRequests
     let theme: Theme
@@ -15,6 +18,8 @@ import SwiftUI
     let autoFocus: Bool
     let onLeave: () -> Void
     @FocusState private var focused: String?
+    /// The request whose card's text field holds the keyboard.
+    @State private var typing: String?
     /// The request whose plan is open ("Read full plan").
     @State private var plan: String?
 
@@ -26,7 +31,31 @@ import SwiftUI
         }
         .onAppear(perform: focusFirst)
         .onChange(of: requests.pending.first?.id) { _, _ in focusFirst() }
+        .onChange(of: focused) { _, f in requests.keyboardCard = f }
+        .onChange(of: requests.inflight?.requestId) { _, id in
+            guard let id, focused == id || typing == id else { return }
+            focused = nil
+            typing = nil
+            onLeave()
+        }
         .sheet(item: planBinding) { item in planSheet(item.request) }
+    }
+
+    /// The card of `r` takes the keyboard (its keys).
+    private func focus(_ r: ZeroKitRequestForm.Request) {
+        focused = r.id
+        requests.keyboardCard = r.id
+    }
+
+    /// The click being handled went into a text field: it keeps the keyboard where it went.
+    private static func clickInTextField() -> Bool {
+        guard let e = NSApp.currentEvent, let w = e.window, let hit = w.contentView?.hitTest(e.locationInWindow) else { return false }
+        var v: NSView? = hit
+        while let x = v {
+            if x is NSTextField || x is NSText { return true }
+            v = x.superview
+        }
+        return false
     }
 
     /// The open plan's request while it is pending (an answered request closes its sheet).
@@ -45,28 +74,30 @@ import SwiftUI
     private func focusFirst() {
         guard autoFocus, let r = requests.pending.first else { return }
         if case .read = requests.mode(r) { return }
-        focused = r.id
+        focus(r)
     }
 
     private func card(_ r: ZeroKitRequestForm.Request, index: Int) -> some View {
-        let on = focused == r.id
+        let editing = Binding<Bool>(get: { typing == r.id }, set: { on in
+            if on { typing = r.id } else if typing == r.id { typing = nil }
+        })
         return VStack(alignment: .leading, spacing: 8) {
             ZeroKitRequestKicker(request: r, agentName: requests.agentName, index: index, total: requests.pending.count,
                                  theme: theme, metrics: metrics)
-            ZeroKitRequestSubject(request: r, requests: requests, theme: theme, metrics: metrics,
-                                  onOpenPlan: { plan = r.id })
-            ZeroKitRequestControls(request: r, requests: requests, theme: theme, metrics: metrics, questionsMaxHeight: 220)
+            if ZeroKitRequestSubject.shows(r, requests, plan: true) {
+                ZeroKitRequestSubject(request: r, requests: requests, theme: theme, metrics: metrics,
+                                      onOpenPlan: { plan = r.id })
+            }
+            ZeroKitRequestControls(request: r, requests: requests, theme: theme, metrics: metrics, questionsMaxHeight: 220,
+                                   editing: editing)
         }
         .padding(12)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(theme.color(.link).opacity(on ? 0.9 : 0.45), lineWidth: on ? 1.5 : 0.9)
-        )
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(theme.color(.link).opacity(0.45), lineWidth: 0.9))
         .focusable()
         .focusEffectDisabled()
         .focused($focused, equals: r.id)
-        .onTapGesture { focused = r.id }
+        .onTapGesture { if !Self.clickInTextField() { focus(r) } }
         .onKeyPress(phases: .down) { press in key(press, r) }
         .accessibilityIdentifier("request.card")
     }

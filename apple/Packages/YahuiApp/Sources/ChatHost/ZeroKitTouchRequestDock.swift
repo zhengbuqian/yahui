@@ -77,8 +77,10 @@ public struct ZeroKitTouchRequestDock: View {
                 })
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    ZeroKitRequestSubject(request: r, requests: requests, theme: theme, metrics: metrics, messageLines: 3,
-                                          onOpenPlan: { requests.sheet = r.id })
+                    if ZeroKitRequestSubject.shows(r, requests, plan: true) {
+                        ZeroKitRequestSubject(request: r, requests: requests, theme: theme, metrics: metrics, messageLines: 3,
+                                              onOpenPlan: { requests.sheet = r.id })
+                    }
                     if sheet {
                         summary(r)
                     } else {
@@ -114,11 +116,18 @@ public struct ZeroKitTouchRequestDock: View {
                     }
                 }
                 Spacer(minLength: 6)
-                Button { requests.sheet = r.id } label: { Text(answered > 0 ? "Continue" : "Answer").frame(minWidth: 72) }
+                let open = Button { requests.sheet = r.id } label: { Text(answered > 0 ? "Continue" : "Answer").frame(minWidth: 72) }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .accessibilityIdentifier("request.open")
+                // Its answer on its way: the mark in the button's place, the summary as it was.
+                if requests.sending(r) != nil, let status = requests.status(r) {
+                    open.opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                        .overlay(alignment: .trailing) { ZeroKitRequestPendingMark(words: true, label: status.text, theme: theme, metrics: metrics) }
+                } else {
+                    open
+                }
             }
-            if let status = requests.status(r) { ZeroKitRequestStatusLine(status: status, theme: theme, metrics: metrics) }
+            if let status = requests.status(r), !status.inFlight { ZeroKitRequestStatusLine(status: status, theme: theme, metrics: metrics) }
         }
     }
 
@@ -181,7 +190,9 @@ struct ZeroKitTouchRequestSheet: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            ZeroKitRequestSubject(request: request, requests: requests, theme: theme, metrics: metrics, onOpenPlan: nil)
+                            if ZeroKitRequestSubject.shows(request, requests, plan: false) {
+                                ZeroKitRequestSubject(request: request, requests: requests, theme: theme, metrics: metrics, onOpenPlan: nil)
+                            }
                             ZeroKitRequestControls(request: request, requests: requests, theme: theme, metrics: metrics)
                         }
                         .padding(.horizontal, 20)

@@ -106,6 +106,14 @@ struct ZeroKitRequestSubject: View {
     let onOpenPlan: (() -> Void)?
     @State private var showDiff = false
 
+    /// The subject has something to show (`plan`: its plan row is drawn); a card leaves its place out otherwise, so
+    /// no empty band stands above the form (a question's own text is in its form).
+    static func shows(_ r: ZeroKitRequestForm.Request, _ requests: ZeroKitRequests, plan: Bool) -> Bool {
+        !(r.command ?? "").isEmpty || !r.paths.isEmpty || r.url != nil
+            || (!(r.messageText ?? "").isEmpty && r.kind != "question") || !r.diffLines.isEmpty
+            || (plan && requests.planState(r) != .none)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: metrics.gap) {
             if let cmd = request.command, !cmd.isEmpty {
@@ -262,8 +270,10 @@ struct ZeroKitRequestSubject: View {
 }
 
 /// A request's answering part: its questions to read and the reason (not answered here), the questions answered
-/// together, one question's choices, or the source's buttons; then the buttons, the answer on its way and a
-/// refusal's reason. Every choice and every letter typed lives in `requests` (by request).
+/// together, one question's choices, or the source's buttons; then the buttons and a refusal's reason. Every choice
+/// and every letter typed lives in `requests` (by request). An answer changes the card once: from the click until
+/// the card leaves, it keeps its rows and its height, nothing in it can be pressed, and the control that sent the
+/// answer shows it on its way in its place.
 struct ZeroKitRequestControls: View {
     typealias Form = ZeroKitRequestForm
     let request: Form.Request
@@ -288,20 +298,40 @@ struct ZeroKitRequestControls: View {
             case .question: questionBody
             case .options: optionsBody
             }
-            if let status = requests.status(request) { ZeroKitRequestStatusLine(status: status, theme: theme, metrics: metrics) }
+            if let status = requests.status(request), !status.inFlight {
+                ZeroKitRequestStatusLine(status: status, theme: theme, metrics: metrics)
+            }
         }
         .onChange(of: entry) { _, e in editing?.wrappedValue = e != nil }
+    }
+
+    /// `control` (Submit, Send) as it is, or, while the answer it sent is on its way, the answer's mark in its place.
+    @ViewBuilder private func inPlace<C: View>(_ control: C) -> some View {
+        if requests.sending(request) == .submit, let status = requests.status(request) {
+            control.opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                .overlay(alignment: .trailing) {
+                    ZeroKitRequestPendingMark(words: true, label: status.text, theme: theme, metrics: metrics)
+                }
+        } else {
+            control
+        }
     }
 
     // MARK: Not answered here
 
     @ViewBuilder private func readBody(reason: String, terminal: Bool) -> some View {
-        ForEach(request.questions) { q in
-            VStack(alignment: .leading, spacing: 2) {
-                if let h = q.header, !h.isEmpty { Text(h).font(metrics.tiny.weight(.semibold)).foregroundStyle(theme.color(.secondary)) }
-                Text(q.text).font(metrics.body).foregroundStyle(theme.color(.text))
-                ForEach(q.options) { o in
-                    Text("· \(o.label)").font(metrics.small).foregroundStyle(theme.color(.secondary))
+        if !request.questions.isEmpty {
+            VStack(alignment: .leading, spacing: questionGap) {
+                ForEach(request.questions) { q in
+                    VStack(alignment: .leading, spacing: 1) {
+                        if let h = q.header, !h.isEmpty { Text(h).font(metrics.tiny.weight(.semibold)).foregroundStyle(theme.color(.secondary)) }
+                        Text(q.text).font(metrics.body).foregroundStyle(theme.color(.text)).fixedSize(horizontal: false, vertical: true)
+                        // Its choices to read, not to pick: one line, not a list of rows.
+                        if !q.options.isEmpty {
+                            Text(q.options.map(\.label).joined(separator: " · ")).font(metrics.small).foregroundStyle(theme.color(.secondary))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
             }
         }
@@ -323,8 +353,11 @@ struct ZeroKitRequestControls: View {
 
     // MARK: Questions answered together
 
+    /// The space between two questions; a question's choices sit right under its text.
+    private var questionGap: CGFloat { metrics.touch ? 12 : 8 }
+
     @ViewBuilder private var questionsBody: some View {
-        let blocks = VStack(alignment: .leading, spacing: metrics.touch ? 18 : 10) {
+        let blocks = VStack(alignment: .leading, spacing: questionGap) {
             ForEach(request.questions) { q in questionBlock(q) }
         }
         if let h = questionsMaxHeight {
@@ -335,24 +368,27 @@ struct ZeroKitRequestControls: View {
         let sub = Form.submitOption(request)
         footRow(Form.foot(request, .questions)) {
             if let sub {
-                Button { requests.submit(request) } label: { Text(sub.label).frame(minWidth: metrics.touch ? 88 : 0) }
+                inPlace(Button { requests.submit(request) } label: { Text(sub.label).frame(minWidth: metrics.touch ? 88 : 0) }
                     .buttonStyle(.borderedProminent).controlSize(metrics.control)
                     .disabled(busy || !Form.isComplete(request, draft))
                     .help(Form.isComplete(request, draft) ? "Submit (↩)" : "Answer every question")
-                    .accessibilityIdentifier("request.submit")
+                    .accessibilityIdentifier("request.submit"))
             }
         }
     }
 
     private func questionBlock(_ q: Form.Question) -> some View {
-        VStack(alignment: .leading, spacing: metrics.touch ? 2 : 4) {
-            if let h = q.header, !h.isEmpty {
-                Text(h).font(metrics.tiny.weight(.semibold)).foregroundStyle(theme.color(.secondary))
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
+                if let h = q.header, !h.isEmpty {
+                    Text(h).font(metrics.tiny.weight(.semibold)).foregroundStyle(theme.color(.secondary))
+                }
+                if !q.text.isEmpty {
+                    Text(q.text).font(metrics.body.weight(.medium)).foregroundStyle(theme.color(.text))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            if !q.text.isEmpty {
-                Text(q.text).font(metrics.body.weight(.medium)).foregroundStyle(theme.color(.text))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .padding(.bottom, metrics.touch ? 0 : 3)
             let chosen = Form.chosen(request, q, draft)
             let keyed = !metrics.touch && Form.keyedQuestion(request, draft)?.id == q.id && request.questions.count > 1
             ForEach(Array(q.options.enumerated()), id: \.element.id) { i, choice in
@@ -362,26 +398,16 @@ struct ZeroKitRequestControls: View {
                 }
             }
             if Form.typesAnswer(request, q) {
-                otherRow(q)
+                let text = Binding<String>(get: { requests.draft(request.id).other[q.id] ?? "" },
+                                           set: { v in requests.edit(request.id) { Form.setOther(q, v, &$0) } })
+                writeInRow(q.options.isEmpty ? "Your answer" : "Other", on: Form.otherOn(request, q, draft), multi: q.multiSelect,
+                           number: nil, text: text, secret: q.secretUnknown, key: "q:\(q.id)", markId: nil,
+                           fieldId: "request.other.\(q.id)",
+                           choose: { requests.edit(request.id) { Form.chooseOther(q, &$0) } },
+                           onReturn: { requests.key(.confirm, request) })
             } else if q.allowsText {
                 Text("Or type your own answer in the terminal").font(metrics.tiny).foregroundStyle(theme.color(.secondary))
-            }
-        }
-    }
-
-    private func otherRow(_ q: Form.Question) -> some View {
-        let on = Form.otherOn(request, q, draft)
-        let text = Binding<String>(get: { requests.draft(request.id).other[q.id] ?? "" },
-                                   set: { v in requests.edit(request.id) { Form.setOther(q, v, &$0) } })
-        // The entry starts where the choices' labels do.
-        return HStack(spacing: metrics.touch ? 12 : 8) {
-            Button { requests.edit(request.id) { Form.toggleOther(q, &$0) } } label: {
-                mark(on: on, multi: q.multiSelect).frame(minHeight: metrics.row).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Other answer")
-            entryField("Other…", text: text, secret: q.secretUnknown, key: "q:\(q.id)", id: "request.other.\(q.id)") {
-                requests.key(.confirm, request)
+                    .padding(.top, 2)
             }
         }
     }
@@ -390,37 +416,50 @@ struct ZeroKitRequestControls: View {
 
     @ViewBuilder private var questionBody: some View {
         let q = request.questions[0]
-        if !q.text.isEmpty {
-            Text(q.text).font(metrics.body.weight(.medium)).foregroundStyle(theme.color(.text)).fixedSize(horizontal: false, vertical: true)
-        }
         let due = Form.deadlineOption(request)
-        ForEach(Array(Form.choices(request).enumerated()), id: \.element.id) { i, o in
-            let selected = draft.choice == o.id
-            VStack(alignment: .leading, spacing: 4) {
-                choiceRow(label: o.label, description: o.description, on: selected, multi: false,
-                          number: metrics.touch ? nil : i + 1, terminal: Form.opensTerminal(request, o),
-                          deadline: due == o.id ? request.deadline : nil, id: "request.choice.\(o.id)") {
-                    requests.edit(request.id) { $0.choice = o.id }
-                    if Form.typedHere(request, o) { entry = "o:\(o.id)" }
-                }
-                if selected && Form.typedHere(request, o) {
-                    entryField("Type your answer…", text: optionText(o), secret: q.secretUnknown, key: "o:\(o.id)", id: "request.text.\(o.id)") {
-                        requests.submit(request)
+        VStack(alignment: .leading, spacing: 0) {
+            if !q.text.isEmpty {
+                Text(q.text).font(metrics.body.weight(.medium)).foregroundStyle(theme.color(.text)).fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, metrics.touch ? 0 : 3)
+            }
+            ForEach(Array(Form.choices(request).enumerated()), id: \.element.id) { i, o in
+                let number = metrics.touch ? nil : i + 1
+                if Form.typedHere(request, o) {
+                    let text = Binding<String>(get: { requests.draft(request.id).texts[o.id] ?? "" }, set: { v in
+                        requests.edit(request.id) { d in
+                            d.texts[o.id] = v
+                            if !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { d.choice = o.id }
+                        }
+                    })
+                    writeInRow(o.label, on: draft.choice == o.id, multi: false, number: number, text: text, secret: q.secretUnknown,
+                               key: "o:\(o.id)", markId: "request.choice.\(o.id)", fieldId: "request.text.\(o.id)",
+                               choose: { requests.edit(request.id) { $0.choice = o.id } },
+                               onReturn: { requests.submit(request) })
+                } else {
+                    choiceRow(label: o.label, description: o.description, on: draft.choice == o.id, multi: false,
+                              number: number, terminal: Form.opensTerminal(request, o),
+                              deadline: due == o.id ? request.deadline : nil, id: "request.choice.\(o.id)") {
+                        requests.edit(request.id) { $0.choice = o.id }
                     }
-                    .padding(.leading, metrics.touch ? 30 : 22)
                 }
+            }
+        }
+        // A number key that picks the typed answer puts the keyboard into its field.
+        .onChange(of: draft.choice) { _, c in
+            if !metrics.touch, let o = Form.choices(request).first(where: { $0.id == c }), Form.typedHere(request, o) {
+                entry = "o:\(o.id)"
             }
         }
         let chosen = Form.choices(request).first { $0.id == draft.choice }
         let terminal = chosen.map { Form.opensTerminal(request, $0) } ?? false
         footRow(Form.foot(request, .question)) {
-            Button { requests.submit(request) } label: {
+            inPlace(Button { requests.submit(request) } label: {
                 Text(terminal ? "Answer in Terminal" : "Submit").frame(minWidth: metrics.touch ? 88 : 0)
             }
             .buttonStyle(.borderedProminent).controlSize(metrics.control)
             .disabled(busy || !Form.canSubmit(request, .question, draft))
             .help("Submit (↩)")
-            .accessibilityIdentifier("request.submit")
+            .accessibilityIdentifier("request.submit"))
         }
     }
 
@@ -430,13 +469,13 @@ struct ZeroKitRequestControls: View {
         footRow(request.options, numbered: !metrics.touch) { EmptyView() }
         if let t = draft.typing, let o = request.options.first(where: { $0.id == t }) {
             HStack(spacing: 8) {
-                entryField(o.description ?? "Type your answer…", text: optionText(o), secret: false, key: "o:\(o.id)", id: "request.text.\(o.id)") {
+                entryField(o.description ?? "Type your answer…", text: optionText(o), key: "o:\(o.id)", id: "request.text.\(o.id)") {
                     requests.press(request, o)
                 }
-                Button { requests.press(request, o) } label: { Text("Send") }
+                inPlace(Button { requests.press(request, o) } label: { Text("Send") }
                     .buttonStyle(.borderedProminent).controlSize(metrics.control)
                     .disabled(busy || (draft.texts[o.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("request.send")
+                    .accessibilityIdentifier("request.send"))
             }
             .onAppear { entry = "o:\(o.id)" }
         }
@@ -469,7 +508,9 @@ struct ZeroKitRequestControls: View {
     private func optionButton(_ o: Form.Option, number: Int?) -> some View {
         let tone = Form.tone(request, o)
         let terminal = Form.opensTerminal(request, o)
-        let marked = draft.keyed == o.id || draft.typing == o.id
+        // Pressed, its answer on its way: a spinner in place of its label, in the same size.
+        let sends = requests.sending(request) == .option(o.id)
+        let marked = draft.keyed == o.id || draft.typing == o.id || sends
         let due = Form.deadlineOption(request) == o.id ? request.deadline : nil
         let label = HStack(spacing: 5) {
             if terminal { Image(systemName: "terminal") }
@@ -477,6 +518,8 @@ struct ZeroKitRequestControls: View {
             Text(o.label).lineLimit(metrics.touch ? 2 : 1)
             if let due { ZeroKitRequestCountdown(deadline: due, tip: Form.deadlineTip(request), theme: theme, font: metrics.tiny) }
         }
+        .opacity(sends ? 0 : 1)
+        .overlay { if sends { ProgressView().controlSize(metrics.touch ? .small : .mini) } }
         .frame(maxWidth: metrics.touch ? .infinity : nil)
         return Group {
             switch tone {
@@ -494,7 +537,8 @@ struct ZeroKitRequestControls: View {
             }
         }
         .help(terminal ? "Opens the terminal" : [o.description, o.scope].compactMap { $0 }.joined(separator: " · "))
-        .accessibilityIdentifier("request.option.\(o.id)")
+        .accessibilityLabel(sends ? requests.status(request)?.text ?? o.label : o.label)
+        .accessibilityIdentifier(sends ? "request.sending" : "request.option.\(o.id)")
     }
 
     private func mark(on: Bool, multi: Bool) -> some View {
@@ -523,7 +567,7 @@ struct ZeroKitRequestControls: View {
                 Spacer(minLength: 0)
                 if let number { Text("\(number)").font(metrics.tiny.monospacedDigit()).foregroundStyle(theme.color(.secondary)) }
             }
-            .padding(.vertical, metrics.touch ? 4 : 2)
+            .padding(.vertical, 2)
             .frame(minHeight: metrics.row)
             .contentShape(Rectangle())
         }
@@ -534,38 +578,107 @@ struct ZeroKitRequestControls: View {
         .accessibilityIdentifier(id)
     }
 
-    @ViewBuilder
-    private func entryField(_ prompt: String, text: Binding<String>, secret: Bool, key: String, id: String,
-                            onReturn: @escaping () -> Void) -> some View {
-        Group {
-            if secret {
-                SecureField(prompt, text: text)
-            } else {
-                TextField(prompt, text: text)
+    /// A choice answered with typed text, as one row: its mark, then the text field in the label's place (the label
+    /// is its placeholder; the text is drawn as a label is, with no box). A press on the mark or on the row chooses it
+    /// and puts the keyboard into the field; the field taking the keyboard, or text typed into it, chooses it too.
+    /// Long text wraps inside the row, which grows with it.
+    private func writeInRow(_ label: String, on: Bool, multi: Bool, number: Int?, text: Binding<String>, secret: Bool,
+                            key: String, markId: String?, fieldId: String,
+                            choose: @escaping () -> Void, onReturn: @escaping () -> Void) -> some View {
+        let pick = { choose(); entry = key }
+        return HStack(alignment: .center, spacing: metrics.touch ? 12 : 8) {
+            Button(action: pick) { mark(on: on, multi: multi) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityIdentifier(markId ?? "\(fieldId).mark")
+            Group {
+                if secret {
+                    SecureField(label, text: text)
+                } else {
+                    TextField(label, text: Self.paragraph(text, onReturn: onReturn), axis: .vertical)
+                }
             }
+            .textFieldStyle(.plain)
+            .font(metrics.body)
+            .foregroundStyle(theme.color(.text))
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .focused($entry, equals: key)
+            .onSubmit(onReturn)
+            .onChange(of: entry == key) { _, holds in if holds { choose() } }
+            .accessibilityIdentifier(fieldId)
+            if let number { Text("\(number)").font(metrics.tiny.monospacedDigit()).foregroundStyle(theme.color(.secondary)) }
         }
-        .autocorrectionDisabled()
-        #if os(iOS)
-        // Drawn in the theme's colours: the system's rounded field is a black well on a dark sheet.
-        .textFieldStyle(.plain)
-        .textInputAutocapitalization(.never)
-        .foregroundStyle(theme.color(.text))
+        .padding(.vertical, 2)
         .frame(minHeight: metrics.row)
-        .padding(.horizontal, 12)
-        .background(theme.color(.code), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.color(.line), lineWidth: 0.75))
-        #else
-        .textFieldStyle(.roundedBorder)
-        .controlSize(metrics.control)
-        #endif
-        .focused($entry, equals: key)
-        .onSubmit(onReturn)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: pick)
         .disabled(busy)
-        .accessibilityIdentifier(id)
+    }
+
+    /// `text` as one paragraph: a Return typed into a field that wraps answers as Return does instead of breaking
+    /// the line, and line breaks pasted in become spaces.
+    static func paragraph(_ text: Binding<String>, onReturn: @escaping () -> Void) -> Binding<String> {
+        Binding(get: { text.wrappedValue }, set: { v in
+            guard v.contains(where: \.isNewline) else { text.wrappedValue = v; return }
+            if v.filter({ !$0.isNewline }) == text.wrappedValue {
+                onReturn()
+            } else {
+                text.wrappedValue = String(v.map { $0.isNewline ? " " : $0 })
+            }
+        })
+    }
+
+    private func entryField(_ prompt: String, text: Binding<String>, key: String, id: String,
+                            onReturn: @escaping () -> Void) -> some View {
+        TextField(prompt, text: text)
+            .autocorrectionDisabled()
+            #if os(iOS)
+            // Drawn in the theme's colours: the system's rounded field is a black well on a dark sheet.
+            .textFieldStyle(.plain)
+            .textInputAutocapitalization(.never)
+            .foregroundStyle(theme.color(.text))
+            .frame(minHeight: metrics.row)
+            .padding(.horizontal, 12)
+            .background(theme.color(.code), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.color(.line), lineWidth: 0.75))
+            #else
+            .textFieldStyle(.roundedBorder)
+            .controlSize(metrics.control)
+            #endif
+            .focused($entry, equals: key)
+            .onSubmit(onReturn)
+            .disabled(busy)
+            .accessibilityIdentifier(id)
     }
 }
 
-/// The answer's line under a form: on its way (with a spinner), sent but not confirmed, or refused.
+/// An answer on its way, in the place of the control that sent it (Submit, Send): a spinner and "Answering…".
+struct ZeroKitRequestPendingMark: View {
+    let words: Bool
+    /// What it says to accessibility: the answer on its way.
+    let label: String
+    let theme: Theme
+    let metrics: ZeroKitRequestMetrics
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(metrics.touch ? .small : .mini)
+            if words { Text("Answering…").font(metrics.small).foregroundStyle(theme.color(.secondary)).lineLimit(1) }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("request.sending")
+    }
+}
+
+/// The answer's line under a form: sent but not confirmed, or refused (on its way it is drawn in place,
+/// `ZeroKitRequestPendingMark`).
 struct ZeroKitRequestStatusLine: View {
     let status: ZeroKitRequestForm.Status
     let theme: Theme

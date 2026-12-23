@@ -167,6 +167,8 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     @ObservationIgnored public weak var bubbles: (any ZeroKitSentBubbles)?
     /// The box's state as JSON, each time it changes.
     @ObservationIgnored public var onState: ((String) -> Void)?
+    /// The box's state as its line (the sentence above it) draws it, from the conversation's.
+    @ObservationIgnored public var line: ((ComposerState) -> ComposerState)?
     /// The draft changed (kept per conversation by the host).
     @ObservationIgnored public var onDraft: ((String) -> Void)?
     @ObservationIgnored public var onOpenTerminal: (() -> Void)?
@@ -374,6 +376,8 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     func sendHint() -> Hint? {
         // The sign-in's card and its held rows say it while the agent is signed out.
         guard composer.mode == "send", !holdsForSignIn else { return nil }
+        // An answer of this device's own on its way keeps the line as it was at the click (`ZeroKitRequests.line`).
+        let composer = line?(self.composer) ?? self.composer
         if composer.canSend {
             guard let why = caps.unavailable["agent.interrupt"], header.isWorking else { return nil }
             return composerHint(why)

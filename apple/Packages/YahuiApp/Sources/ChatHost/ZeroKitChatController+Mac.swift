@@ -115,20 +115,48 @@ extension ZeroKitChatController {
         }
     }
 
-    /// Focuses the composer when activating this pane from elsewhere without stealing
-    /// active focus from inside the composer, transcript canvas, or split WebView.
+    /// The pane became active (a click in it, or it was chosen): the message box takes the keyboard unless
+    /// something else of the pane holds it (`holdsKeyboard`). Nothing else of the pane's gives the box the keyboard
+    /// but the end of what held it (`focusComposerIfLost`) and the actions that leave for the box (Esc on a card).
     public func restoreFocusIfOutsidePane() {
-        guard !isMediaModalOpen, let tv = composerTextView, let w = tv.window else { return }
-        if let fr = w.firstResponder as? NSView {
-            if fr === tv || fr.isDescendant(of: tv) || (canvasView != nil && (fr === canvasView || fr.isDescendant(of: canvasView!))) {
-                return
-            }
-            if let web = ChatViewRegistry.shared.existing(machineId: machineId, paneId: paneId, model: model)?.webView,
-               fr === web || fr.isDescendant(of: web) {
-                return
-            }
-        }
+        guard !isMediaModalOpen, let tv = composerTextView, let w = tv.window, !holdsKeyboard(w) else { return }
         w.makeFirstResponder(tv)
+    }
+
+    /// What held the pane's keyboard has gone (a request card answered or gone): the message box takes the
+    /// keyboard when nothing holds it now (the window itself, or the window's SwiftUI focus on no card).
+    public func focusComposerIfLost() {
+        guard !isMediaModalOpen, let tv = composerTextView, let w = tv.window else { return }
+        let fr = w.firstResponder
+        let lost = fr == nil || fr === w || (fr as? NSView).map { host in
+            paneViews.contains { $0 !== host && $0.isDescendant(of: host) } && !cardHoldsKeyboard
+        } ?? false
+        if lost { w.makeFirstResponder(tv) }
+    }
+
+    /// Something of this pane holds the keyboard of `w`: the message box, the conversation, the web page, a text
+    /// field drawn in the pane (a request card's entry, the find field: inside the pane's frame), or a request card
+    /// (its keys: SwiftUI holds them on the view that hosts the whole pane).
+    func holdsKeyboard(_ w: NSWindow) -> Bool {
+        guard let fr = w.firstResponder as? NSView, fr.window === w else { return cardHoldsKeyboard }
+        if let web = ChatViewRegistry.shared.existing(machineId: machineId, paneId: paneId, model: model)?.webView,
+           fr === web || fr.isDescendant(of: web) {
+            return true
+        }
+        let views = paneViews
+        if views.contains(where: { $0 !== fr && $0.isDescendant(of: fr) }) { return cardHoldsKeyboard }
+        let frame = views.reduce(CGRect.null) { $0.union($1.convert($1.bounds, to: nil)) }
+        return !frame.isNull && frame.intersects(fr.convert(fr.bounds, to: nil))
+    }
+
+    /// The pane's own views (the conversation, the message box), whose frames together make the pane's.
+    private var paneViews: [NSView] {
+        let box: NSView? = composerTextView?.enclosingScrollView ?? composerTextView
+        return [canvasView as NSView?, box].compactMap { $0 }
+    }
+
+    private var cardHoldsKeyboard: Bool {
+        requests.keyboardCard.map { id in requests.pending.contains { $0.id == id } } ?? false
     }
 
     public func handlePointerDown(pointPt: CGPoint, clickCount: Int, modifiers: KeyModifiers) -> Bool {

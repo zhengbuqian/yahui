@@ -987,7 +987,7 @@ struct ZeroKitChatTests {
         controller.handleAction(id: "req-card:req-text", pointPt: .zero, modifiers: [], clickCount: 1)
         #expect(controller.requests.collapsed == false)
         var sent: [ZeroKitRequestForm.Answer] = []
-        controller.requests.send = { a in sent.append(a); return ("accepted", nil, nil) }
+        controller.requests.send = { a in sent.append(a); return ("accepted", nil, nil, nil) }
         let dockReq = try #require(controller.requests.pending.first { $0.id == "req-text" })
         var draft = controller.requests.draft("req-text")
         await controller.requests.perform(ZeroKitRequestForm.press(dockReq, dockReq.options[0], &draft))

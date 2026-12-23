@@ -146,7 +146,7 @@ struct ZeroKitRequestFormTests {
         let c = Self.chat([Self.text])
         let r = try Self.request(c, "r2")
         var sent: [Form.Answer] = []
-        c.requests.send = { a in sent.append(a); return ("refused", "request_changed", nil) }
+        c.requests.send = { a in sent.append(a); return ("refused", "request_changed", nil, nil) }
         c.requests.edit("r2") { $0.choice = "c2"; $0.texts["c2"] = "release" }
         var d = c.requests.draft("r2")
         await c.requests.perform(Form.submit(r, .question, &d))
@@ -166,7 +166,7 @@ struct ZeroKitRequestFormTests {
         let c = Self.chat([Self.permission])
         let r = try Self.request(c, "r1")
         c.requests.confirmWait = 0.05
-        c.requests.send = { _ in ("delivered", nil, nil) }
+        c.requests.send = { _ in ("delivered", nil, nil, "cmd-1") }
         var d = Form.Draft()
         await c.requests.perform(Form.press(r, r.options[0], &d))
         #expect(c.requests.status(r) == .waiting("Yes · sent, waiting for The agent…"))
@@ -314,7 +314,7 @@ struct ZeroKitRequestPictureTests {
             try await Self.dock([ZeroKitRequestFormTests.permission.replacingOccurrences(of: #""title":"Run a command""#, with: #""title":"Run a command","requester":{"name":"reviewer"}"#)],
                                 a, "mac-dock-not-confirmed-\(s)", after: { c in
                 c.requests.confirmWait = 0
-                c.requests.send = { _ in ("delivered", nil, nil) }
+                c.requests.send = { _ in ("delivered", nil, nil, "cmd-1") }
                 var d = ZeroKitRequestForm.Draft()
                 let r = c.requests.pending[0]
                 await c.requests.perform(ZeroKitRequestForm.press(r, r.options[0], &d))

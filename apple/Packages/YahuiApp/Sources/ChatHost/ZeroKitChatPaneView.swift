@@ -308,6 +308,10 @@ public struct ZeroKitChatPaneContent: View {
                 w.makeFirstResponder(canvas)
             }
         }
+        .onChange(of: ctrl.requests.pending.map(\.id)) { _, _ in
+            // A card that held the keyboard left: the message box takes it, once AppKit has let it go.
+            if focused { DispatchQueue.main.async { ctrl.focusComposerIfLost() } }
+        }
         .onChange(of: model.chats.composerHidden(machineId: machineId, paneId: paneId)) { _, userHidden in
             // Shown again by the user: it takes the keyboard, as the web page's composer does.
             if !userHidden && !automaticallyHideComposer && focused {
@@ -777,10 +781,12 @@ public struct ZeroKitChatPaneContent: View {
                 .padding(.top, 8)
             }
 
-            // Signed out, the sign-in's card and the held rows say it.
-            if composerState.mode == "send", !composerState.canSend, !ZeroKitSend.holdsForSignIn(composerState),
-               !ZeroKitSend.previousSendWaits(composerState),
-               let reason = composerState.sendReason, reason != "request_pending" {
+            // Signed out, the sign-in's card and the held rows say it. An answer of this box's own on its way keeps
+            // the line as it was at the click (`ZeroKitRequests.line`).
+            let line = ctrl.requests.line(composerState)
+            if line.mode == "send", !line.canSend, !ZeroKitSend.holdsForSignIn(line),
+               !ZeroKitSend.previousSendWaits(line),
+               let reason = line.sendReason, reason != "request_pending" {
                 let desc = ZeroKitCommandCatalog.reasonDescription(reason, agentName: agentDisplayName)
                 HStack(spacing: 8) {
                     Image(systemName: desc.helpsInTerminal ? "terminal" : "exclamationmark.circle")
@@ -1858,7 +1864,13 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
         tv.hasPopup = hasPopup
         tv.hasMenu = hasMenu
         tv.hasActiveFind = hasActiveFind
-        tv.textColor = textColor
+        // The text's colour is set again only when it changed, and never while an input method composes: setting it
+        // edits the attributes of the whole text, which is then laid out again from its start, apart from the
+        // input method's own edit, so the lines of text that did not change could move between the two passes.
+        if tv.appliedTextColor != textColor && !tv.hasMarkedText() {
+            tv.appliedTextColor = textColor
+            tv.textColor = textColor
+        }
         tv.placeholderColor = placeholderColor
         tv.insertionPointColor = accentColor
         wireCallbacks(on: tv, coordinator: context.coordinator)
@@ -1963,6 +1975,8 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
 
     final class ZeroKitInputTextView: NSTextView {
         var placeholderColor: NSColor = .secondaryLabelColor
+        /// The text colour last applied to the text.
+        var appliedTextColor: NSColor?
         var canAttach: Bool = false
         var hasPopup: Bool = false
         var hasMenu: Bool = false

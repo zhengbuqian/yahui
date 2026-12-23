@@ -1,0 +1,411 @@
+#if os(macOS)
+import AppKit
+import AppState
+import DesignSystem
+import Foundation
+import SwiftUI
+import Testing
+import ZeroKitMac
+@testable import ChatHost
+
+/// A request card: why it is answered only in the terminal, what holds still while its answer is on its way, where
+/// the keyboard goes, and the message box's lines while an input method composes.
+@Suite("Request card", .serialized)
+@MainActor
+struct ZeroKitRequestCardTests {
+    typealias Form = ZeroKitRequestForm
+    typealias Reply = (receipt: String, reason: String?, message: String?, commandId: String?)
+
+    // MARK: A. Answered in the terminal: words, never the code
+
+    /// Every reason code the protocol lists, as `Tests/chat/request-reasons.json` holds them.
+    static func reasons() throws -> [String: [String]] {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("chat/request-reasons.json")
+        let o = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        return o.compactMapValues { $0 as? [String] }
+    }
+
+    static func expectWords(_ why: (text: String, terminal: Bool)?, _ code: String, terminal: Bool) {
+        guard let why else { Issue.record("\(code): answered here"); return }
+        #expect(!why.text.contains("_") && why.text != code && why.text.contains(" "), "\(code) drawn as \(why.text)")
+        #expect(why.terminal == terminal, "\(code): Open Terminal \(why.terminal ? "offered" : "not offered")")
+    }
+
+    @Test func everyReasonIsWordedAndTheTerminalOneOffersTheTerminal() throws {
+        let codes = try Self.reasons()
+        let details = try #require(codes["answer_in_terminal"]), unavailable = try #require(codes["unavailable"])
+        #expect(details.contains("multiple_questions") && unavailable.contains("input_busy"))
+        let q = #""questions":[{"id":"q1","text":"Which?","options":[{"id":"a","label":"A"}]},{"id":"q2","text":"When?","options":[{"id":"b","label":"B"}]}],"options":[]"#
+        let reqs = details.map { #"{"id":"d-\#($0)","kind":"question","unavailable":"answer_in_terminal","unavailable_detail":"\#($0)",\#(q)}"# }
+            + unavailable.map { #"{"id":"u-\#($0)","kind":"question","unavailable":"\#($0)",\#(q)}"# }
+        let c = ZeroKitRequestFormTests.chat(reqs)
+        let none = ZeroKitChatTimeline.CapabilitiesState()
+        for d in details {
+            let r = try ZeroKitRequestFormTests.request(c, "d-\(d)")
+            Self.expectWords(Form.readReason(r, capabilities: none, agentName: "The agent"), d, terminal: true)
+        }
+        #expect(Form.readReason(try ZeroKitRequestFormTests.request(c, "d-multiple_questions"), capabilities: none, agentName: "Codex")?.text
+                == "Answer in the terminal: Codex asks these one at a time there")
+        let open = ZeroKitRequestFormTests.chat([#"{"id":"r","kind":"question",\#(q)}"#])
+        let r = try ZeroKitRequestFormTests.request(open, "r")
+        for u in unavailable {
+            let terminal = u != "view_only" && u != "unreachable"
+            Self.expectWords(Form.readReason(try ZeroKitRequestFormTests.request(c, "u-\(u)"), capabilities: none, agentName: "The agent"), u,
+                             terminal: terminal)
+            var caps = ZeroKitChatTimeline.CapabilitiesState()
+            caps.unavailable["request.answer"] = u
+            Self.expectWords(Form.readReason(r, capabilities: caps, agentName: "The agent"), u, terminal: terminal)
+        }
+    }
+
+    // MARK: D. An answer changes the card once
+
+    /// Holds an answer's receipt until the test gives it.
+    final class Held: @unchecked Sendable {
+        var reply: CheckedContinuation<Reply, Never>?
+    }
+
+    /// The card's height in the Mac dock (640 wide) and as the touch form (360 wide).
+    static func heights(_ c: ZeroKitChatController, _ id: String) throws -> [CGFloat] {
+        let theme = Theme.system(for: .light)
+        let r = try ZeroKitRequestFormTests.request(c, id)
+        let dock = ZeroKitRequestDockView(requests: c.requests, theme: theme, preferences: AppPreferences(storage: MemoryStorage()),
+                                          autoFocus: false, onLeave: {}).padding(16)
+        let touch = ZeroKitRequestControls(request: r, requests: c.requests, theme: theme, metrics: ZeroKitRequestMetrics(touch: true))
+        return [try ZeroKitRequestCardPictureTests.shot(dock, width: 640, .light, nil),
+                try ZeroKitRequestCardPictureTests.shot(touch, width: 360, .light, nil)]
+    }
+
+    static func caps(gate: String?) -> String {
+        guard let gate else { return #"{"available":["request.answer","prompt.submit"],"unavailable":{}}"# }
+        return #"{"available":[],"unavailable":{"request.answer":"input_busy","prompt.submit":"input_busy"},"gate_command":"\#(gate)"}"#
+    }
+
+    /// From the click until the card leaves: the form, the height (Mac dock and touch form) and the message box's
+    /// line stay as they were at the click, through the gate of an unknown command, the request leaving and coming
+    /// back, the receipt, and the gate naming the answer's own command.
+    func answerHoldsTheCard(_ json: String, _ id: String, kind: String, prepare: (ZeroKitChatController, Form.Request) -> Void,
+                            click: (ZeroKitChatController, Form.Request) -> Void) async throws {
+        let c = ZeroKitRequestFormTests.chat([json])
+        c.requests.confirmWait = 60
+        let held = Held()
+        c.requests.send = { _ in await withCheckedContinuation { held.reply = $0 } }
+        let box = ComposerState(mode: "send", canSend: true)
+        c.applyPush(.composer(box))
+        prepare(c, try ZeroKitRequestFormTests.request(c, id))
+        let mode = c.requests.mode(try ZeroKitRequestFormTests.request(c, id))
+        let before = try Self.heights(c, id)
+        click(c, try ZeroKitRequestFormTests.request(c, id))
+        await ZeroKitRequestFormTests.until { held.reply != nil }
+        try #require(c.requests.inflight != nil, "\(kind): the answer is on its way")
+        func expectHeld(_ step: String) throws {
+            let r = try ZeroKitRequestFormTests.request(c, id)
+            #expect(c.requests.mode(r) == mode, "\(kind), \(step): the form")
+            #expect(try Self.heights(c, id) == before, "\(kind), \(step): the height")
+            #expect(c.requests.line(c.timeline.composer) == box, "\(kind), \(step): the message box's line")
+        }
+        try expectHeld("at the click")
+        c.applyPush(.apply(headerJSON: #"{"capabilities":"# + Self.caps(gate: "cmd-x") + "}", upserts: [], removed: []))
+        c.applyPush(.composer(ComposerState(mode: "send", canSend: false, sendReason: "input_busy")))
+        try expectHeld("the gate of a command not known yet")
+        c.applyPush(.apply(headerJSON: #"{"live":{"requests":[]}}"#, upserts: [], removed: []))
+        c.applyPush(.apply(headerJSON: #"{"live":{"requests":["# + json + "]}}", upserts: [], removed: []))
+        try expectHeld("the request read again")
+        held.reply?.resume(returning: ("delivered", nil, nil, "cmd-1"))
+        await ZeroKitRequestFormTests.until { c.requests.inflight?.delivered == true }
+        try expectHeld("at the receipt")
+        c.applyPush(.apply(headerJSON: #"{"capabilities":"# + Self.caps(gate: "cmd-1") + "}", upserts: [], removed: []))
+        try expectHeld("the gate of its own command")
+        c.applyPush(.apply(headerJSON: #"{"live":{"requests":[]}}"#, upserts: [], removed: []))
+        #expect(c.requests.inflight == nil, "\(kind): answered, the card leaves")
+    }
+
+    @Test func anAnswerChangesTheCardOnce() async throws {
+        let first: (ZeroKitChatController, Form.Request) -> Void = { c, r in c.requests.press(r, r.options[0]) }
+        try await answerHoldsTheCard(ZeroKitRequestFormTests.permission, "r1", kind: "permission", prepare: { _, _ in }, click: first)
+        try await answerHoldsTheCard(ZeroKitRequestFormTests.text, "r2", kind: "one question",
+                                     prepare: { c, _ in c.requests.edit("r2") { $0.choice = "c1" } },
+                                     click: { c, r in c.requests.submit(r) })
+        try await answerHoldsTheCard(ZeroKitRequestFormTests.text, "r2", kind: "one question, typed",
+                                     prepare: { c, _ in c.requests.edit("r2") { $0.choice = "c2"; $0.texts["c2"] = "release" } },
+                                     click: { c, r in c.requests.submit(r) })
+        try await answerHoldsTheCard(ZeroKitRequestFormTests.questions, "r3", kind: "questions",
+                                     prepare: { c, r in c.requests.edit("r3") { d in
+                                         Form.toggle(r.questions[0], "a", &d); Form.toggle(r.questions[1], "now", &d)
+                                     } },
+                                     click: { c, r in c.requests.submit(r) })
+        try await answerHoldsTheCard(ZeroKitRequestFormTests.plan, "r4", kind: "plan", prepare: { _, _ in }, click: first)
+        try await answerHoldsTheCard(ZeroKitRequestFormTests.plan, "r4", kind: "plan, typed",
+                                     prepare: { c, r in c.requests.edit("r4") { $0.typing = "p2"; $0.texts["p2"] = "Split step 2" } },
+                                     click: { c, r in c.requests.press(r, r.options[1]) })
+    }
+
+    /// The typed answer of one question is its own row: picking it adds no row.
+    @Test func pickingTheTypedAnswerAddsNoRow() throws {
+        let c = ZeroKitRequestFormTests.chat([ZeroKitRequestFormTests.text])
+        c.requests.edit("r2") { $0.choice = "c1" }
+        let one = try Self.heights(c, "r2")
+        c.requests.edit("r2") { $0.choice = "c2" }
+        #expect(try Self.heights(c, "r2") == one, "Other picked")
+        c.requests.edit("r2") { $0.texts["c2"] = "release" }
+        #expect(try Self.heights(c, "r2") == one, "Other typed")
+    }
+
+    // MARK: B. Where the keyboard goes
+
+    final class Plate: NSView { override var acceptsFirstResponder: Bool { true } }
+
+    /// The pane's activation gives the message box the keyboard only when nothing of the pane holds it: a text field
+    /// in the pane and a card holding its keys keep it; a field outside the pane does not. The end of what held it
+    /// gives it to the box.
+    @Test func thePaneKeepsTheKeyboardWhereItWent() throws {
+        let c = ZeroKitRequestFormTests.chat([ZeroKitRequestFormTests.permission])
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        let plate = Plate(frame: NSRect(x: 0, y: 0, width: 900, height: 500))
+        window.contentView = plate
+        let canvas = try ZeroKitCanvasView(frame: NSRect(x: 0, y: 200, width: 600, height: 300))
+        plate.addSubview(canvas)
+        c.canvasView = canvas
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 80))
+        let box = NSTextView(frame: scroll.bounds)
+        scroll.documentView = box
+        plate.addSubview(scroll)
+        c.composerTextView = box
+        let inner = NSTextField(frame: NSRect(x: 20, y: 120, width: 300, height: 24))
+        let outer = NSTextField(frame: NSRect(x: 650, y: 120, width: 200, height: 24))
+        plate.addSubview(inner)
+        plate.addSubview(outer)
+        func editing(_ f: NSTextField) -> Bool { (window.firstResponder as? NSText)?.delegate === f }
+
+        #expect(window.makeFirstResponder(inner) && editing(inner))
+        c.restoreFocusIfOutsidePane()
+        #expect(editing(inner), "a field of the pane keeps the keyboard")
+        c.focusComposerIfLost()
+        #expect(editing(inner))
+        #expect(window.makeFirstResponder(outer) && editing(outer))
+        c.restoreFocusIfOutsidePane()
+        #expect(window.firstResponder === box, "a field outside the pane gives it up")
+
+        c.requests.keyboardCard = "r1"
+        #expect(window.makeFirstResponder(plate))
+        c.restoreFocusIfOutsidePane()
+        c.focusComposerIfLost()
+        #expect(window.firstResponder === plate, "the card holds its keys")
+        c.requests.keyboardCard = nil
+        c.focusComposerIfLost()
+        #expect(window.firstResponder === box, "the card let them go")
+        #expect(window.makeFirstResponder(nil))
+        c.focusComposerIfLost()
+        #expect(window.firstResponder === box, "nothing held the keyboard")
+        c.canvasView = nil
+    }
+
+    // MARK: E. The message box while an input method composes
+
+    @MainActor @Observable final class Box {
+        var text = ""
+        var height: CGFloat = 22
+        var cursor = 0
+        var pass = 0
+    }
+
+    struct BoxHost: View {
+        @Bindable var box: Box
+        var body: some View {
+            let _ = box.pass
+            // A colour made again in each pass, as the pane's body does.
+            ZeroKitComposerTextView(
+                text: $box.text, measuredHeight: $box.height, cursorUTF16Offset: $box.cursor,
+                textColor: NSColor(srgbRed: 0.1, green: 0.1, blue: 0.12, alpha: 1), placeholderColor: .secondaryLabelColor,
+                accentColor: .controlAccentColor, isDisabled: false, canAttach: false, hasPopup: false, hasMenu: false,
+                hasActiveFind: false, controller: nil, onActivatePane: {}, onMovePopupSelection: { _ in }, onAcceptPopup: {},
+                onCancelPopup: {}, onAttachFileURLs: { _ in }, onAttachImageData: { _, _, _ in }, onRequestFindBar: {},
+                onStepFindMatch: { _ in }, onHistoryText: { _ in }, onSubmit: {})
+            .frame(width: 320, height: max(22, box.height))
+        }
+    }
+
+    static func find<T: NSView>(_ type: T.Type, in v: NSView) -> T? {
+        if let t = v as? T { return t }
+        for s in v.subviews { if let t = find(type, in: s) { return t } }
+        return nil
+    }
+
+    /// Each character's font and its advance to the next one on its line, but for the `skip` characters after
+    /// `head` (the marked text): the head's by offset from the start (negative), the tail's by offset from the end.
+    static func tail(_ tv: NSTextView, head: Int = 6, skip: Int) -> [Int: String] {
+        guard let lm = tv.layoutManager, let tc = tv.textContainer, let ts = tv.textStorage else { return [:] }
+        lm.ensureLayout(for: tc)
+        let n = ts.length
+        var out: [Int: String] = [:]
+        for i in 0..<(n - 1) where i < head - 1 || i >= head + skip {
+            let g = lm.glyphIndexForCharacter(at: i), h = lm.glyphIndexForCharacter(at: i + 1)
+            guard lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil) == lm.lineFragmentRect(forGlyphAt: h, effectiveRange: nil) else { continue }
+            let font = (ts.attribute(.font, at: i, effectiveRange: nil) as? NSFont).map { "\($0.fontName) \($0.pointSize)" } ?? "-"
+            let advance = lm.location(forGlyphAt: h).x - lm.location(forGlyphAt: g).x
+            out[i < head ? -1 - i : n - i] = "\(font) \(String(format: "%.2f", advance))"
+        }
+        return out
+    }
+
+    /// What differs between two tails, on the characters both lay out on one line with the next.
+    static func moved(_ a: [Int: String], _ b: [Int: String]) -> [String] {
+        a.keys.sorted().compactMap { k in b[k].flatMap { $0 == a[k] ? nil : "-\(k): \(a[k]!) → \($0)" } }
+    }
+
+    static func settle(_ host: NSView) async {
+        for _ in 0..<4 {
+            try? await Task.sleep(for: .milliseconds(30))
+            host.layoutSubtreeIfNeeded()
+        }
+    }
+
+    /// Composing a syllable in the first line leaves the text after it as it was: the same fonts, the same space
+    /// between its Chinese and Latin runs, on every pass of the box's view while the syllable is marked, and after
+    /// it is committed.
+    @Test func composingLeavesTheRestOfTheTextInPlace() async throws {
+        let box = Box()
+        let host = NSHostingView(rootView: BoxHost(box: box))
+        host.frame = NSRect(x: 0, y: 0, width: 320, height: 200)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        await Self.settle(host)
+        let tv = try #require(Self.find(ZeroKitComposerTextView.ZeroKitInputTextView.self, in: host))
+        #expect(window.makeFirstResponder(tv))
+        let text = "说明：2. parser 规则在 release 分支之后合并，nightly 测试通过 3 次以后再发布；planner 的 index 交换要保留旧的一天，executor 只在 main 上跑 benchmark，跑之前先 warm up 两分钟，结果写进 notes 里。"
+        tv.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        await Self.settle(host)
+        let lines = Int(((tv.layoutManager?.usedRect(for: tv.textContainer!).height ?? 0) / 16).rounded())
+        #expect(lines >= 4, "the text wraps over several lines")
+        let before = Self.tail(tv, skip: 0)
+        #expect(before.count > 60)
+        tv.setSelectedRange(NSRange(location: 6, length: 0))
+        for marked in ["w", "we", "wen"] {
+            tv.setMarkedText(marked, selectedRange: NSRange(location: marked.count, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+            // The input method's own edit, laid out before the box's view takes the change, then after.
+            let first = Self.moved(before, Self.tail(tv, skip: marked.count))
+            #expect(first.isEmpty, "composing \(marked), its own edit: \(first.count) moved, \(first.prefix(4))")
+            box.pass += 1
+            await Self.settle(host)
+            #expect(tv.hasMarkedText())
+            let moved = Self.moved(before, Self.tail(tv, skip: marked.count))
+            #expect(moved.isEmpty, "composing \(marked): \(moved.count) moved, \(moved.prefix(4))")
+        }
+        tv.insertText("问", replacementRange: NSRange(location: NSNotFound, length: 0))
+        box.pass += 1
+        await Self.settle(host)
+        let moved = Self.moved(before, Self.tail(tv, skip: 1))
+        #expect(moved.isEmpty, "committed: \(moved.count) moved, \(moved.prefix(4))")
+    }
+}
+
+/// A request card as it is drawn: the four-question card, Mac and touch, written to `YAHUI_REQUEST_SHOTS_DIR`.
+@Suite("Request card pictures", .serialized)
+@MainActor
+struct ZeroKitRequestCardPictureTests {
+    typealias Form = ZeroKitRequestForm
+
+    static let fourQuestions = #"{"id":"r5","kind":"question","answer_by":"questions","types_text":true,"questions":[{"id":"q1","header":"Scope","text":"Which part goes first?","options":[{"id":"a","label":"Parser"},{"id":"b","label":"Planner"},{"id":"c","label":"Executor"}]},{"id":"q2","header":"Tests","text":"Which tests should run?","multi_select":true,"options":[{"id":"u","label":"Unit"},{"id":"i","label":"Integration"},{"id":"e","label":"End to end"},{"id":"p","label":"Performance"}]},{"id":"q3","header":"Branch","text":"Where does it land?","allows_text":true,"options":[{"id":"m","label":"main"},{"id":"r","label":"release"},{"id":"f","label":"A feature branch","description":"Merged after review"}]},{"id":"q4","header":"Notes","text":"Anything else to know?","allows_text":true,"options":[]}],"options":[{"id":"submit","label":"Submit answers","kind":"submit"},{"id":"decline","label":"Chat about this","kind":"decline"}]}"#
+    /// The same questions, answered only in the terminal (asked one at a time there).
+    static let fourInTerminal = fourQuestions.replacingOccurrences(of: #""answer_by":"questions","#,
+                                                                     with: #""unavailable":"answer_in_terminal","unavailable_detail":"multiple_questions","#)
+
+    /// The touch card's stack, as the touch dock draws it at iPhone width (Mac text sizes).
+    static func touchCard(_ c: ZeroKitChatController, theme: Theme) -> some View {
+        let m = ZeroKitRequestMetrics(touch: true)
+        let r = c.requests.pending[0]
+        return VStack(alignment: .leading, spacing: 10) {
+            ZeroKitRequestKicker(request: r, agentName: c.requests.agentName, index: 0, total: 1, theme: theme, metrics: m)
+            if ZeroKitRequestSubject.shows(r, c.requests, plan: true) {
+                ZeroKitRequestSubject(request: r, requests: c.requests, theme: theme, metrics: m, messageLines: 3, onOpenPlan: {})
+            }
+            ZeroKitRequestControls(request: r, requests: c.requests, theme: theme, metrics: m)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 14)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 10)
+    }
+
+    /// `view` laid out at `width` in a window of `appearance`; its height.
+    @discardableResult
+    static func shot<V: View>(_ view: V, width: CGFloat, _ appearance: ColorScheme, _ name: String?) throws -> CGFloat {
+        let theme = Theme.system(for: appearance)
+        let host = NSHostingView(rootView: AnyView(view.frame(width: width).environment(\.theme, theme)
+            .environment(\.colorScheme, theme.appearance.colorScheme)))
+        host.frame = NSRect(x: 0, y: 0, width: width, height: 10)
+        host.frame.size.height = host.fittingSize.height
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        if let name {
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            ZeroKitRequestPictureTests.write(rep.cgImage, name, dark: appearance == .dark)
+        }
+        return host.bounds.height
+    }
+
+    @Test func fourQuestionPictures() async throws {
+        for a in [ColorScheme.light, .dark] {
+            let s = a == .light ? "light" : "dark"
+            let theme = Theme.system(for: a)
+            for (json, kind) in [(Self.fourQuestions, "questions"), (Self.fourInTerminal, "terminal")] {
+                let c = ZeroKitRequestFormTests.chat([json])
+                c.requests.edit("r5") { d in d.chosen["q1"] = ["b"]; d.chosen["q2"] = ["u", "i"] }
+                try Self.shot(Self.touchCard(c, theme: theme).padding(.vertical, 12), width: 390, a, "touch-four-\(kind)-\(s)")
+                try await ZeroKitRequestPictureTests.dock([json], a, "mac-four-\(kind)-\(s)", after: { c in
+                    c.requests.edit("r5") { d in d.chosen["q1"] = ["b"]; d.chosen["q2"] = ["u", "i"] }
+                })
+            }
+        }
+    }
+
+    /// The answer on its way, in place of what sent it.
+    static func answering(_ c: ZeroKitChatController, _ click: (ZeroKitChatController, Form.Request) -> Void) async {
+        let held = ZeroKitRequestCardTests.Held()
+        c.requests.send = { _ in await withCheckedContinuation { held.reply = $0 } }
+        click(c, c.requests.pending[0])
+        await ZeroKitRequestFormTests.until { c.requests.inflight != nil }
+    }
+
+    /// The typed answer as its own row (picked, its text wrapping), and answers on their way.
+    @Test func typedAnswerAndAnsweringPictures() async throws {
+        let long = "release, after the nightly run is green and the notes are written"
+        for a in [ColorScheme.light, .dark] {
+            let s = a == .light ? "light" : "dark"
+            let theme = Theme.system(for: a)
+            let pick: (ZeroKitChatController) async -> Void = { c in c.requests.edit("r2") { $0.choice = "c2"; $0.texts["c2"] = long } }
+            try await ZeroKitRequestPictureTests.dock([ZeroKitRequestFormTests.text], a, "mac-other-typed-\(s)", after: pick)
+            let t = ZeroKitRequestFormTests.chat([ZeroKitRequestFormTests.text])
+            await pick(t)
+            try Self.shot(Self.touchCard(t, theme: theme).padding(.vertical, 12), width: 390, a, "touch-other-typed-\(s)")
+            let q = ZeroKitRequestFormTests.chat([ZeroKitRequestFormTests.questions])
+            q.requests.edit("r3") { d in d.chosen["q1"] = ["a"]; d.chosen["q2"] = ["later"] }
+            try Self.shot(Self.touchCard(q, theme: theme).padding(.vertical, 12), width: 390, a, "touch-questions-\(s)")
+            await Self.answering(q) { c, r in c.requests.submit(r) }
+            try Self.shot(Self.touchCard(q, theme: theme).padding(.vertical, 12), width: 390, a, "touch-questions-answering-\(s)")
+            try await ZeroKitRequestPictureTests.dock([ZeroKitRequestFormTests.questions], a, "mac-questions-answering-\(s)", after: { c in
+                c.requests.edit("r3") { d in d.chosen["q1"] = ["a"]; d.chosen["q2"] = ["later"] }
+                await Self.answering(c) { c, r in c.requests.submit(r) }
+            })
+            try await ZeroKitRequestPictureTests.dock([ZeroKitRequestFormTests.permission], a, "mac-permission-answering-\(s)", after: { c in
+                await Self.answering(c) { c, r in c.requests.press(r, r.options[0]) }
+            })
+            try await ZeroKitRequestPictureTests.dock([ZeroKitRequestFormTests.text], a, "mac-question-answering-\(s)", after: { c in
+                c.requests.edit("r2") { $0.choice = "c1" }
+                await Self.answering(c) { c, r in c.requests.submit(r) }
+            })
+            try await ZeroKitRequestPictureTests.dock([ZeroKitRequestFormTests.text], a, "mac-question-refused-\(s)", after: { c in
+                c.requests.edit("r2") { $0.choice = "c1" }
+                c.requests.send = { _ in ("refused", "request_changed", nil, nil) }
+                await c.requests.perform(.send(Form.Answer(requestId: "r2", optionId: "c1")))
+            })
+        }
+    }
+}
+#endif

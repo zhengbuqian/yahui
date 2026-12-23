@@ -70,18 +70,68 @@ public enum ZeroKitRequestForm {
     public enum Key: Equatable, Sendable { case number(Int), confirm, escape }
 
     public static func mode(_ r: Request, capabilities: ZeroKitChatTimeline.CapabilitiesState, agentName: String) -> Mode {
-        if let u = r.unavailable, !u.isEmpty {
-            let d = ZeroKitCommandCatalog.reasonDescription(r.unavailableDetail ?? u, agentName: agentName)
-            return .read(reason: d.text, terminal: d.helpsInTerminal)
-        }
-        if !capabilities.canAnswerRequest {
-            let d = ZeroKitCommandCatalog.reasonDescription(capabilities.unavailable["request.answer"], agentName: agentName,
-                                                            fallback: "\(agentName) can't be answered from here")
-            return .read(reason: d.text, terminal: d.helpsInTerminal)
+        if let why = readReason(r, capabilities: capabilities, agentName: agentName) {
+            return .read(reason: why.text, terminal: why.terminal)
         }
         if r.answerBy == "questions" && !r.questions.isEmpty { return .questions }
         if r.kind == "question" && r.questions.count == 1 { return .question }
         return .options
+    }
+
+    /// Why `r` is not answered here, in one sentence, and whether the terminal answers it (its line offers Open
+    /// Terminal); nil: it is answered here. The request's own reason comes first (`unavailable`; one answered only
+    /// in the terminal says why by its `unavailable_detail`), then `request.answer`'s. A code without words of its
+    /// own gets a general sentence, never the code.
+    public static func readReason(_ r: Request, capabilities c: ZeroKitChatTimeline.CapabilitiesState,
+                                  agentName: String) -> (text: String, terminal: Bool)? {
+        let code: String
+        if let u = r.unavailable, !u.isEmpty {
+            if u == "answer_in_terminal" { return (inTerminal(r.unavailableDetail, agentName: agentName), true) }
+            code = u
+        } else if c.canAnswerRequest {
+            return nil
+        } else if let u = c.unavailable["request.answer"], !u.isEmpty {
+            code = u
+        } else {
+            return ("\(agentName) can't be answered from here: answer in the terminal", true)
+        }
+        let words = ZeroKitCommandCatalog.reasonDescription(code, agentName: agentName, fallback: "").text
+        // Neither the card nor the terminal answers on a device that only views, or that cannot reach the machine.
+        return (words.isEmpty ? generalInTerminal : words, code != "view_only" && code != "unreachable")
+    }
+
+    /// The sentence of a request answered in the terminal whose reason has no words of its own.
+    static let generalInTerminal = "Answer this in the terminal"
+
+    /// Why a request is answered only in the terminal (`unavailable_detail`, every code the source sets), in the
+    /// user's terms.
+    public static func inTerminal(_ detail: String?, agentName: String) -> String {
+        let words: String? = switch detail {
+        case "multiple_questions": "Answer in the terminal: {agent} asks these one at a time there"
+        case "multi_select": "Answer in the terminal: Yahui can't pick several choices in this dialog"
+        case "selection_unreadable": "Answer in the terminal: Yahui can't see which choice is selected there"
+        case "unknown_dialog": "Answer in the terminal: Yahui doesn't know this dialog"
+        case "no_options": "Answer in the terminal: this asks for a typed answer, which Yahui doesn't type"
+        case "open_key_unknown": "Answer in the terminal: Yahui doesn't know the key that opens this question"
+        case "menu_open": "Answer in the terminal: a menu is open over {agent}'s input box"
+        case "question_not_in_record": "Answer in the terminal: {agent} hasn't recorded this question yet"
+        case "draft_in_input": "Answer in the terminal: {agent}'s input box has text you haven't sent"
+        case "input_unreadable": "Answer in the terminal: Yahui can't tell whether {agent}'s input box is empty"
+        default: nil
+        }
+        return (words ?? generalInTerminal).replacingOccurrences(of: "{agent}", with: agentName)
+    }
+
+    /// Where a card draws its answer on its way: in place of the option button pressed, or of Submit (on a card
+    /// of buttons, the Send of an open entry) when the form sent it.
+    public enum Sender: Equatable, Sendable { case option(String), submit }
+
+    public static func sender(_ r: Request, _ mode: Mode, _ d: Draft, optionId: String) -> Sender {
+        switch mode {
+        case .options: d.typing == optionId ? .submit : .option(optionId)
+        case .question, .questions: foot(r, mode).contains { $0.id == optionId } ? .option(optionId) : .submit
+        case .read: .submit
+        }
     }
 
     /// The kicker: what kind of thing the agent waits on.
@@ -209,10 +259,11 @@ public enum ZeroKitRequestForm {
         if !q.multiSelect && !blank(text) { d.otherOn[q.id] = true }
     }
 
-    /// The typed answer's mark pressed on a question of one choice.
-    public static func toggleOther(_ q: Question, _ d: inout Draft) {
+    /// The typed answer chosen (its mark or its row pressed, its field taking the keyboard) on a question of one
+    /// choice.
+    public static func chooseOther(_ q: Question, _ d: inout Draft) {
         guard !q.multiSelect else { return }
-        d.otherOn[q.id] = !(d.otherOn[q.id] ?? false)
+        d.otherOn[q.id] = true
     }
 
     /// Option `o` pressed (a button: on a card of buttons, or beside Submit). One that takes text typed here opens
@@ -338,17 +389,32 @@ public enum ZeroKitRequestForm {
     public private(set) var capabilities = ZeroKitChatTimeline.CapabilitiesState()
     public private(set) var agentName = "The agent"
     public private(set) var drafts: [String: Form.Draft] = [:]
+    /// The message box's state, as the conversation gives it.
+    public private(set) var box = ComposerState(mode: "send")
 
     /// The answer on its way: sent (`delivered`), it waits until its request leaves; still there after
-    /// `confirmWait`, it is `late` and the form can be answered again.
+    /// `confirmWait`, it is `late` and the form can be answered again. Until then its card keeps what it was at the
+    /// click (03.03 §6): its form, the control that sent it (where the answer on its way is drawn), and the message
+    /// box's line.
     public struct Inflight: Equatable, Sendable {
         public let requestId: String
         public let optionId: String
         public let label: String
+        public let mode: Form.Mode
+        public let sender: Form.Sender
+        public let box: ComposerState
+        /// The answer's command, once its receipt names it.
+        public var commandId: String?
         public var delivered = false
         public var late = false
     }
     public private(set) var inflight: Inflight?
+    /// The last answer sent from here whose receipt named its command: while `gate_command` names it, the gate is
+    /// this answer's (also once it is no longer on its way, and for a request that left and is read again).
+    private struct Answered: Equatable { let requestId: String; let commandId: String }
+    private var answered: Answered?
+    /// The Mac: the request whose card holds the keyboard (its keys), as the dock last set it.
+    @ObservationIgnored public var keyboardCard: String?
     /// The forms wait for the answer on its way.
     public var busy: Bool { inflight.map { !$0.late } ?? false }
     @ObservationIgnored public var confirmWait: TimeInterval = Form.confirmWait
@@ -359,8 +425,8 @@ public enum ZeroKitRequestForm {
     /// Touch: the request whose whole form is open in a sheet.
     public var sheet: String?
 
-    /// Sends an answer; the receipt, the reason and the message of a refusal.
-    @ObservationIgnored public var send: ((Form.Answer) async -> (receipt: String, reason: String?, message: String?))?
+    /// Sends an answer; the receipt, the reason and the message of a refusal, and the answer's command.
+    @ObservationIgnored public var send: ((Form.Answer) async -> (receipt: String, reason: String?, message: String?, commandId: String?))?
     @ObservationIgnored public var onTerminal: (() -> Void)?
     @ObservationIgnored public var onOpenURL: ((String) -> Void)?
     @ObservationIgnored private var planDocs: [String: ZeroKitChatController] = [:]
@@ -374,19 +440,25 @@ public enum ZeroKitRequestForm {
 
     public init() {}
 
-    /// The conversation's header changed: its requests, capabilities and agent. A request that left takes its
-    /// form along. `toolPlan`: the plan of a tool call, when the conversation holds it.
-    public func update(_ header: ZeroKitChatTimeline.HeaderState,
+    /// The conversation's header changed: its requests, capabilities and agent (and `box`, the message box's
+    /// state). A request that left takes its form along, but for the one whose answer is on its way or holds the
+    /// gate (read again with the same id, its card is as it was). `toolPlan`: the plan of a tool call, when the
+    /// conversation holds it.
+    public func update(_ header: ZeroKitChatTimeline.HeaderState, box: ComposerState? = nil,
                        toolPlan: (String) -> ZeroKitChatTimeline.PlanBody? = { _ in nil }) {
         if pending != header.requests { pending = header.requests }
         if capabilities != header.capabilities { capabilities = header.capabilities }
+        if let box, self.box != box { self.box = box }
         let name = (header.agentName ?? "").isEmpty ? "The agent" : header.agentName!
         if agentName != name { agentName = name }
         let ids = Set(pending.map(\.id))
-        if drafts.keys.contains(where: { !ids.contains($0) }) { drafts = drafts.filter { ids.contains($0.key) } }
+        if let a = answered, !ids.contains(a.requestId), capabilities.gateCommand != a.commandId { answered = nil }
+        let kept = ids.union([inflight?.requestId, answered?.requestId].compactMap { $0 })
+        if drafts.keys.contains(where: { !kept.contains($0) }) { drafts = drafts.filter { kept.contains($0.key) } }
         if refusals.keys.contains(where: { !ids.contains($0) }) { refusals = refusals.filter { ids.contains($0.key) } }
         planDocs = planDocs.filter { ids.contains($0.key) }
         if let s = sheet, !ids.contains(s) { sheet = nil }
+        if let k = keyboardCard, !ids.contains(k) { keyboardCard = nil }
         // Answered: the request left. An answer not sent yet stays on its way until its receipt.
         if let f = inflight, f.delivered, !ids.contains(f.requestId) { inflight = nil }
         if pending.isEmpty && collapsed { collapsed = false }
@@ -442,7 +514,40 @@ public enum ZeroKitRequestForm {
         return refusals[r.id].map(Form.Status.refused)
     }
 
-    public func mode(_ r: Form.Request) -> Form.Mode { Form.mode(r, capabilities: capabilities, agentName: agentName) }
+    /// The form of `r`. From the click until its card leaves, the one it had at the click; a refusal or a late
+    /// answer gives it back to the request and the capabilities. The gate this client's own answer holds is never a
+    /// reason to draw the card read-only.
+    public func mode(_ r: Form.Request) -> Form.Mode {
+        if let f = inflight, f.requestId == r.id, !f.late { return f.mode }
+        var caps = capabilities
+        if ownGate(r) { caps.available.insert("request.answer") }
+        return Form.mode(r, capabilities: caps, agentName: agentName)
+    }
+
+    /// The terminal's write gate is held for this client's answer to `r`: `request.answer` unavailable for
+    /// `input_busy` or `outcome_unknown` while `gate_command` is that answer's command, or, while the answer is on
+    /// its way, a command whose id is not known here yet, or none (03.03 §7.3).
+    public func ownGate(_ r: Form.Request) -> Bool {
+        guard let why = capabilities.unavailable["request.answer"], why == "input_busy" || why == "outcome_unknown" else { return false }
+        let g = capabilities.gateCommand
+        if let f = inflight, f.requestId == r.id, !f.delivered, g == nil || f.commandId == nil || f.commandId == g { return true }
+        if let a = answered, a.requestId == r.id, a.commandId == g { return true }
+        return false
+    }
+
+    /// Where the card of `r` draws its answer on its way (in place of the control that sent it); nil: none.
+    public func sending(_ r: Form.Request) -> Form.Sender? {
+        guard let f = inflight, f.requestId == r.id, !f.late else { return nil }
+        return f.sender
+    }
+
+    /// The message box's state as the line above the box draws it: while this client's answer is on its way and its
+    /// card is up, the one it had at the click (the gate that answer holds neither brings a line nor takes one away).
+    public func line(_ box: ComposerState) -> ComposerState {
+        guard let f = inflight, !f.late, pending.contains(where: { $0.id == f.requestId }) else { return box }
+        return f.box
+    }
+
     public func draft(_ id: String) -> Form.Draft { drafts[id] ?? Form.Draft() }
     public func edit(_ id: String, _ change: (inout Form.Draft) -> Void) {
         var d = draft(id)
@@ -485,10 +590,15 @@ public enum ZeroKitRequestForm {
             guard !busy, let send else { return }
             let req = pending.first { $0.id == a.requestId }
             let label = req?.options.first { $0.id == a.optionId }?.label ?? a.optionId
-            inflight = Inflight(requestId: a.requestId, optionId: a.optionId, label: label)
+            let form = req.map { self.mode($0) } ?? .options
+            let sender = req.map { Form.sender($0, form, draft($0.id), optionId: a.optionId) } ?? .submit
+            inflight = Inflight(requestId: a.requestId, optionId: a.optionId, label: label, mode: form, sender: sender,
+                                box: line(box))
             refusals[a.requestId] = nil
             let r = await send(a)
             guard inflight?.requestId == a.requestId else { return }
+            // Its keys may have been pressed: the gate it holds is this answer's while `gate_command` names it.
+            if let id = r.commandId, r.receipt != "refused" { answered = Answered(requestId: a.requestId, commandId: id) }
             switch r.receipt {
             case "delivered", "pending":
                 if let req {
@@ -496,6 +606,7 @@ public enum ZeroKitRequestForm {
                     edit(req.id) { d in for q in req.questions where q.secretUnknown { d.other[q.id] = nil } }
                 }
                 guard pending.contains(where: { $0.id == a.requestId }) else { inflight = nil; return }
+                inflight?.commandId = r.commandId
                 inflight?.delivered = true
                 let wait = confirmWait
                 Task { @MainActor [weak self] in

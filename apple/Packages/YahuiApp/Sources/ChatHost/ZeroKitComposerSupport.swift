@@ -391,7 +391,7 @@ public struct ZeroKitCommandCatalog: Equatable, Sendable {
         case "status_unknown": "{agent}'s status is unknown"
         case "input_busy": "Sending the previous message…"
         case "outcome_unknown": "An earlier message's result is unknown"
-        case "offline": "Offline"
+        case "offline": "{agent} is offline"
         case "signed_out": "{agent} is signed out"
         case "not_supported": "{agent} doesn't support this"
         case "read_only_child": "Subagents are read-only"

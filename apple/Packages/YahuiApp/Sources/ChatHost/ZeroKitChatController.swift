@@ -924,7 +924,7 @@ import simd
 
     private func notifyComposer() {
         onComposerEvent?(timeline.header, timeline.outbox, timeline.composer)
-        requests.update(timeline.header) { [timeline] id in
+        requests.update(timeline.header, box: timeline.composer) { [timeline] id in
             if case .toolCall(let t)? = timeline.itemsById[id]?.kind { return t.planBody }
             return nil
         }
@@ -1042,10 +1042,11 @@ import simd
         composer.onState = { [weak self] json in self?.composerLink.update(json) }
         composer.bubbles = self
         requests.send = { [weak self] a in
-            guard let session = self?.session else { return ("refused", "no_session", nil) }
+            guard let session = self?.session else { return ("refused", "no_session", nil, nil) }
             let r = await session.answer(requestId: a.requestId, optionId: a.optionId, text: a.text, answers: a.answers)
-            return (r.receipt, r.reason, r.message)
+            return (r.receipt, r.reason, r.message, r.commandId)
         }
+        composer.line = { [weak self] box in self?.requests.line(box) ?? box }
         requests.readText = { [weak self] ref in
             guard let session = self?.session else { throw ChatSendError(code: "no_session", message: "") }
             var data = Data()
