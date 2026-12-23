@@ -110,6 +110,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
 @MainActor @Observable public final class AppPreferences {
     struct Saved: Codable, Equatable {
         var showAgentStatus = true
+        var showMachineResources = false
         var showInspectorOnLaunch = false
         var showUnrenderable = false
         var showHooks = false
@@ -134,13 +135,14 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         var hiddenUsageAgents: Set<String> = []
         var hiddenUsageGroups: Set<String> = []
 
-        init(showAgentStatus: Bool = true, showInspectorOnLaunch: Bool = false, showUnrenderable: Bool = false, showHooks: Bool = false,
+        init(showMachineResources: Bool = false, showAgentStatus: Bool = true, showInspectorOnLaunch: Bool = false, showUnrenderable: Bool = false, showHooks: Bool = false,
              hideInputOfMutedPanes: Bool = false, showInputOnlyInFocusedPane: Bool = false,
              showMessageTimes: Bool = false, keepInnerScroll: Bool = false, scrollToBottomOnSend: Bool = false, showCopyFinal: Bool = false,
              copyMarkdown: Bool = true, dimCompacted: Bool = true, autoDismissTasks: Bool = false, projectIconsFromGitHub: Bool = true, showSidebarOnHover: Bool = true, showHomeFirst: Bool = true,
              showBackends: Bool = true, groupProjects: Bool = false, messageWidth: MessageWidth = .standard, reducedPreloadOnCellular: Bool = true,
              rowDensity: RowDensity = .standard, paneDrops: Set<PaneDropSetting> = [], hiddenUsageAgents: Set<String> = [],
              hiddenUsageGroups: Set<String> = []) {
+            self.showMachineResources = showMachineResources
             self.showAgentStatus = showAgentStatus
             self.showInspectorOnLaunch = showInspectorOnLaunch
             self.showUnrenderable = showUnrenderable
@@ -171,6 +173,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         // (the other toggles are kept).
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            showMachineResources = try c.decodeIfPresent(Bool.self, forKey: .showMachineResources) ?? false
             showAgentStatus = try c.decodeIfPresent(Bool.self, forKey: .showAgentStatus) ?? true
             showInspectorOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .showInspectorOnLaunch) ?? false
             showUnrenderable = try c.decodeIfPresent(Bool.self, forKey: .showUnrenderable) ?? false
@@ -200,6 +203,8 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// CPU and memory beneath online machines; hidden views do not poll.
+    public var showMachineResources: Bool { didSet { save() } }
     /// Agent rows' captions carry their status ("yahui · working").
     public var showAgentStatus: Bool { didSet { save() } }
     /// The inspector (the right sidebar) opens with the window, whatever it was at quit.
@@ -322,6 +327,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         renderingEngine = storage.load(RenderingEngine.self, forKey: PreferenceKey.renderingEngine) ?? .web
         showFrameRate = storage.load(Bool.self, forKey: PreferenceKey.showFrameRate) ?? false
         let s = storage.load(Saved.self, forKey: PreferenceKey.appearance) ?? Saved()
+        showMachineResources = s.showMachineResources
         showAgentStatus = s.showAgentStatus
         showInspectorOnLaunch = s.showInspectorOnLaunch
         showUnrenderable = s.showUnrenderable
@@ -349,7 +355,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 
     private func save() {
-        storage.save(Saved(showAgentStatus: showAgentStatus, showInspectorOnLaunch: showInspectorOnLaunch,
+        storage.save(Saved(showMachineResources: showMachineResources, showAgentStatus: showAgentStatus, showInspectorOnLaunch: showInspectorOnLaunch,
                            showUnrenderable: showUnrenderable, showHooks: showHooks,
                            hideInputOfMutedPanes: hideInputOfMutedPanes, showInputOnlyInFocusedPane: showInputOnlyInFocusedPane, showMessageTimes: showMessageTimes, keepInnerScroll: keepInnerScroll,
                            scrollToBottomOnSend: scrollToBottomOnSend, showCopyFinal: showCopyFinal, copyMarkdown: copyMarkdown, dimCompacted: dimCompacted,
