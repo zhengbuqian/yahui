@@ -23,6 +23,41 @@ private func nul(_ v: Any?) -> Any { v ?? NSNull() }
 
 extension ChatSession: ZeroKitComposerSession {}
 
+/// The message box's one primary button: Stop while the box holds no text and no attachment, no send of its own is
+/// on its way and Stop can be sent (`agent.interrupt` available with a composer that sends; the activity does not
+/// decide it); otherwise Send, off while there is nothing it can send. A send while the agent works is an ordinary
+/// send: how the agent takes it (queued, steered) is the conversation's.
+public struct ComposerPrimaryButton: Equatable, Sendable {
+    public enum Kind: String, Sendable { case send, stop }
+    public var kind: Kind
+    public var enabled: Bool
+
+    public init(kind: Kind, enabled: Bool) {
+        self.kind = kind
+        self.enabled = enabled
+    }
+
+    /// - Parameters:
+    ///   - mode: the composer's mode (`send`, `readonly`, …).
+    ///   - canSend: the composer takes a message now.
+    ///   - canInterrupt: Stop can be sent.
+    ///   - hasText: the draft holds more than white space.
+    ///   - hasFiles: the draft has attachments, whatever their state.
+    ///   - failedFile: one of them failed.
+    ///   - ownSend: its own send is on its way or its result is not known.
+    ///   - dialogOpen: a dialog of the agent waits for an answer.
+    public static func of(mode: String, canSend: Bool, canInterrupt: Bool, hasText: Bool, hasFiles: Bool,
+                          failedFile: Bool, ownSend: Bool, dialogOpen: Bool) -> ComposerPrimaryButton {
+        let stop = !ownSend && !hasText && !hasFiles && canInterrupt
+        let enabled: Bool
+        if mode != "send" { enabled = false }
+        else if stop { enabled = true }
+        else if ownSend || dialogOpen { enabled = false }
+        else { enabled = canSend && (hasText || hasFiles) && !failedFile }
+        return ComposerPrimaryButton(kind: stop ? .stop : .send, enabled: enabled)
+    }
+}
+
 /// The composer of a ZeroKit chat, without any view: the draft, what Send does in each state of the conversation,
 /// Stop, its own send followed to its result, the send gate and Send anyway, the model and effort, the context
 /// reading, the draft's attachments and a send that waits for their uploads, the `/` list. The same rules as the
@@ -234,20 +269,23 @@ extension ChatSession: ZeroKitComposerSession {}
     }
 
     func sendState() -> SendState {
-        let stopping = !locked && sendIsStop
+        let button = ComposerPrimaryButton.of(mode: composer.mode, canSend: composer.canSend, canInterrupt: canInterrupt,
+                                              hasText: !blank, hasFiles: hasFiles, failedFile: attachments.hasFailed,
+                                              ownSend: locked, dialogOpen: dialogOpen)
+        let stopping = button.kind == .stop
         let busy = locked && (own?.state == "sending" || own?.state == "pending")
         let halting = stopping && outbox.contains {
             $0.kind == "agent.interrupt" && $0.unconfirmed == nil && ($0.receipt == "pending" || $0.receipt == "delivered")
         }
-        var disabled: Bool, why: String, off: String? = nil, up = false
-        if composer.mode != "send" { disabled = true; why = composer.reason }
-        else if stopping { disabled = false; why = halting ? "Stopping…" : "Interrupt" }
-        else if locked { disabled = true; why = busy ? "Sending…" : "Its result is not known yet" }
-        else if dialogOpen { disabled = true; why = words("request_pending") }
+        let disabled = !button.enabled
+        var why: String, off: String? = nil, up = false
+        if composer.mode != "send" { why = composer.reason }
+        else if stopping { why = halting ? "Stopping…" : "Interrupt" }
+        else if locked { why = busy ? "Sending…" : "Its result is not known yet" }
+        else if dialogOpen { why = words("request_pending") }
         else {
             let bad = attachments.hasFailed
             up = attachments.hasUploading
-            disabled = !composer.canSend || (blank && !hasFiles) || bad
             why = !composer.canSend ? words(composer.sendReason) : bad ? "Remove or retry the attachment that failed"
                 : up ? (queued != nil ? "Sends when the upload finishes · esc cancels" : "Uploading…") : "Send (↩)"
             // Not for a send that is off for its reason: the hint says it.

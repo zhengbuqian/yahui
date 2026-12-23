@@ -1161,32 +1161,40 @@ public struct ZeroKitChatPaneContent: View {
 
             Spacer(minLength: 0)
 
-            if headerState.capabilities.canStop || headerState.isWorking || session?.liveWorking == true {
-                Button {
-                    stopAgent()
-                } label: {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(theme.color(.danger))
-                }
-                .buttonStyle(.plain)
-                .help("Stop agent")
-            }
-
-            let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hasContent = !trimmed.isEmpty || !attachmentManager.chips.isEmpty
-            let canClickSend = hasContent && !sending && !attachmentManager.hasFailed && session != nil && composerState.canSend
+            let button = primaryButton
             Button {
-                submitPrompt(controller: ctrl, force: false)
+                if button.kind == .stop { stopAgent() } else { submitPrompt(controller: ctrl, force: false) }
             } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 22))
-                    .foregroundStyle(canClickSend ? theme.color(.link) : theme.color(.nativeTertiary))
+                Group {
+                    if button.kind == .stop {
+                        Image(systemName: "stop.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(theme.color(.danger))
+                    } else {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 22))
+                            .foregroundStyle(button.enabled ? theme.color(.link) : theme.color(.nativeTertiary))
+                    }
+                }
+                .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
-            .disabled(!canClickSend)
-            .help("Send message (Return · Shift+Return for newline)")
+            .disabled(!button.enabled)
+            .help(button.kind == .stop ? "Stop agent" : "Send message (Return · Shift+Return for newline)")
         }
+    }
+
+    /// The one button at the end of the box: Stop or Send, by the composer's rule.
+    private var primaryButton: ComposerPrimaryButton {
+        ComposerPrimaryButton.of(
+            mode: composerState.mode,
+            canSend: composerState.canSend && session != nil,
+            canInterrupt: composerState.mode == "send" && headerState.capabilities.canStop && session != nil,
+            hasText: !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            hasFiles: !attachmentManager.chips.isEmpty,
+            failedFile: attachmentManager.hasFailed,
+            ownSend: sending,
+            dialogOpen: headerState.capabilities.unavailable["prompt.submit"] == "request_pending")
     }
 
     @ViewBuilder
@@ -1870,18 +1878,16 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
         tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.minSize = NSSize(width: 0, height: 20)
         tv.delegate = context.coordinator
+        // The box's height follows the text's layout, whatever changed it (typing, text an input method has not
+        // committed yet, a paste, a programmatic change, a new width).
+        tv.layoutManager?.delegate = context.coordinator
+        context.coordinator.textView = tv
         wireCallbacks(on: tv, coordinator: context.coordinator)
         tv.string = text
 
         scroll.documentView = tv
         scroll.textView = tv
-        scroll.onLayoutWidthChanged = { [weak coord = context.coordinator] in
-            coord?.recomputeHeight()
-        }
         controller?.composerTextView = tv
-        DispatchQueue.main.async {
-            context.coordinator.recomputeHeight()
-        }
         return scroll
     }
 
@@ -1903,7 +1909,6 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
                 return nil
             }
             if !clamped.isEmpty { tv.selectedRanges = clamped }
-            context.coordinator.recomputeHeight()
         }
         tv.isEditable = !isDisabled
         tv.canAttach = canAttach
@@ -1933,9 +1938,17 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
         }
     }
 
-    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate, NSLayoutManagerDelegate {
         var parent: ZeroKitComposerTextView
+        weak var textView: ZeroKitInputTextView?
         init(parent: ZeroKitComposerTextView) { self.parent = parent }
+
+        /// The text's layout is complete: the height is measured again, after the layout pass.
+        nonisolated func layoutManager(_ layoutManager: NSLayoutManager, didCompleteLayoutFor textContainer: NSTextContainer?,
+                                       atEnd layoutFinishedFlag: Bool) {
+            guard layoutFinishedFlag else { return }
+            Task { @MainActor [weak self] in self?.recomputeHeight() }
+        }
 
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
@@ -1946,7 +1959,6 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
             if parent.cursorUTF16Offset != loc {
                 parent.cursorUTF16Offset = loc
             }
-            recomputeHeight()
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -1957,8 +1969,9 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
             }
         }
 
+        /// The height of the text as laid out (marked text included): one line to the box's maximum, scrolling beyond.
         func recomputeHeight() {
-            guard let tv = parent.controller?.composerTextView,
+            guard let tv = textView,
                   let lm = tv.layoutManager,
                   let tc = tv.textContainer else { return }
             if tv.string.isEmpty {
@@ -1989,7 +2002,6 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
 
     final class ComposerScrollView: NSScrollView {
         weak var textView: ZeroKitInputTextView?
-        var onLayoutWidthChanged: (() -> Void)?
         private var lastW: CGFloat = 0
 
         override func layout() {
@@ -1997,13 +2009,8 @@ struct ZeroKitComposerTextView: NSViewRepresentable {
             let w = contentSize.width
             if abs(w - lastW) > 1 {
                 lastW = w
+                // The text container follows the view's width less its insets (`widthTracksTextView`).
                 textView?.frame.size.width = w
-                textView?.textContainer?.containerSize.width = w
-                if let tv = textView, !tv.string.isEmpty {
-                    DispatchQueue.main.async { [weak self] in
-                        self?.onLayoutWidthChanged?()
-                    }
-                }
             }
         }
     }

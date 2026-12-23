@@ -1818,11 +1818,8 @@ struct ZeroKitViewerSelectionText {
 
                 // Syntax tokens
                 let drawX = textX - scrollX
-                var curX = drawX
-                for span in vr.spans {
-                    let col = palette.syntaxColor(for: span.role)
-                    let adv = ctx.drawText(span.text, xPt: curX, yPt: y + 2.5, role: .mono, sizePt: monoSz, color: col, clipPt: codeClip, layer: .cards)
-                    curX += adv
+                ctx.drawCodeLine(vr.spans, xPt: drawX, yPt: y + 2.5, role: .mono, sizePt: monoSz, clipPt: codeClip, layer: .cards) {
+                    palette.syntaxColor(for: $0)
                 }
 
                 // Selectable line registration
@@ -2023,10 +2020,8 @@ struct ZeroKitViewerSelectionText {
                 }
 
                 let spans = ZeroKitCodeHighlighter.highlight(lines: [text], language: document.languageId).first ?? [ZeroKitCodeHighlighter.Span(role: .plain, text: text)]
-                var curX = textX
-                for span in spans {
-                    curX += ctx.drawText(span.text, xPt: curX, yPt: y + 2.5, role: .mono, sizePt: monoSz,
-                                         color: palette.syntaxColor(for: span.role), clipPt: codeClip, layer: .cards)
+                ctx.drawCodeLine(spans, xPt: textX, yPt: y + 2.5, role: .mono, sizePt: monoSz, clipPt: codeClip, layer: .cards) {
+                    palette.syntaxColor(for: $0)
                 }
 
                 let mw = max(20.0, Float(ctx.atlas.measureWidth(text: text, role: .mono, sizePt: monoSz)))
@@ -2235,10 +2230,8 @@ struct ZeroKitViewerSelectionText {
         }
 
         let spans = ZeroKitCodeHighlighter.highlight(lines: [cell.text], language: languageId).first ?? [ZeroKitCodeHighlighter.Span(role: .plain, text: cell.text)]
-        var curX = textX
-        for span in spans {
-            curX += ctx.drawText(span.text, xPt: curX, yPt: y + 2.5, role: .mono, sizePt: monoSz,
-                                 color: palette.syntaxColor(for: span.role), clipPt: codeClip, layer: .cards)
+        ctx.drawCodeLine(spans, xPt: textX, yPt: y + 2.5, role: .mono, sizePt: monoSz, clipPt: codeClip, layer: .cards) {
+            palette.syntaxColor(for: $0)
         }
         // The line ends at its column's edge, so a press in the other column never lands on it.
         let mw = max(20.0, min(Float(ctx.atlas.measureWidth(text: cell.text, role: .mono, sizePt: monoSz)), Float(codeClip.maxX) - textX))
@@ -2458,9 +2451,8 @@ struct ZeroKitViewerSelectionText {
             var cy = y + 10
             for (li, line) in item.lines.enumerated() {
                 let spans = li < hl.count ? hl[li] : [ZeroKitCodeHighlighter.Span(role: .plain, text: line)]
-                var cx = x + 12
-                for sp in spans {
-                    cx += ctx.drawText(sp.text, xPt: cx, yPt: cy, role: .mono, sizePt: 12.0, color: palette.syntaxColor(for: sp.role), clipPt: box.intersection(vpRect), layer: .cards)
+                ctx.drawCodeLine(spans, xPt: x + 12, yPt: cy, role: .mono, sizePt: 12.0, clipPt: box.intersection(vpRect), layer: .cards) {
+                    palette.syntaxColor(for: $0)
                 }
                 cy += 18.5
             }

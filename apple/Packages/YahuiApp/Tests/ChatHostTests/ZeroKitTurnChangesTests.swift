@@ -10,7 +10,8 @@ import ZeroKitCore
 import ZeroKitMac
 
 /// A conversation whose edits (and a reasoning item) are held as heads until read: `agent.items` by ids answers each
-/// as asked (its whole item, nothing, a failure, or, once released, what the release says).
+/// as asked (its whole item, nothing, a failure, or, once released, what the release says); a read of runs answers
+/// by its runs the same way (the members are held from the start, so whole and nothing are alike).
 private final class EditsConversation: ConversationHandle, @unchecked Sendable {
     enum Answer { case whole, nothing, fail, hold }
 
@@ -65,7 +66,19 @@ private final class EditsConversation: ConversationHandle, @unchecked Sendable {
     func loadItems(ids: [String], runs: [String], head: Bool, since: String?) async throws -> Int {
         defer { locked { ended += 1 } }
         guard runs.isEmpty else {
-            locked { reads.append("runs " + runs.joined(separator: ",")) }
+            let asked: [Answer] = locked {
+                reads.append("runs " + runs.joined(separator: ","))
+                return runs.map { answers[$0] ?? .whole }
+            }
+            for a in asked {
+                switch a {
+                case .whole, .nothing: break
+                case .fail: throw ChatSendError(code: "not_found", message: "no such item")
+                case .hold:
+                    await withCheckedContinuation { c in locked { waiting.append(c) } }
+                    if case .fail = locked({ afterHold }) { throw ChatSendError(code: "not_found", message: "no such item") }
+                }
+            }
             return 0
         }
         let asked: [(String, Answer)] = locked {
@@ -416,6 +429,59 @@ struct ZeroKitTurnChangesTests {
         let lowest = try #require(detail.map(\.rectPt.maxY).max())
         let nextTop = try #require(hits.first { $0.id == below }).rectPt.minY
         #expect(lowest <= nextTop, "the details end at \(lowest), the row below starts at \(nextTop)")
+    }
+
+    /// An opened fold reads its runs: Loading… under its summary while the read is on its way; a read that fails says
+    /// it could not load the steps and offers Retry; Retry reads the runs again, and once that read ends the line goes.
+    /// The fold is laid out again at every stage and its first step moves with it, never overlapped.
+    @Test func openedFoldOffersRetryWhenItsReadFails() async throws {
+        let fold = "work:w:e1", first = "reason:r1", retryId = "fold-retry:w:e1"
+        let crop: (String) -> Bool = { $0 == fold || $0 == first || $0 == retryId }
+        let f = try Fixture(turnId: "t1")
+        func gap(_ hits: [HitRegion], sourceLocation: SourceLocation = #_sourceLocation) throws -> CGFloat {
+            let row = try #require(hits.first { $0.id == fold }, "the fold drawn", sourceLocation: sourceLocation)
+            let next = try #require(hits.first { $0.id == first }, "its first step drawn", sourceLocation: sourceLocation)
+            return next.rectPt.minY - row.rectPt.minY
+        }
+        func runReads() -> Int { f.conversation.readsAsked.filter { $0 == "runs w:e1" }.count }
+
+        // Opened: Loading… while the read is on its way.
+        f.conversation.answer("w:e1", with: .hold)
+        f.click(fold)
+        await f.wait("the read of the fold's runs held") { f.conversation.holding }
+        var hits = try f.settle(shot: "fold-1-loading", crop: crop)
+        #expect(f.controller.timeline.loadingItemIds.contains("w:e1"))
+        #expect(!hits.contains { $0.id == retryId }, "no Retry while the read is on its way")
+        let loadingGap = try gap(hits)
+
+        // The read fails: the failure line with Retry, in the loading line's place.
+        f.conversation.release(as: .fail)
+        await f.readsSettled("the read of the fold's runs ended")
+        hits = try f.settle(shot: "fold-2-failed", crop: crop)
+        let retry = try #require(hits.first { $0.id == retryId }, "the failed read offers Retry")
+        let next = try #require(hits.first { $0.id == first })
+        #expect(retry.rectPt.maxY <= next.rectPt.minY, "Retry ends at \(retry.rectPt.maxY), the first step starts at \(next.rectPt.minY)")
+        let failedGap = try gap(hits)
+        #expect(abs(failedGap - loadingGap) < 0.5, "the failure line takes the loading line's place")
+
+        // Retry reads the runs again: Loading… again, then the line goes.
+        f.conversation.answer("w:e1", with: .hold)
+        let asked = runReads()
+        f.click(retryId)
+        await f.wait("the fold's runs read again") { f.conversation.holding }
+        hits = try f.settle(shot: "fold-3-retry-loading", crop: crop)
+        #expect(runReads() == asked + 1)
+        #expect(!hits.contains { $0.id == retryId }, "Loading… while the read is on its way, no Retry")
+        let retryGap = try gap(hits)
+        #expect(abs(retryGap - loadingGap) < 0.5)
+
+        f.conversation.release()
+        await f.readsSettled("the fold's runs read")
+        hits = try f.settle(shot: "fold-4-retry-loaded", crop: crop)
+        #expect(!hits.contains { $0.id == retryId })
+        let loadedGap = try gap(hits)
+        #expect(loadedGap < loadingGap - 20, "the fold shrinks to its summary once the read ended: \(loadedGap) against \(loadingGap)")
+        #expect(loadedGap >= 28, "the first step starts under the summary")
     }
 
     /// A read is in flight until it ends: an update that delivers the item meanwhile (still a head) leaves it

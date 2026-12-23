@@ -3415,7 +3415,8 @@ private final class ViewerKeyHost {
     }
 }
 
-private final class MockViewerFilesAndGitAPI: FilesAPI, GitAPI, @unchecked Sendable {
+/// Files and git for a viewer in tests: `files` by path, one diff of `oldSide` and `newSide`.
+final class MockViewerFilesAndGitAPI: FilesAPI, GitAPI, @unchecked Sendable {
     var files: [String: String]
     var revision = "rev1"
     let oldSide: String

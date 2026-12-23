@@ -40,6 +40,8 @@ public enum ZeroKitCodeHighlighter {
 
     public static func highlight(lines: [String], language: String?) -> [[Span]] {
         let lang = (language ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if markdownLanguages.contains(lang) { return highlightMarkdown(lines) }
+        if plainLanguages.contains(lang) { return lines.map(plainLine) }
         let profile = Self.profile(for: lang)
         var out: [[Span]] = []
         out.reserveCapacity(lines.count)
@@ -242,6 +244,260 @@ public enum ZeroKitCodeHighlighter {
         }
 
         return spans
+    }
+
+    // MARK: - Prose
+
+    /// Plain text: no token is coloured.
+    private static let plainLanguages: Set<String> = ["text", "plaintext", "plain", "txt"]
+    private static let markdownLanguages: Set<String> = ["markdown", "md", "mdx"]
+
+    private static func plainLine(_ line: String) -> [Span] {
+        line.isEmpty ? [] : [Span(role: .plain, text: line)]
+    }
+
+    /// A fenced code block open in Markdown source: its fence, and the state its language's lines carry.
+    private struct Fence {
+        let marker: Character
+        let count: Int
+        let language: String
+        var inBlockComment = false
+        var inTripleQuote = false
+    }
+
+    /// Markdown source by Markdown's own marks, its prose in the text colour: heading lines (keyword), list, task
+    /// and quote markers (attribute), emphasis with its markers (number), code spans with their backticks
+    /// (string), links and addresses (function), fence lines and rules (comment), and a fenced block's lines by
+    /// the fence's language (plain without one).
+    private static func highlightMarkdown(_ lines: [String]) -> [[Span]] {
+        var fence: Fence?
+        var out: [[Span]] = []
+        out.reserveCapacity(lines.count)
+        for line in lines {
+            if var f = fence {
+                if isFenceClose(line, f) {
+                    fence = nil
+                    out.append([Span(role: .comment, text: line)])
+                    continue
+                }
+                if f.language.isEmpty || plainLanguages.contains(f.language) || markdownLanguages.contains(f.language) {
+                    out.append(plainLine(line))
+                } else {
+                    let profile = Self.profile(for: f.language)
+                    out.append(profile.isDiff ? highlightDiffLine(line)
+                        : highlightCodeLine(line, profile: profile, inBlockComment: &f.inBlockComment, inTripleQuote: &f.inTripleQuote))
+                }
+                fence = f
+                continue
+            }
+            if let f = fenceOpen(line) {
+                fence = f
+                out.append([Span(role: .comment, text: line)])
+                continue
+            }
+            out.append(markdownLine(line))
+        }
+        return out
+    }
+
+    /// What follows the leading spaces of a block mark (at most three).
+    private static func blockIndent(_ line: String) -> Substring? {
+        let spaces = line.prefix { $0 == " " }
+        guard spaces.count <= 3 else { return nil }
+        return line[spaces.endIndex...]
+    }
+
+    private static func fenceOpen(_ line: String) -> Fence? {
+        guard let rest = blockIndent(line), let marker = rest.first, marker == "`" || marker == "~" else { return nil }
+        let run = rest.prefix { $0 == marker }
+        guard run.count >= 3 else { return nil }
+        let info = rest[run.endIndex...].trimmingCharacters(in: .whitespaces)
+        if marker == "`" && info.contains("`") { return nil }
+        let language = info.split(separator: " ").first.map { String($0).lowercased() } ?? ""
+        return Fence(marker: marker, count: run.count, language: language)
+    }
+
+    private static func isFenceClose(_ line: String, _ fence: Fence) -> Bool {
+        guard let rest = blockIndent(line) else { return false }
+        let run = rest.prefix { $0 == fence.marker }
+        return run.count >= fence.count && rest[run.endIndex...].allSatisfy { $0 == " " || $0 == "\t" }
+    }
+
+    private static func markdownLine(_ line: String) -> [Span] {
+        guard !line.isEmpty else { return [] }
+        var spans: [Span] = []
+        func append(_ role: TokenRole, _ text: Substring) {
+            guard !text.isEmpty else { return }
+            if let last = spans.last, last.role == role {
+                spans[spans.count - 1] = Span(role: role, text: last.text + text)
+            } else {
+                spans.append(Span(role: role, text: String(text)))
+            }
+        }
+        if let rest = blockIndent(line) {
+            // A heading: one to six `#` and a space (or nothing) after them.
+            let hashes = rest.prefix { $0 == "#" }
+            if (1...6).contains(hashes.count), rest[hashes.endIndex...].first.map({ $0 == " " || $0 == "\t" }) ?? true {
+                return [Span(role: .keyword, text: line)]
+            }
+            // A rule, or a heading's underline: one of - * _ = three times or more, spaces between.
+            let marks = rest.filter { $0 != " " && $0 != "\t" }
+            if marks.count >= 3, let c = marks.first, "-*_=".contains(c), marks.allSatisfy({ $0 == c }) {
+                return [Span(role: .comment, text: line)]
+            }
+        }
+        // Quote, list and task markers at the start, each with the space after it.
+        var i = line.startIndex
+        func take(_ n: Int, as role: TokenRole) {
+            let j = line.index(i, offsetBy: n)
+            append(role, line[i..<j])
+            i = j
+        }
+        func spaces() {
+            let j = line[i...].firstIndex { $0 != " " && $0 != "\t" } ?? line.endIndex
+            append(.plain, line[i..<j])
+            i = j
+        }
+        func spaced(_ n: Int) -> Bool {
+            let j = line.index(i, offsetBy: n, limitedBy: line.endIndex) ?? line.endIndex
+            return j == line.endIndex || line[j] == " " || line[j] == "\t"
+        }
+        spaces()
+        while i < line.endIndex, line[i] == ">" {
+            take(1, as: .attribute)
+            spaces()
+        }
+        if i < line.endIndex, "-*+".contains(line[i]), spaced(1) {
+            take(1, as: .attribute)
+            spaces()
+        } else {
+            let digits = line[i...].prefix { $0.isASCII && $0.isNumber }
+            if (1...9).contains(digits.count) {
+                let after = line.index(i, offsetBy: digits.count)
+                if after < line.endIndex, line[after] == "." || line[after] == ")", spaced(digits.count + 1) {
+                    take(digits.count + 1, as: .attribute)
+                    spaces()
+                }
+            }
+        }
+        if line[i...].hasPrefix("[ ]") || line[i...].hasPrefix("[x]") || line[i...].hasPrefix("[X]"), spaced(3) {
+            take(3, as: .attribute)
+        }
+        inlineMarkdown(line[i...], base: .plain, into: append)
+        return spans
+    }
+
+    /// The inline marks of `text`; what is not a mark has the role `base`.
+    private static func inlineMarkdown(_ text: Substring, base: TokenRole, into append: (TokenRole, Substring) -> Void) {
+        var i = text.startIndex
+        var plainStart = i
+        func flush() { append(base, text[plainStart..<i]) }
+        func isWordChar(_ c: Character) -> Bool { c.isLetter || c.isNumber }
+        while i < text.endIndex {
+            let ch = text[i]
+            if ch == "\\", let next = text.index(i, offsetBy: 2, limitedBy: text.endIndex) {
+                i = next
+                continue
+            }
+            // A code span: a run of backticks up to the next run as long.
+            if ch == "`" {
+                let run = text[i...].prefix { $0 == "`" }
+                var j = run.endIndex
+                var close: Substring.Index?
+                while let k = text[j...].firstIndex(of: "`") {
+                    let other = text[k...].prefix { $0 == "`" }
+                    if other.count == run.count { close = other.endIndex; break }
+                    j = other.endIndex
+                }
+                if let close {
+                    flush()
+                    append(.string, text[i..<close])
+                    i = close
+                    plainStart = i
+                } else {
+                    i = run.endIndex
+                }
+                continue
+            }
+            // A link or an image: [text](target), the whole of it.
+            if ch == "[" || (ch == "!" && text[text.index(after: i)...].first == "[") {
+                let open = ch == "!" ? text.index(after: i) : i
+                if let shut = text[open...].firstIndex(of: "]"), text.index(after: shut) < text.endIndex,
+                   text[text.index(after: shut)] == "(", let end = text[shut...].firstIndex(of: ")") {
+                    flush()
+                    append(.function, text[i...end])
+                    i = text.index(after: end)
+                    plainStart = i
+                    continue
+                }
+            }
+            // An address: <scheme:…> or a bare http(s) one, up to white space.
+            if ch == "<", let end = text[i...].firstIndex(of: ">"), text[i..<end].contains(":"),
+               !text[i..<end].contains(" ") {
+                flush()
+                append(.function, text[i...end])
+                i = text.index(after: end)
+                plainStart = i
+                continue
+            }
+            if ch == "h", text[i...].hasPrefix("http://") || text[i...].hasPrefix("https://"),
+               i == text.startIndex || !isWordChar(text[text.index(before: i)]) {
+                let end = text[i...].firstIndex { $0 == " " || $0 == "\t" || $0 == ")" || $0 == ">" } ?? text.endIndex
+                flush()
+                append(.function, text[i..<end])
+                i = end
+                plainStart = i
+                continue
+            }
+            // Emphasis: ** __ ~~ * _ opening before a character that is not white space, closed by the same mark
+            // after one that is not; _ only outside words.
+            if ch == "*" || ch == "_" || ch == "~" {
+                let run = text[i...].prefix { $0 == ch }
+                let mark = run.count >= 2 ? 2 : (ch == "~" ? 0 : 1)
+                let markEnd = text.index(i, offsetBy: mark)
+                let leftOK = ch != "_" || i == text.startIndex || !isWordChar(text[text.index(before: i)])
+                if mark > 0, leftOK, markEnd < text.endIndex, !text[markEnd].isWhitespace,
+                   let close = emphasisClose(text, from: markEnd, mark: String(repeating: ch, count: mark)) {
+                    flush()
+                    let closeEnd = text.index(close, offsetBy: mark)
+                    append(.number, text[i..<markEnd])
+                    inlineMarkdown(text[markEnd..<close], base: .number, into: append)
+                    append(.number, text[close..<closeEnd])
+                    i = closeEnd
+                    plainStart = i
+                    continue
+                }
+                i = run.endIndex
+                continue
+            }
+            i = text.index(after: i)
+        }
+        flush()
+    }
+
+    /// Where `mark` closes an emphasis opened before `from`: after a character that is not white space (for `_`,
+    /// not before a word character), outside code spans.
+    private static func emphasisClose(_ text: Substring, from: Substring.Index, mark: String) -> Substring.Index? {
+        var j = from
+        var inCode = 0
+        while j < text.endIndex {
+            if text[j] == "`" {
+                let run = text[j...].prefix { $0 == "`" }
+                if inCode == 0 { inCode = run.count } else if run.count == inCode { inCode = 0 }
+                j = run.endIndex
+                continue
+            }
+            if inCode == 0, j > from, text[j...].hasPrefix(mark), !text[text.index(before: j)].isWhitespace {
+                let after = text.index(j, offsetBy: mark.count)
+                let run = text[j...].prefix { $0 == mark.first! }
+                let rightOK = mark.first != "_" || after == text.endIndex || !(text[after].isLetter || text[after].isNumber)
+                if run.count == mark.count, rightOK { return j }
+                j = run.endIndex
+                continue
+            }
+            j = text.index(after: j)
+        }
+        return nil
     }
 
     private static func isIdentStart(_ ch: Character) -> Bool {

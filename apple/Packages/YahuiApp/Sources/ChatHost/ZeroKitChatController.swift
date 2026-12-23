@@ -1389,6 +1389,14 @@ import simd
             requestRender(immediateWake: true)
             return
         }
+        if id.hasPrefix("fold-retry:") {
+            let workId = String(id.dropFirst("fold-retry:".count))
+            if let row = cachedRows.first(where: { $0.id == workId }), row.isExpanded {
+                readOnOpen(row.workRunIds, runs: true)
+            }
+            requestRender(immediateWake: true)
+            return
+        }
         if id.hasPrefix("head-retry:") {
             let itemId = String(id.dropFirst("head-retry:".count))
             if let entry = timeline.itemsById[itemId], isHeadItem(entry) {
@@ -2743,7 +2751,9 @@ import simd
 
         case .workRun:
             var h: Float = 28
-            if !row.isExpanded, let ws = row.workStatus {
+            if foldWait(row) != nil {
+                h += Self.readWaitLineH + 4
+            } else if !row.isExpanded, let ws = row.workStatus {
                 if ws.singleLiveStep != nil { h += 24 }
                 if ws.moreLiveCount > 0 { h += 20 }
             }
@@ -3470,7 +3480,8 @@ import simd
             }
             if reasoning > 0 && (ws?.isRunning != true || tools == 0) { parts.append("\(reasoning) thinking") }
             if files > 0 { parts.append("edited \(files) \(files == 1 ? "file" : "files")") }
-            if row.isLoading { parts.append("loading…") }
+            let wait = foldWait(row)
+            if row.isLoading && wait == nil { parts.append("loading…") }
             let summary = parts.joined(separator: " · ")
 
             var rightX = Float(headerRect.maxX) - 8
@@ -3508,7 +3519,11 @@ import simd
                                radiusPt: 6, ink: palette.textPrimary, opacity: alpha)
             interactiveHitIds.insert(hitId)
 
-            if !row.isExpanded, let ws, let liveStep = ws.singleLiveStep {
+            if let wait, rect.height > headerRect.height + 6 {
+                drawReadWaitLine(wait, what: "the steps", retryId: "fold-retry:\(entry.id)",
+                                 xPt: Float(headerRect.minX) + 22, yPt: Float(headerRect.maxY), alpha: alpha, ctx: ctx, clip: clip,
+                                 palette: palette, hoveredID: hoveredID)
+            } else if !row.isExpanded, let ws, let liveStep = ws.singleLiveStep {
                 let slotRect = CGRect(x: rect.minX + 16, y: rect.minY + 27, width: max(40, rect.width - 16), height: 22)
                 let slotClip = slotRect.intersection(clip)
                 if liveStep.askingLabel != nil {
@@ -4096,13 +4111,8 @@ import simd
                 for (wIdx, wl) in item.wrapped.enumerated() {
                     if ly + lineH >= Float(bodyRect.minY) - 4 && ryOrLess(ly, maxY: Float(bodyRect.maxY) + 4) {
                         if let jsonLines, wIdx < jsonLines.count {
-                            var cx = Float(bodyRect.minX) + 10
-                            for sp in jsonLines[wIdx] {
-                                let col = syntaxColor(for: sp.role, palette: palette)
-                                let w = ctx.drawText(sp.text, xPt: cx, yPt: ly, role: .mono, sizePt: monoSz,
-                                                     color: col, opacity: alpha, clipPt: bodyClip, layer: .cards)
-                                cx += w
-                            }
+                            ctx.drawCodeLine(jsonLines[wIdx], xPt: Float(bodyRect.minX) + 10, yPt: ly, role: .mono, sizePt: monoSz,
+                                             opacity: alpha, clipPt: bodyClip, layer: .cards) { syntaxColor(for: $0, palette: palette) }
                         } else {
                             ctx.drawText(wl, xPt: Float(bodyRect.minX) + 10, yPt: ly, role: .mono, sizePt: monoSz,
                                          color: palette.textPrimary, opacity: alpha, clipPt: bodyClip, layer: .cards)
@@ -4408,6 +4418,15 @@ import simd
         return readWait([row.entry.id])
     }
 
+    /// The wait under an open fold, read from its runs: being read, or failed.
+    private func foldWait(_ row: ZeroKitChatTimeline.DisplayRow) -> ReadWait? {
+        guard row.isExpanded else { return nil }
+        let runs = row.workRunIds
+        if runs.contains(where: { timeline.failedLoadIds.contains($0) }) { return .failed }
+        if runs.contains(where: { timeline.loadingItemIds.contains($0) }) { return .loading }
+        return nil
+    }
+
     /// The wait under an open card's file list, read from the turn's runs with edits: being read, failed, or ended
     /// with no file to list.
     private func turnChangesFilesWait(_ chg: ZeroKitChatTimeline.TurnChangesData) -> ReadWait? {
@@ -4419,11 +4438,13 @@ import simd
     }
 
     /// What a row's layout depends on beyond its entry and its own open state: for an open changes card, which files
-    /// are open, what their edits hold, and where their reads stand; for an opened head, where its read stands.
+    /// are open, what their edits hold, and where their reads stand; for an opened head or fold, where its read stands.
     private func rowStateTag(_ row: ZeroKitChatTimeline.DisplayRow) -> String {
         switch row.entry.kind {
         case .toolCall, .reasoning:
             return Self.waitTag(itemDetailWait(row))
+        case .workRun:
+            return Self.waitTag(foldWait(row))
         case .turnChanges(let chg) where row.isExpanded:
             let files = openTurnChangeFiles(chg).map { f in
                 "\(f.path)#\(turnChangePartsTag(f))#\(Self.waitTag(turnChangeDiffWait(f)))"
@@ -5038,13 +5059,8 @@ import simd
                 cy += lh
                 continue
             }
-            var cx = Float(boxRect.minX) + 12 - scrollX
-            for sp in spans {
-                let col = syntaxColor(for: sp.role, palette: palette)
-                let w = ctx.drawText(sp.text, xPt: cx, yPt: cy, role: .mono, sizePt: codeSz,
-                                     color: col, opacity: alpha, clipPt: codeClip, layer: .cards)
-                cx += w
-            }
+            ctx.drawCodeLine(spans, xPt: Float(boxRect.minX) + 12 - scrollX, yPt: cy, role: .mono, sizePt: codeSz,
+                             opacity: alpha, clipPt: codeClip, layer: .cards) { syntaxColor(for: $0, palette: palette) }
             let rawLine = idx < lines.count ? lines[idx] : ""
             // Where the line is drawn, as wide as the block scrolls: a place in it is found, and its selection drawn,
             // where its text is at the offset shown.
@@ -5188,11 +5204,8 @@ import simd
                     highlighted = built
                 }
                 for spans in highlighted {
-                    var sx = Float(cardRect.minX) + 12
-                    for sp in spans {
-                        sx += ctx.drawText(sp.text, xPt: sx, yPt: sy, role: .mono, sizePt: CGFloat(11.5 * zoom),
-                                           color: syntaxColor(for: sp.role, palette: palette), opacity: alpha, clipPt: clip, layer: .cards)
-                    }
+                    ctx.drawCodeLine(spans, xPt: Float(cardRect.minX) + 12, yPt: sy, role: .mono, sizePt: CGFloat(11.5 * zoom),
+                                     opacity: alpha, clipPt: clip, layer: .cards) { syntaxColor(for: $0, palette: palette) }
                     sy += 16.0 * zoom
                 }
             }
