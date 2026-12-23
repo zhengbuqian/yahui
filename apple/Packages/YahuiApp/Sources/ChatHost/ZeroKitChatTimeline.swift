@@ -624,6 +624,14 @@ public final class ZeroKitChatTimeline {
         public var links: [SessionLink] = []
         public var tasks: [LiveTaskItem] = []
         public var requests: [PendingRequest] = []
+        /// The notice above the transcript (`live.limit`, `live.retry`, a stale `live.activity`).
+        public var banner: ZeroKitBanner?
+        /// The agent needs its own sign-in (`live.auth`).
+        public var auth: ZeroKitAuth?
+        /// The messages the agent holds (`live.queue`, `queued` and `steer` only).
+        public var queue: [ZeroKitQueuedMessage] = []
+        /// The usage meter's names of limit windows (the header's `window_names`).
+        public var windowNames: [String: String] = [:]
     }
 
     public struct DisplayRow: Identifiable, Equatable, Sendable {
@@ -1439,6 +1447,7 @@ public final class ZeroKitChatTimeline {
         if let t = obj["title"] as? String { header.title = t }
         if let hm = obj["has_more"] as? Bool { header.hasMore = hm }
         if let idx = obj["index_state"] as? String { header.indexState = idx }
+        if let names = obj["window_names"] as? [String: String] { header.windowNames = names }
 
         // The conversation's agent (`Conversation.agent`: its kind and display name).
         if let agent = (obj["conversation"] as? [String: Any])?["agent"] as? [String: Any] {
@@ -1577,6 +1586,11 @@ public final class ZeroKitChatTimeline {
             } else {
                 header.requests = []
             }
+            header.banner = ZeroKitBanner.parse(live: live)
+            header.auth = (live["auth"] as? [String: Any]).flatMap { a in
+                (a["state"] as? String).map { ZeroKitAuth(state: $0, detail: a["detail"] as? String) }
+            }
+            header.queue = ((live["queue"] as? [[String: Any]]) ?? []).enumerated().compactMap { ZeroKitQueuedMessage.parse($1, index: $0) }
             if prevWorking != header.isWorking || prevTasks != header.tasks || prevReqs != header.requests {
                 invalidateVisibleRows()
             }
@@ -1588,6 +1602,9 @@ public final class ZeroKitChatTimeline {
             header.liveSettings = []
             header.tasks = []
             header.requests = []
+            header.banner = nil
+            header.auth = nil
+            header.queue = []
             if hadLive { invalidateVisibleRows() }
         }
 
@@ -1619,7 +1636,7 @@ public final class ZeroKitChatTimeline {
         return out.sorted { rank($0.category) < rank($1.category) }
     }
 
-    private static func parsePendingRequest(_ r: [String: Any]) -> PendingRequest? {
+    static func parsePendingRequest(_ r: [String: Any]) -> PendingRequest? {
         guard let id = r["id"] as? String else { return nil }
         let kind = r["kind"] as? String ?? "permission"
         let title = (r["title"] as? String) ?? kind.capitalized

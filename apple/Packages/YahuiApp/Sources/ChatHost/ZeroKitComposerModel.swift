@@ -119,6 +119,10 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     /// The keys of this conversation's finished tasks the user dismissed (`ZeroKitTaskDismissal.key`): they leave
     /// the tasks. Read through an observation, so a dismissal anywhere updates the box.
     @ObservationIgnored public var dismissedOf: (() -> [String])? { didSet { watchDismissed() } }
+    /// The pane's launch while the agent starts: a message sent now waits for it (`onHold`) instead of being sent.
+    public var launch: ZeroKitLaunch? { didSet { if launch != oldValue { publish() } } }
+    /// Takes a message to wait for the launch; false when the launch does not hold it.
+    @ObservationIgnored public var onHold: ((String) -> Bool)?
     /// The short name of the call that launched a task (`launched_by`), for a task without a title.
     @ObservationIgnored public var launchName: ((String) -> String?)?
     /// A sub-agent row of the tasks sheet: its conversation, its name and its state, to be shown.
@@ -224,7 +228,9 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
 
     // MARK: - The rules (chat.js)
 
-    private var agentName: String { header.agentName ?? "" }
+    private var agentName: String { header.agentName ?? launch?.name ?? "" }
+    /// A message sent now waits for the launch (never with attachments, never from a device that only views).
+    var holdsForLaunch: Bool { launch?.holds == true && !readOnly && composer.mode == "send" }
     private var caps: ZeroKitChatTimeline.CapabilitiesState { header.capabilities }
     private func words(_ code: String?, _ fallback: String? = nil) -> String {
         ZeroKitCommandCatalog.reasonDescription(code, agentName: agentName, fallback: fallback).text
@@ -269,7 +275,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     }
 
     func sendState() -> SendState {
-        let button = ComposerPrimaryButton.of(mode: composer.mode, canSend: composer.canSend, canInterrupt: canInterrupt,
+        let button = ComposerPrimaryButton.of(mode: composer.mode, canSend: composer.canSend || (holdsForLaunch && !hasFiles), canInterrupt: canInterrupt,
                                               hasText: !blank, hasFiles: hasFiles, failedFile: attachments.hasFailed,
                                               ownSend: locked, dialogOpen: dialogOpen)
         let stopping = button.kind == .stop
@@ -283,7 +289,9 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         else if stopping { why = halting ? "Stopping…" : "Interrupt" }
         else if locked { why = busy ? "Sending…" : "Its result is not known yet" }
         else if dialogOpen { why = words("request_pending") }
-        else {
+        else if holdsForLaunch, let l = launch {
+            why = hasFiles ? "Attachments can't wait for \(agentName) to start" : l.ready ? "Send (↩)" : "Sends when ready (↩)"
+        } else {
             let bad = attachments.hasFailed
             up = attachments.hasUploading
             why = !composer.canSend ? words(composer.sendReason) : bad ? "Remove or retry the attachment that failed"
@@ -772,6 +780,14 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     /// attachment failed. While one uploads the send waits for it (`queued`; sent once the uploads are done, never
     /// with `force`).
     @discardableResult public func send(force: Bool) -> Task<Void, Never>? {
+        if !force && holdsForLaunch {
+            guard own == nil, !blank, !hasFiles, onHold?(draft) == true else { return nil }
+            draft = ""
+            onDraft?(draft)
+            publish()
+            onSent?()
+            return nil
+        }
         guard composer.mode == "send", composer.canSend || force, own == nil, !blank || hasFiles, !dialogOpen, let session,
               !attachments.hasFailed else { return nil }
         if attachments.hasUploading {

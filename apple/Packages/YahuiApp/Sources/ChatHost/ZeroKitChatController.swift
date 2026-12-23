@@ -69,8 +69,24 @@ import simd
     public let timeline = ZeroKitChatTimeline()
     public private(set) var session: ChatSession?
     private var observerId: UUID?
-    private var launchJSON: String?
-    private var launchAgentName: String?
+    private(set) var launchJSON: String?
+    /// The pane's launch while an agent is being started: drawn in place of the conversation.
+    public internal(set) var launch: ZeroKitLaunch?
+    /// The messages sent while the agent starts, held here until it takes them (`ZeroKitHeldMessage`).
+    public internal(set) var heldMessages: [ZeroKitHeldMessage] = []
+    var heldSeq = 0
+    /// The held messages were handed over to the conversation shown now: they go with `prompt.submit`.
+    var launchCarried = false
+    /// The launch as it was when `launch.send` was refused for not being ready: nothing goes again until it changes.
+    var launchStall: String?
+    /// The diagnosis of a launch that needs the terminal is open.
+    var launchDetailsOpen = false
+    /// The ask option whose `launch.answer` is on its way.
+    var launchAnswering: String?
+    /// The actions of the launch views, the banner, the held and the queued rows drawn in the last frame, by hit id.
+    var sessionActions: [String: SessionAction] = [:]
+    /// The space the banner took at the last layout (the rows start below it).
+    var bannerSpaceAtLayout: Float = 0
 
     public var theme: Theme = Theme.system(for: .dark)
     public var messageWidth: MessageWidth = .standard
@@ -371,7 +387,7 @@ import simd
     private var positionSaveWorkItem: DispatchWorkItem?
     private var pulseTime: Float = 0
     /// What the last frame drew that changes with time (`ZeroKitLiveMotion`).
-    private(set) var liveMotion = ZeroKitLiveMotion()
+    var liveMotion = ZeroKitLiveMotion()
     /// The frame an elapsed-time label asks for at the next second, when nothing else keeps frames coming.
     private(set) var liveClockTick: DispatchWorkItem?
     public private(set) var lastSceneBuildMs: Double = 0
@@ -476,8 +492,8 @@ import simd
     }
     var pendingMediaPress: PendingMediaPress?
     var messageCopyBodies: [String: (plain: String, markdown: String)] = [:]
-    private var pendingRequestActions: [String: (requestId: String, optionId: String)] = [:]
-    private var outboxActions: [String: (action: String, entry: OutboxEntryValue)] = [:]
+    var pendingRequestActions: [String: (requestId: String, optionId: String)] = [:]
+    var outboxActions: [String: (action: String, entry: OutboxEntryValue)] = [:]
     /// The outbox entries drawn at the transcript's end (`ZeroKitOutboxRows`), taken once per layout: the layout's
     /// height and the drawing use the same list.
     private var drawnOutbox: [OutboxEntryValue] = []
@@ -501,6 +517,7 @@ import simd
         self.model = model
         wireComposer()
         observeOwnSend()
+        followLaunch()
         // Message times say the date only for other days: the local date changing (the app left open overnight)
         // labels them again.
         dayChangeObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
@@ -551,9 +568,11 @@ import simd
 
     public func attach(session newSession: ChatSession?, launchJSON: String?) {
         let launchChanged = self.launchJSON != launchJSON
+        // The binding replaces the launch in one catalog change: the held messages go to that conversation.
+        let handedOver = launchChanged && launchJSON == nil && self.launchJSON != nil && newSession != nil && newSession !== session
         self.launchJSON = launchJSON
         if launchChanged {
-            self.launchAgentName = Self.parseLaunchAgent(launchJSON)
+            applyLaunch(ZeroKitLaunch.parse(launchJSON), handedOver: handedOver)
             autoDismissFinishedTasks()
             requestRender()
         }
@@ -567,6 +586,7 @@ import simd
             }
             observerId = nil
             session = newSession
+            if !handedOver && launch == nil { heldMessages = []; launchCarried = false }
             composerSessionChanged()
             rowAnimById.removeAll()
             animatingRowIds.removeAll()
@@ -631,6 +651,7 @@ import simd
             isAutoFollow = true
         }
         if case .apply = push { autoDismissFinishedTasks() }
+        pumpLaunch()
         notifyComposer()
         requestRender(immediateWake: true)
     }
@@ -869,6 +890,7 @@ import simd
             guard let self, let model = self.model else { return }
             model.chats.setDraft(text, key: self.composerDraftKey)
         }
+        composer.onHold = { [weak self] text in self?.holdForLaunch(text) ?? false }
         composer.onOpenTerminal = { [weak self] in
             guard let self, let model = self.model else { return }
             model.showTerminal(self.machineId, self.paneId)
@@ -927,12 +949,6 @@ import simd
         guard let pool = resolveTexturePool() else { return nil }
         if let existing = pool.texture(forKey: key) { return existing }
         return pool.uploadCGImage(asset.cgImage, forKey: key, generateMipmaps: true)
-    }
-
-    private static func parseLaunchAgent(_ raw: String?) -> String? {
-        guard let raw, let d = raw.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
-        return (obj["name"] as? String) ?? (obj["agent"] as? String)
     }
 
     // MARK: - ZeroKitPageController
@@ -1107,6 +1123,7 @@ import simd
         messageCopyBodies.removeAll(keepingCapacity: true)
         pendingRequestActions.removeAll(keepingCapacity: true)
         outboxActions.removeAll(keepingCapacity: true)
+        sessionActions.removeAll(keepingCapacity: true)
         userAttachmentPaths.removeAll(keepingCapacity: true)
         subagentActions.removeAll(keepingCapacity: true)
         codeCollapseToggleKeys.removeAll(keepingCapacity: true)
@@ -1140,7 +1157,9 @@ import simd
             resolveTouchSelection()
 
             let clip = vpRect
-            if cachedRows.isEmpty && drawnOutbox.isEmpty && timeline.header.requests.isEmpty {
+            if let launch {
+                drawLaunch(launch, ctx: ctx, vpRect: vpRect, colRect: colRect, palette: palette, zoom: zoom, hoveredID: hoveredID)
+            } else if cachedRows.isEmpty && drawnOutbox.isEmpty && timeline.header.requests.isEmpty && sessionFooterHeight(widthPt: Float(colRect.width)) == 0 {
                 drawEmptyState(ctx: ctx, colRect: colRect, palette: palette, zoom: zoom, clip: clip)
             } else {
                 drawTimeline(
@@ -1152,6 +1171,7 @@ import simd
                     hoveredID: hoveredID
                 )
             }
+            if launch == nil { drawBanner(ctx: ctx, vpRect: vpRect, colRect: colRect, palette: palette, zoom: zoom) }
 
             if showFrameRate { drawTopStatusBadge(ctx: ctx, vpRect: vpRect, palette: palette) }
             drawLatestPillIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette, hoveredID: hoveredID)
@@ -1306,6 +1326,10 @@ import simd
         }
         if let act = outboxActions[id] {
             handleOutboxAction(act.action, entry: act.entry)
+            return
+        }
+        if let act = sessionActions[id] {
+            handleSessionAction(act, id: id)
             return
         }
         if let req = pendingRequestActions[id] {
@@ -2408,7 +2432,10 @@ import simd
     }
 
     private func layoutRowOffsets(viewportPt: CGSize) {
-        var curY: Float = 16 + contentInsetTop
+        let bannerSpace = bannerSpace
+        let bannerDelta = bannerSpace - bannerSpaceAtLayout
+        bannerSpaceAtLayout = bannerSpace
+        var curY: Float = 16 + contentInsetTop + bannerSpace
         let gap = Float(DesignTokens.Spacing.nodeGap)
         rowTopY = Array(repeating: 0, count: cachedRows.count)
         rowHeights = Array(repeating: 40, count: cachedRows.count)
@@ -2426,6 +2453,7 @@ import simd
         if !drawnOutbox.isEmpty {
             curY += Float(drawnOutbox.count) * 48 + 8
         }
+        curY += sessionFooterHeight(widthPt: lastLayoutWidth)
         if !showsRequestsInNativeDock && !timeline.header.requests.isEmpty {
             curY += Float(timeline.header.requests.count) * 76 + 12
         }
@@ -2437,6 +2465,8 @@ import simd
         scroll.updateExtents(content: totalContentH, viewport: viewportH)
         // The host's scroll view owns the offset, past an end too (`updateExtents` keeps it within the ends).
         if isOffsetExternal { scroll.offset = held }
+        // The banner came or went while reading above the end: what is read stays where it is on screen.
+        else if bannerDelta != 0 && !isAutoFollow && held > 0.5 { scroll.offset = min(scroll.maxOffset, max(0, held + bannerDelta)) }
         // Following, the end stays on screen in the same frame as the view's height or its bottom inset changes.
         let insetChanged = contentInsetBottom != insetBottomAtLayout
         insetBottomAtLayout = contentInsetBottom
@@ -3117,10 +3147,7 @@ import simd
         let midY = Float(colRect.midY) - 40
         let title: String
         let sub: String
-        if let launchAgentName {
-            title = "Starting \(launchAgentName)…"
-            sub = "Waiting for the session to connect"
-        } else if let closed = timeline.closedReason {
+        if let closed = timeline.closedReason {
             title = "Conversation closed"
             sub = closed
         } else {
@@ -3147,20 +3174,22 @@ import simd
     ) {
         let curScroll = scroll.offset
         lastDrawnScrollOffset = curScroll
+        // The rows show below the banner, which takes its own space at the top.
+        let rowClip = bannerSpaceAtLayout > 0 ? bannerRowClip(vpRect) : vpRect
         let topCull = Float(vpRect.minY) - Self.drawCullMarginPt
         let botCull = Float(vpRect.maxY) + Self.drawCullMarginPt
 
         if timeline.header.hasMore {
-            let loadY = Float(vpRect.minY) + contentInsetTop + 8 - curScroll
-            if loadY > topCull && loadY < contentInsetTop + 60 {
+            let loadY = Float(vpRect.minY) + contentInsetTop + bannerSpaceAtLayout + 8 - curScroll
+            if loadY > topCull && loadY < contentInsetTop + bannerSpaceAtLayout + 60 {
                 let label = timeline.isLoadingEarlier ? "Loading earlier messages…" : "↑ Load earlier messages"
                 let lw = Float(ctx.atlas.measureWidth(text: label, role: .medium, sizePt: 11.5)) + 20
                 let pill = CGRect(x: colRect.midX - CGFloat(lw * 0.5), y: CGFloat(loadY), width: CGFloat(lw), height: 22)
-                ctx.addRect(pill, radiusPt: 11, fill: palette.codeBg, border: palette.line, borderWidthPt: 0.75, clipPt: vpRect, layer: .cards)
+                ctx.addRect(pill, radiusPt: 11, fill: palette.codeBg, border: palette.line, borderWidthPt: 0.75, clipPt: rowClip, layer: .cards)
                 ctx.drawText(label, xPt: Float(pill.minX) + 10, yPt: Float(pill.minY) + 4, role: .medium, sizePt: 11.5,
-                             color: palette.textSecondary, clipPt: vpRect, layer: .cards)
+                             color: palette.textSecondary, clipPt: rowClip, layer: .cards)
                 if !timeline.isLoadingEarlier {
-                    registerButton(ctx, HitRegion(id: "load-earlier", rectPt: pill, clipRectPt: vpRect, zOrder: 15, role: .button, label: label),
+                    registerButton(ctx, HitRegion(id: "load-earlier", rectPt: pill, clipRectPt: rowClip, zOrder: 15, role: .button, label: label),
                                        radiusPt: 11, ink: palette.textPrimary)
                     interactiveHitIds.insert("load-earlier")
                 }
@@ -3189,7 +3218,7 @@ import simd
                 rect: rowRect,
                 alpha: alpha,
                 ctx: ctx,
-                clip: vpRect,
+                clip: rowClip,
                 palette: palette,
                 zoom: zoom,
                 hoveredID: hoveredID
@@ -3199,13 +3228,13 @@ import simd
         if !searchQuery.isEmpty {
             let matchFill = SIMD4<Float>(0.96, 0.78, 0.18, 0.30)
             for mRect in textSelection.searchMatchRects(atlas: ctx.atlas) {
-                let clipped = mRect.intersection(vpRect)
+                let clipped = mRect.intersection(rowClip)
                 if !clipped.isEmpty {
-                    ctx.addRect(clipped, radiusPt: 2, fill: matchFill, clipPt: vpRect, layer: .cardOverlays)
+                    ctx.addRect(clipped, radiusPt: 2, fill: matchFill, clipPt: rowClip, layer: .cardOverlays)
                 }
             }
             if let activeRect = activeSearchMatchHighlightRect(atlas: ctx.atlas) {
-                let clipped = activeRect.intersection(vpRect)
+                let clipped = activeRect.intersection(rowClip)
                 if !clipped.isEmpty {
                     ctx.addRect(
                         clipped,
@@ -3213,7 +3242,7 @@ import simd
                         fill: SIMD4<Float>(0.98, 0.60, 0.12, 0.52),
                         border: SIMD4<Float>(0.98, 0.60, 0.12, 0.95),
                         borderWidthPt: 1.0,
-                        clipPt: vpRect,
+                        clipPt: rowClip,
                         layer: .cardOverlays
                     )
                 }
@@ -3222,9 +3251,9 @@ import simd
 
         if textSelection.hasSelection {
             for selRect in textSelection.selectionRects(atlas: ctx.atlas) {
-                let clipped = clipSelectionRect(selRect).intersection(vpRect)
+                let clipped = clipSelectionRect(selRect).intersection(rowClip)
                 if !clipped.isEmpty {
-                    ctx.addRect(clipped, radiusPt: 2, fill: palette.selection, clipPt: vpRect, layer: .cardOverlays)
+                    ctx.addRect(clipped, radiusPt: 2, fill: palette.selection, clipPt: rowClip, layer: .cardOverlays)
                 }
             }
         }
@@ -3240,16 +3269,18 @@ import simd
         for entry in drawnOutbox {
             let box = CGRect(x: colRect.minX, y: CGFloat(footerY), width: colRect.width, height: 40)
             if box.maxY >= CGFloat(topCull) && box.minY <= CGFloat(botCull) {
-                drawOutboxRow(entry, rect: box, ctx: ctx, clip: vpRect, palette: palette, zoom: zoom, hoveredID: hoveredID)
+                drawOutboxRow(entry, rect: box, ctx: ctx, clip: rowClip, palette: palette, zoom: zoom, hoveredID: hoveredID)
             }
             footerY += 48
         }
+        footerY = drawSessionFooter(atY: footerY, colRect: colRect, ctx: ctx, clip: rowClip, cull: (topCull, botCull),
+                                    palette: palette, zoom: zoom, hoveredID: hoveredID)
 
         if !showsRequestsInNativeDock {
             for req in timeline.header.requests {
                 let card = CGRect(x: colRect.minX, y: CGFloat(footerY), width: colRect.width, height: 68)
                 if card.maxY >= CGFloat(topCull) && card.minY <= CGFloat(botCull) {
-                    drawPendingRequest(req, rect: card, ctx: ctx, clip: vpRect, palette: palette, zoom: zoom, hoveredID: hoveredID)
+                    drawPendingRequest(req, rect: card, ctx: ctx, clip: rowClip, palette: palette, zoom: zoom, hoveredID: hoveredID)
                 }
                 footerY += 76
             }
@@ -4310,7 +4341,7 @@ import simd
 
     // MARK: - Live Step Carousel & Turn Changes Card Helpers
 
-    private func drawSpinnerRing(
+    func drawSpinnerRing(
         ctx: RenderContext,
         centerX: Float,
         centerY: Float,
@@ -6240,43 +6271,24 @@ import simd
             buttons.append(("dismiss", "Dismiss", false))
         }
 
-        var btnX = Float(rect.maxX) - 10
-        let btnY = Float(rect.midY) - 11
-        for btn in buttons.reversed() {
+        let pills = buttons.map { btn -> QueueRowButton in
             let hitId = "outbox-\(btn.action):\(entry.commandId)"
-            let bw = Float(ctx.atlas.measureWidth(text: btn.label, role: .medium, sizePt: 11.5)) + 16
-            btnX -= bw
-            let pill = CGRect(x: CGFloat(btnX), y: CGFloat(btnY), width: CGFloat(bw), height: 22)
-            let hover = hoveredID == hitId
-            let fill = hover ? palette.codeHover : (btn.primary ? palette.link.withAlpha(0.18) : palette.codeBg)
-            let stroke = btn.primary ? palette.link : palette.line
-            ctx.addRect(pill, radiusPt: 6, fill: fill, border: stroke, borderWidthPt: 0.75, clipPt: clip, layer: .cards)
-            ctx.drawText(btn.label, xPt: btnX + 8, yPt: btnY + 4, role: .medium, sizePt: 11.5,
-                         color: btn.primary ? palette.link : palette.textPrimary, clipPt: clip, layer: .cards)
             outboxActions[hitId] = (btn.action, entry)
-            registerButton(ctx, HitRegion(id: hitId, rectPt: pill, clipRectPt: clip, zOrder: 10, role: .button, label: btn.label),
-                               radiusPt: 6, ink: palette.textPrimary)
-            interactiveHitIds.insert(hitId)
-            btnX -= 6
+            return QueueRowButton(hitId: hitId, label: btn.label, primary: btn.primary)
         }
-
-        let badgeW = ctx.drawText(badge, xPt: Float(rect.minX) + 12, yPt: Float(rect.midY) - 7, role: .semibold,
-                                  sizePt: CGFloat(11.5 * zoom), color: badgeColor, clipPt: clip, layer: .cards)
-        let textX = Float(rect.minX) + 20 + badgeW
-        let availTextW = max(32, CGFloat(btnX - textX - 6))
-        ctx.drawText(body, xPt: textX, yPt: Float(rect.midY) - 7, role: .regular,
-                     sizePt: CGFloat(12 * zoom), color: palette.textPrimary, maxWidthPt: availTextW,
-                     clipPt: clip, layer: .cards)
+        drawQueueRow(badge: badge, badgeColor: badgeColor, body: body, buttons: pills, rect: rect, ctx: ctx, clip: clip,
+                     zoom: zoom, hoveredID: hoveredID, palette: palette, frame: false)
     }
 
-    private func drawPendingRequest(
+    func drawPendingRequest(
         _ req: ZeroKitChatTimeline.PendingRequest,
         rect: CGRect,
         ctx: RenderContext,
         clip: CGRect,
         palette: ResolvedColors,
         zoom: Float,
-        hoveredID: String?
+        hoveredID: String?,
+        launchAsk: Bool = false
     ) {
         ctx.addRect(rect, radiusPt: 12, fill: palette.codeBg, border: palette.link.withAlpha(0.55),
                     borderWidthPt: 1.0, continuous: true, clipPt: clip, layer: .cards)
@@ -6286,7 +6298,7 @@ import simd
         var ox = Float(rect.minX) + 14
         let oy = Float(rect.minY) + 34
         for opt in req.options.prefix(4) where !opt.takesText {
-            let optId = "req-opt:\(req.id):\(opt.id)"
+            let optId = "\(launchAsk ? "launch-opt" : "req-opt"):\(req.id):\(opt.id)"
             let ow = Float(ctx.atlas.measureWidth(text: opt.label, role: .medium, sizePt: 12)) + 20
             let pill = CGRect(x: CGFloat(ox), y: CGFloat(oy), width: CGFloat(ow), height: 24)
             let isAllow = opt.kind?.contains("allow") == true
@@ -6295,7 +6307,11 @@ import simd
                         borderWidthPt: 0.75, clipPt: clip, layer: .cards)
             ctx.drawText(opt.label, xPt: ox + 10, yPt: oy + 5, role: .medium, sizePt: 12,
                          color: isAllow ? palette.link : palette.textPrimary, clipPt: clip, layer: .cards)
-            pendingRequestActions[optId] = (req.id, opt.id)
+            if launchAsk {
+                sessionActions[optId] = .launchAnswer(requestId: req.id, optionId: opt.id, inTerminal: opt.inTerminal)
+            } else {
+                pendingRequestActions[optId] = (req.id, opt.id)
+            }
             registerButton(ctx, HitRegion(id: optId, rectPt: pill, clipRectPt: clip, zOrder: 9, role: .button, label: opt.label),
                                radiusPt: 7, ink: palette.textPrimary)
             interactiveHitIds.insert(optId)
@@ -6362,7 +6378,7 @@ import simd
 
     // MARK: - Wrapping & Syntax Colors
 
-    private func wrapLines(_ text: String, role: FontRole, sizePt: CGFloat, maxWidthPt: Float, atlas: GlyphAtlas?) -> [String] {
+    func wrapLines(_ text: String, role: FontRole, sizePt: CGFloat, maxWidthPt: Float, atlas: GlyphAtlas?) -> [String] {
         guard !text.isEmpty else { return [""] }
         if let atlas {
             return atlas.wrapLines(text: text, role: role, sizePt: sizePt, maxWidthPt: CGFloat(max(80, maxWidthPt))).map(\.text)

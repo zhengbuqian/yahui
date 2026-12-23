@@ -173,7 +173,12 @@ public struct ZeroKitChatPaneContent: View {
     }
 
     private var agentDisplayName: String {
-        headerState.agentName ?? "The agent"
+        headerState.agentName ?? ZeroKitLaunch.parse(launchJSON)?.name ?? "The agent"
+    }
+
+    /// The pane's launch holds a message sent now until the agent takes it (the controller holds it).
+    private var launchHolds: Bool {
+        ZeroKitLaunch.parse(launchJSON)?.holds == true && !(session?.viewOnly ?? false)
     }
 
     private var activeSlashQuery: (sigil: Character, word: String)? {
@@ -1202,7 +1207,7 @@ public struct ZeroKitChatPaneContent: View {
     private var primaryButton: ComposerPrimaryButton {
         ComposerPrimaryButton.of(
             mode: composerState.mode,
-            canSend: composerState.canSend && session != nil,
+            canSend: (composerState.canSend && session != nil) || (launchHolds && attachmentManager.chips.isEmpty),
             canInterrupt: composerState.mode == "send" && headerState.capabilities.canStop && session != nil,
             hasText: !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             hasFiles: !attachmentManager.chips.isEmpty,
@@ -1690,6 +1695,19 @@ public struct ZeroKitChatPaneContent: View {
     private func submitPrompt(controller ctrl: ZeroKitChatController, force: Bool) {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasChips = !attachmentManager.chips.isEmpty
+        if !force && launchHolds {
+            guard !text.isEmpty, !sending else { return }
+            if hasChips {
+                sendError = "Attachments can't wait for \(agentDisplayName) to start"
+                return
+            }
+            guard ctrl.holdForLaunch(draftText) else { return }
+            sendError = nil
+            draftText = ""
+            model.chats.setDraft("", key: draftKey)
+            if model.preferences.scrollToBottomOnSend { ctrl.snapToLatest() }
+            return
+        }
         guard ( !text.isEmpty || hasChips ), !sending, let session else { return }
         if !force && !composerState.canSend {
             sendError = ZeroKitCommandCatalog.reasonDescription(composerState.sendReason, agentName: agentDisplayName).text
