@@ -36,9 +36,9 @@ struct ZeroKitTouchSelectionTests {
     }
 
     /// A user message, an assistant message with `body`, and `more` short assistant messages after them.
-    private func pane(more: Int = 0, size: CGSize = CGSize(width: 390, height: 900)) throws -> (ZeroKitChatController, ZeroKitCanvasView) {
+    private func pane(more: Int = 0, size: CGSize = CGSize(width: 390, height: 900), body: String = Self.body) throws -> (ZeroKitChatController, ZeroKitCanvasView) {
         let c = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
-        var upserts = [Self.message("u0", 100, "First prompt line", kind: "user_message"), Self.message("a1", 200, Self.body)]
+        var upserts = [Self.message("u0", 100, "First prompt line", kind: "user_message"), Self.message("a1", 200, body)]
         for i in 0..<more { upserts.append(Self.message("m\(i)", 300 + i * 100, "Message \(i) line 1\n\nMessage \(i) line 2")) }
         c.applyPush(.apply(headerJSON: #"{"info":{"title":"Touch"}}"#, upserts: upserts, removed: []))
         let v = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: size))
@@ -182,6 +182,32 @@ struct ZeroKitTouchSelectionTests {
         #expect(abs(last.minY - item.rectPt.minY) < 0.01)
         let caret = try #require(c.caretRect(at: at(intro, 7)))
         #expect(abs(caret.midX - (point(intro, 7, atlas: atlas).x - 0.3)) < 0.5)
+    }
+
+    /// A wide code block scrolled sideways: a point lands on the character drawn under it, a range's rects are where
+    /// its characters are drawn, and what is scrolled out of the block has none.
+    @Test func aWideCodeBlockScrolledSidewaysKeepsPlacesAndRectsOnItsCharacters() throws {
+        let code = "widecode column1 column2 column3 column4 column5 column6 column7 column8 column9 column10 column11 end"
+        let (c, v) = try pane(body: "Before the code.\n\n```text\n\(code)\n```\n\nAfter the code.")
+        let atlas = v.compositor.atlas
+        let zone = try #require(c.horizontalZones.first, "the block scrolls sideways")
+        let before = try line(c, code)
+        let column2 = at(before, 17), column2End = at(before, 24)
+        let rect0 = try #require(c.textRects(from: column2, to: column2End).first).rect
+        let p = point(before, 20, atlas: atlas)
+        #expect(c.textLocation(atViewPoint: p) == at(before, 20))
+
+        c.setExternalZoneOffset(zone.id, x: 40)
+        try draw(v)
+        let after = try line(c, code)
+        #expect(abs(after.rectPt.minX - (before.rectPt.minX - 40)) < 0.01, "the line is where it is drawn")
+        let rect1 = try #require(c.textRects(from: column2, to: column2End).first).rect
+        #expect(abs(rect1.minX - (rect0.minX - 40)) < 0.5 && abs(rect1.width - rect0.width) < 0.5, "the rect moved with the code: \(rect0) -> \(rect1)")
+        let landed = try #require(c.textLocation(atViewPoint: p))
+        #expect(landed.offset > 20, "the same point is further on in the line: \(landed)")
+        // "widecode" is scrolled out of the block's left edge: nothing of it shows.
+        #expect(c.textRects(from: at(after, 0), to: at(after, 4)).isEmpty, "no rect outside the block")
+        #expect(c.clipSelectionRect(rect1) == rect1)
     }
 
     @Test func theSelectionStaysOnItsCharactersThroughRowsAboveAndOutsideTheDrawnWindow() throws {

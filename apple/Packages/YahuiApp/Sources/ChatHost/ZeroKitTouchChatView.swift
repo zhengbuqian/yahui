@@ -166,12 +166,30 @@ public final class ZeroKitTouchChatHostView: UIView {
 
 /// The conversation's scroll view, and those over a wide block (sideways) or a box that scrolls inside the
 /// conversation (`zone`): transparent, set up as the system's own scroll views with nothing added, except that
-/// touches reach its content at once (the pressed look has its own delay) and are also given to `touchTarget`, which
-/// taps with them. The system cancels a touch when the scroll view's pan begins.
+/// touches reach the conversation's content at once (the pressed look has its own delay) and are also given to its
+/// `touchTarget`, which taps with them. The system cancels a touch when a scroll view's pan begins.
+///
+/// A zone's scroll view lies in the conversation's text (`ZeroKitTouchTextView`) and is never the view a touch hits:
+/// its touches are the text's, so the text's own gestures (the long press, the double tap, a handle's drag) begin over
+/// it as anywhere else, and the conversation's scroll view taps with them. Its pan is the text's
+/// (`ZeroKitTouchChatAdapter.placeZones` adds it there) and begins only for a finger that came down inside it.
 final class ZeroKitChatScrollView: UIScrollView {
     weak var touchTarget: ZeroKitTouchChatAdapter?
     /// For a scroll view over a wide block or a box: the zone's id, and whether it scrolls sideways.
     var zone: (id: String, sideways: Bool)?
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return zone != nil && hit === self ? superview : hit
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if zone != nil, gestureRecognizer === panGestureRecognizer, let text = gestureRecognizer.view as? ZeroKitTouchTextView {
+            let down = text.touchDown ?? gestureRecognizer.location(in: text)
+            guard frame.contains(down) else { return false }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -395,6 +413,7 @@ final class ZeroKitChatScrollView: UIScrollView {
     /// Scroll views over the sideways zones and boxes the frame drew, where they were drawn, in the text view over
     /// the conversation's content (its coordinates are the content's), each with its content's size and the offset the
     /// controller draws: the system scrolls them (axis lock, nesting, rubber band) and their offsets go to the controller.
+    /// Their pans are the text view's: touches there are the text's (`ZeroKitChatScrollView`).
     private func placeZones(_ chat: ZeroKitChatController) {
         guard let sv = scrollView, let container = textView else { return }
         let top = sv.bounds.origin.y
@@ -409,9 +428,9 @@ final class ZeroKitChatScrollView: UIScrollView {
                 child.zone = (id, sideways)
                 child.scrollsToTop = false
                 child.delegate = self
-                child.touchTarget = self
                 zones[id] = child
                 container.addSubview(child)
+                container.addGestureRecognizer(child.panGestureRecognizer)
             }
             let moving = child.isTracking || child.isDecelerating
             applying = true
@@ -436,6 +455,7 @@ final class ZeroKitChatScrollView: UIScrollView {
             place(z.id, sideways: false, z.rectPt, extra: CGFloat(z.maxOffsetY), offset: CGFloat(chat.nestedVerticalOffsets[z.id] ?? 0))
         }
         for (id, child) in zones where !seen.contains(id) && !child.isTracking && !child.isDecelerating {
+            container.removeGestureRecognizer(child.panGestureRecognizer)
             child.removeFromSuperview()
             zones[id] = nil
         }
@@ -495,11 +515,12 @@ final class ZeroKitChatScrollView: UIScrollView {
 
     // MARK: Taps
 
-    /// A finger came down on `view` (the conversation's scroll view or one over a zone; the first finger only). It
-    /// stopped a moving scroll when one moved until now: then it presses and taps nothing.
+    /// A finger came down on `view` (the conversation's scroll view; the first finger only). It stopped a moving
+    /// scroll when one moved until now (the conversation, or the zone it came down in): then it presses and taps nothing.
     func touchesBegan(_ touches: Set<UITouch>, in view: ZeroKitChatScrollView) {
         guard pressTouch == nil, let touch = touches.first, let canvas, let chat else { return }
-        let stopped = chat.isExternalScrollMoving || animating || view.isDecelerating
+        let zoneStopped = zones.values.contains { $0.isDecelerating && $0.bounds.contains(touch.location(in: $0)) }
+        let stopped = chat.isExternalScrollMoving || animating || view.isDecelerating || zoneStopped
         let p = touch.location(in: canvas)
         let hit = stopped ? nil : canvas.lastScene?.hitTest(pointPt: p)
         pressTouch = ObjectIdentifier(touch)

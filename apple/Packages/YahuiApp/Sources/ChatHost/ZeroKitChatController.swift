@@ -375,6 +375,9 @@ import simd
     public let textSelection = NativeTextSelection()
     var selectableTextZones: [CGRect] = []
     public private(set) var selectableLineRectsByBlockID: [String: [CGRect]] = [:]
+    /// The lines of this frame drawn inside a sideways scroll (a wide code block): each line's rect, at the offset it
+    /// is drawn at, and the part of the view its text shows in. Their parts of a selection are drawn only there.
+    private(set) var clippedSelectableLines: [(line: CGRect, clip: CGRect)] = []
     /// One piece of inline text, a code chip, a formula or a list marker as the last frame drew it.
     struct DrawnInlinePiece {
         enum Kind { case text, code, math, marker }
@@ -702,6 +705,17 @@ import simd
 
     func flashScrollbar() {
         scrollbarHoldRemaining = 0.55
+    }
+
+    /// `rect`, a part of a selection on one drawn line, within where that line's text shows (a line in a sideways
+    /// scroll shows only inside its block); null when none of it shows.
+    func clipSelectionRect(_ rect: CGRect) -> CGRect {
+        for (line, clip) in clippedSelectableLines
+        where abs(line.minY - rect.minY) < 0.01 && abs(line.height - rect.height) < 0.01 && rect.minX >= line.minX - 0.5 && rect.maxX <= line.maxX + 0.5 {
+            let shown = rect.intersection(clip)
+            return shown.isEmpty ? .null : shown
+        }
+        return rect
     }
 
     /// Registers a drawn line at its offset in the selectable text of the row being drawn.
@@ -1081,6 +1095,7 @@ import simd
         liveMotion.beginFrame()
         selectableTextZones.removeAll(keepingCapacity: true)
         selectableLineRectsByBlockID.removeAll(keepingCapacity: true)
+        clippedSelectableLines.removeAll(keepingCapacity: true)
         if drawnInlinePieces != nil { drawnInlinePieces = [] }
         actionLinks.removeAll(keepingCapacity: true)
         actionHerdr.removeAll(keepingCapacity: true)
@@ -3201,7 +3216,7 @@ import simd
 
         if textSelection.hasSelection {
             for selRect in textSelection.selectionRects(atlas: ctx.atlas) {
-                let clipped = selRect.intersection(vpRect)
+                let clipped = clipSelectionRect(selRect).intersection(vpRect)
                 if !clipped.isEmpty {
                     ctx.addRect(clipped, radiusPt: 2, fill: palette.selection, clipPt: vpRect, layer: .cardOverlays)
                 }
@@ -4990,9 +5005,15 @@ import simd
                 cx += w
             }
             let rawLine = idx < lines.count ? lines[idx] : ""
+            // Where the line is drawn, as wide as the block scrolls: a place in it is found, and its selection drawn,
+            // where its text is at the offset shown.
+            let lineRect = CGRect(x: boxRect.minX + 12 - CGFloat(scrollX), y: CGFloat(cy),
+                                  width: boxRect.width - 24 + CGFloat(maxScrollX), height: CGFloat(lh))
             registerSelectableLine(SelectableLine(blockID: blockID, blockIndex: blockIndex, lineOrdinal: lineOrd,
-                                                  text: rawLine, rectPt: CGRect(x: boxRect.minX + 12, y: CGFloat(cy), width: boxRect.width - 24, height: CGFloat(lh)),
-                                                  role: .mono, sizePt: codeSz))
+                                                  text: rawLine, rectPt: lineRect, role: .mono, sizePt: codeSz),
+                                   addsIBeamZone: false)
+            selectableTextZones.append(lineRect.intersection(codeClip).insetBy(dx: -4, dy: -4))
+            clippedSelectableLines.append((lineRect, codeClip))
             lineOrd += 1
             cy += lh
         }
@@ -6247,7 +6268,7 @@ import simd
         ctx.addSoftShadow(pill, radiusPt: 14, sigmaPt: 6, offsetYPt: 2,
                           color: SIMD4<Float>(0, 0, 0, palette.isLight ? 0.12 : 0.30),
                           clipPt: vpRect, layer: .overlay)
-        ctx.addRect(pill, radiusPt: 14, fill: isHover ? palette.codeHover : palette.pillSurface,
+        ctx.addRect(pill, radiusPt: 14, fill: isHover ? palette.codeHover : palette.floatingSurface,
                     border: palette.line, borderWidthPt: 0.75, continuous: true, clipPt: vpRect, layer: .overlay)
         ctx.drawText(label, xPt: Float(pill.minX) + 12, yPt: Float(pill.minY) + 6.5, role: .semibold, sizePt: 12,
                      color: palette.textPrimary, clipPt: vpRect, layer: .overlay)
@@ -6359,7 +6380,7 @@ import simd
     }
 }
 
-private struct ResolvedColors {
+struct ResolvedColors {
     let isLight: Bool
     let textPrimary: SIMD4<Float>
     let textPrimaryHex: String
@@ -6378,6 +6399,9 @@ private struct ResolvedColors {
     let diffRemoveBg: SIMD4<Float>
     let glassTint: SIMD4<Float>
     let pillSurface: SIMD4<Float>
+    /// The fill of a control that floats over the conversation (the Latest pill): the pane's own surface, opaque, so
+    /// the text under it does not show through.
+    let floatingSurface: SIMD4<Float>
 
     let synKeyword: SIMD4<Float>
     let synType: SIMD4<Float>
@@ -6406,6 +6430,7 @@ private struct ResolvedColors {
         diffRemoveBg = Self.rgba(theme.color(.diffRemoveBg))
         glassTint = isLight ? SIMD4<Float>(1, 1, 1, 0.25) : SIMD4<Float>(0.12, 0.13, 0.15, 0.35)
         pillSurface = baseCode.withAlpha(0.94)
+        floatingSurface = ZeroKitColorShim.srgba(theme.color(.nativeCanvas), isLight: isLight).withAlpha(1)
 
         synKeyword = Self.rgba(theme.color(.ansi05))
         synType = Self.rgba(theme.color(.ansi06))

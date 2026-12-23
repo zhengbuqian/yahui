@@ -52,4 +52,20 @@ enum ZeroKitColorShim {
         c.getRed(&r, green: &g, blue: &b, alpha: &a)
         return SIMD4<Float>(Float(r), Float(g), Float(b), Float(a))
     }
+
+    /// `color` in the light or dark appearance: a system colour takes the value it has there, not the one of the
+    /// appearance the app shows now.
+    static func srgba(_ color: Color, isLight: Bool) -> SIMD4<Float> {
+        #if os(macOS)
+        guard let appearance = NSAppearance(named: isLight ? .aqua : .darkAqua) else { return srgba(color) }
+        var out = SIMD4<Float>(1, 1, 1, 1)
+        appearance.performAsCurrentDrawingAppearance { out = srgba(color) }
+        return out
+        #else
+        let c = UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: isLight ? .light : .dark))
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return SIMD4<Float>(Float(r), Float(g), Float(b), Float(a))
+        #endif
+    }
 }

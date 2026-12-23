@@ -164,6 +164,15 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
 
     // MARK: Responder
 
+    /// Where the last finger came down, in this view's points: the pans of the zones' scroll views in it begin only
+    /// for a finger that came down inside them.
+    private(set) var touchDown: CGPoint?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let t = touches.first { touchDown = t.location(in: self) }
+        super.touchesBegan(touches, with: event)
+    }
+
     override var canBecomeFirstResponder: Bool { true }
 
     override func becomeFirstResponder() -> Bool {

@@ -235,8 +235,8 @@ extension ZeroKitTouchChatTests {
         try selectAndCopy(chat, "kc", "Inline", shot: "sel-k4-inline")
         try selectAndCopy(chat, "kl", "Listed", shot: "sel-k5-list")
         try selectAndCopy(chat, "kt", "Tabled", shot: "sel-k6-table")
-        // The wide code block lies under its sideways scroll view: what a long press on it selects is reported; the
-        // end handle of a selection before it is dragged into it.
+        // The wide code block lies under its sideways scroll view (its long press: `testALongPressInTheWideCodeBlockSelectsAWord`):
+        // what a long press near its start selects is reported; the end handle of a selection before it is dragged into it.
         let code = try XCTUnwrap(lineOnScreen(chat, "kw"), "the code block on screen")
         point(code.minX + 12, code.midY).press(forDuration: 1.0)
         print("selection: long press in the wide code block: sel=\(state()["sel"] ?? "")")
@@ -264,6 +264,97 @@ extension ZeroKitTouchChatTests {
         point(line.maxX - 12, line.midY).press(forDuration: 1.0)
         print("selection: right to left line long-pressed at its right end: sel=\(state()["sel"] ?? "")")
         shot("sel-k9-rtl")
+    }
+
+    /// The wide code block lies under its sideways scroll view, and its text selects as any other: a long press on a
+    /// word selects that word with the handles and the edit menu, and Copy copies it. With the word selected, the block
+    /// still scrolls sideways under the finger, the highlight moving with the code, and a drag up or down that begins in
+    /// it scrolls the conversation; the block's Copy button still copies.
+    func testALongPressInTheWideCodeBlockSelectsAWord() throws {
+        let chat = openChat(["YAHUI_UITEST_DEMO_KINDS": "1"])
+        atRest(chat)
+        let code = try XCTUnwrap(lineOnScreen(chat, "kw"), "the code block on screen")
+        var s = state()
+        let zone = try XCTUnwrap(zones(s).keys.first { $0.hasPrefix("code:") }, "the code block's sideways scroll view: \(s["hx"] ?? "")")
+        let taps = int(s["taps"])
+        // "column2", the third word of the block's first line ("widecode column1 column2 …").
+        point(code.minX + 145, code.midY).press(forDuration: 1.0)
+        s = state()
+        let ends = try XCTUnwrap(selectionEnds(s), "the long press selected: \(s["sel"] ?? "")")
+        XCTAssertTrue(ends.start.hasPrefix("kw:") && ends.end.hasPrefix("kw:"), "in the code block: \(s["sel"] ?? "")")
+        XCTAssertEqual(s["fr"], "1", "the text is first responder")
+        XCTAssertEqual(int(s["taps"]), taps, "the long press tapped nothing")
+        let copy = editMenuCopy
+        XCTAssertTrue(copy.waitForExistence(timeout: 4), "the edit menu offers Copy")
+        shot("sel-c1-code-word")
+        copy.tap()
+        XCTAssertTrue(waitFor(2) { self.copiedText(self.state()) == "column2" }, "Copy copied the word: \(state()["copied"] ?? "")")
+
+        // Sideways under the finger, from the right part of the block's line: the highlight moves with the code.
+        s = state()
+        let before = try XCTUnwrap(selectionRects(s).first, "the word's rect")
+        let x0 = zones(s)[zone] ?? -1
+        point(chat.frame.width * 0.8, code.midY).press(forDuration: 0.05, thenDragTo: point(chat.frame.width * 0.62, code.midY),
+                                                       withVelocity: .slow, thenHoldForDuration: 0.3)
+        atRest(chat)
+        let slid = state()
+        let dx = (zones(slid)[zone] ?? -1) - x0
+        XCTAssertGreaterThan(dx, 20, "the code moved sideways: \(slid["hx"] ?? "")")
+        XCTAssertEqual(num(slid, "y"), num(s, "y"), accuracy: 0.5, "the conversation stayed")
+        XCTAssertEqual(slid["sel"], s["sel"], "the selection stayed")
+        let after = try XCTUnwrap(selectionRects(slid).first, "the word still drawn")
+        XCTAssertEqual(Double(before.minX - after.minX), dx, accuracy: 1, "the highlight moved with the code")
+        XCTAssertEqual(after.minY, before.minY, accuracy: 0.5)
+        shot("sel-c2-code-sideways")
+
+        // Up and down from inside the block: the conversation scrolls, the code stays where it was.
+        point(chat.frame.width * 0.5, code.midY).press(forDuration: 0.05, thenDragTo: point(chat.frame.width * 0.5, code.midY + 120),
+                                                       withVelocity: .slow, thenHoldForDuration: 0.3)
+        atRest(chat)
+        let down = state()
+        XCTAssertLessThan(num(down, "y"), num(slid, "y") - 60, "the conversation scrolled")
+        XCTAssertEqual(zones(down)[zone] ?? -1, zones(slid)[zone] ?? -2, accuracy: 0.5, "the code stayed: \(down["hx"] ?? "")")
+        point(chat.frame.width * 0.5, code.midY + 120).press(forDuration: 0.05, thenDragTo: point(chat.frame.width * 0.5, code.midY),
+                                                             withVelocity: .slow, thenHoldForDuration: 0.3)
+        atRest(chat)
+
+        // The block's Copy button.
+        let button = region("copy-code:")
+        XCTAssertTrue(button.waitForExistence(timeout: 4), "the code block's Copy button")
+        let tapsBefore = int(state()["taps"])
+        button.tap()
+        let copied = state()
+        XCTAssertEqual(int(copied["taps"]), tapsBefore + 1, "one tap acted")
+        XCTAssertTrue((copied["lastTap"] ?? "").hasPrefix("copy-code:"), "the Copy button: \(copied["lastTap"] ?? "")")
+    }
+
+    /// With a word of a link selected, its handles lie over the link: a drag that begins on the end handle moves the
+    /// selection's end and taps nothing.
+    func testADragOnAHandleOverALinkMovesIt() throws {
+        let chat = openChat(["YAHUI_UITEST_DEMO_LINKS": "1"])
+        for _ in 0..<6 { chat.swipeDown(velocity: .fast) }
+        atRest(chat)
+        let link = region("herdr:")
+        XCTAssertTrue(link.waitForExistence(timeout: 5), "a Herdr address drawn")
+        let f = link.frame
+        point(f.midX, f.midY).press(forDuration: 1.0)
+        var s = state()
+        let ends = try XCTUnwrap(selectionEnds(s), "the long press on the link selected: \(s["sel"] ?? "")")
+        let word = try XCTUnwrap(selectionRects(s).last, "the selected word's rect")
+        XCTAssertTrue(f.insetBy(dx: -2, dy: -2).contains(CGPoint(x: word.maxX - 1, y: word.midY)), "the end handle lies over the link: \(word) in \(f)")
+        let taps = int(s["taps"])
+        shot("sel-h1-handle-on-link")
+        point(word.maxX, word.midY).press(forDuration: 0.2, thenDragTo: point(chat.frame.maxX - 24, word.midY + 44),
+                                          withVelocity: .slow, thenHoldForDuration: 0.6)
+        s = state()
+        shot("sel-h2-handle-dragged")
+        let moved = try XCTUnwrap(selectionEnds(s), "a selection after the drag")
+        XCTAssertEqual(moved.start, ends.start, "the start stayed")
+        XCTAssertNotEqual(moved.end, ends.end, "the end moved")
+        let word2 = try XCTUnwrap(selectionRects(s).last, "the selection drawn")
+        XCTAssertGreaterThan(word2.maxX, word.maxX + 30, "the end handle went with the finger: \(word) -> \(word2)")
+        XCTAssertEqual(int(s["taps"]), taps, "the drag tapped nothing")
+        XCTAssertFalse(el("confirm.primary").exists, "no jump asked")
     }
 
     /// A word selected in a message that streams stays selected while the message grows after it.

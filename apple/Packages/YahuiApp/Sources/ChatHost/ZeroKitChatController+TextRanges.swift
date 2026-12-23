@@ -169,7 +169,8 @@ extension ZeroKitChatController {
     }
 
     /// The drawn lines' parts of the range from `a` to `b`, in registration order: the rects the canvas highlights
-    /// for that range (`NativeTextSelection.selectionRects`). Lines of rows the last frame did not draw have none.
+    /// for that range (`NativeTextSelection.selectionRects`), each within where its line's text shows
+    /// (`clipSelectionRect`). Lines of rows the last frame did not draw have none, nor parts scrolled out of a block.
     func textRects(from a: ZeroKitTextLocation, to b: ZeroKitTextLocation) -> [ZeroKitTextRangeRect] {
         let (lo, hi) = ordered(a, b)
         guard lo != hi, let atlas = lastAtlas, let il = rowIndex(ofRow: lo.row), let ih = rowIndex(ofRow: hi.row) else { return [] }
@@ -186,8 +187,9 @@ extension ZeroKitChatController {
             guard e > s else { continue }
             let x0 = xOffsetInSelectableLine(line, utf16Index: s, atlas: atlas)
             let x1 = xOffsetInSelectableLine(line, utf16Index: e, atlas: atlas)
-            let rect = CGRect(x: line.rectPt.minX + min(x0, x1), y: line.rectPt.minY,
-                              width: max(4, abs(x1 - x0)), height: line.rectPt.height)
+            let rect = clipSelectionRect(CGRect(x: line.rectPt.minX + min(x0, x1), y: line.rectPt.minY,
+                                                width: max(4, abs(x1 - x0)), height: line.rectPt.height))
+            guard !rect.isNull else { continue }
             out.append(ZeroKitTextRangeRect(rect: rect,
                                             containsStart: i == il && lo.offset >= start && lo.offset < end,
                                             containsEnd: i == ih && hi.offset > start && hi.offset <= end))
