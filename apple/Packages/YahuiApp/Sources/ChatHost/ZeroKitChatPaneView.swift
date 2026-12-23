@@ -431,14 +431,13 @@ public struct ZeroKitChatPaneContent: View {
     @ViewBuilder
     private func composerStack(controller ctrl: ZeroKitChatController) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !headerState.requests.isEmpty {
+            if !ctrl.requests.pending.isEmpty {
                 ZeroKitRequestDockView(
-                    requests: headerState.requests,
-                    capabilities: headerState.capabilities,
-                    agentName: agentDisplayName,
-                    session: session,
+                    requests: ctrl.requests,
                     theme: theme,
-                    onOpenTerminal: { model.showTerminal(machineId, paneId) }
+                    preferences: model.preferences,
+                    autoFocus: draftText.isEmpty,
+                    onLeave: { ctrl.focusComposer() }
                 )
             }
             if !visibleTasks.isEmpty {

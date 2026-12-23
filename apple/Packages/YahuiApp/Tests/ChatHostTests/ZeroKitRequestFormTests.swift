@@ -1,0 +1,249 @@
+import AppState
+import Foundation
+import Testing
+@testable import ChatHost
+
+/// Pending requests as the live state carries them → the answer form: its mode, what a press, Submit and a key
+/// send, the time left, the plan document, and a refused answer.
+@Suite("Request forms")
+@MainActor
+struct ZeroKitRequestFormTests {
+    typealias Form = ZeroKitRequestForm
+
+    /// A chat whose live state holds `requests` (JSON objects), answerable from here.
+    static func chat(_ requests: [String], answerable: Bool = true) -> ZeroKitChatController {
+        let c = ZeroKitChatController(machineId: "machine-a", paneId: "p1", model: nil)
+        let caps = answerable ? #"{"available":["request.answer"],"unavailable":{}}"# : #"{"available":[],"unavailable":{"request.answer":"answer_in_terminal"}}"#
+        c.applyPush(.apply(headerJSON: #"{"info":{"title":"Requests"},"capabilities":"# + caps + #","live":{"requests":["#
+                           + requests.joined(separator: ",") + "]}}", upserts: [], removed: []))
+        return c
+    }
+
+    static let permission = #"{"id":"r1","kind":"permission","title":"Run a command","subject":{"command":"make","url":"https://relay.example.com/a"},"options":[{"id":"o1","label":"Yes","kind":"allow_once"},{"id":"o2","label":"Always","kind":"allow_always"},{"id":"o3","label":"No","kind":"reject_once"},{"id":"o4","label":"Settings","kind":"other","in_terminal":true}]}"#
+    static let text = #"{"id":"r2","kind":"question","types_text":true,"questions":[{"id":"q1","text":"Which branch?","allows_text":true,"options":[{"id":"c1","label":"main"},{"id":"c2","label":"Other"}]}],"options":[{"id":"c1","label":"main","kind":"submit"},{"id":"c2","label":"Other","kind":"other","takes_text":true},{"id":"esc","label":"Cancel","kind":"cancel"}]}"#
+    static let questions = #"{"id":"r3","kind":"question","answer_by":"questions","types_text":true,"questions":[{"id":"q1","text":"Which?","multi_select":true,"allows_text":true,"options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]},{"id":"q2","text":"When?","allows_text":true,"options":[{"id":"now","label":"Now"},{"id":"later","label":"Later"}]}],"options":[{"id":"submit","label":"Submit answers","kind":"submit"},{"id":"decline","label":"Chat about this","kind":"decline"}]}"#
+    static let plan = ##"{"id":"r4","kind":"plan_approval","title":"Ready?","types_text":true,"deadline":"2026-12-01T10:05:00Z","default_option":"p2","subject":{"plan":{"text":"# Plan\n\n1. First step\n2. Second step\n"}},"options":[{"id":"p1","label":"Yes","kind":"allow_once"},{"id":"p2","label":"Keep planning","kind":"reject_once","takes_text":true}]}"##
+
+    static func request(_ c: ZeroKitChatController, _ id: String) throws -> Form.Request {
+        try #require(c.requests.pending.first { $0.id == id })
+    }
+
+    @Test func liveRequestCarriesItsAddressPlanAndDeadline() throws {
+        let c = Self.chat([Self.permission, Self.plan])
+        let p = try Self.request(c, "r1"), r = try Self.request(c, "r4")
+        #expect(p.url == "https://relay.example.com/a")
+        #expect(r.plan == "# Plan\n\n1. First step\n2. Second step\n")
+        #expect(r.deadline == ISO8601DateFormatter().date(from: "2026-12-01T10:05:00Z"))
+        #expect(r.defaultOption == "p2")
+        #expect(Form.deadlineOption(r) == "p2")
+        #expect(Form.deadlineOption(p) == nil)
+        #expect(Form.planSteps(r.plan!) == 2)
+    }
+
+    @Test func modesFollowTheRequest() throws {
+        let c = Self.chat([Self.permission, Self.text, Self.questions])
+        #expect(c.requests.mode(try Self.request(c, "r1")) == .options)
+        #expect(c.requests.mode(try Self.request(c, "r2")) == .question)
+        #expect(c.requests.mode(try Self.request(c, "r3")) == .questions)
+        let flat = Self.chat([Self.text], answerable: false)
+        guard case .read = flat.requests.mode(try Self.request(flat, "r2")) else { Issue.record("answered in the terminal: read only"); return }
+    }
+
+    @Test func buttonsSendTheirOptionAndTheTerminalOnesSendNothing() throws {
+        let r = try Self.request(Self.chat([Self.permission]), "r1")
+        var d = Form.Draft()
+        #expect(Form.press(r, r.options[1], &d) == .send(Form.Answer(requestId: "r1", optionId: "o2")))
+        #expect(Form.press(r, r.options[3], &d) == .terminal)
+    }
+
+    @Test func anOptionThatTakesTextOpensItsEntryThenSendsTheText() throws {
+        let r = try Self.request(Self.chat([Self.plan]), "r4")
+        var d = Form.Draft()
+        #expect(Form.press(r, r.options[1], &d) == .none)
+        #expect(d.typing == "p2")
+        #expect(Form.submit(r, .options, &d) == .none, "no text yet")
+        d.texts["p2"] = "Split step 2"
+        #expect(Form.submit(r, .options, &d) == .send(Form.Answer(requestId: "r4", optionId: "p2", text: "Split step 2")))
+    }
+
+    @Test func oneQuestionSubmitsTheChoiceAndItsText() throws {
+        let r = try Self.request(Self.chat([Self.text]), "r2")
+        var d = Form.Draft()
+        #expect(Form.choices(r).map(\.id) == ["c1", "c2"])
+        #expect(Form.foot(r, .question).map(\.id) == ["esc"])
+        #expect(Form.submit(r, .question, &d) == .none, "nothing chosen")
+        d.choice = "c2"
+        #expect(!Form.canSubmit(r, .question, d), "its text is blank")
+        d.texts["c2"] = "release"
+        #expect(Form.submit(r, .question, &d) == .send(Form.Answer(requestId: "r2", optionId: "c2", text: "release")))
+        d.choice = "c1"
+        #expect(Form.submit(r, .question, &d) == .send(Form.Answer(requestId: "r2", optionId: "c1")))
+    }
+
+    @Test func questionsTogetherSendOneEntryEachAndTheDeclineAlone() throws {
+        let r = try Self.request(Self.chat([Self.questions]), "r3")
+        let q1 = r.questions[0], q2 = r.questions[1]
+        var d = Form.Draft()
+        Form.toggle(q1, "a", &d)
+        Form.setOther(q1, "C too", &d)
+        #expect(!Form.isComplete(r, d))
+        Form.toggle(q2, "now", &d)
+        Form.setOther(q2, "at noon", &d)
+        #expect(Form.chosen(r, q2, d).isEmpty, "the typed answer replaces the choice of a question of one choice")
+        #expect(Form.submit(r, .questions, &d) == .send(Form.Answer(requestId: "r3", optionId: "submit", answers: [
+            QuestionAnswerValue(questionId: "q1", optionIds: ["a"], text: "C too"),
+            QuestionAnswerValue(questionId: "q2", optionIds: [], text: "at noon"),
+        ])))
+        Form.toggle(q2, "later", &d)
+        #expect(Form.answer(r, q2, d) == QuestionAnswerValue(questionId: "q2", optionIds: ["later"]))
+        #expect(Form.foot(r, .questions).map(\.id) == ["decline"])
+        #expect(Form.press(r, r.options[1], &d) == .send(Form.Answer(requestId: "r3", optionId: "decline")))
+    }
+
+    @Test func keysSendWhatAClickSends() throws {
+        let c = Self.chat([Self.permission, Self.text, Self.questions])
+        let p = try Self.request(c, "r1"), t = try Self.request(c, "r2"), qs = try Self.request(c, "r3")
+        // A card of buttons: 2 marks the second option, Return presses it.
+        var d = Form.Draft(), click = Form.Draft()
+        #expect(Form.key(.number(2), p, .options, &d) == Form.Intent.none)
+        #expect(Form.key(.confirm, p, .options, &d) == Form.press(p, p.options[1], &click))
+        #expect(Form.key(.number(9), p, .options, &d) == nil)
+        #expect(Form.key(.escape, p, .options, &d) == nil)
+        // One question: 1 chooses the first choice, Return submits as Submit does.
+        d = Form.Draft()
+        _ = Form.key(.number(1), t, .question, &d)
+        click = Form.Draft(); click.choice = "c1"
+        #expect(Form.key(.confirm, t, .question, &d) == Form.submit(t, .question, &click))
+        // Questions together: numbers answer the question in turn, Return goes on, then submits.
+        d = Form.Draft()
+        _ = Form.key(.number(2), qs, .questions, &d)
+        #expect(d.chosen["q1"] == ["b"])
+        #expect(Form.key(.confirm, qs, .questions, &d) == Form.Intent.none)
+        #expect(d.keyedQuestion == "q2")
+        _ = Form.key(.number(1), qs, .questions, &d)
+        #expect(d.chosen["q2"] == ["now"])
+        click = Form.Draft()
+        Form.toggle(qs.questions[0], "b", &click)
+        Form.toggle(qs.questions[1], "now", &click)
+        #expect(Form.key(.confirm, qs, .questions, &d) == Form.submit(qs, .questions, &click))
+    }
+
+    @Test func countdownCountsToTheDeadline() {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        #expect(Form.countdown(until: t0.addingTimeInterval(299.5), now: t0) == "4:59")
+        #expect(Form.countdown(until: t0.addingTimeInterval(3605), now: t0) == "1:00:05")
+        #expect(Form.countdown(until: t0.addingTimeInterval(-5), now: t0) == "0:00")
+    }
+
+    @Test func refusedAnswerKeepsTheFormAndSaysWhy() async throws {
+        let c = Self.chat([Self.text])
+        let r = try Self.request(c, "r2")
+        var sent: [Form.Answer] = []
+        c.requests.send = { a in sent.append(a); return ("refused", "request_changed", nil) }
+        c.requests.edit("r2") { $0.choice = "c2"; $0.texts["c2"] = "release" }
+        var d = c.requests.draft("r2")
+        await c.requests.perform(Form.submit(r, .question, &d))
+        #expect(sent == [Form.Answer(requestId: "r2", optionId: "c2", text: "release")])
+        #expect(c.requests.draft("r2").texts["c2"] == "release")
+        #expect(c.requests.refusals["r2"] == ZeroKitCommandCatalog.reasonDescription("request_changed", agentName: "The agent").text)
+        #expect(c.requests.sending == nil)
+        // The request leaves: its form goes with it.
+        c.applyPush(.apply(headerJSON: #"{"live":{"requests":[]}}"#, upserts: [], removed: []))
+        #expect(c.requests.drafts.isEmpty && c.requests.refusals.isEmpty)
+    }
+
+    @Test func planDocumentIsAChatOfOneMessage() throws {
+        let c = Self.chat([Self.plan])
+        let doc = try #require(c.requests.planDocument(try Self.request(c, "r4")))
+        guard case .assistantMessage(let blocks, _, _, _)? = doc.timeline.itemsById["plan"]?.kind else {
+            Issue.record("the plan is an assistant message"); return
+        }
+        #expect(!blocks.isEmpty)
+        #expect(c.requests.planDocument(try Self.request(c, "r4")) === doc, "one document per request")
+    }
+}
+
+#if os(macOS)
+import AppKit
+import DesignSystem
+import SwiftUI
+import ZeroKitMac
+
+/// Pictures of the Mac's dock and the plan document, light and dark, written to `YAHUI_REQUEST_SHOTS_DIR` when set.
+@Suite("Request dock pictures", .serialized)
+@MainActor
+struct ZeroKitRequestPictureTests {
+    static var dir: String? { ProcessInfo.processInfo.environment["YAHUI_REQUEST_SHOTS_DIR"].flatMap { $0.isEmpty ? nil : $0 } }
+
+    /// `image` over the window's ground of `scheme`.
+    static func write(_ image: CGImage?, _ name: String, dark: Bool) {
+        guard let dir, let image,
+              let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        ctx.setFillColor(dark ? CGColor(red: 0.12, green: 0.12, blue: 0.13, alpha: 1) : CGColor(red: 0.97, green: 0.97, blue: 0.97, alpha: 1))
+        ctx.fill(rect)
+        ctx.draw(image, in: rect)
+        guard let flat = ctx.makeImage(), let png = ZeroKitRichBlockRasterizer.encodePNG(flat) else { return }
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+    }
+
+    static func dock(_ requests: [String], _ appearance: ColorScheme, _ name: String) throws {
+        let c = ZeroKitRequestFormTests.chat(requests)
+        let theme = Theme.system(for: appearance)
+        let view = ZeroKitRequestDockView(requests: c.requests, theme: theme, preferences: AppPreferences(storage: MemoryStorage()),
+                                          autoFocus: false, onLeave: {})
+            .padding(16)
+            .frame(width: 640)
+            .environment(\.theme, theme)
+            .environment(\.colorScheme, theme.appearance.colorScheme)
+        // In a window, as the pane hosts it (controls and glass are drawn by AppKit).
+        let host = NSHostingView(rootView: view)
+        host.frame = NSRect(x: 0, y: 0, width: 640, height: 10)
+        host.frame.size.height = host.fittingSize.height
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        let image = try #require(rep.cgImage)
+        #expect(image.height > 100)
+        write(image, name, dark: appearance == .dark)
+    }
+
+    static let due = ISO8601DateFormatter().string(from: Date().addingTimeInterval(272))
+
+    @Test func dockPictures() throws {
+        let link = #"{"id":"u1","kind":"url","title":"Sign in to the registry","deadline":""# + Self.due + #"","subject":{"url":"https://relay.example.com/device"},"options":[{"id":"o1","label":"Done","kind":"allow_once"},{"id":"o2","label":"Skip","kind":"skip"}]}"#
+        let plan = #"{"id":"p1","kind":"plan_approval","title":"Ready to code?","types_text":true,"deadline":""# + Self.due + ##"","default_option":"n","subject":{"plan":{"text":"# Compaction plan\n\n1. List the sealed segments\n2. Merge the small ones\n3. Swap the index\n"}},"options":[{"id":"y","label":"Yes, start","kind":"allow_once"},{"id":"n","label":"Keep planning","kind":"reject_once","takes_text":true}]}"##
+        for a in [ColorScheme.light, .dark] {
+            let s = a == .light ? "light" : "dark"
+            try Self.dock([link, plan], a, "mac-dock-url-plan-\(s)")
+            try Self.dock([ZeroKitRequestFormTests.questions], a, "mac-dock-questions-\(s)")
+            try Self.dock([ZeroKitRequestFormTests.text, ZeroKitRequestFormTests.permission], a, "mac-dock-question-\(s)")
+        }
+    }
+
+    @Test func planDocumentPictures() throws {
+        let c = ZeroKitRequestFormTests.chat([ZeroKitRequestFormTests.plan.replacingOccurrences(
+            of: #"# Plan\n\n1. First step\n2. Second step\n"#,
+            with: #"# Compaction plan\n\nThe old segments stay **until the swap**.\n\n1. List the sealed segments of each partition\n2. Merge the small segments into groups\n3. Build the new index\n4. Swap the index and keep the old one for a day\n\n```sh\nkingfish compact --dry-run\n```\n"#)])
+        let doc = try #require(c.requests.planDocument(try ZeroKitRequestFormTests.request(c, "r4")))
+        for a in [ColorScheme.light, .dark] {
+            doc.theme = Theme.system(for: a)
+            let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: CGSize(width: 720, height: 520)))
+            canvas.isLightMode = a == .light
+            canvas.controller = doc
+            doc.canvasView = canvas
+            canvas.layoutSubtreeIfNeeded()
+            _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            for t in 0..<60 { _ = doc.step(dt: 1.0 / 60.0, viewportPt: CGSize(width: 720, height: 520), now: 10 + Double(t) / 60) }
+            let snap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            Self.write(snap.image, "mac-plan-document-\(a == .light ? "light" : "dark")", dark: a == .dark)
+            doc.canvasView = nil
+        }
+    }
+}
+#endif

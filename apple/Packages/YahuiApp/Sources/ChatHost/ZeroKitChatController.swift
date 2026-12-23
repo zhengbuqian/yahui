@@ -138,6 +138,8 @@ import simd
     public let composerLink = ChatComposerLink()
     /// The composer's rules for this chat (the touch message box draws its state).
     public let composer = ZeroKitComposerModel()
+    /// The pending requests' answer forms (the Mac's dock and the touch dock draw them).
+    public let requests = ZeroKitRequests()
     public var onComposerEvent: ((ZeroKitChatTimeline.HeaderState, [OutboxEntryValue], ComposerState) -> Void)?
     public var onPresentMediaModal: (([ZeroKitMediaModalItem], Int) -> Void)?
     public var onTakeBackToComposer: (([String], [String]) -> Void)?
@@ -498,7 +500,8 @@ import simd
     }
     var pendingMediaPress: PendingMediaPress?
     var messageCopyBodies: [String: (plain: String, markdown: String)] = [:]
-    var pendingRequestActions: [String: (requestId: String, optionId: String)] = [:]
+    /// The inline request cards (touch): a press brings the request's form back.
+    var pendingRequestCards: [String: String] = [:]
     var outboxActions: [String: (action: String, entry: OutboxEntryValue)] = [:]
     /// The outbox entries drawn at the transcript's end (`ZeroKitOutboxRows`), taken once per layout: the layout's
     /// height and the drawing use the same list.
@@ -856,6 +859,7 @@ import simd
 
     private func notifyComposer() {
         onComposerEvent?(timeline.header, timeline.outbox, timeline.composer)
+        requests.update(timeline.header)
         // The composer model takes the conversation once per turn of the main queue: pushes come in bursts.
         guard !composerDue else { return }
         composerDue = true
@@ -918,6 +922,13 @@ import simd
                 return model.chats.composerHidden(machineId: self.machineId, paneId: self.paneId)
             })
         composer.onState = { [weak self] json in self?.composerLink.update(json) }
+        requests.send = { [weak self] a in
+            guard let session = self?.session else { return ("refused", "no_session", nil) }
+            let r = await session.answer(requestId: a.requestId, optionId: a.optionId, text: a.text, answers: a.answers)
+            return (r.receipt, r.reason, r.message)
+        }
+        requests.onTerminal = { [weak self] in self?.composer.onOpenTerminal?() }
+        requests.onOpenURL = { [weak self] url in self?.composer.onOpenLink?(url) }
         composer.onDraft = { [weak self] text in
             guard let self, let model = self.model else { return }
             model.chats.setDraft(text, key: self.composerDraftKey)
@@ -1155,7 +1166,7 @@ import simd
         mediaAssetsByHitId.removeAll(keepingCapacity: true)
         mediaHitIds.removeAll(keepingCapacity: true)
         messageCopyBodies.removeAll(keepingCapacity: true)
-        pendingRequestActions.removeAll(keepingCapacity: true)
+        pendingRequestCards.removeAll(keepingCapacity: true)
         outboxActions.removeAll(keepingCapacity: true)
         sessionActions.removeAll(keepingCapacity: true)
         userAttachmentPaths.removeAll(keepingCapacity: true)
@@ -1366,10 +1377,9 @@ import simd
             handleSessionAction(act, id: id)
             return
         }
-        if let req = pendingRequestActions[id] {
-            Task { @MainActor [weak self] in
-                _ = await self?.session?.answer(requestId: req.requestId, optionId: req.optionId)
-            }
+        if let req = pendingRequestCards[id] {
+            requests.collapsed = false
+            if requests.sheet != nil { requests.sheet = req }
             return
         }
         if id.hasPrefix("work:") {
@@ -6320,6 +6330,9 @@ import simd
                      zoom: zoom, hoveredID: hoveredID, palette: palette, frame: false)
     }
 
+    /// A pending request in the conversation (touch: its form is the dock over the message box): its kicker, title
+    /// and subject, the time left; a press brings the form back when it was folded away. A launch's ask has no dock:
+    /// its options are buttons on the card.
     func drawPendingRequest(
         _ req: ZeroKitChatTimeline.PendingRequest,
         rect: CGRect,
@@ -6330,33 +6343,47 @@ import simd
         hoveredID: String?,
         launchAsk: Bool = false
     ) {
-        ctx.addRect(rect, radiusPt: 12, fill: palette.codeBg, border: palette.link.withAlpha(0.55),
+        let cardId = "req-card:\(req.id)"
+        ctx.addRect(rect, radiusPt: 12, fill: hoveredID == cardId ? palette.codeHover : palette.codeBg, border: palette.link.withAlpha(0.55),
                     borderWidthPt: 1.0, continuous: true, clipPt: clip, layer: .cards)
-        let title = [req.title, req.summary].compactMap { $0 }.joined(separator: " · ")
-        ctx.drawText(title, xPt: Float(rect.minX) + 14, yPt: Float(rect.minY) + 10, role: .semibold,
-                     sizePt: CGFloat(12.5 * zoom), color: palette.textPrimary, maxWidthPt: rect.width - 28, clipPt: clip, layer: .cards)
-        var ox = Float(rect.minX) + 14
-        let oy = Float(rect.minY) + 34
-        for opt in req.options.prefix(4) where !opt.takesText {
-            let optId = "\(launchAsk ? "launch-opt" : "req-opt"):\(req.id):\(opt.id)"
-            let ow = Float(ctx.atlas.measureWidth(text: opt.label, role: .medium, sizePt: 12)) + 20
-            let pill = CGRect(x: CGFloat(ox), y: CGFloat(oy), width: CGFloat(ow), height: 24)
-            let isAllow = opt.kind?.contains("allow") == true
-            let fill = hoveredID == optId ? palette.codeHover : (isAllow ? palette.link.withAlpha(0.20) : palette.codeBg)
-            ctx.addRect(pill, radiusPt: 7, fill: fill, border: isAllow ? palette.link : palette.line,
-                        borderWidthPt: 0.75, clipPt: clip, layer: .cards)
-            ctx.drawText(opt.label, xPt: ox + 10, yPt: oy + 5, role: .medium, sizePt: 12,
-                         color: isAllow ? palette.link : palette.textPrimary, clipPt: clip, layer: .cards)
-            if launchAsk {
+        if launchAsk {
+            let title = [req.title, req.summary].compactMap { $0 }.joined(separator: " · ")
+            ctx.drawText(title, xPt: Float(rect.minX) + 14, yPt: Float(rect.minY) + 10, role: .semibold,
+                         sizePt: CGFloat(12.5 * zoom), color: palette.textPrimary, maxWidthPt: rect.width - 28, clipPt: clip, layer: .cards)
+            var ox = Float(rect.minX) + 14
+            let oy = Float(rect.minY) + 34
+            for opt in req.options.prefix(4) where !opt.takesText {
+                let optId = "launch-opt:\(req.id):\(opt.id)"
+                let ow = Float(ctx.atlas.measureWidth(text: opt.label, role: .medium, sizePt: 12)) + 20
+                let pill = CGRect(x: CGFloat(ox), y: CGFloat(oy), width: CGFloat(ow), height: 24)
+                let isAllow = opt.kind?.contains("allow") == true
+                let fill = hoveredID == optId ? palette.codeHover : (isAllow ? palette.link.withAlpha(0.20) : palette.codeBg)
+                ctx.addRect(pill, radiusPt: 7, fill: fill, border: isAllow ? palette.link : palette.line,
+                            borderWidthPt: 0.75, clipPt: clip, layer: .cards)
+                ctx.drawText(opt.label, xPt: ox + 10, yPt: oy + 5, role: .medium, sizePt: 12,
+                             color: isAllow ? palette.link : palette.textPrimary, clipPt: clip, layer: .cards)
                 sessionActions[optId] = .launchAnswer(requestId: req.id, optionId: opt.id, inTerminal: opt.inTerminal)
-            } else {
-                pendingRequestActions[optId] = (req.id, opt.id)
+                registerButton(ctx, HitRegion(id: optId, rectPt: pill, clipRectPt: clip, zOrder: 9, role: .button, label: opt.label),
+                                   radiusPt: 7, ink: palette.textPrimary)
+                interactiveHitIds.insert(optId)
+                ox += ow + 8
             }
-            registerButton(ctx, HitRegion(id: optId, rectPt: pill, clipRectPt: clip, zOrder: 9, role: .button, label: opt.label),
-                               radiusPt: 7, ink: palette.textPrimary)
-            interactiveHitIds.insert(optId)
-            ox += ow + 8
+            return
         }
+        let agent = (timeline.header.agentName ?? "").isEmpty ? "The agent" : timeline.header.agentName!
+        let kicker = ZeroKitRequestForm.kicker(req, agentName: agent)
+        ctx.addRect(CGRect(x: rect.minX + 14, y: rect.minY + 14.5, width: 7, height: 7), radiusPt: 3.5,
+                    fill: req.blocking ? palette.link : palette.textSecondary, clipPt: clip, layer: .cards)
+        let head = [kicker, req.title == kicker ? nil : req.title].compactMap { $0 }.joined(separator: " · ")
+        ctx.drawText(head, xPt: Float(rect.minX) + 26, yPt: Float(rect.minY) + 10, role: .semibold,
+                     sizePt: CGFloat(12.5 * zoom), color: palette.textPrimary, maxWidthPt: rect.width - 40, clipPt: clip, layer: .cards)
+        let sub = req.questions.first?.text ?? req.summary ?? (req.plan != nil ? "Plan to review" : "Waiting for your answer")
+        ctx.drawText(sub, xPt: Float(rect.minX) + 14, yPt: Float(rect.minY) + 36, role: .regular,
+                     sizePt: CGFloat(12 * zoom), color: palette.textSecondary, maxWidthPt: rect.width - 28, clipPt: clip, layer: .cards)
+        pendingRequestCards[cardId] = req.id
+        registerButton(ctx, HitRegion(id: cardId, rectPt: rect, clipRectPt: clip, zOrder: 9, role: .button, label: head),
+                       radiusPt: 12, ink: palette.textPrimary, continuous: true)
+        interactiveHitIds.insert(cardId)
     }
 
     private func drawTopStatusBadge(ctx: RenderContext, vpRect: CGRect, palette: ResolvedColors) {

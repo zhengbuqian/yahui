@@ -791,6 +791,8 @@ struct PaneBody: View {
     @Environment(\.theme) private var theme
     /// The ZeroKit chat's message box's height.
     @State private var composerHeight: CGFloat = 0
+    /// A text entry of the request dock holds the keyboard: the message box steps aside.
+    @State private var requestEditing = false
 
     var body: some View {
         let model = env.model
@@ -820,8 +822,14 @@ struct PaneBody: View {
                                          showFrameRate: model.preferences.showFrameRate, interactive: active,
                                          bottomOverlay: composerHeight)
                         .ignoresSafeArea(.keyboard, edges: .bottom)
-                    ComposerBoxView(app: model, link: zk.composerLink, interactive: active)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+                    // The pending request's dock right over the message box; both move with the keyboard.
+                    VStack(spacing: 6) {
+                        ZeroKitTouchRequestDock(requests: zk.requests, theme: theme, editing: $requestEditing)
+                        if !requestEditing || zk.requests.pending.isEmpty {
+                            ComposerBoxView(app: model, link: zk.composerLink, interactive: active)
+                        }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 }
             } else if model.paneMode(machineId, paneId) == .chat {
                 // A bound conversation, or an agent being started (the page draws its launch):

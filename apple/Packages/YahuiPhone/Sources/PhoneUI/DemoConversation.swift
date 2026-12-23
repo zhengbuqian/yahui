@@ -33,6 +33,8 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
     private var model = "opus"
     private var effort = "medium"
     private var working = false
+    /// The pending requests (`YAHUI_UITEST_DEMO_REQUESTS`), as the live state carries them.
+    private var requests: [(id: String, json: String)] = []
 
     init(id: String = DemoConversation.id) {
         conversationId = id
@@ -59,6 +61,33 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         if Self.kinds { addKinds() }
         if Self.earlier { holdEarlier() }
         if Self.stream { startStreaming() }
+        requests = Self.requestKinds.compactMap { k in Self.requestJSON(k).map { (k, $0) } }
+    }
+
+    /// With `YAHUI_UITEST_DEMO_REQUESTS` (the ZeroKit touch chat's request tests): the requests of the kinds it names
+    /// (comma separated: `permission`, `text`, `questions`, `plan`, `url`) wait on the user. An answer is written to
+    /// `answer.out` in `YAHUI_CTL` and its request leaves; an answer naming the option `refuse` is refused.
+    static let requestKinds = (ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_REQUESTS"] ?? "")
+        .split(separator: ",").map(String.init)
+
+    static func requestJSON(_ kind: String) -> String? {
+        switch kind {
+        case "permission":
+            return #"{"id":"permission","kind":"permission","title":"Run a command","subject":{"command":"cargo test --lib","cwd":"/Users/example/src/kingfish"},"message":{"text":"The tests write to the build folder."},"options":[{"id":"o1","label":"Yes","kind":"allow_once"},{"id":"o2","label":"Always","kind":"allow_always","scope":"this folder"},{"id":"o3","label":"No","kind":"reject_once"}]}"#
+        case "text":
+            return #"{"id":"text","kind":"question","types_text":true,"questions":[{"id":"q1","text":"Which branch should the build use?","allows_text":true,"options":[{"id":"c1","label":"main"},{"id":"c2","label":"Type another branch"}]}],"options":[{"id":"c1","label":"main","kind":"submit"},{"id":"c2","label":"Type another branch","kind":"other","takes_text":true},{"id":"esc","label":"Cancel","kind":"cancel"}]}"#
+        case "questions":
+            return #"{"id":"questions","kind":"question","answer_by":"questions","types_text":true,"questions":[{"id":"q1","header":"Scope","text":"Which partitions should be compacted?","multi_select":true,"allows_text":true,"options":[{"id":"hot","label":"Hot"},{"id":"warm","label":"Warm"},{"id":"cold","label":"Cold"}]},{"id":"q2","header":"Timing","text":"When should it run?","allows_text":true,"options":[{"id":"now","label":"Now"},{"id":"night","label":"Tonight"}]}],"options":[{"id":"submit","label":"Submit answers","kind":"submit"},{"id":"decline","label":"Chat about this","kind":"decline"}]}"#
+        case "plan":
+            let steps = (1...28).map { "\($0). Step \($0): move the sealed segments of partition \($0) to the new layout" }.joined(separator: #"\n"#)
+            return ##"{"id":"plan","kind":"plan_approval","title":"Ready to code?","types_text":true,"subject":{"plan":{"text":"# Compaction plan\n\nThe old segments stay until the swap.\n\n"## + steps
+                + #"\n\n**Last**: swap the index and keep the old one for a day."}},"options":[{"id":"p1","label":"Yes, start","kind":"allow_once"},{"id":"p2","label":"Keep planning","kind":"reject_once","takes_text":true,"description":"Say what to change"}]}"#
+        case "url":
+            let due = ISO8601DateFormatter().string(from: Date().addingTimeInterval(600))
+            return #"{"id":"url","kind":"url","title":"Sign in to the registry","subject":{"url":"https://relay.example.com/device"},"deadline":""# + due
+                + #"","default_option":"u2","options":[{"id":"u1","label":"Done","kind":"allow_once"},{"id":"u2","label":"Skip","kind":"skip"}]}"#
+        default: return nil
+        }
     }
 
     /// With `YAHUI_UITEST_DEMO_EARLIER` (the ZeroKit touch chat's tests): forty more items before the first, loaded
@@ -230,10 +259,12 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
                 conversationJSON: "{\"id\":\"\(conversationId)\",\"agent\":{\"kind\":\"claude\"},\"generation\":\"g1\"}", turnsJSON: turnsJSON,
                 infoJSON: "{\"cwd\":\"/Users/example/src/kingfish\",\"settings\":[{\"category\":\"model\",\"value\":\"\(model)\"},{\"category\":\"effort\",\"value\":\"\(effort)\"}],"
                     + "\"context\":{\"used_tokens\":52000,\"window_tokens\":200000}}",
-                liveJSON: "{\"activity\":{\"state\":\"\(working ? "working" : "idle")\"},\"requests\":[],\"queue\":[],\"schedules\":[],\"settings\":[],"
+                liveJSON: "{\"activity\":{\"state\":\"\(working ? "working" : "idle")\"},\"requests\":[\(requests.map(\.json).joined(separator: ","))],\"queue\":[],\"schedules\":[],\"settings\":[],"
                     + "\"tasks\":\(conversationId == Self.id && Self.long ? Self.tasksJSON : "[]")}",
                 // Stop only while it works, as a source says it (03.03 §7.3).
-                capabilitiesJSON: working
+                capabilitiesJSON: !requests.isEmpty
+                    ? "{\"available\":[\"request.answer\",\"setting.set\"],\"unavailable\":{\"prompt.submit\":\"request_pending\",\"agent.interrupt\":\"not_working\"}}"
+                    : working
                     ? "{\"available\":[\"prompt.submit\",\"agent.interrupt\",\"setting.set\"],\"unavailable\":{}}"
                     : "{\"available\":[\"prompt.submit\",\"setting.set\"],\"unavailable\":{\"agent.interrupt\":\"not_working\"}}")
         }
@@ -303,7 +334,16 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
     }
     func steer() async throws -> SentValue { throw ChatSendError(code: "not_supported", message: "") }
     func answer(requestId: String, optionId: String, text: String?, answers: [QuestionAnswerValue]) async throws -> SentValue {
-        throw ChatSendError(code: "not_supported", message: "")
+        guard lock.withLock({ requests.contains { $0.id == requestId } }) else { throw ChatSendError(code: "not_supported", message: "") }
+        if optionId == "refuse" { return SentValue(commandId: "a", receipt: "refused", reason: "request_changed") }
+        let record: [String: Any] = ["request": requestId, "option": optionId, "text": text as Any? ?? NSNull(),
+                                     "answers": answers.map { a -> [String: Any] in ["question": a.questionId, "options": a.optionIds, "text": a.text as Any? ?? NSNull()] }]
+        if let dir = ProcessInfo.processInfo.environment["YAHUI_CTL"], let data = try? JSONSerialization.data(withJSONObject: record, options: .sortedKeys) {
+            try? data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("answer.out"))
+        }
+        lock.withLock { requests.removeAll { $0.id == requestId }; revision += 1 }
+        emit(.patched)
+        return SentValue(commandId: "a", receipt: "delivered")
     }
     func check(commandId: String) async throws {}
     func resolve(commandId: String) async throws {

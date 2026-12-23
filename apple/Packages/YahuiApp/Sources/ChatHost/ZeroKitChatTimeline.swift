@@ -554,6 +554,13 @@ public final class ZeroKitChatTimeline {
         public let paths: [String]
         public let messageText: String?
         public let diffLines: [String]
+        /// `subject.url`: the address the request is about (shown, and opened on a press).
+        public let url: String?
+        /// `subject.plan`: the plan document's Markdown, as the request carries it (a plan review).
+        public let plan: String?
+        /// `deadline`: when the source answers by itself (`defaultOption`, else as it does); only when it says.
+        public let deadline: Date?
+        public let defaultOption: String?
         public let unavailable: String?
         public let unavailableDetail: String?
         public let typesText: Bool
@@ -573,6 +580,10 @@ public final class ZeroKitChatTimeline {
             paths: [String] = [],
             messageText: String? = nil,
             diffLines: [String] = [],
+            url: String? = nil,
+            plan: String? = nil,
+            deadline: Date? = nil,
+            defaultOption: String? = nil,
             unavailable: String? = nil,
             unavailableDetail: String? = nil,
             typesText: Bool = false,
@@ -591,6 +602,10 @@ public final class ZeroKitChatTimeline {
             self.paths = paths
             self.messageText = messageText
             self.diffLines = diffLines
+            self.url = url
+            self.plan = plan
+            self.deadline = deadline
+            self.defaultOption = defaultOption
             self.unavailable = unavailable
             self.unavailableDetail = unavailableDetail
             self.typesText = typesText
@@ -1636,6 +1651,22 @@ public final class ZeroKitChatTimeline {
         return out.sorted { rank($0.category) < rank($1.category) }
     }
 
+    /// A plan body's Markdown: its text, else its preview (a body held by reference shows what it carries inline).
+    private static func planText(_ raw: Any?) -> String? {
+        guard let b = raw as? [String: Any] else { return (raw as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        let t = (b["text"] as? String) ?? (b["preview"] as? String)
+        return t.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// An RFC 3339 time, with or without fractional seconds.
+    static func parseInstant(_ s: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)
+    }
+
     static func parsePendingRequest(_ r: [String: Any]) -> PendingRequest? {
         guard let id = r["id"] as? String else { return nil }
         let kind = r["kind"] as? String ?? "permission"
@@ -1695,6 +1726,10 @@ public final class ZeroKitChatTimeline {
             paths: paths,
             messageText: messageText,
             diffLines: diffLines,
+            url: (subj?["url"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            plan: planText(subj?["plan"]),
+            deadline: (r["deadline"] as? String).flatMap(Self.parseInstant),
+            defaultOption: r["default_option"] as? String,
             unavailable: r["unavailable"] as? String,
             unavailableDetail: r["unavailable_detail"] as? String,
             typesText: r["types_text"] as? Bool ?? false,
