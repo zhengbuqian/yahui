@@ -100,6 +100,10 @@ import simd
     #if DEBUG
     /// The call the last jump brought into view (the UI tests' reading).
     var lastLiveJump: String?
+    /// When a message box last sent (`beginSend`), and the row its message is drawn as now (the bubble, then the
+    /// record's message in its place): the UI tests' reading of a send.
+    var sendBegunAt: CFTimeInterval?
+    var sendRow: String?
     #endif
 
     public var theme: Theme = Theme.system(for: .dark)
@@ -251,6 +255,10 @@ import simd
     // Scroll, layout & animations
     public var scroll = ScrollAxisState()
     public var isAutoFollow: Bool = true
+    /// The view's rise to the end as an own send's bubble or a send's line is added there (`ZeroKitEndRise`), and
+    /// whether the next hold of the end begins one (rows that rise were laid out).
+    var endRise: ZeroKitEndRise?
+    private var riseDue = false
     public private(set) var maxAnchorDriftPt: Float = 0
     var lastScrollWasPrecise: Bool = true
     var isDirectTouchGestureActive: Bool = false
@@ -281,7 +289,7 @@ import simd
 
     public var isScrollingInMotion: Bool {
         isExternalScrollMoving || isDirectTouchGestureActive || isMomentumScrollActive || isDraggingScrollbar
-            || scroll.isInMotion || !animatingRowIds.isEmpty
+            || scroll.isInMotion || !animatingRowIds.isEmpty || endRise != nil
     }
 
     // Horizontal & nested vertical scroll zones (tables, code blocks, display math, long tool bodies)
@@ -976,6 +984,10 @@ import simd
     public func beginSend(_ text: String, attachments: [String], attachmentIds: [String] = []) -> String {
         let id = sends.begin(text, attachments: attachments, attachmentIds: attachmentIds, at: Self.isoNow(),
                              working: timeline.header.isWorking, outbox: timeline.outbox, last: timeline.orderedEntries.last?.positionKey)
+        #if DEBUG
+        sendBegunAt = CACurrentMediaTime()
+        sendRow = id
+        #endif
         showOwnSend()
         return id
     }
@@ -985,6 +997,8 @@ import simd
     func showOwnSend() {
         isAutoFollow = true
         anchoredRowID = nil
+        // Away from the end: placed at the end as it is, at once; the bubble rises from there.
+        if endRise == nil { scroll.snapTo(scroll.maxOffset) }
         timeline.bumpLayoutRevision()
         scheduleSaveReadingPosition(coalesceDuringScroll: false)
         requestRender(immediateWake: true)
@@ -1008,10 +1022,8 @@ import simd
         let outbox = timeline.outbox.filter { !withdrawn.contains($0.commandId) }
         drawnOutbox = ZeroKitOutboxRows.rows(outbox)
         let now = clock()
-        let turnEnded = { [timeline] (id: String) in
-            timeline.itemsById[id]?.turnId.flatMap { timeline.turnsById[$0] }?.state == "ended"
-        }
-        let drawn = sends.drawn(entries: timeline.orderedEntries, turnEnded: turnEnded, now: now)
+        let turn = { [timeline] (id: String) in timeline.itemsById[id]?.turnId.flatMap { timeline.turnsById[$0] }?.state }
+        let drawn = sends.drawn(entries: timeline.orderedEntries, turn: turn, now: now)
         var bubbles = drawn.bubbles + ZeroKitOutboxRows.queued(timeline.header.queue, outbox: outbox)
         // Messages waiting here for the launch or the sign-in: the same bubble, with their words and actions.
         bubbles += waiting.map { m in
@@ -1019,6 +1031,9 @@ import simd
                               waiting: m, note: m.badge(signedIn: m.until == .signIn && signedIn))
         }
         timeline.setSent(bubbles, replaced: drawn.replaced, line: drawn.line)
+        #if DEBUG
+        if let row = sendRow, let m = drawn.replaced.first(where: { $0.value == row })?.key { sendRow = m }
+        #endif
         drawnOutboxKey = (timeline.revisionCounter, sends, waiting, signedIn)
         wake(at: drawn.wake, now: now)
     }
@@ -1227,7 +1242,15 @@ import simd
                 active = true
             }
         }
-        if isAutoFollow && !isOffsetExternal && abs(scroll.maxOffset - scroll.offset) > 0.4 {
+        if let made = endRise {
+            // Its first step is one frame into it: the frame that laid out its rows showed its start.
+            let rise = made.begun(at: now - min(Double(max(0, dt)), 1.0 / 60.0))
+            let done = rise.ended(at: now)
+            let y = done ? scroll.maxOffset : rise.offset(at: now)
+            endRise = done ? nil : rise
+            if isOffsetExternal { scroll.offset = y } else { scroll.snapTo(y) }
+            active = true
+        } else if isAutoFollow && !isOffsetExternal && abs(scroll.maxOffset - scroll.offset) > 0.4 {
             let k = 1.0 - expf(-max(0.001, dt) * 16.0)
             let next = scroll.offset + (scroll.maxOffset - scroll.offset) * k
             scroll.snapTo(abs(scroll.maxOffset - next) < 0.4 ? scroll.maxOffset : next)
@@ -1962,6 +1985,7 @@ import simd
         externalOffset = y
         scroll.offset = y + pending
         if byUser {
+            stopEndRise()
             if moved < 0 && scroll.offset < scroll.maxOffset - 0.5 {
                 isAutoFollow = false
             } else if moved > 0 && scroll.offset >= scroll.maxOffset - 8 {
@@ -2554,12 +2578,32 @@ import simd
     /// Keeps the end of the content on screen: at once, or, while the host's scroll view moves, by moving the offset
     /// as far as the end moved since the layout before (its motion runs on, as far from the end as it was).
     private func holdBottom() {
-        if isOffsetExternal && isExternalScrollMoving {
+        if riseDue && endRise == nil && scroll.maxOffset - scroll.offset > 0.5 {
+            endRise = ZeroKitEndRise(from: scroll.offset, to: scroll.maxOffset)
+        }
+        riseDue = false
+        if let rise = endRise {
+            endRise = rise.retargeted(scroll.maxOffset, now: lastStepNow)
+            let y = endRise?.offset(at: lastStepNow) ?? scroll.maxOffset
+            if isOffsetExternal { scroll.offset = y } else { scroll.snapTo(y) }
+        } else if isOffsetExternal && isExternalScrollMoving {
             scroll.offset += scroll.maxOffset - endBeforeLayout
         } else {
             scroll.snapTo(scroll.maxOffset)
         }
         endBeforeLayout = scroll.maxOffset
+    }
+
+    /// The reader's own touch or scroll during a rise: it stops where it is, and the view follows the end again only
+    /// from the end.
+    public func stopEndRise() {
+        riseDue = false
+        guard endRise != nil else { return }
+        endRise = nil
+        if scroll.maxOffset - scroll.offset > 0.5 {
+            isAutoFollow = false
+            captureScrollAnchor()
+        }
     }
 
     private func recomputeLayoutIfNeeded(widthPt: Float, viewportPt: CGSize, palette: ResolvedColors, atlas: GlyphAtlas?) {
@@ -2671,6 +2715,10 @@ import simd
                 } else if row.indented && !snapExistingHeights && !isBulkBatch {
                     nextAnims[row.id] = RowAnim(measuredHeight: measured, animatedHeight: 0, alpha: 0.0)
                     nextAnimatingIds.insert(row.id)
+                } else if !snapExistingHeights && !isBulkBatch && (row.sent != nil || row.entry.id == "working") {
+                    // A send's bubble and its line come in their own look and rise with the view (`ZeroKitEndRise`).
+                    nextAnims[row.id] = RowAnim(measuredHeight: measured, animatedHeight: measured, alpha: 1.0)
+                    if isAutoFollow { riseDue = true }
                 } else {
                     let initialAlpha: Float = (snapExistingHeights || isBulkBatch) ? 1.0 : 0.15
                     nextAnims[row.id] = RowAnim(measuredHeight: measured, animatedHeight: measured, alpha: initialAlpha)
@@ -2925,6 +2973,14 @@ import simd
                                             alpha: rowDrawAlpha(i)))
         }
         return probes
+    }
+
+    /// Row `id` as the last layout placed it: its top and bottom on screen and the opacity it is drawn at (nil: not
+    /// laid out).
+    func rowReadingForTesting(_ id: String) -> (top: Float, bottom: Float, alpha: Float)? {
+        guard rowTopY.count == cachedRows.count, rowHeights.count == cachedRows.count,
+              let i = cachedRows.firstIndex(where: { $0.id == id }) else { return nil }
+        return (rowTopY[i] - scroll.offset, rowTopY[i] + rowHeights[i] - scroll.offset, rowDrawAlpha(i))
     }
 
     /// The time label a drawn message row shows with its message (nil: none).

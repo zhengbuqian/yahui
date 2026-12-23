@@ -161,6 +161,7 @@ extension ZeroKitChatController {
 
     public func handlePointerDown(pointPt: CGPoint, clickCount: Int, modifiers: KeyModifiers) -> Bool {
         hideHoverTip()
+        stopEndRise()
         if lastScrollbarThumb.height > 1 && lastScrollbarThumb.insetBy(dx: -5, dy: -4).contains(pointPt) {
             isDraggingScrollbar = true
             scrollbarGrabOffsetY = pointPt.y - lastScrollbarThumb.minY
@@ -502,6 +503,7 @@ extension ZeroKitChatController {
             suppressOutwardMomentum = false
         }
 
+        stopEndRise()
         let prevOffset = scroll.offset
         scroll.applyDelta(
             deltaY,

@@ -397,8 +397,9 @@ final class ZeroKitComposerTests: XCTestCase {
             XCTAssertTrue(waitFor(3) { self.sendButton.isEnabled }, "Send")
             sendButton.tap()
             XCTAssertTrue(waitFor(3) { self.value(self.field).isEmpty }, "the box empty at the tap: \(value(field))")
-            XCTAssertTrue(waitFor(3) { self.bubbleLast(self.state()) && self.state()["tail"]?.hasSuffix(",working") == true },
-                          "the bubble the last message, the working line under it: \(state()["tail"] ?? "")")
+            // No line before the agent works (the demo delivers and works together, after a while).
+            XCTAssertTrue(waitFor(3) { self.bubbleLast(self.state()) && self.lastRow(self.state()) != "working" },
+                          "the bubble the last row, no line under it: \(state()["tail"] ?? "")")
             XCTAssertTrue(field.isEnabled, "the box takes text")
             shot("zkc-50-sent-\(theme)")
 

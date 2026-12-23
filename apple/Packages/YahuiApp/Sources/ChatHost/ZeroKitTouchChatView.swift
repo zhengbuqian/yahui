@@ -437,6 +437,37 @@ final class ZeroKitChatScrollView: UIScrollView {
         lastInsetBottom = chat.contentInsetBottom
     }
 
+    /// From a message box's send on (`ZeroKitChatController.sendBegunAt`), each frame built that differs from the one
+    /// before: ms since the send, then how far the scroll view's offset is from its end, the Latest pill, an animation
+    /// of the scroll view's own, following, the send's row (`b` its bubble or `m` the record's message, its bottom
+    /// against the top of what lies over the chat's bottom, its opacity in percent), the content's height and the line
+    /// (`w` waiting, no timer; `W` working, timed; `-` none).
+    private var sendLog: [String] = []
+    private var sendLogSince: CFTimeInterval?
+    private var lastSendEntry = ""
+
+    private func noteSendFrame(_ chat: ZeroKitChatController) {
+        guard let since = chat.sendBegunAt, let sv = scrollView else { return }
+        if sendLogSince != since {
+            sendLogSince = since
+            sendLog = []
+            lastSendEntry = ""
+        }
+        let gap = sv.contentSize.height - sv.bounds.height - sv.contentOffset.y
+        let band = Float(sv.bounds.height) - chat.contentInsetBottom
+        let row = chat.sendRow.flatMap { id in chat.rowReadingForTesting(id).map { (id.hasPrefix("sent:") ? "b" : "m", $0) } }
+        let rowPart = row.map { String(format: "%@/%.0f/%.0f", $0.0, $0.1.bottom - band, $0.1.alpha * 100) } ?? "-"
+        var line = "-"
+        if case .workingStatus(_, _, let since)? = chat.cachedRows.last(where: { $0.entry.id == "working" })?.entry.kind {
+            line = since == nil ? "w" : "W"
+        }
+        let entry = String(format: "%.0f,%d,%d,%d,%@,%.0f,%@", gap, chat.showsLatestPill ? 1 : 0, animating ? 1 : 0,
+                           chat.isAutoFollow ? 1 : 0, rowPart, sv.contentSize.height, line)
+        guard entry != lastSendEntry, sendLog.count < 240 else { return }
+        lastSendEntry = entry
+        sendLog.append("\(Int((CACurrentMediaTime() - since) * 1000)):" + entry)
+    }
+
     func noteSuspended(_ on: Bool) {
         if on {
             suspends += 1
@@ -488,6 +519,7 @@ final class ZeroKitChatScrollView: UIScrollView {
         noteContentPosition(chat)
         noteDragFrame()
         noteBottom(chat)
+        noteSendFrame(chat)
         #endif
     }
 
@@ -686,6 +718,8 @@ final class ZeroKitChatScrollView: UIScrollView {
         let hit = stopped ? nil : canvas.lastScene?.hitTest(pointPt: p)
         pressTouch = ObjectIdentifier(touch)
         pressing = touch
+        // The reader's touch stops a rise to the end where it is.
+        chat.stopEndRise()
         selectionAtDown = chat.touchSelectionGeneration
         press.down(hit?.id, at: CACurrentMediaTime())
         putsKeyboardAway = !stopped && !(hit.map { ZeroKitTouchTargets.acts($0.role) } ?? false)
@@ -798,6 +832,7 @@ final class ZeroKitChatScrollView: UIScrollView {
             + "jumped=\(chat.lastLiveJump.map { j in "\(j)@\(chat.screenTop(ofRow: j).map { f($0) } ?? "none")" } ?? "-") "
             + "fdown=\(fingerDownAt == nil ? 0 : 1) dragFrames=\(dragFrames) dragHl=\(dragHighlights) dragMoves=\(dragMoves) "
             + "drag=\(dragLog.isEmpty ? "-" : dragLog.joined(separator: ";")) "
+            + "pill=\(chat.showsLatestPill ? 1 : 0) send=\(sendLog.isEmpty ? "-" : sendLog.joined(separator: ";")) "
             + "regions=\(menuRegions) zz=\(zoneReading) "
             + "find=\(chat.searchMatches.isEmpty ? 0 : chat.currentSearchMatchIndex + 1)/\(chat.searchMatches.count) findRect=\(findRect) "
             + (textView?.debugState ?? "sel=none")

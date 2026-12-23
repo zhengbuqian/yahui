@@ -140,10 +140,11 @@ public enum ZeroKitOutboxRows {
     }
 }
 
-/// The working line a send to an idle agent brings: timed from the send, under its message (the bubble, or the
-/// record's message that took its place).
+/// The line a send to an idle agent brings, under its message (the bubble, or the record's message that took its
+/// place): "Waiting for <agent>…" until the backend says the agent works, then the working line in the same row.
 public struct ZeroKitSendLine: Equatable, Sendable {
-    public var since: String
+    /// The backend says the agent works on it (the live state, or the record's turn of its message running).
+    public var working: Bool
     /// The record's message in the bubble's place (nil: the bubble is drawn).
     public var message: String?
 }
@@ -181,15 +182,30 @@ public struct ZeroKitSends: Equatable, Sendable {
         var leftAt: Date?
         /// The record's message that took its place, for good.
         public internal(set) var message: String?
+        /// When it was first seen delivered (its receipt, its entry, or the record showing it).
+        var deliveredAt: Date?
         /// The live state said working after it was sent, then (`workEnded`) not working: the turn it started ended.
         var worked = false
         var workEnded = false
+        /// The record showed the turn of its message running.
+        var turnRan = false
         /// Refused with its text back in the box, or taken back into the box: never drawn again.
         var withdrawn = false
+
+        mutating func delivered(_ now: Date) {
+            if deliveredAt == nil { deliveredAt = now }
+        }
+
+        /// Its outbox entry as seen at `now`.
+        mutating func seen(_ e: OutboxEntryValue, now: Date) {
+            entry = e
+            if let q = e.queue { heldAs = q }
+            if e.receipt == "delivered" { delivered(now) }
+        }
     }
 
     /// What `drawn` decides: the sends' bubbles in the order sent, the bubble each recorded message took the place
-    /// of (by the message's id), the working line a send brings, and when the next of those ends by time.
+    /// of (by the message's id), the line the sends bring, and when the next of those changes by time.
     public struct Drawn: Equatable, Sendable {
         public var bubbles: [ZeroKitSentBubble] = []
         public var replaced: [String: String] = [:]
@@ -200,9 +216,14 @@ public struct ZeroKitSends: Equatable, Sendable {
     /// How long a bubble whose entry left waits for the record's message (the client library lets a prompt go once
     /// the record shows it; the conversation's update may come after).
     static let handOverWait: TimeInterval = 5
-    /// How long a send's working line waits for the agent to work (a turn the record leaves running with no work
-    /// must not keep "Waiting for…").
+    /// How long after its delivery a send with no word of work yet shows "Waiting for <agent>…" (an agent that
+    /// starts at once goes straight to its working line).
+    static let waitingDelay: TimeInterval = 0.4
+    /// How long "Waiting for <agent>…" stays with no word of work from the backend.
     static let lineWait: TimeInterval = 30
+
+    /// A send's line: none yet (it may come), none for good, waiting for the agent, or the agent working.
+    enum LineState: Equatable { case notYet, over, waiting, working }
 
     public private(set) var sends: [Send] = []
     private var seq = 0
@@ -231,7 +252,8 @@ public struct ZeroKitSends: Equatable, Sendable {
         }
         guard let c = r.commandId else { return }
         sends[i].commandId = c
-        if let e = outbox.first(where: { $0.commandId == c }) { sends[i].entry = e }
+        if r.receipt == "delivered" { sends[i].delivered(now) }
+        if let e = outbox.first(where: { $0.commandId == c }) { sends[i].seen(e, now: now) }
         else if sends[i].leftAt == nil { sends[i].leftAt = now }
     }
 
@@ -248,17 +270,18 @@ public struct ZeroKitSends: Equatable, Sendable {
         for i in sends.indices {
             guard let c = sends[i].commandId else { continue }
             if let e = outbox.first(where: { $0.commandId == c }) {
-                sends[i].entry = e
+                sends[i].seen(e, now: now)
                 sends[i].leftAt = nil
-                if let q = e.queue { sends[i].heldAs = q }
             } else if sends[i].leftAt == nil {
                 sends[i].leftAt = now
             }
         }
         let ours = Set(sends.compactMap(\.commandId)).union(forgotten)
         for e in outbox where e.kind == "prompt.submit" && !ours.contains(e.commandId) {
-            sends.append(Send(id: "sent:\(e.commandId)", text: e.text ?? "", attachments: [], attachmentIds: [], sentAt: at,
-                              whileWorking: working, earlier: [], after: last, commandId: e.commandId, entry: e, heldAs: e.queue))
+            var s = Send(id: "sent:\(e.commandId)", text: e.text ?? "", attachments: [], attachmentIds: [], sentAt: at,
+                         whileWorking: working, earlier: [], after: last, commandId: e.commandId)
+            s.seen(e, now: now)
+            sends.append(s)
         }
     }
 
@@ -284,14 +307,13 @@ public struct ZeroKitSends: Equatable, Sendable {
     public func attachmentIds(ofCommand id: String) -> [String] { sends.first { $0.commandId == id }?.attachmentIds ?? [] }
 
     /// Decides what is drawn of every send now, from its notes and the record (`entries` in position order; the
-    /// turn of a recorded message by its id, `turnEnded`): a send's bubble from the click (its entry's mark), until
-    /// the record's message with its text, recorded after it was sent, takes its place (a send the agent holds only by
-    /// a message the record tags as taken that way; each message takes one send's place), or its entry left and the
-    /// record did not show it within `handOverWait`. A send to an idle agent brings the working line from the click
-    /// until the turn it started ends (the message's turn ended, or the agent worked and stopped), the send fails or
-    /// the agent holds it, or `lineWait` passes with no work; while it lasts the line is under its message, timed
-    /// from the send. Sends with nothing left to draw and no entry in the outbox are forgotten.
-    public mutating func drawn(entries: [ZeroKitChatTimeline.Entry], turnEnded: (String) -> Bool, now: Date) -> Drawn {
+    /// state of a recorded message's turn by the message's id, `turn`): a send's bubble from the click (its entry's
+    /// mark), until the record's message with its text, recorded after it was sent, takes its place (a send the agent
+    /// holds only by a message the record tags as taken that way; each message takes one send's place), or its entry
+    /// left and the record did not show it within `handOverWait`. The line a send to an idle agent brings (`line`):
+    /// one row under the last such message for all of them, working once any of them works. Sends with nothing left
+    /// to draw and no entry in the outbox are forgotten.
+    public mutating func drawn(entries: [ZeroKitChatTimeline.Entry], turn: (String) -> String?, now: Date) -> Drawn {
         var claimed = Set(sends.compactMap(\.message))
         for i in sends.indices where sends[i].message == nil && !sends[i].withdrawn {
             let s = sends[i]
@@ -311,16 +333,23 @@ public struct ZeroKitSends: Equatable, Sendable {
         }
         var out = Drawn()
         var keep: [Send] = []
-        for s in sends {
+        for i in sends.indices {
+            // The record showing the message: delivered; its turn shown running: the agent works on it.
+            if let m = sends[i].message {
+                sends[i].delivered(now)
+                if let t = turn(m), t != "ended" { sends[i].turnRan = true }
+            }
+            let s = sends[i]
             let bubble = Self.bubble(s, now: now)
             if let b = bubble { out.bubbles.append(b) }
             if let m = s.message { out.replaced[m] = s.id }
-            let lineLives = Self.lineLives(s, bubble: bubble, turnEnded: turnEnded, now: now)
-            if lineLives { out.line = ZeroKitSendLine(since: s.sentAt, message: s.message) }
-            if bubble != nil || lineLives || (s.commandId != nil && s.leftAt == nil) { keep.append(s) }
+            let line = Self.line(s, bubble: bubble, turn: turn, now: now)
+            if line.state == .waiting || line.state == .working {
+                out.line = ZeroKitSendLine(working: line.state == .working || out.line?.working == true, message: s.message)
+            }
+            if bubble != nil || line.state != .over || (s.commandId != nil && s.leftAt == nil) { keep.append(s) }
             else if let c = s.commandId { forgotten.insert(c) }
-            let ends = [bubble != nil ? s.leftAt.map { $0.addingTimeInterval(Self.handOverWait) } : nil,
-                        lineLives && !s.worked ? ZeroKitBanner.date(s.sentAt).map { $0.addingTimeInterval(Self.lineWait) } : nil]
+            let ends = [bubble != nil ? s.leftAt.map { $0.addingTimeInterval(Self.handOverWait) } : nil, line.next]
             for case let t? in ends { out.wake = min(out.wake ?? t, t) }
         }
         sends = keep
@@ -341,16 +370,23 @@ public struct ZeroKitSends: Equatable, Sendable {
                                  held: s.entry?.queue != nil || taken != nil || s.whileWorking, entry: s.entry, note: taken)
     }
 
-    /// Whether a send's working line lasts now: sent to an idle agent, not failed, not held, its turn not ended.
-    static func lineLives(_ s: Send, bubble: ZeroKitSentBubble?, turnEnded: (String) -> Bool, now: Date) -> Bool {
-        guard !s.whileWorking, !s.withdrawn, !s.workEnded else { return false }
+    /// A send's line now, and when it changes by time (03.03 §9): only for a send to an idle agent that is on its
+    /// way or delivered (not refused, failed, unseen, unconfirmed, unknown, held or taken back). Once the backend says
+    /// the agent works on it (the live state working after the send, or the record's turn of its message running),
+    /// the working line, until that turn ends (the agent worked and stopped, or the turn's state says ended). Before
+    /// that, nothing until `waitingDelay` after its delivery, then "Waiting for <agent>…" for `lineWait`.
+    static func line(_ s: Send, bubble: ZeroKitSentBubble?, turn: (String) -> String?, now: Date) -> (state: LineState, next: Date?) {
+        guard !s.whileWorking, !s.withdrawn, !s.workEnded else { return (.over, nil) }
         if let m = s.message {
-            if turnEnded(m) { return false }
+            if turn(m) == "ended" { return (.over, nil) }
         } else {
-            guard let b = bubble, !b.held, b.mark == .pending || b.mark == .delivered else { return false }
+            guard let b = bubble, !b.held, b.mark == .pending || b.mark == .delivered else { return (.over, nil) }
         }
-        guard !s.worked else { return true }
-        return ZeroKitBanner.date(s.sentAt).map { now < $0.addingTimeInterval(lineWait) } ?? false
+        if s.worked || s.turnRan { return (.working, nil) }
+        guard let delivered = s.deliveredAt else { return (.notYet, nil) }
+        let shows = delivered.addingTimeInterval(waitingDelay), ends = shows.addingTimeInterval(lineWait)
+        if now < shows { return (.notYet, shows) }
+        return now < ends ? (.waiting, ends) : (.over, nil)
     }
 }
 

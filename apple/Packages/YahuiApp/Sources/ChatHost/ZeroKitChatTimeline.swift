@@ -1631,12 +1631,12 @@ public final class ZeroKitChatTimeline {
 
         // The bubbles of messages sent: those sent to an idle agent before the working line, those the agent holds or
         // that were sent while it worked after it. A send to an idle agent is this turn's prompt: the line it brings
-        // (`sendLine`, for as long as `ZeroKitSends` says) is the same row from the click on, under its message,
-        // timed from the send, waiting until the agent's output follows the message; after it the live state draws it.
-        let sendWaits = sendLine != nil
+        // (`sendLine`, for as long as `ZeroKitSends` says) is one row under its message, "Waiting for <agent>…" with
+        // no timer until the backend says the agent works, then in the same row the working line, in the backend's
+        // words, timed from the backend; after the send's line the live state draws it.
         var working: DisplayRow?
         // Standalone Working indicator when working with no running fold/tool/streaming message
-        if header.isWorking || sendWaits {
+        if header.isWorking || sendLine != nil {
             let lastRowIsRunningFold = rows.last?.workStatus?.isRunning == true
                 || rows.contains { $0.workStatus?.isRunning == true && ($0.entry.turnId == nil || $0.entry.turnId == lastTurnId) }
             let lastEntryIsStreamingOrRunning: Bool = {
@@ -1674,11 +1674,12 @@ public final class ZeroKitChatTimeline {
                     } else {
                         label = "Thinking…"
                     }
-                    // Not working yet, the activity's `since` is the idle state's: the send's time alone.
+                    // Not working, the activity's `since` is the idle state's. A send's line has no timer while it
+                    // waits; working, the live state's `since`, else the start of the turn the record shows running.
                     var since = header.isWorking ? header.activitySince ?? lastTurnId.flatMap { turnsById[$0]?.startedAt } : nil
-                    if let sentAt = sendLine?.since, let d = ZeroKitBanner.date(sentAt),
-                       since.flatMap(ZeroKitBanner.date).map({ $0 < d }) ?? true {
-                        since = sentAt
+                    if let line = sendLine {
+                        let running = lastTurnId.flatMap { turnsById[$0] }.flatMap { $0.state == "ended" ? nil : $0.startedAt }
+                        since = line.working ? (header.isWorking ? header.activitySince : nil) ?? running : nil
                     }
                     // One id across turns: the line stays where it is when the record takes the sent message.
                     let workEntry = Entry(

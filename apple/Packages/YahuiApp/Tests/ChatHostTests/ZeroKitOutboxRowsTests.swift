@@ -27,7 +27,7 @@ struct ZeroKitOutboxRowsTests {
     }
 
     private func drawn(_ sends: inout ZeroKitSends, record: [ZeroKitChatTimeline.Entry] = []) -> ZeroKitSends.Drawn {
-        sends.drawn(entries: record, turnEnded: { _ in false }, now: Date())
+        sends.drawn(entries: record, turn: { _ in nil }, now: Date())
     }
 
     private static let at = "2026-01-02T03:04:05.000Z"
@@ -174,6 +174,8 @@ struct ZeroKitOutboxRowsTests {
         let canvas: ZeroKitCanvasView
         let viewport: CGSize
         var now: CFTimeInterval = 1000
+        /// The sends' clock (`ZeroKitChatController.clock`): it moves only when a test moves it.
+        var time = Date()
         /// The pictures' scale (1 where only the layout is read).
         var scale: Float = 2.0
 
@@ -187,6 +189,7 @@ struct ZeroKitOutboxRowsTests {
             canvas.controller = c
             c.canvasView = canvas
             canvas.layoutSubtreeIfNeeded()
+            c.clock = { [unowned self] in self.time }
             c.snapToLatest()
         }
 
@@ -204,18 +207,24 @@ struct ZeroKitOutboxRowsTests {
 
         func push(_ headerJSON: String, _ upserts: [String] = []) { c.applyPush(.apply(headerJSON: headerJSON, upserts: upserts, removed: [])) }
 
-        /// The rows from the first bubble or working line on: (id, top from the content's end, height, alpha).
-        var tail: [(id: String, fromEnd: Float, height: Float, alpha: Float)] {
-            let probes = c.rowsOnScreenForTesting()
-            let end = (probes.last.map { $0.screenTop + $0.height }) ?? 0
-            return probes.suffix(3).map { ($0.id, end - $0.screenTop, $0.height, $0.alpha) }
+        /// The sends' clock reads `t`, and what the controller's wake at `t` does follows (a layout again).
+        func at(_ t: Date) {
+            time = t
+            c.timeline.bumpLayoutRevision()
+            c.requestRender()
         }
 
-        /// Row `id`'s frame: (top from the content's end, height, alpha).
+        /// The last three rows: (id, top from the content's end, height, alpha).
+        var tail: [(id: String, fromEnd: Float, height: Float, alpha: Float)] {
+            c.cachedRows.suffix(3).compactMap { r in frame(r.id).map { (r.id, $0.fromEnd, $0.height, $0.alpha) } }
+        }
+
+        /// Row `id`'s frame as laid out, on screen or below it while the view rises: (top from the content's end,
+        /// height, alpha).
         func frame(_ id: String) -> (fromEnd: Float, height: Float, alpha: Float)? {
-            let probes = c.rowsOnScreenForTesting()
-            let end = (probes.last.map { $0.screenTop + $0.height }) ?? 0
-            return probes.first { $0.id == id }.map { (end - $0.screenTop, $0.height, $0.alpha) }
+            guard let last = c.cachedRows.last, let end = c.rowReadingForTesting(last.id)?.bottom,
+                  let r = c.rowReadingForTesting(id) else { return nil }
+            return (end - r.top, r.bottom - r.top, r.alpha)
         }
 
         var workingLine: (label: String, since: String?)? {
@@ -237,54 +246,172 @@ struct ZeroKitOutboxRowsTests {
         }
     }
 
-    /// The ordinary send: click → pending → delivered → working → the record shows it. The bubble and the working
-    /// line under it come in the same frame, at the click; through all five the bubble and the line keep their frames
-    /// and their rows, the line timed from the send; only the bubble's strength and the line's words change.
+    /// The ordinary send: click → pending → delivered → 0.4 s → working → the record shows it. At the click only the
+    /// bubble, dim; delivered, full; `waitingDelay` after the delivery with no word of work, "Waiting for Example…"
+    /// under it, no timer, in its own look from its first frame; working, the same row in its frame becomes the
+    /// working line timed from the live state; the record's message takes the bubble's frame at full strength.
     @MainActor
-    @Test func theOrdinarySendChangesOnlyTheMarkAndTheWorkingLinesWords() throws {
+    @Test func theOrdinarySendBringsItsLineAfterTheDeliveryAndWorkTakesItsRow() throws {
         for (light, width) in [(true, CGFloat(720)), (false, CGFloat(380))] {
             let h = try Harness(width: width, light: light)
             let tag = "\(light ? "light" : "dark")-\(Int(width))"
             try h.draw()
             let before = h.c.cachedRows.map(\.id)
             let sid = h.c.beginSend("Rebuild the index", attachments: [])
-            // The click: the bubble and its working line, in one frame.
             try h.draw(settle: false)
-            #expect(h.c.cachedRows.map(\.id) == before + [sid, "working"])
-            #expect(h.tail.suffix(2).map(\.id) == [sid, "working"] && h.tail[h.tail.count - 2].alpha < 0.7)
-            #expect(h.workingLine?.label == "Waiting for Example…")
-            let sentAt = try #require(h.c.timeline.sent.first?.sentAt)
-            #expect(h.workingLine?.since == sentAt)
+            #expect(h.c.cachedRows.map(\.id) == before + [sid], "the click: the bubble alone")
+            #expect((h.frame(sid)?.alpha ?? 1) < 0.7, "dim until delivered")
             try h.draw(shot: "ordinary-1-click-\(tag)")
+            h.c.applyPush(.outbox([entry("c1", receipt: "pending")]))
+            h.c.endSend(sid, receipt: SendReceipt(receipt: "pending", commandId: "c1"), withdraw: true)
+            try h.draw(shot: "ordinary-2-pending-\(tag)")
+            #expect(h.c.cachedRows.map(\.id) == before + [sid], "pending: no line")
+            let delivered = h.time
+            h.c.applyPush(.outbox([entry("c1", receipt: "delivered")]))
+            try h.draw(shot: "ordinary-3-delivered-\(tag)")
+            #expect(h.c.cachedRows.map(\.id) == before + [sid] && (h.frame(sid)?.alpha ?? 0) > 0.99, "delivered: full, no line")
+            h.at(delivered.addingTimeInterval(0.39))
+            try h.draw()
+            #expect(h.c.cachedRows.map(\.id) == before + [sid], "0.39 s after the delivery: no line")
+            h.at(delivered.addingTimeInterval(ZeroKitSends.waitingDelay))
+            try h.draw(settle: false)
+            #expect(h.c.cachedRows.map(\.id) == before + [sid, "working"], "0.4 s after the delivery: the line")
+            #expect(h.workingLine?.label == "Waiting for Example…" && h.workingLine?.since == nil, "waiting, no timer")
+            #expect((h.frame("working")?.alpha ?? 0) > 0.99, "no fade")
+            try h.draw(shot: "ordinary-4-waiting-\(tag)")
             let bubble = try #require(h.frame(sid)), line = try #require(h.frame("working"))
             func same(_ step: String, recorded: String? = nil) throws {
                 let b = try #require(h.frame(recorded ?? sid), "\(step)"), w = try #require(h.frame("working"), "\(step)")
                 #expect(b.fromEnd == bubble.fromEnd && b.height == bubble.height, "\(step): the bubble's frame")
-                #expect(w.fromEnd == line.fromEnd && w.height == line.height, "\(step): the working line's frame")
+                #expect(w.fromEnd == line.fromEnd && w.height == line.height && w.alpha > 0.99, "\(step): the line's frame")
                 #expect(h.c.cachedRows.map(\.id) == before + [recorded ?? sid, "working"], "\(step): the rows")
             }
-            h.c.applyPush(.outbox([entry("c1", receipt: "pending")]))
-            try h.draw(shot: "ordinary-2-pending-\(tag)")
-            try same("pending")
-            h.c.endSend(sid, receipt: SendReceipt(receipt: "delivered", commandId: "c1"), withdraw: true)
-            h.c.applyPush(.outbox([entry("c1", receipt: "delivered")]))
-            try h.draw(shot: "ordinary-3-delivered-\(tag)")
-            try same("delivered")
-            #expect((h.frame(sid)?.alpha ?? 0) > 0.99)
-            h.push(Self.header(working: true, since: Self.secondsAgo(0)))
-            try h.draw(shot: "ordinary-4-working-\(tag)")
+            let since = Self.secondsAgo(0)
+            h.push(Self.header(working: true, since: since))
+            try h.draw(settle: false)
+            try same("working, first frame")
+            #expect(h.workingLine?.since == since, "timed from the live state")
+            try h.draw(shot: "ordinary-5-working-\(tag)")
             try same("working")
-            #expect(h.workingLine?.label == "Waiting for Example…")
-            // Timed from the send or later, never from an earlier turn.
-            #expect((h.workingLine?.since).map { $0 >= sentAt } == true)
-            // The record shows it: the recorded message takes the bubble's frame in the same frame, at full strength.
-            h.push(Self.header(working: true, since: Self.secondsAgo(0)), [Self.userItem("u-new", 5000, "Rebuild the index")])
+            h.push(Self.header(working: true, since: since), [Self.userItem("u-new", 5000, "Rebuild the index")])
             try h.draw(settle: false)
             #expect((h.frame("u-new")?.alpha ?? 0) > 0.99)
             try same("recorded, first frame", recorded: "u-new")
-            try h.draw(shot: "ordinary-5-recorded-\(tag)")
+            try h.draw(shot: "ordinary-6-recorded-\(tag)")
             try same("recorded", recorded: "u-new")
+            #expect(h.workingLine?.since == since)
         }
+    }
+
+    /// What the line of a send does in each case, the sends' clock driven (the delivery at `t`).
+    enum LineCase: String, CaseIterable, Sendable {
+        /// Working at t + 0.2: the working line comes at once; t + 0.4 changes nothing.
+        case workingBeforeTheWait
+        /// Working before any delivery: the working line comes at once; the delivery and t + 0.4 change nothing.
+        case workingBeforeTheDelivery
+        /// Waiting from t + 0.4, then the record shows the message's turn running: the working line in place, timed
+        /// from the turn's start.
+        case theRecordShowsTheTurnRunning
+        /// Refused (the text stays in the box): never a line.
+        case refused
+        /// Sent while the agent works: the live state's line above the held bubble, nothing else.
+        case held
+        /// Waiting from t + 0.4, no word of work: gone at t + 30.4.
+        case noWork
+    }
+
+    @MainActor
+    @Test(arguments: LineCase.allCases)
+    func theLineOfASend(_ k: LineCase) throws {
+        let h = try Harness(working: k == .held)
+        try h.draw()
+        let before = h.c.cachedRows.map(\.id)
+        let sid = h.c.beginSend("Rebuild the index", attachments: [])
+        h.c.applyPush(.outbox([entry("c1", receipt: k == .refused ? "refused" : "pending")]))
+        try h.draw()
+        let ids = { h.c.cachedRows.map(\.id) }
+        let t = h.time.addingTimeInterval(0.3)
+        func deliver() {
+            h.at(t)
+            h.c.applyPush(.outbox([entry("c1", receipt: "delivered", queue: k == .held ? "queued" : nil)]))
+        }
+        switch k {
+        case .workingBeforeTheWait, .workingBeforeTheDelivery:
+            if k == .workingBeforeTheWait {
+                deliver()
+                h.at(t.addingTimeInterval(0.2))
+            }
+            #expect(ids() == before + [sid], "\(k): no line before")
+            let since = Self.secondsAgo(0)
+            h.push(Self.header(working: true, since: since))
+            try h.draw(settle: false)
+            #expect(ids() == before + [sid, "working"] && h.workingLine?.since == since, "\(k): the working line at once")
+            #expect((h.frame("working")?.alpha ?? 0) > 0.99, "\(k): no fade")
+            try h.draw()
+            let line = try #require(h.frame("working"))
+            if k == .workingBeforeTheDelivery { deliver() }
+            h.at(t.addingTimeInterval(ZeroKitSends.waitingDelay))
+            try h.draw(settle: false)
+            #expect(ids() == before + [sid, "working"] && h.workingLine?.since == since, "\(k): t + 0.4 changes nothing")
+            #expect(h.frame("working").map { $0.fromEnd == line.fromEnd && $0.alpha > 0.99 } == true, "\(k): in place")
+        case .theRecordShowsTheTurnRunning:
+            deliver()
+            h.at(t.addingTimeInterval(ZeroKitSends.waitingDelay))
+            try h.draw()
+            #expect(ids() == before + [sid, "working"] && h.workingLine?.since == nil, "\(k): waiting")
+            let line = try #require(h.frame("working"))
+            h.push(Self.header(working: false, turn: true), [Self.recordedItem(turn: true)])
+            try h.draw(settle: false)
+            #expect(ids() == before + ["u-new", "working"], "\(k): the record's message, the same line")
+            #expect(h.frame("working").map { $0.fromEnd == line.fromEnd && $0.alpha > 0.99 } == true, "\(k): in place")
+            let started = try #require(h.c.timeline.turnsById["t9"]?.startedAt)
+            #expect(h.workingLine?.since == started, "\(k): timed from the turn's start")
+        case .refused:
+            h.c.composerHasText = true
+            h.c.endSend(sid, receipt: SendReceipt(receipt: "refused", reason: "agent_busy", commandId: "c1", overridable: true), withdraw: false)
+            for later in [1.0, 31.0] {
+                h.at(t.addingTimeInterval(later))
+                try h.draw()
+                #expect(ids() == before + [sid] && h.c.cachedRows.last?.sent?.mark == .refused, "\(k) at +\(later)")
+            }
+        case .held:
+            try h.draw()
+            let rows = ids(), line = h.workingLine
+            #expect(rows == before + ["working", sid] && line != nil, "\(k): the live state's line above the bubble")
+            deliver()
+            h.at(t.addingTimeInterval(ZeroKitSends.waitingDelay))
+            try h.draw()
+            #expect(ids() == rows && h.workingLine?.label == line?.label && h.workingLine?.since == line?.since, "\(k): nothing else")
+        case .noWork:
+            deliver()
+            h.at(t.addingTimeInterval(ZeroKitSends.waitingDelay))
+            try h.draw()
+            #expect(ids() == before + [sid, "working"] && h.workingLine?.since == nil, "\(k): waiting")
+            h.at(t.addingTimeInterval(ZeroKitSends.waitingDelay + ZeroKitSends.lineWait - 0.01))
+            try h.draw()
+            #expect(ids() == before + [sid, "working"], "\(k): still waiting just before the end")
+            h.at(t.addingTimeInterval(ZeroKitSends.waitingDelay + ZeroKitSends.lineWait))
+            try h.draw()
+            #expect(ids() == before + [sid], "\(k): gone, the bubble stays")
+        }
+    }
+
+    /// The wake the sends ask for: the waiting line's start after a delivery, then its end.
+    @Test func theSendsWakeForTheWaitingLine() {
+        var sends = ZeroKitSends()
+        let t = Date()
+        let id = sends.begin("Rebuild the index", attachments: [], attachmentIds: [], at: Self.at, working: false, outbox: [], last: nil)
+        sends.outbox([entry("c1", receipt: "pending")], working: false, last: nil, now: t, at: Self.at)
+        #expect(sends.drawn(entries: [], turn: { _ in nil }, now: t).wake == nil, "pending: nothing by time")
+        sends.receipt(id, SendReceipt(receipt: "delivered", commandId: "c1"), withdraw: true, outbox: [entry("c1", receipt: "delivered")], now: t)
+        let shows = t.addingTimeInterval(ZeroKitSends.waitingDelay)
+        var d = sends.drawn(entries: [], turn: { _ in nil }, now: t)
+        #expect(d.line == nil && d.wake == shows)
+        d = sends.drawn(entries: [], turn: { _ in nil }, now: shows)
+        #expect(d.line == ZeroKitSendLine(working: false, message: nil) && d.wake == shows.addingTimeInterval(ZeroKitSends.lineWait))
+        sends.live(working: true)
+        d = sends.drawn(entries: [], turn: { _ in nil }, now: shows)
+        #expect(d.line == ZeroKitSendLine(working: true, message: nil) && d.wake == nil)
     }
 
     /// The header of the conversation as the steps left it: working or not, and the record's new turn (running) once
@@ -342,10 +469,16 @@ struct ZeroKitOutboxRowsTests {
         var items: [String] { ZeroKitOutboxRowsTests.answers + (recorded ? [message] : []) }
     }
 
-    /// One send to an idle agent through one order of events: after every event, in the first frame and settled,
-    /// the message is on screen exactly once (the bubble, then the record's message in its place) in the frame it
-    /// had after the click, at full strength once it reached it, and the working line is under it in its frame,
-    /// its opacity never dropping and its timer shown. What broke, by step.
+    /// One send to an idle agent through one order of events, the sends' clock moving `eventGap` before each event:
+    /// after every event, in the first frame and settled, the message is there exactly once (the bubble, then the
+    /// record's message in its place) at full strength once it reached it; no line until the backend says the agent
+    /// works (the live state, or the record's turn of the message shown running) or `waitingDelay` has passed since
+    /// the first delivery the client saw (the outbox, the receipt or the record); from the line's first frame on one
+    /// line under the message, never gone, in one frame, never fading, with no timer while it waits and the backend's
+    /// once the agent works; the message keeps its frame (the one it had alone, then the one it has over the line);
+    /// settled, the view is at the end, following. What broke, by step.
+    static let eventGap: TimeInterval = 0.25
+
     @MainActor
     private func sendThrough(_ order: [String], turn: TurnArrival, resets: Resets, canvas: ZeroKitCanvasView?) throws -> (fails: [String], canvas: ZeroKitCanvasView) {
         let h = try Harness(canvas: canvas)
@@ -357,10 +490,14 @@ struct ZeroKitOutboxRowsTests {
         w.outbox = [entry("c1", receipt: "pending")]
         h.c.applyPush(.outbox(w.outbox))
         try h.draw()
-        guard let bubble = h.frame(sid), let line = h.frame("working") else { return (["after the click: no bubble or no line"], h.canvas) }
+        guard let alone = h.frame(sid), h.frame("working") == nil else { return (["after the click: no bubble, or a line"], h.canvas) }
         var fails: [String] = []
-        var lineAlpha = line.alpha, full = bubble.alpha > 0.99
+        var delivered: Date?
+        var overLine: (fromEnd: Float, height: Float, alpha: Float)?, line: (fromEnd: Float, height: Float, alpha: Float)?
+        var full = alone.alpha > 0.99
         func check(_ step: String) throws {
+            let works = w.working || (w.recorded && w.turnShown)
+            let lined = works || delivered.map { h.time >= $0.addingTimeInterval(ZeroKitSends.waitingDelay) } == true
             for settle in [false, true] {
                 try h.draw(settle: settle)
                 let at = "\(step)\(settle ? ", settled" : ", first frame")"
@@ -369,17 +506,29 @@ struct ZeroKitOutboxRowsTests {
                     return false
                 }
                 guard copies.count == 1, let message = copies.first?.id else { fails.append("\(at): \(copies.count) copies"); return }
-                if h.c.cachedRows.map(\.id) != before + [message, "working"] {
-                    fails.append("\(at): rows \(h.c.cachedRows.map(\.id).suffix(3))"); return
+                if h.c.cachedRows.map(\.id) != before + [message] + (lined ? ["working"] : []) {
+                    fails.append("\(at): rows \(h.c.cachedRows.map(\.id).suffix(3)), a line expected: \(lined)"); return
                 }
-                guard let b = h.frame(message), let l = h.frame("working") else { fails.append("\(at): not on screen"); return }
-                if b.fromEnd != bubble.fromEnd || b.height != bubble.height { fails.append("\(at): the message's frame \(b) for \(bubble)") }
-                if l.fromEnd != line.fromEnd || l.height != line.height { fails.append("\(at): the line's frame \(l) for \(line)") }
+                guard let b = h.frame(message) else { fails.append("\(at): not laid out"); return }
                 if full && b.alpha < 0.99 { fails.append("\(at): the message faded to \(b.alpha)") }
-                if l.alpha < lineAlpha - 0.001 { fails.append("\(at): the line faded \(lineAlpha) → \(l.alpha)") }
-                if (h.workingLine?.since).flatMap(ZeroKitBanner.date) == nil { fails.append("\(at): no timer") }
                 full = full || b.alpha > 0.99
-                lineAlpha = max(lineAlpha, l.alpha)
+                if settle && (h.c.scroll.offset != h.c.scroll.maxOffset || !h.c.isAutoFollow) {
+                    fails.append("\(at): not at the end \(h.c.scroll.offset) of \(h.c.scroll.maxOffset)")
+                }
+                guard lined, let l = h.frame("working") else {
+                    if b.fromEnd != alone.fromEnd || b.height != alone.height { fails.append("\(at): the message's frame \(b) for \(alone)") }
+                    continue
+                }
+                let first = line == nil
+                if first && l.alpha < 0.99 { fails.append("\(at): the line fades in from \(l.alpha)") }
+                let o = overLine ?? b, ln = line ?? l
+                overLine = o
+                line = ln
+                if b.fromEnd != o.fromEnd || b.height != o.height { fails.append("\(at): the message's frame \(b) for \(o)") }
+                if l.fromEnd != ln.fromEnd || l.height != ln.height { fails.append("\(at): the line's frame \(l) for \(ln)") }
+                if l.alpha < 0.99 { fails.append("\(at): the line faded to \(l.alpha)") }
+                let timer = (h.workingLine?.since).flatMap(ZeroKitBanner.date) != nil
+                if timer != works { fails.append("\(at): a timer \(timer), working \(works)") }
             }
         }
         func reset(outboxLate: Bool) throws {
@@ -393,13 +542,17 @@ struct ZeroKitOutboxRowsTests {
             h.c.applyPush(.outbox(w.outbox))
         }
         for event in order {
+            h.at(h.time.addingTimeInterval(Self.eventGap))
             switch event {
             case "delivered":
+                delivered = delivered ?? h.time
                 w.outbox = [entry("c1", receipt: "delivered")]
                 h.c.applyPush(.outbox(w.outbox))
             case "receipt":
+                delivered = delivered ?? h.time
                 h.c.endSend(sid, receipt: SendReceipt(receipt: "delivered", commandId: "c1"), withdraw: true)
             case "record":
+                delivered = delivered ?? h.time
                 w.recorded = true
                 if turn == .withMessage { w.turnShown = true }
                 h.push(w.header, [w.message])
@@ -445,9 +598,9 @@ struct ZeroKitOutboxRowsTests {
         #expect(failing.isEmpty, "\(failing.count) of \(Self.sendOrders.count * TurnArrival.allCases.count) orders fail:\n\(first.joined(separator: "\n"))\nall: \(failing.joined(separator: "; "))")
     }
 
-    /// The record may show the message while its receipt still says on its way: the record's message takes the
-    /// dim bubble's place at once (never both), and the line stays through the receipt, the work and the entry
-    /// leaving.
+    /// The record may show the message, its turn running, while its receipt still says on its way: the record's
+    /// message takes the dim bubble's place at once (never both) with the working line under it, and both stay
+    /// through the receipt, the work and the entry leaving.
     @MainActor
     @Test func theRecordShowingASendBeforeItsReceiptTakesTheBubblesPlace() throws {
         let h = try Harness()
@@ -456,7 +609,10 @@ struct ZeroKitOutboxRowsTests {
         let sid = h.c.beginSend("Rebuild the index", attachments: [])
         h.c.applyPush(.outbox([entry("c1", receipt: "pending")]))
         try h.draw()
-        let bubble = try #require(h.frame(sid)), line = try #require(h.frame("working"))
+        #expect(h.c.cachedRows.map(\.id) == before + [sid])
+        h.push(Self.header(working: false, turn: true), [Self.recordedItem(turn: true)])
+        try h.draw()
+        let bubble = try #require(h.frame("u-new")), line = try #require(h.frame("working"))
         let steps: [(String, () -> Void)] = [
             ("record", { h.push(Self.header(working: false, turn: true), [Self.recordedItem(turn: true)]) }),
             ("receipt", {
@@ -478,24 +634,26 @@ struct ZeroKitOutboxRowsTests {
         }
     }
 
-    /// The line carried on after the record's message took the bubble's place is bounded by the send's life: it
-    /// goes when the message's turn ends, or when the agent shows no work for `lineWait` after the send; a bubble
-    /// whose entry left waits at most `handOverWait` for the record.
+    /// The line carried on after the record's message took the bubble's place is bounded by the send's life: the
+    /// working line goes when the message's turn ends, the waiting line when the backend says nothing of work for
+    /// `lineWait`; a bubble whose entry left waits at most `handOverWait` for the record.
     @MainActor
     @Test func theCarriedLineAndAHandedOverBubbleAreBounded() throws {
         for ending in ["turn ended", "no work"] {
             let h = try Harness()
             _ = h.c.beginSend("Rebuild the index", attachments: [])
+            let delivered = h.time
             h.c.applyPush(.outbox([entry("c1", receipt: "delivered")]))
             try h.draw()
-            h.push(Self.header(working: false, turn: true), [Self.recordedItem(turn: true)])
+            let turn = ending == "turn ended"
+            h.push(Self.header(working: false, turn: turn), [Self.recordedItem(turn: turn)])
+            h.at(delivered.addingTimeInterval(ZeroKitSends.waitingDelay))
             try h.draw()
             #expect(h.workingLine != nil, "\(ending): carried")
-            if ending == "turn ended" {
+            if turn {
                 h.push(Self.header(working: false, turn: true).replacingOccurrences(of: #""state":"running""#, with: #""state":"ended""#))
             } else {
-                h.c.clock = { Date().addingTimeInterval(ZeroKitSends.lineWait + 1) }
-                h.push(Self.header(working: false, turn: true))
+                h.at(delivered.addingTimeInterval(ZeroKitSends.waitingDelay + ZeroKitSends.lineWait))
             }
             try h.draw()
             #expect(h.workingLine == nil, "\(ending): gone")
@@ -507,7 +665,7 @@ struct ZeroKitOutboxRowsTests {
         h.c.applyPush(.outbox([]))
         try h.draw()
         #expect(h.frame(sid) != nil, "waits for the record")
-        h.c.clock = { Date().addingTimeInterval(ZeroKitSends.handOverWait + 1) }
+        h.at(h.time.addingTimeInterval(ZeroKitSends.handOverWait + 1))
         h.push(Self.header(working: false))
         try h.draw()
         #expect(h.frame(sid) == nil && h.workingLine == nil, "gone after the wait")
@@ -599,10 +757,11 @@ struct ZeroKitOutboxRowsTests {
         #expect(h.c.cachedRows.suffix(2).map(\.id) == ["u-new", "working"])
     }
 
-    /// The user's own send brings the conversation to its end in the frame its bubble appears; messages of other
-    /// origin (a prompt this client sent another way, an answer) leave a reader who scrolled up where they are.
+    /// The user's own send away from the end places the view at the old end at once, in the frame its bubble is laid
+    /// out in, and the bubble rises from there to the new end; messages of other origin (a prompt this client sent
+    /// another way, an answer) leave a reader who scrolled up where they are.
     @MainActor
-    @Test func aSendWhileScrolledUpShowsTheEndInTheFrameOfItsBubble() throws {
+    @Test func aSendWhileScrolledUpGoesToTheEndAndRisesFromThere() throws {
         let h = try Harness()
         h.push(Self.header(working: false), (8..<30).map { Self.assistantItem("a\($0)", ($0 + 1) * 100, "Answer \($0): more of it.") })
         try h.draw()
@@ -613,12 +772,14 @@ struct ZeroKitOutboxRowsTests {
         h.push(Self.header(working: false), [Self.assistantItem("a99", 9900, "A late answer.")])
         try h.draw()
         #expect(h.c.scroll.offset == 0 && h.c.scroll.maxOffset > 0, "messages of other origin leave the reader where they are")
+        let oldEnd = h.c.scroll.maxOffset
         let sid = h.c.beginSend("Rebuild the index", attachments: [])
         try h.draw(settle: false)
-        #expect(h.c.scroll.maxOffset > 0 && h.c.scroll.offset == h.c.scroll.maxOffset, "at the end in the bubble's first frame")
-        #expect(h.frame(sid) != nil && h.frame("working") != nil)
+        #expect(h.c.isAutoFollow && h.c.scroll.offset == oldEnd && h.c.scroll.maxOffset > oldEnd + 10,
+                "at the old end in the bubble's first frame, the bubble below it")
+        #expect(h.frame(sid) != nil && h.frame("working") == nil, "the bubble alone")
         try h.draw()
-        #expect(h.c.scroll.offset == h.c.scroll.maxOffset, "and no motion after it")
+        #expect(h.c.scroll.offset == h.c.scroll.maxOffset, "risen to the end")
     }
 
     /// The Mac's box and the touch box send through `ZeroKitPromptSend`: the bubble and the chips leave the box at
@@ -642,7 +803,7 @@ struct ZeroKitOutboxRowsTests {
             try h.draw(settle: false)
             let bubble = h.c.cachedRows.last { $0.sent != nil }?.sent
             #expect(bubble?.mark == .pending && bubble?.attachments == ["notes.txt"])
-            #expect(h.c.cachedRows.last?.id == "working", "its working line with it")
+            #expect(h.c.cachedRows.last?.sent != nil, "no line before the delivery")
             #expect(files.chips.isEmpty)
             h.c.applyPush(.outbox([entry("c1", receipt: "refused", overridable: true)]))
             h.c.composerHasText = !boxEmpty

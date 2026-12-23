@@ -1,0 +1,116 @@
+import XCTest
+
+/// A send at the conversation's end with the keyboard up, the prompt taken as a source takes it
+/// (YAHUI_UITEST_DEMO_TURN: the receipt, the delivery at 0.3 s, working at 1.5 s, the record's message, the entry let
+/// go, the answer growing, the turn's end, each in a push of its own; with YAHUI_UITEST_DEMO_RESET the record's message
+/// comes with a refresh that resets the view). Read frame by frame from the chat's reading (`send=`): at the tap the
+/// box is empty and the bubble rises alone from behind the box to the end over several frames, in its own look (no
+/// fade); 0.4 s after the delivery "Waiting for…" rises under it (no timer), and at working the same line gets its
+/// timer; the offset only grows, every frame is at the end except during those two rises, no animation of the scroll
+/// view's own, no Latest pill. Screenshots (YAHUI_SHOTS, zkf-*.png); the send's time goes to YAHUI_CTL
+/// (`send-*.txt`) for a recording.
+extension ZeroKitComposerTests {
+    /// One frame of the reading: ms from the send, how far the offset is from the end, the pill, an animation of the
+    /// scroll view's own, following, the send's row (`b` bubble, `m` recorded message; its bottom against the box's
+    /// top; its opacity in percent), the content's height and the line (`w` waiting, `W` working, `-` none).
+    struct SendFrame {
+        let ms: Int, gap: Double, pill: Bool, anim: Bool, follow: Bool, row: String, rowBottom: Double, alpha: Double, height: Double
+        let line: String
+    }
+
+    func sendFrames(_ s: [String: String]) -> [SendFrame] {
+        (s["send"] ?? "").split(separator: ";").compactMap { e in
+            let head = e.split(separator: ":", maxSplits: 1)
+            guard head.count == 2, let ms = Int(head[0]) else { return nil }
+            let f = head[1].split(separator: ",").map(String.init)
+            guard f.count == 7 else { return nil }
+            let r = f[4].split(separator: "/").map(String.init)
+            return SendFrame(ms: ms, gap: Double(f[0]) ?? .nan, pill: f[1] == "1", anim: f[2] == "1", follow: f[3] == "1",
+                             row: r.first ?? "-", rowBottom: r.count == 3 ? Double(r[1]) ?? .nan : .nan,
+                             alpha: r.count == 3 ? Double(r[2]) ?? .nan : .nan, height: Double(f[5]) ?? .nan, line: f[6])
+        }
+    }
+
+    func testASendAtTheEndRisesAndFollowsTheTurn() {
+        continueAfterFailure = true
+        for reset in [false, true] {
+            let name = reset ? "reset" : "plain"
+            openChat(demo: reset ? ["TURN", "RESET"] : ["TURN"])
+            field.tap()
+            wait(keyboard, 10, "the keyboard")
+            XCTAssertTrue(waitFor(5) { self.insetReachesTheBox() && self.atEnd(self.state()) }, "at the end above the box: \(state())")
+            let prompt = "Rebuild the index again"
+            field.typeText(prompt)
+            XCTAssertTrue(waitFor(3) { self.sendButton.isEnabled }, "Send")
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            let vh = Double(state()["vh"] ?? "") ?? .nan
+            if let dir = env["YAHUI_CTL"] {
+                try? "\(Date().timeIntervalSince1970)".write(toFile: dir + "/send-\(name).txt", atomically: true, encoding: .utf8)
+            }
+            sendButton.tap()
+            XCTAssertEqual(value(field), "", "the box empty at the tap")
+            shot("zkf-01-sent-\(name)")
+            let answer = oneWord("Done. The sealed segments were kept, so the build read only the new ones. The old segments stay until the grace period ends. A failed run falls back to them.")
+            XCTAssertTrue(waitFor(20) { self.state()["lastItem"] == answer && !(self.state()["tail"] ?? "").contains("working") },
+                          "the answer, the turn ended: \(state()["lastItem"] ?? "") \(state()["tail"] ?? "")")
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            let s = state()
+            shot("zkf-02-answered-\(name)")
+            let frames = sendFrames(s)
+            print("SENDFRAMES \(name) vh=\(vh) \(s["send"] ?? "-")")
+            guard let first = frames.first else {
+                XCTFail("no frame read after the send")
+                continue
+            }
+
+            // The rise: the bubble alone starts below its place, in its own look; the offset grows to the end over
+            // several frames.
+            XCTAssertEqual(first.row, "b", "the bubble in the first frame: \(first)")
+            XCTAssertEqual(first.line, "-", "no line at the tap: \(first)")
+            XCTAssertGreaterThan(first.gap, 10, "the first frame short of the new end: the rise begins: \(first)")
+            let riseEnd = frames.firstIndex { abs($0.gap) < 0.5 } ?? frames.count
+            XCTAssertLessThan(riseEnd, frames.count, "the rise reaches the end")
+            if riseEnd < frames.count {
+                let ms = frames[riseEnd].ms - first.ms
+                XCTAssertTrue(ms >= 150 && ms <= 450, "a short rise, not a jump: \(ms) ms")
+                XCTAssertGreaterThanOrEqual(riseEnd, 5, "drawn frame by frame: \(Array(frames.prefix(riseEnd + 1)))")
+            }
+            // The line: none until 0.4 s after the delivery (0.3 s), then waiting, then at working (1.5 s) the same
+            // line timed; once there it stays until the answer, and never waits again once working.
+            let lined = frames.firstIndex { $0.line != "-" }
+            XCTAssertNotNil(lined, "a line")
+            if let lined {
+                XCTAssertGreaterThanOrEqual(frames[lined].ms, 650, "no line before 0.4 s after the delivery: \(frames[lined])")
+                XCTAssertEqual(frames[lined].line, "w", "waiting first: \(frames[lined])")
+                let worked = frames.firstIndex { $0.line == "W" }
+                XCTAssertNotNil(worked, "working")
+                if let worked { XCTAssertGreaterThanOrEqual(frames[worked].ms, 1400, "working when the backend says so: \(frames[worked])") }
+                for f in frames[lined...] where f.ms < 4000 { XCTAssertNotEqual(f.line, "-", "the line stays: \(f)") }
+                for f in frames[(worked ?? frames.count)...] { XCTAssertNotEqual(f.line, "w", "working stays: \(f)") }
+            }
+            for f in frames where f.row == "b" {
+                XCTAssertTrue(abs(f.alpha - 55) < 1 || abs(f.alpha - 100) < 1, "the bubble in its own look, no fade: \(f)")
+            }
+            // The offset only grows (the content's height less the view's, less the gap); no animation, no pill,
+            // following throughout; from the rise's end on, at the end with the send's row above the box.
+            var last = -Double.infinity
+            for f in frames {
+                let offset = f.height - vh - f.gap
+                XCTAssertGreaterThanOrEqual(offset, last - 0.5, "no frame back: \(f)")
+                last = max(last, offset)
+                XCTAssertFalse(f.pill, "no Latest pill: \(f)")
+                XCTAssertFalse(f.anim, "no animation of the scroll view's own: \(f)")
+                XCTAssertTrue(f.follow, "following: \(f)")
+            }
+            // From the rise's end on, at the end with the send's row above the box, but for the line's own rise.
+            let lineRise = lined.map { frames[$0].ms }
+            for f in frames.dropFirst(min(riseEnd, frames.count)) {
+                if let t = lineRise, f.ms >= t && f.ms < t + 450 { continue }
+                XCTAssertLessThan(abs(f.gap), 1, "at the end after the rise: \(f)")
+                if !f.rowBottom.isNaN { XCTAssertLessThanOrEqual(f.rowBottom, 0.5, "the send's row above the box: \(f)") }
+            }
+            XCTAssertTrue(atEnd(s), "at the end when the turn ended: \(s)")
+            app.terminate()
+        }
+    }
+}

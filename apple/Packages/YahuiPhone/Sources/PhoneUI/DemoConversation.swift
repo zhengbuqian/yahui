@@ -35,6 +35,12 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
     private var model = "opus"
     private var effort = "medium"
     private var working = false
+    /// The record's generation (a new one: the next refresh resets the view) and the turn the record shows running.
+    private var generation = "g1"
+    private var runningTurn: String?
+    /// When the agent began working on the running turn (`YAHUI_UITEST_DEMO_TURN`): the live state's `since` and the
+    /// turn's `started_at`.
+    private var workingSince: String?
     /// The pending requests (`YAHUI_UITEST_DEMO_REQUESTS`), as the live state carries them.
     private var requests: [(id: String, json: String)] = []
 
@@ -365,17 +371,20 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
 
     func header() -> ConversationHeaderValue? {
         lock.withLock {
+            let sinceJSON = workingSince.map { ",\"since\":\"\($0)\"" } ?? ""
+            let startedJSON = workingSince.map { ",\"started_at\":\"\($0)\"" } ?? ""
             let turnsJSON = "[" + turns.map { t in
-                "{\"id\":\"\(t.id)\",\"position\":\"\(t.position)\",\"revision\":\"1\",\"state\":\"ended\",\"outcome\":\"completed\",\"duration_ms\":4000}"
+                t.id == runningTurn ? "{\"id\":\"\(t.id)\",\"position\":\"\(t.position)\",\"revision\":\"\(revision)\",\"state\":\"running\"\(startedJSON)}"
+                    : "{\"id\":\"\(t.id)\",\"position\":\"\(t.position)\",\"revision\":\"1\",\"state\":\"ended\",\"outcome\":\"completed\",\"duration_ms\":4000}"
             }.joined(separator: ",") + "]"
             return ConversationHeaderValue(
-                conversationId: conversationId, agentKind: "claude", generation: "g1", revision: "\(revision)",
+                conversationId: conversationId, agentKind: "claude", generation: generation, revision: "\(revision)",
                 title: conversationId == Self.subagentId ? "Review the compaction plan" : "Index build",
                 activity: working ? "working" : "idle", hasMore: !held.isEmpty, itemCount: order.count,
-                conversationJSON: "{\"id\":\"\(conversationId)\",\"agent\":{\"kind\":\"claude\"},\"generation\":\"g1\"}", turnsJSON: turnsJSON,
+                conversationJSON: "{\"id\":\"\(conversationId)\",\"agent\":{\"kind\":\"claude\"},\"generation\":\"\(generation)\"}", turnsJSON: turnsJSON,
                 infoJSON: "{\"cwd\":\"/Users/example/src/kingfish\",\"settings\":[{\"category\":\"model\",\"value\":\"\(model)\"},{\"category\":\"effort\",\"value\":\"\(effort)\"}],"
                     + "\"context\":{\"used_tokens\":52000,\"window_tokens\":200000}}",
-                liveJSON: "{\"activity\":{\"state\":\"\(working ? "working" : "idle")\"},\"requests\":[\(requests.map(\.json).joined(separator: ","))],\"queue\":\(Self.queue ? Self.queueJSON : "[]"),\"schedules\":[],\"settings\":[],"
+                liveJSON: "{\"activity\":{\"state\":\"\(working ? "working" : "idle")\"\(sinceJSON)},\"requests\":[\(requests.map(\.json).joined(separator: ","))],\"queue\":\(Self.queue ? Self.queueJSON : "[]"),\"schedules\":[],\"settings\":[],"
                     + "\"tasks\":\(conversationId == Self.id && Self.long ? Self.tasksJSON : "[]")}",
                 capabilitiesJSON: capabilitiesJSON())
         }
@@ -448,6 +457,18 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
             return SentValue(commandId: id, receipt: "refused", reason: "draft_present")
         }
         let receipt = lower.contains("unknown") ? "unknown" : "pending"
+        if Self.turn && receipt == "pending" {
+            lock.withLock {
+                box.append(OutboxEntryValue(commandId: id, kind: "prompt.submit", text: text, receipt: receipt))
+                revision += 1
+            }
+            emit(.outbox)
+            emit(.patched)
+            let start = ContinuousClock.now
+            Task { [weak self] in await self?.runTurn(id, text, from: start) }
+            try? await Task.sleep(until: start.advanced(by: .seconds(Self.turnSteps.receipt)), clock: .continuous)
+            return SentValue(commandId: id, receipt: receipt)
+        }
         lock.withLock {
             box.append(OutboxEntryValue(commandId: id, kind: "prompt.submit", text: text, receipt: receipt))
             revision += 1
@@ -478,6 +499,66 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
             try? await Task.sleep(for: Self.answerTime)
             self?.answer(id)
         }
+    }
+
+    /// With `YAHUI_UITEST_DEMO_TURN` (ZeroKitComposerTests): a prompt goes as a source takes it, each event in a push
+    /// of its own (`turnSteps`, seconds from the send): its entry pending at once, then the receipt (pending), the entry
+    /// delivered, the live state working well after it (the waiting line comes between), the record's message with
+    /// its turn running, the entry let go; then the answer grows a part at a time (`turnAnswer`, every 0.25 s) and the
+    /// turn ends. With `YAHUI_UITEST_DEMO_RESET`
+    /// the record's message comes with a new generation: the refresh resets the view.
+    static let turn = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_TURN"] != nil
+    static let resets = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_RESET"] != nil
+    static let turnSteps = (receipt: 0.25, delivered: 0.3, working: 1.5, recorded: 1.6, letGo: 1.8, answer: 4.0)
+    static let turnAnswer = ["Done.", " The sealed segments were kept,", " so the build read only the new ones.",
+                             "\n\nThe old segments stay until the grace period ends.", " A failed run falls back to them."]
+
+    private func runTurn(_ id: String, _ text: String, from start: ContinuousClock.Instant) async {
+        func at(_ t: Double) async { try? await Task.sleep(until: start.advanced(by: .seconds(t)), clock: .continuous) }
+        let s = Self.turnSteps, turn = "T-\(id)"
+        await at(s.delivered)
+        lock.withLock {
+            if let i = box.firstIndex(where: { $0.commandId == id }) { box[i].receipt = "delivered" }
+            revision += 1
+        }
+        emit(.outbox)
+        emit(.patched)
+        await at(s.working)
+        lock.withLock { working = true; workingSince = ISO8601DateFormatter().string(from: Date()); revision += 1 }
+        emit(.patched)
+        await at(s.recorded)
+        lock.withLock {
+            add(id: "u-\(id)", kind: "user_message", turn: turn, text: text)
+            runningTurn = turn
+            if Self.resets { generation = "g-\(id)" }
+            revision += 1
+        }
+        emit(.patched)
+        await at(s.letGo)
+        lock.withLock { box.removeAll { $0.commandId == id } }
+        emit(.outbox)
+        let answer = "a-\(id)"
+        var body = ""
+        var position = 0
+        for (k, part) in Self.turnAnswer.enumerated() {
+            await at(s.answer + Double(k) * 0.25)
+            body += part
+            let shown = body
+            lock.withLock {
+                if k == 0 {
+                    add(id: answer, kind: "assistant_message", turn: turn, text: shown)
+                    position = order.count * 256
+                } else {
+                    items[answer] = Self.itemJSON(id: answer, kind: "assistant_message", turn: turn, position: position, revision: "\(k + 1)", text: shown)
+                    stamps[answer] = "\(k + 1)"
+                }
+                revision += 1
+            }
+            emit(.patched)
+        }
+        await at(s.answer + Double(Self.turnAnswer.count) * 0.25)
+        lock.withLock { working = false; runningTurn = nil; workingSince = nil; revision += 1 }
+        emit(.patched)
     }
 
     /// With `YAHUI_UITEST_DEMO_ANSWER` (ZeroKitComposerTests): a delivered prompt starts the agent working, and
