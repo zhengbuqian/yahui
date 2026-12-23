@@ -54,6 +54,54 @@ struct ZeroKitFindRevealTests {
         #expect(rect.maxY <= 300, "above the bottom inset: \(rect)")
     }
 
+    /// The current match between the bars, then the keyboard coming over it: once the band has settled the match is
+    /// brought back between the bars, as it was there before. A reader who had scrolled away from it: the keyboard
+    /// coming leaves the chat where it is. Before: the match was brought back whenever the keyboard came, also for a
+    /// reader who had scrolled away from it.
+    @Test func aBandChangeBringsTheMatchBackOnlyIfItWasShown() throws {
+        var upserts: [String] = []
+        for i in 0..<24 {
+            upserts.append(Self.message("b\(i)", (i + 1) * 100, i == 12 ? "The row with needleKeep in its line." : "\(Self.filler) \(i)"))
+        }
+        let (controller, canvas) = try Self.chat(upserts, height: 600)
+        func frame() throws { _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0) }
+        controller.contentInsetTop = 100
+        controller.contentInsetBottom = 60
+        try frame()
+        controller.updateSearchQuery("needleKeep", jumpToFirst: true)
+        controller.stepSearchMatch(delta: 1)
+        try frame(); try frame()
+        let shown = try #require(controller.drawnSearchMatchRect, "the current match drawn")
+        #expect(shown.minY >= 100 && shown.maxY <= 540, "between the bars: \(shown)")
+
+        // The keyboard comes over the lower part, where the match is.
+        controller.isAutoFollow = false
+        controller.scroll.snapTo(controller.scroll.offset + Float(shown.minY) - 420)
+        try frame()
+        let low = try #require(controller.drawnSearchMatchRect, "the current match drawn")
+        #expect(low.minY > 300 && low.maxY <= 540, "low between the bars, where the keyboard will come: \(low)")
+        controller.contentInsetBottom = 300
+        try frame(); try frame()
+        controller.searchBandSettled(animated: false)
+        try frame(); try frame()
+        let back = try #require(controller.drawnSearchMatchRect, "the current match drawn")
+        #expect(back.minY >= 100 && back.maxY <= 300, "back between the bars: \(back)")
+
+        // The keyboard goes and its end is not told; the reader scrolls the match away; the keyboard comes again: the
+        // chat stays.
+        controller.contentInsetBottom = 60
+        try frame()
+        controller.scroll.snapTo(max(0, controller.scroll.offset - 900))
+        controller.searchReaderScrolled()
+        try frame()
+        let away = controller.scroll.offset
+        controller.contentInsetBottom = 300
+        try frame(); try frame()
+        controller.searchBandSettled(animated: false)
+        try frame()
+        #expect(controller.scroll.offset == away, "where the reader left it: \(controller.scroll.offset) vs \(away)")
+    }
+
     /// In a message taller than the view, the current match is brought on screen by its line: its row's top first
     /// (the row is not drawn yet), then its line once the row is drawn.
     @Test func aMatchDeepInALongMessageComesOnScreenByItsLine() throws {

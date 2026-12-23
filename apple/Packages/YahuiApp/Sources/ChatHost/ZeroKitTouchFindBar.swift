@@ -123,16 +123,16 @@ public struct ZeroKitTouchFindBar: View {
             controller.updateSearchQuery("", jumpToFirst: false)
             find.close()
         }
-        // The keyboard came or went, or the screen turned: the current match back between the bars if it went
-        // under one, once the motion has ended.
+        // The keyboard came or went, or the screen turned: once the motion has ended, the current match back
+        // between the bars if it was between them before and went under one (`searchBandSettled`).
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-            controller.revealSearchMatch(animated: true)
+            controller.searchBandSettled()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
-            controller.revealSearchMatch(animated: true)
+            controller.searchBandSettled()
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [controller] in controller.revealSearchMatch(animated: true) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [controller] in controller.searchBandSettled() }
         }
     }
 

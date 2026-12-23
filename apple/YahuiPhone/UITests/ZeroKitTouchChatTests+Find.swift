@@ -28,6 +28,8 @@ extension ZeroKitTouchChatTests {
 
     func typeFind(_ text: String) {
         let field = el("find.field")
+        // The caret at the end of what is there (a tap on the field put it where the tap was).
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
         let old = field.value as? String ?? ""
         if !old.isEmpty && old != "Find in Chat" {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
@@ -35,11 +37,13 @@ extension ZeroKitTouchChatTests {
         field.typeText(text)
     }
 
-    /// The count reads `count`, and the current match is drawn between the top bar and the find bar.
+    /// The count reads `count`, and the current match is drawn between the top bar and the find bar, above the Latest
+    /// pill.
     func expectMatch(_ count: String, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(waitFor(3) { self.findCount == count }, "\(what): the count \(findCount), not \(count)", file: file, line: line)
         let top = el("pane.tabCapsule").frame.maxY
-        let bottom = el("find.bar").frame.minY
+        let pill = el("latest-pill")
+        let bottom = min(el("find.bar").frame.minY, pill.exists ? pill.frame.minY : .infinity)
         var r: CGRect?
         let between = waitFor(3) {
             r = self.findState().rect
@@ -99,12 +103,17 @@ extension ZeroKitTouchChatTests {
             XCUIDevice.shared.orientation = .portrait
             Thread.sleep(forTimeInterval: 1.5)
             expectMatch(current, "turned back")
-            // A finger scroll leaves find open.
+            // A finger scroll leaves find open, and the chat where the finger left it: the keyboard coming does not
+            // bring the match back (it was not between the bars before).
             chat.swipeDown()
             atRest(chat)
             XCTAssertTrue(el("find.bar").exists, "find open after a finger scroll")
             XCTAssertEqual(findCount, current)
+            let away = num(state(), "y")
             el("find.field").tap()
+            XCTAssertTrue(waitFor(3) { self.app.keyboards.firstMatch.exists }, "the keyboard up again")
+            atRest(chat)
+            XCTAssertEqual(num(state(), "y"), away, accuracy: 1, "the chat where the finger left it")
         }
 
         // No matches says so in the count's place; previous and next do nothing.
@@ -132,16 +141,19 @@ extension ZeroKitTouchChatTests {
         XCTAssertEqual(s["findRect"], "none", "no highlight drawn")
         XCTAssertEqual(num(s, "y"), y, accuracy: 1, "the conversation where the reader was")
 
-        // A swipe down on the bar closes it too.
-        openFind()
-        typeFind("partition")
-        XCTAssertTrue(waitFor(3) { self.findState().total > 0 })
-        let bar = el("find.bar")
-        bar.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5))
-            .press(forDuration: 0.05, thenDragTo: bar.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 4)))
-        XCTAssertTrue(bar.waitForNonExistence(timeout: 3), "swiped down, the bar goes")
-        XCTAssertTrue(waitFor(3) { self.el("composer.box").isHittable }, "the box back")
-        XCTAssertEqual(state()["findRect"], "none")
+        // A swipe down on the bar closes it too, from its edge and from its text field.
+        for (i, from) in [CGVector(dx: 0.05, dy: 0.5), CGVector(dx: 0.35, dy: 0.5)].enumerated() {
+            openFind()
+            typeFind("partition")
+            XCTAssertTrue(waitFor(3) { self.findState().total > 0 })
+            let bar = el("find.bar")
+            let start = bar.coordinate(withNormalizedOffset: from)
+            if i == 1 { XCTAssertTrue(el("find.field").frame.contains(start.screenPoint), "the drag starts on the text field") }
+            start.press(forDuration: 0.05, thenDragTo: bar.coordinate(withNormalizedOffset: CGVector(dx: from.dx, dy: 4)))
+            XCTAssertTrue(bar.waitForNonExistence(timeout: 3), "swiped down (\(i == 0 ? "its edge" : "its field")), the bar goes")
+            XCTAssertTrue(waitFor(3) { self.el("composer.box").isHittable }, "the box back")
+            XCTAssertEqual(state()["findRect"], "none")
+        }
     }
 
     func testFindInChat() { findPass("light", full: true) }

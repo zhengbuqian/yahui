@@ -641,6 +641,7 @@ final class ZeroKitChatScrollView: UIScrollView {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         if scrollView === self.scrollView {
+            chat?.searchReaderScrolled()
             animating = false
             noteMotion()
         }
@@ -795,9 +796,22 @@ final class ZeroKitChatScrollView: UIScrollView {
             + "lastItem=\(Self.oneWord(chat.timeline.orderedEntries.last?.rawMarkdown ?? "")) "
             + "fdown=\(fingerDownAt == nil ? 0 : 1) dragFrames=\(dragFrames) dragHl=\(dragHighlights) dragMoves=\(dragMoves) "
             + "drag=\(dragLog.isEmpty ? "-" : dragLog.joined(separator: ";")) "
-            + "regions=\(menuRegions) "
+            + "regions=\(menuRegions) zz=\(zoneReading) "
             + "find=\(chat.searchMatches.isEmpty ? 0 : chat.currentSearchMatchIndex + 1)/\(chat.searchMatches.count) findRect=\(findRect) "
             + (textView?.debugState ?? "sel=none")
+    }
+
+    /// The scroll views over the zones and boxes: `id@x,y,w,h@offset/max` (window points; the offset along the zone's
+    /// axis), `;`-separated.
+    var zoneReading: String {
+        let all = zones.values.compactMap { z -> String? in
+            guard let zone = z.zone else { return nil }
+            let w = z.convert(z.bounds, to: nil)
+            let off = zone.sideways ? z.contentOffset.x : z.contentOffset.y
+            let max = zone.sideways ? z.contentSize.width - z.bounds.width : z.contentSize.height - z.bounds.height
+            return String(format: "%@@%.0f,%.0f,%.0f,%.0f@%.1f/%.1f", zone.id, w.minX, w.minY, w.width, w.height, off, max)
+        }
+        return all.isEmpty ? "-" : all.sorted().joined(separator: ";")
     }
 
     /// The current match's highlight as the last frame drew it, in the window (`none`: not drawn).

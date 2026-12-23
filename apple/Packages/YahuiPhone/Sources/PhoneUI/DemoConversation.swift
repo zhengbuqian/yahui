@@ -61,6 +61,7 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         if Self.long { addLongTranscript() }
         if Self.kinds { addKinds() }
         if Self.media { addMedia() }
+        if Self.tools { addTools() }
         if Self.earlier { holdEarlier() }
         if Self.stream { startStreaming() }
         requests = Self.requestKinds.compactMap { k in Self.requestJSON(k).map { (k, $0) } }
@@ -260,6 +261,48 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
             + "\"child_conversation\":\"\(Self.subagentId)\"")
     }
 
+    /// With `YAHUI_UITEST_DEMO_TOOLS` (the ZeroKit touch chat's tool box tests): one turn more of tool calls whose opened
+    /// views scroll in a box: a read of many lines, some wider than the screen; a log held by reference that is read in
+    /// small parts; a log whose read fails; and an edit whose diff is longer than its first rows.
+    static let tools = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_TOOLS"] != nil
+    /// The log held by reference: its id, and its text (read `toolLogPart` bytes at a time).
+    static let toolLogId = "demo-build-log"
+    static let toolLogPart = 2048
+    static let toolLog = Data((1...320).map { i in
+        String(format: "12:%02d:%02d group %d wrote %d rows in %d ms", i / 60, i % 60, i, 4096 + i * 3, 30 + i % 17)
+    }.joined(separator: "\n").utf8)
+
+    private func addTools() {
+        add(id: "tu1", kind: "user_message", turn: "R1", text: "Read the compaction plan and the last build logs.")
+        let plan = (1...60).map { i in
+            i % 7 == 3 ? "    let note\(i) = \"" + String(repeating: "small segments merge into groups of the target size ", count: 3) + "\""
+                : "    let step\(i) = plan.step(\(i), of: partitions)"
+        }.joined(separator: "\n")
+        addTool(id: "tr1", turn: "R1", name: "Read", kind: "read", summary: "/Users/example/compaction/plan.swift",
+                display: ["type": "read", "path": "/Users/example/compaction/plan.swift", "start_line": 1, "end_line": 60, "total_lines": 60],
+                output: ["text": plan])
+        addTool(id: "tr2", turn: "R1", name: "Read", kind: "read", summary: "/Users/example/logs/build.log",
+                display: ["type": "read", "path": "/Users/example/logs/build.log"],
+                output: ["content": ["id": Self.toolLogId, "version": "1", "size": Self.toolLog.count, "mime": "text/plain"]])
+        addTool(id: "tr3", turn: "R1", name: "Read", kind: "read", summary: "/Users/example/logs/old.log",
+                display: ["type": "read", "path": "/Users/example/logs/old.log"],
+                output: ["content": ["id": "demo-log-gone", "version": "1", "size": 4096, "mime": "text/plain"]])
+        let diff = "@@ -1,0 +1,90 @@\n" + (1...90).map { "+row \($0) of the group table" }.joined(separator: "\n")
+        addTool(id: "te1", turn: "R1", name: "Write", kind: "edit", summary: "groups.txt",
+                display: ["type": "diff", "files": [["path": "/Users/example/compaction/groups.txt", "op": "modify", "added": 90, "removed": 0,
+                                                     "diff": ["text": diff]]]])
+        add(id: "ta1", kind: "assistant_message", turn: "R1", text: "The plan merges small segments into groups; the last build wrote every group.")
+    }
+
+    private func addTool(id: String, turn: String, name: String, kind: String, summary: String, display: [String: Any],
+                         output: [String: Any]? = nil) {
+        var item: [String: Any] = ["kind": "tool_call", "call_id": "call-\(id)", "name": name, "tool_kind": kind, "state": "succeeded",
+                                   "summary": summary, "display": display]
+        if let output { item["output"] = output }
+        let json = String(decoding: (try? JSONSerialization.data(withJSONObject: item)) ?? Data("{}".utf8), as: UTF8.self)
+        addRaw(id: id, turn: turn, json: String(json.dropFirst().dropLast()))
+    }
+
     private func addBlocks(id: String, kind: String, turn: String, blocks: [[String: Any]]) {
         let n = order.count + 1
         let body = String(decoding: (try? JSONSerialization.data(withJSONObject: blocks)) ?? Data("[]".utf8), as: UTF8.self)
@@ -368,6 +411,13 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         // The plan that never arrives: the read stays in flight.
         if id == "plan-slow" { try await Task.sleep(for: .seconds(3600)) }
         if let png = Self.demoImage(id) { return ContentChunkValue(data: png, nextOffset: UInt64(png.count), eof: true, size: UInt64(png.count)) }
+        // The log in small parts, each after a short wait.
+        if id == Self.toolLogId {
+            try await Task.sleep(for: .milliseconds(150))
+            let log = Self.toolLog, start = Int(min(offset, UInt64(log.count)))
+            let end = min(log.count, start + min(Self.toolLogPart, Int(maxBytes)))
+            return ContentChunkValue(data: log.subdata(in: start..<end), nextOffset: UInt64(end), eof: end == log.count, size: UInt64(log.count))
+        }
         throw ChatSendError(code: "not_found", message: "")
     }
     func outbox() -> [OutboxEntryValue] { lock.withLock { box } }

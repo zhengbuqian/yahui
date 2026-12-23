@@ -122,8 +122,10 @@ struct PaneScreen: View {
                 model.visits.visit(v.workspace)
             }
         }
-        // The pane switcher opens (from the pane menu or a drag from the pane button): the keyboard goes first.
-        .onChange(of: env.nav.paneSwitcherOpen) { _, open in
+        // The pane switcher or the pane menu opens: the keyboard goes first. The content recedes behind them, and
+        // what held the keyboard as it receded is given the keyboard back as it comes forward again: over the field
+        // of the menu's Find in Chat, which takes it meanwhile.
+        .onChange(of: env.nav.paneSwitcherOpen || env.nav.paneMenuOpen) { _, open in
             // Not the resign action sent to nil: a terminal performs no action but copy and paste, so it went past
             // the terminal up the responder chain and the keyboard stayed.
             guard open else { return }

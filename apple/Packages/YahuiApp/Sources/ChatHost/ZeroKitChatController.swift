@@ -182,6 +182,12 @@ import simd
     /// The current match was brought on screen by where its text is in its row, its line not drawn: the frames
     /// left in which to bring it by its line once drawn (`revealSearchMatch`).
     private var pendingSearchReveal = 0
+    /// The band the chat is read in (between what lies over its top and over its bottom) and its width, as the last
+    /// frame had them; whether that frame drew the current match whole in it; and whether the last frame before the
+    /// band began to change did (nil: no change since `searchBandSettled`).
+    private var lastSearchBand: SIMD3<Float>?
+    private var searchMatchInBand = false
+    private var searchMatchInBandBeforeChange: Bool?
 #if os(iOS)
     /// Find on touch: open or not, the text searched for and the count (the pane menu opens it, the find bar draws it).
     public let touchFind = ZeroKitTouchFind()
@@ -1900,7 +1906,7 @@ import simd
     /// The tail line under a diff held by reference while it is not read whole.
     private func diffTailH(_ df: ZeroKitChatTimeline.DiffFileEntry) -> Float {
         guard let body = df.content, timeline.contentTail(body.content) != nil else { return 0 }
-        return Self.readWaitLineH + 2
+        return readWaitLineH + 2
     }
 
     /// A message's blocks as selecting them copies: a body held by reference as the lines its card shows.
@@ -2403,9 +2409,38 @@ import simd
 
     /// The part of the view the conversation is read in (viewport points from its top): below what lies over the
     /// top (bars, the banner) and above what lies over the bottom (the message box or the find bar, the keyboard).
+    /// Notes, after a frame drew the current match, whether it is whole between what lies over the top and over the
+    /// bottom; at the first frame of a change of that band (the keyboard coming or going, the screen turning), whether
+    /// it was before the change.
+    private func noteSearchBand() {
+        let top = contentInsetTop + bannerSpaceAtLayout, bottom = lastViewportH - contentInsetBottom
+        let band = SIMD3<Float>(top, bottom, Float(lastLayoutWidth))
+        if let last = lastSearchBand, last != band, searchMatchInBandBeforeChange == nil {
+            searchMatchInBandBeforeChange = searchMatchInBand
+        }
+        lastSearchBand = band
+        searchMatchInBand = drawnSearchMatchRect.map { Float($0.minY) >= top - 1 && Float($0.maxY) <= bottom + 1 } ?? false
+    }
+
+    /// The band the chat is read in has come to rest after a change (the keyboard came or went, the screen turned):
+    /// the current match is brought back into it only if it was in it before the change. A reader who had scrolled
+    /// away from it stays where they are.
+    public func searchBandSettled(animated: Bool = true) {
+        defer { searchMatchInBandBeforeChange = nil }
+        guard searchMatchInBandBeforeChange == true else { return }
+        revealSearchMatch(animated: animated)
+    }
+
+    /// The reader moved the chat by hand: where the match was before a change of the band no longer counts (a band
+    /// change that has not settled yet, or one whose end was never told, does not bring it back after that).
+    public func searchReaderScrolled() { searchMatchInBandBeforeChange = nil }
+
+    /// The band the current match is brought into: below what lies over the top, above what lies over the bottom and
+    /// the Latest pill there (`drawLatestPillIfNeeded`: 28 tall, 10 above the bottom), which a find away from the end
+    /// shows.
     private var searchReadingBand: (top: Float, bottom: Float) {
         let top = contentInsetTop + bannerSpaceAtLayout + 12
-        return (top, max(top + 40, lastViewportH - contentInsetBottom - liveSpaceAtLayout - 12))
+        return (top, max(top + 40, lastViewportH - contentInsetBottom - liveSpaceAtLayout - 28 - 10 - 8))
     }
 
     /// How far into its row's text `match` is (0 at its start, 1 at its end).
@@ -3357,7 +3392,7 @@ import simd
         case .workRun:
             var h: Float = 28
             if foldWait(row) != nil {
-                h += Self.readWaitLineH + 4
+                h += readWaitLineH + 4
             } else if !row.isExpanded, let ws = row.workStatus {
                 if ws.singleLiveStep != nil { h += 24 }
                 if ws.moreLiveCount > 0 { h += 20 }
@@ -3373,7 +3408,7 @@ import simd
         case .toolCall(let tc):
             var h: Float = 26
             if itemDetailWait(row) != nil {
-                h += 3 + Self.readWaitLineH + 4
+                h += 3 + readWaitLineH + 4
             } else if row.isExpanded {
                 let detailW = max(120, innerW - 19)
                 h += 3 + measureToolDetailHeight(tc, entryId: row.entry.id, revision: row.entry.revision, signature: row.entry.contentSignature, detailW: detailW, zoom: zoom, palette: palette, atlas: atlas) + 6
@@ -3383,7 +3418,7 @@ import simd
         case .reasoning(_, _, let lines, _, _, _):
             var h: Float = 24
             if itemDetailWait(row) != nil {
-                h += 2 + Self.readWaitLineH + 4
+                h += 2 + readWaitLineH + 4
             } else if row.isExpanded && !lines.isEmpty {
                 let textW = max(120, innerW - 22)
                 let wrapped = wrappedToolLines(
@@ -3823,6 +3858,7 @@ import simd
                 pendingSearchReveal = 0
                 revealSearchMatch(animated: false, passesLeft: left)
             }
+            defer { noteSearchBand() }
             if let activeRect = activeSearchMatchHighlightRect(atlas: ctx.atlas) {
                 drawnSearchMatchRect = activeRect
                 let clipped = activeRect.intersection(rowClip)
@@ -4781,7 +4817,7 @@ import simd
                     // Read whole on open, then drawn as any diff.
                     wantContent(body.content, whole: true, atEnd: true)
                     drawContentTail(body, whole: true, what: "the diff", retryId: "content-retry:\(entryId):diff\(fIdx)", xPt: Float(xPt) + 10,
-                                    yPt: Float(cardRect.maxY) - Self.readWaitLineH - 1, alpha: alpha, ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
+                                    yPt: Float(cardRect.maxY) - readWaitLineH - 1, alpha: alpha, ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
                 }
                 ctx.addRect(cardRect, radiusPt: Float(DesignTokens.Radius.tool), fill: palette.codeBg, border: palette.line,
                             borderWidthPt: 0.75, opacity: alpha, continuous: true, clipPt: clip, layer: .cards)
@@ -4925,7 +4961,7 @@ import simd
 
     private func recapTailH(_ recap: ZeroKitChatTimeline.Recap) -> Float {
         guard let body = recap.content, timeline.contentTail(body.content) != nil else { return 0 }
-        return Self.readWaitLineH
+        return readWaitLineH
     }
 
     private func eventRowHeight(_ row: ZeroKitChatTimeline.DisplayRow, _ ev: ZeroKitChatTimeline.StatusEvent, widthPt: Float, zoom: Float,
@@ -5191,7 +5227,7 @@ import simd
                                     revision: String, widthPt: Float, zoom: Float, palette: ResolvedColors, atlas: GlyphAtlas?) -> Float {
         let view = resolvedView(view)
         let head = view.hasHeader ? Self.toolViewHeaderH : 0
-        let tail: Float = view.content.flatMap { timeline.contentTail($0.content) } != nil ? Self.readWaitLineH + 2 : 0
+        let tail: Float = view.content.flatMap { timeline.contentTail($0.content) } != nil ? readWaitLineH + 2 : 0
         guard view.kind == .plan else { return head + toolViewBoxHeight(view, zoom: zoom).bodyH + tail }
         return head + planDocumentHeight(planBlocks(view, tc), entryId: entryId, revision: revision, widthPt: widthPt, zoom: zoom,
                                          palette: palette, atlas: atlas) + tail
@@ -5218,7 +5254,7 @@ import simd
     /// A diff's body: the rows it shows, and its "Show more" bar while rows are left.
     private func diffBodyHeight(_ df: ZeroKitChatTimeline.DiffFileEntry, key: String, zoom: Float) -> Float {
         let shown = ZeroKitChatTimeline.diffShownRows(df.rows.count, extra: timeline.toolExtraRows[key] ?? 0)
-        let more: Float = shown < df.rows.count ? 26 : 0
+        let more: Float = shown < df.rows.count ? diffMoreBarH : 0
         return Self.toolRowsHeight(df.rows.prefix(shown), zoom: zoom) + 2 * Self.toolRowsPad(zoom) + more
     }
 
@@ -5350,7 +5386,7 @@ import simd
             if let body = view.content {
                 wantContent(body.content, whole: true, atEnd: true)
                 drawContentTail(body, whole: true, what: tc == nil ? "the payload" : nil, retryId: "content-retry:\(entryId):\(key)", xPt: Float(rect.minX) + 10,
-                                yPt: Float(rect.maxY) - Self.readWaitLineH - 1, alpha: alpha, ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
+                                yPt: Float(rect.maxY) - readWaitLineH - 1, alpha: alpha, ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
             }
             let blocks = planBlocks(view, tc)
             guard !blocks.isEmpty else { return }
@@ -5381,7 +5417,7 @@ import simd
             let atEnd = maxOff <= 0.5 || nestedDrawOffset("tool-scroll:\(entryId):\(key)", maxOffset: maxOff) >= maxOff - 60 * zoom
             wantContent(body.content, whole: false, atEnd: atEnd)
             drawContentTail(body, whole: false, retryId: "content-retry:\(entryId):\(key)", xPt: Float(rect.minX) + 10,
-                            yPt: Float(rect.maxY) - Self.readWaitLineH - 1, alpha: alpha, ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
+                            yPt: Float(rect.maxY) - readWaitLineH - 1, alpha: alpha, ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
         }
         guard box.bodyH > 0 else { return }
         if view.hasHeader {
@@ -5412,12 +5448,12 @@ import simd
     ) {
         let shown = ZeroKitChatTimeline.diffShownRows(df.rows.count, extra: timeline.toolExtraRows[key] ?? 0)
         let moreLabel = ZeroKitChatTimeline.diffMoreLabel(df.rows.count, shown: shown)
-        let rowsRect = CGRect(x: bodyRect.minX, y: bodyRect.minY, width: bodyRect.width, height: bodyRect.height - (moreLabel == nil ? 0 : 26))
+        let rowsRect = CGRect(x: bodyRect.minX, y: bodyRect.minY, width: bodyRect.width, height: bodyRect.height - (moreLabel == nil ? 0 : CGFloat(diffMoreBarH)))
         drawToolViewRows(df.rows.prefix(shown), key: "diff:\(key)", entryId: entryId, blockIndex: blockIndex, lineOrd: &lineOrd,
                          language: nil, twoColumns: true, bodyRect: rowsRect, scrollY: 0,
                          alpha: alpha, ctx: ctx, clip: clip, palette: palette, zoom: zoom, hoveredID: hoveredID)
         guard let moreLabel else { return }
-        let bar = CGRect(x: bodyRect.minX + 1, y: rowsRect.maxY, width: max(10, bodyRect.width - 2), height: 25)
+        let bar = CGRect(x: bodyRect.minX + 1, y: rowsRect.maxY, width: max(10, bodyRect.width - 2), height: CGFloat(diffMoreBarH) - 1)
         let moreId = "tool-more:\(key)"
         ctx.addRect(CGRect(x: bodyRect.minX, y: bar.minY, width: bodyRect.width, height: 0.75),
                     fill: palette.line, opacity: alpha * 0.75, clipPt: clip, layer: .cards)
@@ -5774,7 +5810,10 @@ import simd
     }
 
     /// The height of the line that says a read is on its way or could not be done.
-    static let readWaitLineH: Float = 24
+    /// A line under a card that may hold a control (Loading…, Couldn't load · Retry, how much of a body is read), and a
+    /// diff's "Show more" bar: on touch as tall as a finger's target, its words centred in it.
+    var readWaitLineH: Float { inputIdiom == .touch ? Float(ZeroKitTouchTargets.minimumSide) : 24 }
+    var diffMoreBarH: Float { inputIdiom == .touch ? Float(ZeroKitTouchTargets.minimumSide) : 26 }
 
     /// The height of an answer's ending line (at zoom 1).
     static let answerEndingH: Float = 22
@@ -5982,7 +6021,7 @@ import simd
                 let contentH = Float(wrapped.count) * diffLineH + 10
                 h += min(contentH, 210 * zoom)
             }
-            if turnChangeDiffWait(file) != nil { h += Self.readWaitLineH }
+            if turnChangeDiffWait(file) != nil { h += readWaitLineH }
             if model != nil { h += 24 }
         }
         if turnChangesFilesWait(chg) != nil {
@@ -6154,7 +6193,7 @@ import simd
                 if let wait = turnChangeDiffWait(file) {
                     drawReadWaitLine(wait, what: "the diff", retryId: "chg-retry:\(chg.turnId)",
                                      xPt: Float(cardRect.minX) + 14, yPt: curY, alpha: alpha, ctx: ctx, clip: rowClip, palette: palette, hoveredID: hoveredID)
-                    curY += Self.readWaitLineH
+                    curY += readWaitLineH
                 }
 
                 if model != nil {
@@ -6294,7 +6333,7 @@ import simd
                              palette: palette, hoveredID: hoveredID)
         case .partial(let read, let size, let atLimit):
             let f = { (n: UInt64) in ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) }
-            ctx.drawText(atLimit ? "Showing \(f(read)) of \(f(size))" : "Read \(f(read)) of \(f(size))", xPt: xPt, yPt: yPt + 4,
+            ctx.drawText(atLimit ? "Showing \(f(read)) of \(f(size))" : "Read \(f(read)) of \(f(size))", xPt: xPt, yPt: yPt + (readWaitLineH - 24) / 2 + 4,
                          role: .regular, sizePt: 11.5, color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
         }
     }
@@ -6312,21 +6351,25 @@ import simd
         palette: ResolvedColors,
         hoveredID: String?
     ) {
+        // The words where a 24 pt line has them, in the middle of the line's height; Retry takes the line's height.
+        let ty = yPt + (readWaitLineH - 24) / 2
         if wait == .failed {
             let prefix = (said ?? "Couldn't load \(what)") + " · "
-            let pw = ctx.drawText(prefix, xPt: xPt, yPt: yPt + 4, role: .regular, sizePt: 11.5,
+            let pw = ctx.drawText(prefix, xPt: xPt, yPt: ty + 4, role: .regular, sizePt: 11.5,
                                   color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
-            let rw = ctx.drawText("Retry", xPt: xPt + pw, yPt: yPt + 4, role: .medium, sizePt: 11.5,
+            let rw = ctx.drawText("Retry", xPt: xPt + pw, yPt: ty + 4, role: .medium, sizePt: 11.5,
                                   color: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
-            let retryRect = CGRect(x: CGFloat(xPt + pw - 2), y: CGFloat(yPt), width: CGFloat(rw + 4), height: 22)
+            let retryRect = inputIdiom == .touch
+                ? CGRect(x: CGFloat(xPt + pw - 2), y: CGFloat(yPt), width: CGFloat(rw + 4), height: CGFloat(readWaitLineH))
+                : CGRect(x: CGFloat(xPt + pw - 2), y: CGFloat(ty), width: CGFloat(rw + 4), height: 22)
             if hoveredID == retryId {
-                ctx.addRect(CGRect(x: CGFloat(xPt + pw), y: CGFloat(yPt + 18), width: CGFloat(rw), height: 1),
+                ctx.addRect(CGRect(x: CGFloat(xPt + pw), y: CGFloat(ty + 18), width: CGFloat(rw), height: 1),
                             fill: palette.link, opacity: alpha, clipPt: clip, layer: .cards)
             }
             registerHit(ctx, HitRegion(id: retryId, rectPt: retryRect, clipRectPt: clip, zOrder: 8, role: .button, label: "Retry"))
             interactiveHitIds.insert(retryId)
         } else {
-            ctx.drawText("Loading…", xPt: xPt, yPt: yPt + 4, role: .regular, sizePt: 11.5,
+            ctx.drawText("Loading…", xPt: xPt, yPt: ty + 4, role: .regular, sizePt: 11.5,
                          color: palette.textSecondary, opacity: alpha, clipPt: clip, layer: .cards)
         }
     }
