@@ -47,7 +47,7 @@ final class LinkConversation: ConversationHandle, @unchecked Sendable {
 
 /// A right-click on a link in the transcript puts the link's items first (`LinkRules.menu`), then the menu as it is
 /// without a link; a file link adds Show Changes when its workspace's Changes list it. A file link whose text is
-/// shorter than its address shows the address as the system's tooltip.
+/// shorter than its address has the address as its label (`ZeroKitHoverTipTests` for how the label shows).
 @Suite("ZeroKit link menu", .serialized)
 @MainActor
 struct ZeroKitLinkMenuTests {
@@ -211,13 +211,13 @@ struct ZeroKitLinkMenuTests {
         #expect(f.controller.linkToolTipText("https://example.com/docs", label: "the docs") == nil)
 
         f.controller.handleHover(id: file.id, pointerPt: CGPoint(x: file.rectPt.midX, y: file.rectPt.midY))
-        #expect(f.controller.linkToolTip?.id == file.id)
-        #expect(f.controller.linkToolTip?.text == "/Users/example/project/src/a.rs")
+        #expect(f.controller.hoverTip?.id == file.id)
+        #expect(f.controller.hoverTip?.text == "/Users/example/project/src/a.rs")
         f.controller.handleHover(id: web.id, pointerPt: CGPoint(x: web.rectPt.midX, y: web.rectPt.midY))
-        #expect(f.controller.linkToolTip == nil, "a web link has none")
+        #expect(f.controller.hoverTip == nil, "a web link has none")
         f.controller.handleHover(id: file.id, pointerPt: CGPoint(x: file.rectPt.midX, y: file.rectPt.midY))
         f.controller.handleHover(id: nil, pointerPt: nil)
-        #expect(f.controller.linkToolTip == nil, "off the link, the tooltip goes")
+        #expect(f.controller.hoverTip == nil, "off the link, the label goes")
     }
 }
 #endif

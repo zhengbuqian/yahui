@@ -132,6 +132,7 @@ extension ZeroKitChatController {
     }
 
     public func handlePointerDown(pointPt: CGPoint, clickCount: Int, modifiers: KeyModifiers) -> Bool {
+        hideHoverTip()
         if lastScrollbarThumb.height > 1 && lastScrollbarThumb.insetBy(dx: -5, dy: -4).contains(pointPt) {
             isDraggingScrollbar = true
             scrollbarGrabOffsetY = pointPt.y - lastScrollbarThumb.minY
@@ -242,27 +243,39 @@ extension ZeroKitChatController {
         lastPointerPt = pointerPt
         if id != lastHoverID {
             lastHoverID = id
-            updateLinkToolTip(id)
+            if let id, let raw = actionLinks[id],
+               let tip = linkToolTipText(raw, label: canvasView?.lastScene?.hitRegions.first(where: { $0.id == id })?.label) {
+                beginHoverTip(id: id, text: tip)
+            } else {
+                hideHoverTip()
+            }
             requestRender()
         }
         updatePointer(at: pointerPt, hoveredID: id)
     }
 
-    /// A file link shows its full path as the system's tooltip when its text is shorter. The tooltip's rect is set
-    /// only when the hovered region changes, never per frame.
-    func updateLinkToolTip(_ id: String?) {
-        if let old = linkToolTip {
-            canvasView?.removeToolTip(old.tag)
-            linkToolTip = nil
-        }
-        guard let id, let raw = actionLinks[id], let canvas = canvasView,
-              let region = canvas.lastScene?.hitRegions.first(where: { $0.id == id }),
-              let tip = linkToolTipText(raw, label: region.label) else { return }
-        let text = tip as NSString
-        linkToolTip = (id, text, canvas.addToolTip(region.rectPt, owner: text, userData: nil))
+    /// The window lost key status (or an interaction is aborted): a link's label goes.
+    public func cancelActiveGestures() {
+        hideHoverTip()
     }
 
-    /// The tooltip of a link drawn as `label`: a file link's address (`LinkRules.address`) when the label does not
+    /// While a link's label waits or shows, a key pressed anywhere in the app hides it: the keyboard is mostly in the
+    /// message box, not the canvas.
+    func watchKeysForHoverTip() {
+        guard hoverTipKeyMonitor == nil else { return }
+        hoverTipKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            MainActor.assumeIsolated { self?.hideHoverTip() }
+            return event
+        }
+    }
+
+    func stopWatchingKeysForHoverTip() {
+        guard let monitor = hoverTipKeyMonitor else { return }
+        NSEvent.removeMonitor(monitor)
+        hoverTipKeyMonitor = nil
+    }
+
+    /// The label of a link drawn as `label` (`beginHoverTip`): a file link's address (`LinkRules.address`) when the label does not
     /// show all of it; nil for any other link.
     func linkToolTipText(_ raw: String, label: String?) -> String? {
         guard case .file(let path) = LinkRules.classify(raw, forwards: { _ in false }) else { return nil }
@@ -335,6 +348,7 @@ extension ZeroKitChatController {
         isStatelessPrecise: Bool,
         viewportPt: CGSize
     ) {
+        hideHoverTip()
         pacing.scrollEvent(momentum: isPrecise && isMomentum)
         lastScrollWasPrecise = isPrecise
         collapseMayRestoreAutoFollow = false
@@ -506,6 +520,7 @@ extension ZeroKitChatController {
     }
 
     public func contextMenu(at pointPt: CGPoint, hit: HitRegion?, defaultMenu: NSMenu?) -> NSMenu? {
+        hideHoverTip()
         let menu = NSMenu(title: "Chat")
         let useMarkdown = model?.preferences.copyMarkdown ?? true
         if let hit, let raw = actionLinks[hit.id] {

@@ -597,7 +597,7 @@ import simd
     static let lineWait: TimeInterval = 30
     /// The bubbles (by row id) of sends the live state said working after: their line follows the live state.
     private var workedSends: Set<String> = []
-    /// The time the hand-over and the line's bound are measured by.
+    /// The time the hand-over, the line's bound and a link label's wait are measured by.
     var clock: () -> Date = { Date() }
     private var handOverWake: DispatchWorkItem?
     private var userAttachmentPaths: [String: String] = [:]
@@ -1436,6 +1436,7 @@ import simd
             if showFrameRate { drawTopStatusBadge(ctx: ctx, vpRect: vpRect, palette: palette) }
             drawLatestPillIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette, hoveredID: hoveredID)
             drawScrollbarIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette)
+            drawHoverTip(ctx: ctx, vpRect: vpRect, palette: palette, zoom: zoom)
         }
         if !heldHitRegions.isEmpty {
             for region in ZeroKitTouchTargets.sized(heldHitRegions, inline: heldInlineHitIDs) { ctx.registerHit(region) }
@@ -2151,6 +2152,7 @@ import simd
         cancelled: Bool,
         viewportPt: CGSize
     ) {
+        hideHoverTip()
         guard !cancelled else { return }
         let maxX = horizontalMaxOffsets[zoneID] ?? 0
         guard maxX > 1 else { return }
@@ -2492,10 +2494,14 @@ import simd
 
 #if os(macOS)
     lazy var menuTarget = ZeroKitChatMenuTarget(controller: self)
-    /// The tooltip over the hovered file link (`updateLinkToolTip`): the link's hit id, its text (the view holds a
-    /// tooltip's owner weakly, so it is kept here) and the view's tag for it.
-    var linkToolTip: (id: String, text: NSString, tag: NSView.ToolTipTag)?
+    /// The key monitor that hides a link's label (`watchKeysForHoverTip`), while one waits or shows.
+    var hoverTipKeyMonitor: Any?
 #endif
+    /// The label of the link the pointer rests on (`ZeroKitChatController+HoverTip`), from the pointer coming onto it.
+    var hoverTip: ZeroKitHoverTip?
+    /// The label as the last frame drew it: its text and frame; nil: none drawn.
+    var drawnHoverTip: (text: String, rectPt: CGRect)?
+    var hoverTipWake: DispatchWorkItem?
     /// Whether a link's file is in its workspace's Changes (a file link's Show Changes); nil: the model answers.
     var linkHasChange: (@MainActor (String) async -> Bool)?
 
@@ -5289,7 +5295,7 @@ import simd
     }
 
     /// `text` cut in the middle to fit `maxW`: a path keeps its start and its file name.
-    private func middleTruncated(_ text: String, maxW: Float, role: FontRole, sizePt: CGFloat, atlas: GlyphAtlas) -> String {
+    func middleTruncated(_ text: String, maxW: Float, role: FontRole, sizePt: CGFloat, atlas: GlyphAtlas) -> String {
         guard Float(atlas.measureWidth(text: text, role: role, sizePt: sizePt)) > maxW else { return text }
         let chars = Array(text)
         var lo = 0, hi = chars.count
@@ -7957,8 +7963,11 @@ import simd
                      color: palette.textSecondary, clipPt: vpRect, layer: .overlay)
     }
 
+    /// Whether the Latest pill is drawn: the conversation is read away from its end.
+    var showsLatestPill: Bool { !isDocument && !isAutoFollow && (scroll.maxOffset - scroll.offset) > 24 }
+
     private func drawLatestPillIfNeeded(ctx: RenderContext, vpRect: CGRect, palette: ResolvedColors, hoveredID: String?) {
-        guard !isDocument && !isAutoFollow && (scroll.maxOffset - scroll.offset) > 24 else { return }
+        guard showsLatestPill else { return }
         let label = "↓ Latest"
         let w = Float(ctx.atlas.measureWidth(text: label, role: .semibold, sizePt: 12)) + 24
         let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: vpRect.maxY - CGFloat(contentInsetBottom + liveSpaceAtLayout) - 28 - 10,
