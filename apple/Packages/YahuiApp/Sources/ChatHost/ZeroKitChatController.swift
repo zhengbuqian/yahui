@@ -87,6 +87,16 @@ import simd
     var sessionActions: [String: SessionAction] = [:]
     /// The space the banner took at the last layout (the rows start below it).
     var bannerSpaceAtLayout: Float = 0
+    /// The actions of the live rows drawn in the last frame, by hit id.
+    var liveActions: [String: LiveAction] = [:]
+    /// The live row opened into its card (one at a time), and for the goal which goal it was.
+    var liveOpen: ZeroKitLiveRowKind?
+    var liveOpenGoal: String?
+    /// The space the live rows took over the message box at the last layout.
+    var liveSpaceAtLayout: Float = 0
+    /// A call to bring into view once laid out (a task's launch), and the call lit up until a time.
+    var pendingLiveJump: String?
+    var liveJumpFlash: (rowId: String, until: Date)?
 
     public var theme: Theme = Theme.system(for: .dark)
     public var messageWidth: MessageWidth = .standard
@@ -385,7 +395,7 @@ import simd
     private(set) var rowsGeneration = 0
     /// The rows' indices by id, built when first asked after a change of the rows.
     var rowIndexByID: [String: Int]?
-    private var rowTopY: [Float] = []
+    var rowTopY: [Float] = []
     private var rowHeights: [Float] = []
     private var rowAlphas: [Float] = []
     private var cachedPaletteEntry: (themeId: String, isLight: Bool, colors: ResolvedColors)?
@@ -401,9 +411,9 @@ import simd
     private var pendingDeferredRowIds: Set<String> = []
     private var lastViewportPt: CGSize = CGSize(width: 480, height: 400)
     private var lastPaletteSnapshot: ResolvedColors?
-    private var lastViewportH: Float = 400
+    var lastViewportH: Float = 400
     var lastAtlas: GlyphAtlas?
-    private var anchoredRowID: String?
+    var anchoredRowID: String?
     private var anchoredRowScreenY: Float = 0
     private var pendingRestorePosition: SavedReadingPosition?
     private var lastSavedPositionJSON: String?
@@ -600,6 +610,7 @@ import simd
         let result = ZeroKitTaskDismissal.due(tasks: timeline.header.tasks, dismissed: dismissed, firstSeen: &taskDoneSeen, now: current)
         if !result.due.isEmpty {
             model.chats.dismissTasks(result.due, machineId: machineId, conversationId: convId)
+            requestRender(immediateWake: true)
         }
         guard let next = result.next else { return }
         nextAutoDismissAt = next
@@ -1259,7 +1270,10 @@ import simd
             lastPaletteSnapshot = palette
             let zoom = Float(max(70, min(200, zoomPercent))) / 100.0
 
+            // The live rows came, went or opened: the rows are laid out again above them in this frame.
+            if liveDockSpace(widthPt: lastLayoutWidth) != liveSpaceAtLayout { timeline.bumpLayoutRevision() }
             recomputeLayoutIfNeeded(widthPt: layoutWidth, viewportPt: viewportPt, palette: palette, atlas: ctx.atlas)
+            applyPendingLiveJump()
             resolveTouchSelection()
 
             let clip = vpRect
@@ -1278,6 +1292,8 @@ import simd
                 )
             }
             if launch == nil { drawBanner(ctx: ctx, vpRect: vpRect, colRect: colRect, palette: palette, zoom: zoom) }
+            liveActions.removeAll(keepingCapacity: true)
+            drawLiveDock(ctx: ctx, vpRect: vpRect, colRect: colRect, palette: palette, zoom: zoom, hoveredID: hoveredID)
 
             if showFrameRate { drawTopStatusBadge(ctx: ctx, vpRect: vpRect, palette: palette) }
             drawLatestPillIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette, hoveredID: hoveredID)
@@ -1447,6 +1463,10 @@ import simd
         }
         if let act = sessionActions[id] {
             handleSessionAction(act, id: id)
+            return
+        }
+        if let act = liveActions[id] {
+            handleLiveAction(act)
             return
         }
         if let req = pendingRequestCards[id] {
@@ -1845,7 +1865,7 @@ import simd
     /// The content's height the host last took (-1: none yet).
     private var externalContentHeight: Float = -1
     /// Where the host's scroll view is to go by its own animation (the Latest pill, or the end while following).
-    private var externalTarget: Float?
+    var externalTarget: Float?
     /// The end (`scroll.maxOffset`) before the last layout: how far the end moved, for `holdBottom`.
     private var endBeforeLayout: Float = 0
     /// The bottom inset the last layout had: following, the end stays on screen as it changes (the keyboard moving).
@@ -2251,7 +2271,7 @@ import simd
     /// top (bars, the banner) and above what lies over the bottom (the message box or the find bar, the keyboard).
     private var searchReadingBand: (top: Float, bottom: Float) {
         let top = contentInsetTop + bannerSpaceAtLayout + 12
-        return (top, max(top + 40, lastViewportH - contentInsetBottom - 12))
+        return (top, max(top + 40, lastViewportH - contentInsetBottom - liveSpaceAtLayout - 12))
     }
 
     /// How far into its row's text `match` is (0 at its start, 1 at its end).
@@ -2845,7 +2865,9 @@ import simd
         if !showsRequestsInNativeDock && !timeline.header.requests.isEmpty {
             curY += Float(timeline.header.requests.count) * 76 + 12
         }
-        totalContentH = curY + 24 + contentInsetBottom
+        let liveSpace = liveDockSpace(widthPt: lastLayoutWidth)
+        liveSpaceAtLayout = liveSpace
+        totalContentH = curY + 24 + contentInsetBottom + liveSpace
         let viewportH = max(40, Float(viewportPt.height))
         let heightChanged = abs(viewportH - scroll.viewportExtent) > 0.5
         let held = scroll.offset
@@ -2859,8 +2881,8 @@ import simd
             scroll.offset = isOffsetExternal ? max(0, held + bannerDelta) : min(scroll.maxOffset, max(0, held + bannerDelta))
         }
         // Following, the end stays on screen in the same frame as the view's height or its bottom inset changes.
-        let insetChanged = contentInsetBottom != insetBottomAtLayout
-        insetBottomAtLayout = contentInsetBottom
+        let insetChanged = contentInsetBottom + liveSpace != insetBottomAtLayout
+        insetBottomAtLayout = contentInsetBottom + liveSpace
         if (heightChanged || insetChanged) && isAutoFollow { holdBottom() }
     }
 
@@ -3644,6 +3666,7 @@ import simd
                 zoom: zoom,
                 hoveredID: hoveredID
             )
+            if liveJumpFlash?.rowId == row.id { drawLiveJumpFlash(rowId: row.id, rect: rowRect, ctx: ctx, clip: rowClip, palette: palette) }
         }
 
         drawnSearchMatchRect = nil
@@ -5548,7 +5571,8 @@ import simd
         dotSize: Float,
         color: SIMD4<Float>,
         alpha: Float,
-        clip: CGRect
+        clip: CGRect,
+        layer: RenderLayer = .cards
     ) {
         let extent = CGFloat(radius + dotSize)
         liveMotion.drewEveryFrame(CGRect(x: CGFloat(centerX) - extent, y: CGFloat(centerY) - extent, width: extent * 2, height: extent * 2),
@@ -5567,7 +5591,7 @@ import simd
                 width: CGFloat(dotSize),
                 height: CGFloat(dotSize)
             )
-            ctx.addRect(r, radiusPt: dotSize * 0.5, fill: color, opacity: alpha * fade, clipPt: clip, layer: .cards)
+            ctx.addRect(r, radiusPt: dotSize * 0.5, fill: color, opacity: alpha * fade, clipPt: clip, layer: layer)
         }
     }
 
@@ -7719,7 +7743,7 @@ import simd
         guard !isDocument && !isAutoFollow && (scroll.maxOffset - scroll.offset) > 24 else { return }
         let label = "↓ Latest"
         let w = Float(ctx.atlas.measureWidth(text: label, role: .semibold, sizePt: 12)) + 24
-        let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: vpRect.maxY - CGFloat(contentInsetBottom) - 28 - 10,
+        let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: vpRect.maxY - CGFloat(contentInsetBottom + liveSpaceAtLayout) - 28 - 10,
                           width: CGFloat(w), height: 28)
         let isHover = hoveredID == "latest-pill"
         ctx.addSoftShadow(pill, radiusPt: 14, sigmaPt: 6, offsetYPt: 2,

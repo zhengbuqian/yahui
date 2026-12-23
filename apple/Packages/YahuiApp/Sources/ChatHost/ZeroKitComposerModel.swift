@@ -131,6 +131,11 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     @ObservationIgnored public var launchName: ((String) -> String?)?
     /// A sub-agent row of the tasks sheet: its conversation, its name and its state, to be shown.
     @ObservationIgnored public var onOpenTask: ((_ conversationId: String, _ title: String, _ state: String?) -> Void)?
+    /// Finished tasks dismissed from the tasks sheet, by their dismissal keys.
+    @ObservationIgnored public var onDismissTasks: (([String]) -> Void)?
+    /// The call that launched a task (by id) brought into view; `taskJumps`: whether the conversation has it loaded.
+    @ObservationIgnored public var onJumpToTask: ((String) -> Void)?
+    @ObservationIgnored public var taskJumps: ((String) -> Bool)?
     /// The state of the sub-agent being shown changed.
     @ObservationIgnored public var onTaskState: ((_ conversationId: String, _ state: String?) -> Void)?
 
@@ -566,7 +571,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     }
 
     /// A duration in words: "<1s", "40s", "2m 05s", "1h 05m", "2d 3h".
-    static func duration(_ ms: Int) -> String {
+    nonisolated static func duration(_ ms: Int) -> String {
         if ms < 1000 { return "<1s" }
         let s = Int((Double(ms) / 1000).rounded())
         if s < 60 { return "\(s)s" }
@@ -624,7 +629,8 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
             return ["id": t.id, "name": taskName(t), "kind": nul(t.kind), "kindLabel": Self.taskKind(t.kind), "state": nul(t.state),
                     "group": group, "since": group == "running" ? nul(t.startedAt) : NSNull(),
                     "duration": group == "done" ? nul(t.durationMs.map(Self.duration)) : NSNull(),
-                    "child": nul(t.childConversationId), "parent": depth > 0 ? nul(t.parentTaskId) : NSNull()]
+                    "child": nul(t.childConversationId), "parent": depth > 0 ? nul(t.parentTaskId) : NSNull(),
+                    "dismissable": group == "done", "jump": taskJumps?(t.id) ?? false]
         }
         return ["running": shown.filter { Self.taskGroup($0) == "running" }.count, "rows": rows] as [String: Any]
     }
@@ -1005,6 +1011,21 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
 
     /// The sub-agent sheet opened from here closed.
     public func taskSheetClosed() { shownTask = nil }
+
+    /// A finished task of the sheet dismissed, with the finished rows drawn beneath it.
+    public func dismissTask(_ id: String) {
+        let keys = ZeroKitTaskDismissal.keysWith(id, in: Self.taskList(ZeroKitTaskDismissal.shown(header.tasks, dismissed: dismissed)))
+        if !keys.isEmpty { onDismissTasks?(keys) }
+    }
+
+    /// Every finished task dismissed (Dismiss Completed, Dismiss All when all have finished).
+    public func dismissFinishedTasks() {
+        let keys = ZeroKitTaskDismissal.shown(header.tasks, dismissed: dismissed).filter(\.isDone).map(ZeroKitTaskDismissal.key)
+        if !keys.isEmpty { onDismissTasks?(keys) }
+    }
+
+    /// The call that launched a task, brought into view in the conversation and lit up.
+    public func jumpToTask(_ id: String) { onJumpToTask?(id) }
 
     /// Text dropped on the box, at the draft's end: a quote as a Markdown quote.
     public func dropText(_ text: String, quote: Bool) {

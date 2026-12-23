@@ -24,6 +24,15 @@ extension ZeroKitChatController: SubagentSheetOpener {
             self.openSubagentSheet(child, title: title, state: self.timeline.header.tasks.first { $0.childConversationId == child }?.state)
         }
         composer.onTaskState = { child, state in SubagentSheets.shared.setState(child, state) }
+        composer.onDismissTasks = { [weak self] keys in
+            guard let self, let model = self.model, let conversation = self.session?.conversationId else { return }
+            model.chats.dismissTasks(keys, machineId: self.machineId, conversationId: conversation)
+        }
+        composer.onJumpToTask = { [weak self] id in self?.handleLiveAction(.jumpToTask(id)) }
+        composer.taskJumps = { [weak self] id in
+            guard let self, let t = self.timeline.header.tasks.first(where: { $0.id == id }) else { return false }
+            return self.liveJumpTarget(t) != nil
+        }
         composer.dismissedOf = { [weak self] in
             guard let self, let model = self.model, let conversation = self.session?.conversationId else { return [] }
             return model.chats.dismissedTasks(machineId: self.machineId, conversationId: conversation)

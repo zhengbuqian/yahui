@@ -632,6 +632,8 @@ public final class ZeroKitChatTimeline {
         public let durationMs: Int?
         public let toolCalls: Int?
         public let tokens: Int?
+        /// What it does now (`progress.current`).
+        public var current: String? = nil
 
         public var isRunning: Bool {
             state == "running" || state == "pending" || state == "in_progress"
@@ -826,6 +828,12 @@ public final class ZeroKitChatTimeline {
         public var queue: [ZeroKitQueuedMessage] = []
         /// The usage meter's names of limit windows (the header's `window_names`).
         public var windowNames: [String: String] = [:]
+        /// The agent's goal (`live.goal`).
+        public var goal: ZeroKitGoal?
+        /// Wakeups and schedules (`live.schedules`), soonest first.
+        public var schedules: [ZeroKitSchedule] = []
+        /// The agent's plan or todo list (`live.plan`), with at least one step.
+        public var plan: ZeroKitPlan?
     }
 
     public struct DisplayRow: Identifiable, Equatable, Sendable {
@@ -875,6 +883,10 @@ public final class ZeroKitChatTimeline {
     public private(set) var closedReason: String?
 
     public private(set) var expandedWorkIds: Set<String> = []
+    /// The fold each loaded member of a work fold is listed in, by the member's id, as the last `visibleRows` built it.
+    public private(set) var foldOfMember: [String: String] = [:]
+    /// The fold and the call of a loaded launch whose `display.task_id` names a task, by the task's id.
+    public private(set) var foldOfTaskLaunch: [String: (fold: String, call: String)] = [:]
     public private(set) var expandedItemIds: Set<String> = []
     public private(set) var expandedCodeBlockKeys: Set<String> = []
     public private(set) var expandedTurnChangesIds: Set<String> = []
@@ -1170,6 +1182,8 @@ public final class ZeroKitChatTimeline {
         if let cached = cachedVisibleRows {
             return cached
         }
+        foldOfMember = [:]
+        foldOfTaskLaunch = [:]
 
         // Items the display settings leave out go before grouping: no row, no fold of their own, not counted.
         let entries = showUnrenderable && showHooks ? orderedEntries : orderedEntries.filter(isShown)
@@ -1487,6 +1501,10 @@ public final class ZeroKitChatTimeline {
                 workStatus: foldStatus
             ))
 
+            for m in memberEntries {
+                foldOfMember[m.id] = foldId
+                if case .toolCall = m.kind, let tid = m.subagentTarget?.taskId, foldOfTaskLaunch[tid] == nil { foldOfTaskLaunch[tid] = (foldId, m.id) }
+            }
             if isFoldExpanded {
                 for m in memberEntries {
                     rows.append(DisplayRow(
@@ -1960,7 +1978,8 @@ public final class ZeroKitChatTimeline {
                         startedAt: t["started_at"] as? String,
                         durationMs: t["duration_ms"] as? Int,
                         toolCalls: prog?["tool_calls"] as? Int,
-                        tokens: prog?["tokens"] as? Int
+                        tokens: prog?["tokens"] as? Int,
+                        current: prog?["current"] as? String
                     )
                 }
             } else {
@@ -1976,6 +1995,9 @@ public final class ZeroKitChatTimeline {
                 (a["state"] as? String).map { ZeroKitAuth(state: $0, detail: a["detail"] as? String) }
             }
             header.queue = ((live["queue"] as? [[String: Any]]) ?? []).enumerated().compactMap { ZeroKitQueuedMessage.parse($1, index: $0) }
+            header.goal = (live["goal"] as? [String: Any]).map(ZeroKitGoal.parse)
+            header.schedules = ZeroKitSchedule.parse(live["schedules"] as? [[String: Any]] ?? [])
+            header.plan = (live["plan"] as? [String: Any]).flatMap(ZeroKitPlan.parse)
             if prevWorking != header.isWorking || prevTasks != header.tasks || prevReqs != header.requests {
                 invalidateVisibleRows()
             }
@@ -1990,6 +2012,9 @@ public final class ZeroKitChatTimeline {
             header.banner = nil
             header.auth = nil
             header.queue = []
+            header.goal = nil
+            header.schedules = []
+            header.plan = nil
             if hadLive { invalidateVisibleRows() }
         }
 

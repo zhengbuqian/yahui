@@ -1,0 +1,168 @@
+import Foundation
+
+/// The live rows over the message box, without any drawing: the agent's goal (`live.goal`), its wakeups and
+/// schedules (`live.schedules`), its plan (`live.plan`) and its tasks (`live.tasks`). One family, stacked in this
+/// order, each replaced whole with the live state.
+public enum ZeroKitLiveRowKind: String, CaseIterable, Sendable {
+    case goal, schedules, plan, tasks
+}
+
+/// The agent's goal: its status, objective, tokens and time used, when it was set.
+public struct ZeroKitGoal: Equatable, Sendable {
+    public var status: String
+    public var objective: String
+    public var tokensUsed: Int?
+    public var tokenBudget: Int?
+    public var timeUsedS: Double?
+    public var setAt: String?
+
+    public enum Tone: Equatable, Sendable { case plain, attention, ok, fail }
+
+    static func parse(_ g: [String: Any]) -> ZeroKitGoal {
+        let status = (g["status"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "active"
+        return ZeroKitGoal(status: status, objective: g["objective"] as? String ?? "",
+                           tokensUsed: (g["tokens_used"] as? NSNumber)?.intValue, tokenBudget: (g["token_budget"] as? NSNumber)?.intValue,
+                           timeUsedS: (g["time_used_s"] as? NSNumber)?.doubleValue, setAt: g["set_at"] as? String)
+    }
+
+    /// The goal's word, its tone and the reason a stop has; a status not known here is said as it is.
+    public var words: (title: String, tone: Tone, why: String?) {
+        switch status {
+        case "active": ("Goal", .plain, nil)
+        case "paused": ("Goal paused", .attention, nil)
+        case "met": ("Goal met", .ok, nil)
+        case "blocked": ("Goal blocked", .fail, nil)
+        case "failed": ("Goal failed", .fail, nil)
+        case "budget_limited": ("Goal stopped", .fail, "token budget reached")
+        case "usage_limited": ("Goal stopped", .fail, "usage limit reached")
+        default: ("Goal · \(status)", .plain, nil)
+        }
+    }
+
+    /// Time and tokens used: "12m 05s · 40k / 200k".
+    public var facts: String {
+        let k = { (n: Int) in n >= 1000 ? "\(Int((Double(n) / 1000).rounded()))k" : "\(n)" }
+        var parts: [String] = []
+        if let t = timeUsedS, t > 0 { parts.append(ZeroKitComposerModel.duration(Int(t * 1000))) }
+        if let used = tokensUsed, used > 0 { parts.append(k(used) + (tokenBudget.map { " / " + k($0) } ?? "")) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Neither active nor paused: the agent no longer pursues it, and it can be dismissed.
+    public var dismissable: Bool { status != "active" && status != "paused" }
+
+    /// The goal as dismissed, kept with the conversation's dismissed tasks: its state, when it was set and its
+    /// objective (hashed), so the same goal in another state, or a goal set again, shows again. The same key on every
+    /// client of the conversation.
+    public var key: String {
+        var h: UInt32 = 0x811c_9dc5
+        for u in objective.unicodeScalars { h ^= u.value; h = h &* 0x0100_0193 }
+        return "goal:\(status):\(setAt ?? ""):\(String(h, radix: 36))"
+    }
+
+    /// The goal whatever its state: an open goal stays open while its state changes.
+    var identity: String { "\(setAt ?? "")|\(objective)" }
+}
+
+/// A wakeup or a cron schedule the conversation set up.
+public struct ZeroKitSchedule: Equatable, Sendable, Identifiable {
+    public var id: String
+    public var kind: String?
+    public var label: String?
+    public var nextAt: String?
+    public var recurring: Bool?
+    public var expression: String?
+
+    /// Soonest first; one without a next time last.
+    static func parse(_ list: [[String: Any]]) -> [ZeroKitSchedule] {
+        let all = list.enumerated().map { i, s in
+            ZeroKitSchedule(id: s["id"] as? String ?? "s\(i)", kind: s["kind"] as? String, label: s["label"] as? String,
+                            nextAt: s["next_at"] as? String, recurring: s["recurring"] as? Bool, expression: s["expression"] as? String)
+        }
+        let at = { (s: ZeroKitSchedule) in s.nextAt.flatMap(ZeroKitBanner.date) ?? .distantFuture }
+        return all.enumerated().sorted { a, b in at(a.element) != at(b.element) ? at(a.element) < at(b.element) : a.offset < b.offset }.map(\.element)
+    }
+
+    /// When it runs next: the time today, else its date and time; nil when not known.
+    public func when(now: Date, calendar: Calendar = .current) -> String? {
+        guard let d = nextAt.flatMap(ZeroKitBanner.date) else { return nil }
+        let time = ZeroKitBanner.clockTime(d)
+        if calendar.isDate(d, inSameDayAs: now) { return time }
+        let f = DateFormatter()
+        f.calendar = calendar
+        f.setLocalizedDateFormatFromTemplate("MMMd")
+        return "\(f.string(from: d)) \(time)"
+    }
+
+    /// "Next: 14:30", or "Scheduled" when the next time is not known.
+    public func head(now: Date) -> String { when(now: now).map { "Next: \($0)" } ?? "Scheduled" }
+
+    /// What runs: its label, else its schedule, else its kind in words.
+    public var name: String {
+        if let l = label, !l.isEmpty { return l }
+        if let e = expression, !e.isEmpty { return e }
+        return kind == "wakeup" ? "Wakeup" : "Schedule"
+    }
+
+    /// Its raw schedule and whether it repeats, where the label is not already that schedule.
+    public var detail: String {
+        var parts: [String] = []
+        if let e = expression, !e.isEmpty, e != name { parts.append(e) }
+        if let r = recurring { parts.append(r ? "recurring" : "once") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The agent's plan or todo list: `todo` (the whole list each time) or `tasks` (built item by item).
+public struct ZeroKitPlan: Equatable, Sendable {
+    public struct Step: Equatable, Sendable {
+        public var content: String
+        public var status: String
+        public var activeForm: String?
+    }
+
+    public var kind: String
+    public var steps: [Step]
+    public var explanation: String?
+
+    static func parse(_ p: [String: Any]) -> ZeroKitPlan? {
+        let steps = (p["entries"] as? [[String: Any]] ?? []).map { e in
+            Step(content: e["content"] as? String ?? "", status: e["status"] as? String ?? "pending", activeForm: e["active_form"] as? String)
+        }
+        guard !steps.isEmpty else { return nil }
+        return ZeroKitPlan(kind: p["kind"] as? String ?? "todo", steps: steps, explanation: p["explanation"] as? String)
+    }
+
+    public var done: Int { steps.filter { $0.status == "completed" }.count }
+    public var skipped: Int { steps.filter { $0.status == "skipped" || $0.status == "cancelled" }.count }
+    /// The step under way.
+    public var nowIndex: Int? { steps.firstIndex { $0.status == "in_progress" } }
+    public var finished: Bool { steps.allSatisfy { ["completed", "skipped", "cancelled"].contains($0.status) } }
+    public var kindWord: String { kind == "tasks" ? "Tasks" : "Plan" }
+
+    /// The row's title and what follows it: the step under way, else how far it is.
+    public var words: (title: String, detail: String) {
+        let total = steps.count
+        if finished { return (kindWord, "All done · \(done) of \(total)" + (skipped > 0 ? ", \(skipped) skipped" : "")) }
+        if let i = nowIndex {
+            let s = steps[i]
+            return ("Step \(i + 1) of \(total)", (s.activeForm.flatMap { $0.isEmpty ? nil : $0 }) ?? s.content)
+        }
+        return (kindWord, "\(done) of \(total) done")
+    }
+}
+
+extension ZeroKitTaskDismissal {
+    /// The keys a finished task's dismissal takes: its own and those of the rows drawn beneath it (all finished, by
+    /// the nesting rule). `list`: the tasks as drawn, each with its depth.
+    static func keysWith(_ id: String, in list: [(task: ZeroKitChatTimeline.LiveTaskItem, depth: Int)]) -> [String] {
+        guard let i = list.firstIndex(where: { $0.task.id == id }), list[i].task.isDone else { return [] }
+        var keys = [key(list[i].task)]
+        var j = i + 1
+        while j < list.count && list[j].depth > list[i].depth {
+            if list[j].task.isDone { keys.append(key(list[j].task)) }
+            j += 1
+        }
+        return keys
+    }
+}

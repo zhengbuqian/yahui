@@ -103,7 +103,6 @@ public struct ZeroKitChatPaneContent: View {
     @State private var verifyNote: String?
     @State private var isDropTargeted = false
     @State private var subagentPanel: ZeroKitSubagentPanelState?
-    @State private var showTasksPopover = false
     @State private var isFindBarVisible = false
     @State private var findQuery = ""
     @State private var findCurrent = 0
@@ -402,12 +401,6 @@ public struct ZeroKitChatPaneContent: View {
         )
     }
 
-    private var visibleTasks: [ZeroKitChatTimeline.LiveTaskItem] {
-        guard let convId = session?.conversationId, !headerState.tasks.isEmpty else { return [] }
-        let dismissed = Set(model.chats.dismissedTasks(machineId: machineId, conversationId: convId))
-        return ZeroKitTaskDismissal.shown(headerState.tasks, dismissed: dismissed)
-    }
-
     @ViewBuilder
     private func composerStack(controller ctrl: ZeroKitChatController) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -420,9 +413,6 @@ public struct ZeroKitChatPaneContent: View {
                     onLeave: { ctrl.focusComposer() }
                 )
             }
-            if !visibleTasks.isEmpty {
-                tasksStripBar(tasks: visibleTasks)
-            }
             if isSlashPopupShowing || activeMentionPopup {
                 autocompletePopup(controller: ctrl)
             }
@@ -432,126 +422,6 @@ public struct ZeroKitChatPaneContent: View {
         .padding(.horizontal, DesignTokens.Spacing.chatContentGutter)
         .padding(.top, 4)
         .padding(.bottom, 10)
-    }
-
-    @ViewBuilder
-    private func tasksStripBar(tasks: [ZeroKitChatTimeline.LiveTaskItem]) -> some View {
-        let runningCount = tasks.filter(\.isRunning).count
-        let summaryText = runningCount > 0
-            ? (runningCount == 1 ? "1 sub-agent running" : "\(runningCount) sub-agents running")
-            : (tasks.count == 1 ? "1 task" : "\(tasks.count) tasks")
-        HStack(spacing: 8) {
-            Button {
-                showTasksPopover.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: runningCount > 0 ? "bolt.horizontal.circle.fill" : "checklist")
-                        .font(.caption)
-                        .foregroundStyle(runningCount > 0 ? theme.color(.link) : theme.color(.secondary))
-                    Text(summaryText)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(theme.color(.text))
-                    if runningCount < tasks.count && runningCount > 0 {
-                        Text("· \(tasks.count) total")
-                            .font(.caption2)
-                            .foregroundStyle(theme.color(.secondary))
-                    }
-                    Image(systemName: showTasksPopover ? "chevron.down" : "chevron.up")
-                        .font(.caption2)
-                        .foregroundStyle(theme.color(.secondary))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    theme.color(.code).opacity(0.65),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(theme.color(.line), lineWidth: 0.75)
-                )
-            }
-            .buttonStyle(.plain)
-            .popover(isPresented: $showTasksPopover, arrowEdge: .top) {
-                tasksPopoverView(tasks: tasks)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    @ViewBuilder
-    private func tasksPopoverView(tasks: [ZeroKitChatTimeline.LiveTaskItem]) -> some View {
-        let completedIds = tasks.filter(\.isDone).map(\.dismissalKey)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Tasks & Sub-agents")
-                    .font(.headline)
-                    .foregroundStyle(theme.color(.text))
-                Spacer(minLength: 0)
-                if !completedIds.isEmpty, let convId = session?.conversationId {
-                    Button("Dismiss Completed") {
-                        model.chats.dismissTasks(completedIds, machineId: machineId, conversationId: convId)
-                    }
-                    .buttonStyle(.plain)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(theme.color(.link))
-                }
-            }
-
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(tasks) { task in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: task.isRunning ? "circle.dotted" : "checkmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(task.isRunning ? theme.color(.link) : theme.color(.secondary))
-                                .padding(.top, 2)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(task.title ?? task.id)
-                                    .font(.callout.weight(.medium))
-                                    .foregroundStyle(theme.color(.text))
-                                    .lineLimit(2)
-                                HStack(spacing: 6) {
-                                    if let st = task.state, !st.isEmpty {
-                                        Text(st)
-                                    }
-                                    if let calls = task.toolCalls, calls > 0 {
-                                        Text("· \(calls) tools")
-                                    }
-                                    if let ev = task.lastEvent, !ev.isEmpty {
-                                        Text("· \(ev)")
-                                            .lineLimit(1)
-                                    }
-                                }
-                                .font(.caption2)
-                                .foregroundStyle(theme.color(.secondary))
-                            }
-                            Spacer(minLength: 0)
-                            if let childId = task.childConversationId, !childId.isEmpty {
-                                Button("Open ↗") {
-                                    showTasksPopover = false
-                                    openSubagentPanel(conversationId: childId, title: task.title ?? "Sub-agent")
-                                }
-                                .buttonStyle(.plain)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(theme.color(.link))
-                            }
-                        }
-                        .padding(8)
-                        .background(
-                            theme.color(.code).opacity(0.45),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                    }
-                }
-            }
-            .frame(maxHeight: 280)
-        }
-        .padding(14)
-        .frame(width: 340)
-        .background(theme.color(.code).opacity(0.45))
     }
 
     @ViewBuilder
