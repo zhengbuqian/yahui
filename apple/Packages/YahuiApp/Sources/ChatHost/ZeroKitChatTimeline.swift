@@ -889,9 +889,8 @@ public final class ZeroKitChatTimeline {
     /// The bubble whose place a recorded user message took, by the message's id: the message keeps the bubble's
     /// frame (no fade, no move).
     public private(set) var sentReplaced: [String: String] = [:]
-    /// When a send whose bubble the record's message took was sent, while the working line that came with it carries
-    /// on: the record showed the message before the live state said working (`ZeroKitChatController` bounds it).
-    public private(set) var lineCarriedFrom: String?
+    /// The working line a send to an idle agent brings, while it lasts (`ZeroKitSends` decides).
+    public private(set) var sendLine: ZeroKitSendLine?
     public private(set) var composer = ComposerState(mode: "send", canSend: false)
     public private(set) var isLoadingEarlier = false
     public private(set) var loadError: String?
@@ -993,11 +992,11 @@ public final class ZeroKitChatTimeline {
     }
 
     /// The bubbles at the conversation's end and the places recorded messages took (a change draws again).
-    public func setSent(_ bubbles: [ZeroKitSentBubble], replaced: [String: String], lineCarriedFrom: String? = nil) {
-        guard bubbles != sent || replaced != sentReplaced || lineCarriedFrom != self.lineCarriedFrom else { return }
+    public func setSent(_ bubbles: [ZeroKitSentBubble], replaced: [String: String], line: ZeroKitSendLine? = nil) {
+        guard bubbles != sent || replaced != sentReplaced || line != sendLine else { return }
         sent = bubbles
         sentReplaced = replaced
-        self.lineCarriedFrom = lineCarriedFrom
+        sendLine = line
         invalidateVisibleRows()
         revisionCounter &+= 1
     }
@@ -1631,13 +1630,10 @@ public final class ZeroKitChatTimeline {
         }
 
         // The bubbles of messages sent: those sent to an idle agent before the working line, those the agent holds or
-        // that were sent while it worked after it. One sent to an idle agent that waits for its record is this
-        // turn's prompt: the line comes with it at the click, waits for the agent, timed from the send, and is the
-        // same row once the agent works (a refused one takes it with it; unknown or unconfirmed, the live state
-        // decides), also after the record's message takes the bubble's place before the agent works.
-        let waitingSend = sent.last { !$0.held && ($0.mark == .pending || $0.mark == .delivered) }
-        let sendWaits = waitingSend != nil || lineCarriedFrom != nil
-        let waitingSince = waitingSend.map(\.sentAt) ?? lineCarriedFrom
+        // that were sent while it worked after it. A send to an idle agent is this turn's prompt: the line it brings
+        // (`sendLine`, for as long as `ZeroKitSends` says) is the same row from the click on, under its message,
+        // timed from the send, waiting until the agent's output follows the message; after it the live state draws it.
+        let sendWaits = sendLine != nil
         var working: DisplayRow?
         // Standalone Working indicator when working with no running fold/tool/streaming message
         if header.isWorking || sendWaits {
@@ -1666,7 +1662,7 @@ public final class ZeroKitChatTimeline {
                     }
                     return false
                 }()
-                let waits = onlyPrompt || sendWaits
+                let waits = onlyPrompt || sendLine.map { l in l.message.map { $0 == entries.last?.id } ?? true } == true
                 // Working while it holds a message: the line goes above the held bubbles.
                 let holds = sent.contains(where: \.held)
                 if !header.isWorking || hasActiveTurn || waits || holds || isCompacting || !lastIsCompletedAssistant {
@@ -1680,7 +1676,7 @@ public final class ZeroKitChatTimeline {
                     }
                     // Not working yet, the activity's `since` is the idle state's: the send's time alone.
                     var since = header.isWorking ? header.activitySince ?? lastTurnId.flatMap { turnsById[$0]?.startedAt } : nil
-                    if let sentAt = waitingSince, let d = ZeroKitBanner.date(sentAt),
+                    if let sentAt = sendLine?.since, let d = ZeroKitBanner.date(sentAt),
                        since.flatMap(ZeroKitBanner.date).map({ $0 < d }) ?? true {
                         since = sentAt
                     }

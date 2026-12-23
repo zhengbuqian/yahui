@@ -19,10 +19,18 @@ struct ZeroKitOutboxRowsTests {
                          typed: typed, queue: queue, unseen: unseen, unconfirmed: unconfirmed, overridable: overridable)
     }
 
-    private func bubbles(_ outbox: [OutboxEntryValue], queue: [ZeroKitQueuedMessage] = [], local: [ZeroKitOutboxRows.Local] = [],
-                         recorded: Set<String> = [], seen: [String: ZeroKitOutboxRows.Seen] = [:]) -> [ZeroKitSentBubble] {
-        ZeroKitOutboxRows.bubbles(outbox, queue: queue, local: local, recorded: recorded, seen: seen)
+    /// A record of user messages (id, position, text, delivery).
+    private func record(_ messages: [(String, Int, String, String?)]) -> [ZeroKitChatTimeline.Entry] {
+        let timeline = ZeroKitChatTimeline()
+        timeline.apply(.apply(headerJSON: "{}", upserts: messages.map { Self.userItem($0.0, $0.1, $0.2, delivery: $0.3) }, removed: []))
+        return timeline.orderedEntries
     }
+
+    private func drawn(_ sends: inout ZeroKitSends, record: [ZeroKitChatTimeline.Entry] = []) -> ZeroKitSends.Drawn {
+        sends.drawn(entries: record, turnEnded: { _ in false }, now: Date())
+    }
+
+    private static let at = "2026-01-02T03:04:05.000Z"
 
     private static func userItem(_ id: String, _ pos: Int, _ text: String, delivery: String? = nil) -> String {
         let d = delivery.map { #","delivery":"\#($0)""# } ?? ""
@@ -40,21 +48,26 @@ struct ZeroKitOutboxRowsTests {
         #"{"id":"\#(id)","position":"\#(pos)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"\#(text)"}}]}"#
     }
 
+    /// The conversation the harness opens on: eight answers.
+    static let answers = (0..<8).map { assistantItem("a\($0)", ($0 + 1) * 100, "Answer \($0): the index was rebuilt and every shard checked.") }
+
     @Test func eachStateIsAMarkOnOneBubble() {
         let outbox = [
-            entry("pending", receipt: "pending"),
-            entry("delivered", receipt: "delivered"),
-            entry("shown", receipt: "delivered"),
-            entry("queued", receipt: "delivered", queue: "queued"),
-            entry("steer", receipt: "delivered", queue: "steer"),
-            entry("unseen", receipt: "delivered", unseen: true),
-            entry("unconfirmed", receipt: "delivered", unconfirmed: "source_lost"),
-            entry("unknown", receipt: "unknown"),
-            entry("typed", receipt: "unknown", typed: true),
-            entry("refused", receipt: "refused", overridable: true),
+            entry("pending", receipt: "pending", text: "pending"),
+            entry("delivered", receipt: "delivered", text: "delivered"),
+            entry("shown", receipt: "delivered", text: "shown"),
+            entry("queued", receipt: "delivered", text: "queued", queue: "queued"),
+            entry("steer", receipt: "delivered", text: "steer", queue: "steer"),
+            entry("unseen", receipt: "delivered", text: "unseen", unseen: true),
+            entry("unconfirmed", receipt: "delivered", text: "unconfirmed", unconfirmed: "source_lost"),
+            entry("unknown", receipt: "unknown", text: "unknown"),
+            entry("typed", receipt: "unknown", text: "typed", typed: true),
+            entry("refused", receipt: "refused", text: "refused", overridable: true),
             entry("stop", "agent.interrupt", receipt: "unknown", text: nil),
         ]
-        let b = bubbles(outbox, recorded: ["shown", "unconfirmed"])
+        var sends = ZeroKitSends()
+        sends.outbox(outbox, working: false, last: nil, now: Date(), at: Self.at)
+        let b = drawn(&sends, record: record([("u1", 100, "shown", nil), ("u2", 200, "unconfirmed", nil)])).bubbles
         // Only the delivered prompt the record shows goes; an unconfirmed one stays though its text is there.
         #expect(b.map(\.id) == ["pending", "delivered", "queued", "steer", "unseen", "unconfirmed", "unknown", "typed", "refused"].map { "sent:\($0)" })
         #expect(b.map(\.mark) == [.pending, .delivered, .queued, .steer, .unseen, .unconfirmed, .unknown, .typed, .refused])
@@ -76,69 +89,74 @@ struct ZeroKitOutboxRowsTests {
     }
 
     @Test func aLocalSendIsOneBubbleFromTheClickUntilTheRecordShowsIt() {
-        let local = ZeroKitOutboxRows.Local(id: "sent:local-1", text: "Rebuild the index", attachments: ["notes.txt"],
-                                            sentAt: "2026-01-02T03:04:05.000Z", whileWorking: false, earlier: ["old"])
         let old = entry("old", receipt: "unknown", text: "Earlier")
+        var sends = ZeroKitSends()
+        sends.outbox([old], working: false, last: nil, now: Date(), at: Self.at)
+        let id = sends.begin("Rebuild the index", attachments: ["notes.txt"], attachmentIds: [], at: Self.at, working: false,
+                             outbox: [old], last: ZeroKitChatTimeline.PositionKey("100"))
         // Before its entry is seen: pending, at the end.
-        #expect(bubbles([old], local: [local]).map(\.id) == ["sent:old", "sent:local-1"])
+        #expect(drawn(&sends).bubbles.map(\.id) == ["sent:old", id])
         // Its entry seen (not in the outbox at the click): the same bubble, marked by the entry.
-        let b = bubbles([old, entry("c1", receipt: "delivered")], local: [local])
-        #expect(b.map(\.id) == ["sent:old", "sent:local-1"])
-        #expect(b[1].mark == .delivered && b[1].attachments == ["notes.txt"] && b[1].sentAt == local.sentAt)
-        // The record shows it: gone.
-        #expect(bubbles([old, entry("c1", receipt: "delivered")], local: [local], recorded: ["c1"]).map(\.id) == ["sent:old"])
+        sends.outbox([old, entry("c1", receipt: "delivered")], working: false, last: ZeroKitChatTimeline.PositionKey("100"), now: Date(), at: Self.at)
+        let b = drawn(&sends).bubbles
+        #expect(b.map(\.id) == ["sent:old", id])
+        #expect(b[1].mark == .delivered && b[1].attachments == ["notes.txt"] && b[1].sentAt == Self.at)
+        // A message of its text recorded before the click is not it; one recorded after it takes its place.
+        #expect(drawn(&sends, record: record([("u0", 100, "Rebuild the index", nil)])).bubbles.map(\.id) == ["sent:old", id])
+        let shown = drawn(&sends, record: record([("u0", 100, "Rebuild the index", nil), ("u1", 200, "Rebuild the index", nil)]))
+        #expect(shown.bubbles.map(\.id) == ["sent:old"] && shown.replaced == ["u1": id])
     }
 
     @Test func aMessageTheAgentTookFromItsQueueKeepsItsLineUntilTheRecordShowsIt() {
-        let seen = ["c1": ZeroKitOutboxRows.Seen(at: nil, working: true, heldAs: "queued")]
-        let b = bubbles([entry("c1", receipt: "delivered")], seen: seen)
+        var sends = ZeroKitSends()
+        sends.outbox([entry("c1", receipt: "delivered", queue: "queued")], working: true, last: nil, now: Date(), at: Self.at)
+        sends.outbox([entry("c1", receipt: "delivered")], working: true, last: nil, now: Date(), at: Self.at)
+        let b = drawn(&sends).bubbles
         #expect(b.map(\.mark) == [.taken] && b[0].held)
         #expect(b[0].word(agentName: "Example") == "Queued" && b[0].actions(.init(), boxEmpty: true).isEmpty)
-        #expect(bubbles([entry("c1", receipt: "delivered")], recorded: ["c1"], seen: seen).isEmpty)
+        #expect(drawn(&sends, record: record([("u1", 100, "Rebuild the index", "queued")])).bubbles.isEmpty)
     }
 
     @Test func aMessageTheAgentHoldsOfOtherOriginIsAHeldBubble() {
         let q = [ZeroKitQueuedMessage(id: "q1", text: "From elsewhere", delivery: "queued", commandId: nil),
                  ZeroKitQueuedMessage(id: "q2", text: "Rebuild the index", delivery: "queued", commandId: "c1")]
-        let b = bubbles([entry("c1", receipt: "delivered", queue: "queued")], queue: q)
+        let outbox = [entry("c1", receipt: "delivered", queue: "queued")]
+        var sends = ZeroKitSends()
+        sends.outbox(outbox, working: true, last: nil, now: Date(), at: Self.at)
+        let b = drawn(&sends).bubbles + ZeroKitOutboxRows.queued(q, outbox: outbox)
         #expect(b.map(\.id) == ["sent:c1", "sent:q:q1"])
         #expect(b.allSatisfy(\.held) && b.map(\.mark) == [.queued, .queued])
     }
 
-    @Test func theRecordShowsASendByAUserMessageWithItsTextAfterItWasSeen() {
-        let timeline = ZeroKitChatTimeline()
-        timeline.apply(.apply(headerJSON: "{}", upserts: [
-            Self.userItem("u1", 100, "Rebuild the index"),
-            Self.assistantItem("a1", 200, "Done"),
-            Self.userItem("u2", 300, "  Rebuild   the\\nindex "),
-        ], removed: []))
-        let entries = timeline.orderedEntries
-        let key = ZeroKitChatTimeline.PositionKey.init
-        let start: ZeroKitChatTimeline.PositionKey? = nil
-        let delivered = [entry("d", receipt: "delivered")]
-        #expect(ZeroKitOutboxRows.recorded(delivered, entries: entries, after: ["d": start]) == ["d": "u2"])
-        #expect(ZeroKitOutboxRows.recorded(delivered, entries: entries, after: ["d": key("300")]).isEmpty)
-        #expect(ZeroKitOutboxRows.recorded(delivered, entries: entries, after: [:]).isEmpty)
-        #expect(ZeroKitOutboxRows.recorded([entry("q", receipt: "delivered", queue: "queued")], entries: entries, after: ["q": start]).isEmpty)
+    /// The record shows a send by the first user message with its text recorded after it was sent.
+    @Test func theRecordShowsASendByAUserMessageWithItsTextAfterItWasSent() {
+        let messages = record([("u1", 100, "Rebuild the index", nil), ("u2", 300, "  Rebuild   the\\nindex ", nil)])
+        for (last, shown) in [(nil, "u1"), ("100", "u2"), ("300", nil)] as [(String?, String?)] {
+            var sends = ZeroKitSends()
+            sends.outbox([entry("d", receipt: "delivered")], working: false, last: last.map(ZeroKitChatTimeline.PositionKey.init), now: Date(), at: Self.at)
+            #expect(drawn(&sends, record: messages).replaced == (shown.map { ["\($0)": "sent:d"] } ?? [:]), "after \(last ?? "nothing")")
+        }
+        var held = ZeroKitSends()
+        held.outbox([entry("q", receipt: "delivered", queue: "queued")], working: true, last: nil, now: Date(), at: Self.at)
+        #expect(drawn(&held, record: messages).replaced.isEmpty)
     }
 
     /// A message the agent holds is shown only by a message the record tags as taken while it worked, and each
     /// message shows one send: a second send of the same text stays.
     @Test func aHeldSendIsShownOnlyByATaggedMessageAndEachMessageShowsOneSend() {
-        let timeline = ZeroKitChatTimeline()
-        timeline.apply(.apply(headerJSON: "{}", upserts: [
-            Self.assistantItem("a1", 100, "Working"),
-            Self.userItem("u1", 200, "Rebuild the index", delivery: "queued"),
-        ], removed: []))
-        let start: ZeroKitChatTimeline.PositionKey? = nil
         let held = [entry("q1", receipt: "delivered", queue: "queued"), entry("q2", receipt: "delivered", queue: "queued")]
-        #expect(ZeroKitOutboxRows.recorded(held, entries: timeline.orderedEntries, after: ["q1": start, "q2": start]) == ["q1": "u1"])
-        let untagged = ZeroKitChatTimeline()
-        untagged.apply(.apply(headerJSON: "{}", upserts: [Self.userItem("u1", 200, "Rebuild the index")], removed: []))
-        #expect(ZeroKitOutboxRows.recorded(held, entries: untagged.orderedEntries, after: ["q1": start, "q2": start]).isEmpty)
+        var sends = ZeroKitSends()
+        sends.outbox(held, working: true, last: nil, now: Date(), at: Self.at)
+        let tagged = record([("a1", 100, "Working", nil), ("u1", 200, "Rebuild the index", "queued")])
+        #expect(drawn(&sends, record: tagged).replaced == ["u1": "sent:q1"])
+        var untaggedSends = ZeroKitSends()
+        untaggedSends.outbox(held, working: true, last: nil, now: Date(), at: Self.at)
+        let untagged = record([("u1", 200, "Rebuild the index", nil)])
+        #expect(drawn(&untaggedSends, record: untagged).replaced.isEmpty)
         // Two delivered sends of one text and one message: one of them is shown.
-        let two = [entry("d1", receipt: "delivered"), entry("d2", receipt: "delivered")]
-        #expect(ZeroKitOutboxRows.recorded(two, entries: untagged.orderedEntries, after: ["d1": start, "d2": start]).count == 1)
+        var two = ZeroKitSends()
+        two.outbox([entry("d1", receipt: "delivered"), entry("d2", receipt: "delivered")], working: false, last: nil, now: Date(), at: Self.at)
+        #expect(drawn(&two, record: untagged).replaced.count == 1)
     }
 
     #if os(macOS)
@@ -156,13 +174,15 @@ struct ZeroKitOutboxRowsTests {
         let canvas: ZeroKitCanvasView
         let viewport: CGSize
         var now: CFTimeInterval = 1000
+        /// The pictures' scale (1 where only the layout is read).
+        var scale: Float = 2.0
 
-        init(width: CGFloat = 720, light: Bool = true, working: Bool = false) throws {
+        /// `canvas`: one to draw into again (many runs of one test), else a new one.
+        init(width: CGFloat = 720, light: Bool = true, working: Bool = false, canvas shared: ZeroKitCanvasView? = nil) throws {
             viewport = CGSize(width: width, height: 480)
             c.theme = Theme.system(for: light ? .light : .dark)
-            let upserts = (0..<8).map { assistantItem("a\($0)", ($0 + 1) * 100, "Answer \($0): the index was rebuilt and every shard checked.") }
-            c.applyPush(.apply(headerJSON: ZeroKitOutboxRowsTests.header(working: working), upserts: upserts, removed: []))
-            canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: viewport))
+            c.applyPush(.apply(headerJSON: ZeroKitOutboxRowsTests.header(working: working), upserts: ZeroKitOutboxRowsTests.answers, removed: []))
+            canvas = try shared ?? ZeroKitCanvasView(frame: NSRect(origin: .zero, size: viewport))
             canvas.isLightMode = light
             canvas.controller = c
             c.canvasView = canvas
@@ -173,10 +193,10 @@ struct ZeroKitOutboxRowsTests {
         /// One frame, then (settle) the motion to its end; the hit ids.
         @discardableResult
         func draw(settle: Bool = true, shot: String? = nil) throws -> Set<String> {
-            var snap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+            var snap = try canvas.captureHeadlessSnapshot(scaleOverride: scale)
             if settle {
                 for _ in 0..<90 { _ = c.step(dt: 1.0 / 60.0, viewportPt: viewport, now: now); now += 1.0 / 60.0 }
-                snap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
+                snap = try canvas.captureHeadlessSnapshot(scaleOverride: scale)
             }
             if let shot { save(snap.image, shot) }
             return Set(snap.scene.hitRegions.map(\.id))
@@ -267,67 +287,162 @@ struct ZeroKitOutboxRowsTests {
         }
     }
 
-    /// The events after a send to an idle agent is delivered, in the orders the hub may send them: the record shows
-    /// the message (`record`), the live state says working (`working`), the outbox lets the entry go (`leaves`). The
-    /// record's message may begin a new turn (`newTurn`) or carry no turn.
-    struct Arrival: CustomStringConvertible, Sendable {
-        var events: [String]
-        var newTurn: Bool
-        var description: String { events.joined(separator: "→") + (newTurn ? " (new turn)" : "") }
-        static let all: [Arrival] = [
-            ["record", "working", "leaves"], ["record", "leaves", "working"], ["working", "record", "leaves"],
-            ["working", "leaves", "record"], ["leaves", "record", "working"], ["leaves", "working", "record"],
-        ].flatMap { e in [Arrival(events: e, newTurn: false), Arrival(events: e, newTurn: true)] }
-    }
-
-    /// The header of the conversation as the steps left it: working or not, and the record's new turn once it is there.
-    static func header(working: Bool, turn: Bool) -> String {
-        let h = header(working: working, since: secondsAgo(0))
+    /// The header of the conversation as the steps left it: working or not, and the record's new turn (running) once
+    /// it is there.
+    static func header(working: Bool, turn: Bool, since: String = secondsAgo(0)) -> String {
+        let h = header(working: working, since: since)
         guard turn else { return h }
-        let t = #""turns":[{"id":"t9","revision":"1","state":"active","started_at":"\#(secondsAgo(0))"}],"#
+        let t = #""turns":[{"id":"t9","revision":"1","state":"running","started_at":"\#(secondsAgo(0))"}],"#
         return h.replacingOccurrences(of: #""info":"#, with: t + #""info":"#)
     }
 
-    static func recordedItem(turn: Bool) -> String {
-        let item = userItem("u-new", 5000, "Rebuild the index")
+    static func recordedItem(turn: Bool, revision: Int = 1) -> String {
+        let item = userItem("u-new", 5000, "Rebuild the index").replacingOccurrences(of: #""revision":"1""#, with: #""revision":"\#(revision)""#)
         return turn ? item.replacingOccurrences(of: #""kind":"user_message""#, with: #""turn_id":"t9","kind":"user_message""#) : item
     }
 
-    /// Whatever order the record, the live state and the outbox arrive in, the bubble (then the record's message in
-    /// its place) and the working line under it are on screen in every step, in the frames they had after the
-    /// click, at full strength in the first frame drawn after each event: no new-row fade, no gap, no second copy.
+    // MARK: - A send to an idle agent, in every order of what follows it
+
+    /// How the record's message comes with its turn: no turn, the turn in the same push, or the turn in the next
+    /// header (the item names it first).
+    enum TurnArrival: String, CaseIterable, Sendable { case none, withMessage, later }
+
+    /// A refresh that resets the view (`ChatSession.refresh` of a new generation: reset, the header and every item,
+    /// the outbox, the composer state) between any two events: never; after every event; after every event with
+    /// the outbox empty for a frame before it is sent again.
+    enum Resets: String, CaseIterable, Sendable { case never, afterEveryEvent, afterEveryEventOutboxLate }
+
+    /// The events between a click and the turn's first output that may come in any order: the outbox says delivered
+    /// (`delivered`; before the receipt and before the entry leaves), the receipt (`receipt`), the record's push
+    /// with the message (`record`; then an update of only its revision, applied in place), the live state says
+    /// working (`working`), a header-only push still idle with a new `since` (`idle`; before working), the outbox
+    /// lets the entry go (`leaves`).
+    static let sendOrders: [[String]] = {
+        func orders(_ a: [String]) -> [[String]] {
+            a.count < 2 ? [a] : a.indices.flatMap { i in orders(Array(a[..<i] + a[(i + 1)...])).map { [a[i]] + $0 } }
+        }
+        return orders(["delivered", "receipt", "record", "working", "idle", "leaves"]).filter { o in
+            let at = { (e: String) in o.firstIndex(of: e)! }
+            return at("delivered") < at("receipt") && at("delivered") < at("leaves") && at("idle") < at("working")
+        }
+    }()
+
+    /// What the source holds as the steps left it.
+    struct SendWorld {
+        var working = false
+        var since = ZeroKitOutboxRowsTests.secondsAgo(4)
+        var recorded = false
+        var revision = 1
+        var turnShown = false
+        var outbox: [OutboxEntryValue] = []
+        let turn: TurnArrival
+
+        var header: String { ZeroKitOutboxRowsTests.header(working: working, turn: turnShown, since: since) }
+        var message: String { ZeroKitOutboxRowsTests.recordedItem(turn: turn != .none, revision: revision) }
+        var items: [String] { ZeroKitOutboxRowsTests.answers + (recorded ? [message] : []) }
+    }
+
+    /// One send to an idle agent through one order of events: after every event, in the first frame and settled,
+    /// the message is on screen exactly once (the bubble, then the record's message in its place) in the frame it
+    /// had after the click, at full strength once it reached it, and the working line is under it in its frame,
+    /// its opacity never dropping and its timer shown. What broke, by step.
     @MainActor
-    @Test(arguments: Arrival.all)
-    func aDeliveredSendKeepsItsBubbleAndLineInEveryOrderOfArrival(_ arrival: Arrival) throws {
-        let h = try Harness()
+    private func sendThrough(_ order: [String], turn: TurnArrival, resets: Resets, canvas: ZeroKitCanvasView?) throws -> (fails: [String], canvas: ZeroKitCanvasView) {
+        let h = try Harness(canvas: canvas)
+        h.scale = 1
+        var w = SendWorld(turn: turn)
         try h.draw()
         let before = h.c.cachedRows.map(\.id)
         let sid = h.c.beginSend("Rebuild the index", attachments: [])
-        h.c.applyPush(.outbox([entry("c1", receipt: "pending")]))
-        h.c.endSend(sid, receipt: SendReceipt(receipt: "delivered", commandId: "c1"), withdraw: true)
-        h.c.applyPush(.outbox([entry("c1", receipt: "delivered")]))
+        w.outbox = [entry("c1", receipt: "pending")]
+        h.c.applyPush(.outbox(w.outbox))
         try h.draw()
-        let bubble = try #require(h.frame(sid)), line = try #require(h.frame("working"))
-        #expect(bubble.alpha > 0.99 && line.alpha > 0.99)
-        var working = false, recorded = false
-        for event in arrival.events {
-            switch event {
-            case "record": recorded = true; h.push(Self.header(working: working, turn: arrival.newTurn), [Self.recordedItem(turn: arrival.newTurn)])
-            case "working": working = true; h.push(Self.header(working: true, turn: recorded && arrival.newTurn))
-            default: h.c.applyPush(.outbox([]))
-            }
-            let message = recorded ? "u-new" : sid
+        guard let bubble = h.frame(sid), let line = h.frame("working") else { return (["after the click: no bubble or no line"], h.canvas) }
+        var fails: [String] = []
+        var lineAlpha = line.alpha, full = bubble.alpha > 0.99
+        func check(_ step: String) throws {
             for settle in [false, true] {
                 try h.draw(settle: settle)
-                let step = "\(arrival) after \(event)\(settle ? ", settled" : ", first frame")"
-                let b = try #require(h.frame(message), "\(step): the message is on screen")
-                let w = try #require(h.frame("working"), "\(step): the working line is on screen")
-                #expect(b.fromEnd == bubble.fromEnd && b.height == bubble.height, "\(step): the message's frame")
-                #expect(w.fromEnd == line.fromEnd && w.height == line.height, "\(step): the working line's frame")
-                #expect(b.alpha > 0.99 && w.alpha > 0.99, "\(step): opacity \(b.alpha), \(w.alpha)")
-                #expect(h.c.cachedRows.map(\.id) == before + [message, "working"], "\(step): the rows")
+                let at = "\(step)\(settle ? ", settled" : ", first frame")"
+                let copies = h.c.cachedRows.filter { r in
+                    if case .userMessage = r.entry.kind { return ZeroKitOutboxRows.squash(r.entry.rawMarkdown ?? "") == "Rebuild the index" }
+                    return false
+                }
+                guard copies.count == 1, let message = copies.first?.id else { fails.append("\(at): \(copies.count) copies"); return }
+                if h.c.cachedRows.map(\.id) != before + [message, "working"] {
+                    fails.append("\(at): rows \(h.c.cachedRows.map(\.id).suffix(3))"); return
+                }
+                guard let b = h.frame(message), let l = h.frame("working") else { fails.append("\(at): not on screen"); return }
+                if b.fromEnd != bubble.fromEnd || b.height != bubble.height { fails.append("\(at): the message's frame \(b) for \(bubble)") }
+                if l.fromEnd != line.fromEnd || l.height != line.height { fails.append("\(at): the line's frame \(l) for \(line)") }
+                if full && b.alpha < 0.99 { fails.append("\(at): the message faded to \(b.alpha)") }
+                if l.alpha < lineAlpha - 0.001 { fails.append("\(at): the line faded \(lineAlpha) → \(l.alpha)") }
+                if (h.workingLine?.since).flatMap(ZeroKitBanner.date) == nil { fails.append("\(at): no timer") }
+                full = full || b.alpha > 0.99
+                lineAlpha = max(lineAlpha, l.alpha)
             }
         }
+        func reset(outboxLate: Bool) throws {
+            if w.recorded && w.turn != .none { w.turnShown = true }
+            h.c.applyPush(.reset)
+            h.c.applyPush(.apply(headerJSON: w.header, upserts: w.items, removed: []))
+            h.c.applyPush(.outbox(outboxLate ? [] : w.outbox))
+            h.c.applyPush(.composer(ComposerState(mode: "send", canSend: true)))
+            guard outboxLate else { return }
+            try check("reset, the outbox empty")
+            h.c.applyPush(.outbox(w.outbox))
+        }
+        for event in order {
+            switch event {
+            case "delivered":
+                w.outbox = [entry("c1", receipt: "delivered")]
+                h.c.applyPush(.outbox(w.outbox))
+            case "receipt":
+                h.c.endSend(sid, receipt: SendReceipt(receipt: "delivered", commandId: "c1"), withdraw: true)
+            case "record":
+                w.recorded = true
+                if turn == .withMessage { w.turnShown = true }
+                h.push(w.header, [w.message])
+                try check("record")
+                w.revision += 1
+                h.push(w.header, [w.message])
+            case "working", "idle":
+                if event == "working" { w.working = true }
+                w.since = Self.secondsAgo(event == "working" ? 0 : 1)
+                if w.recorded && turn != .none { w.turnShown = true }
+                h.push(w.header)
+            default:
+                w.outbox = []
+                h.c.applyPush(.outbox(w.outbox))
+            }
+            try check(event == "record" ? "record, its update in place" : event)
+            if resets != .never {
+                try reset(outboxLate: resets == .afterEveryEventOutboxLate)
+                try check("\(event), reset")
+            }
+        }
+        return (fails, h.canvas)
+    }
+
+    /// The invariant of a send to an idle agent (`sendThrough`) in every order of `sendOrders`, for each way the
+    /// turn comes, with and without a refresh that resets the view between any two events.
+    @MainActor
+    @Test(arguments: Resets.allCases)
+    func aSendToAnIdleAgentKeepsItsMessageAndLineInEveryOrder(_ resets: Resets) throws {
+        var canvas: ZeroKitCanvasView?
+        var failing: [String] = []
+        var first: [String] = []
+        for turn in TurnArrival.allCases {
+            for order in Self.sendOrders {
+                let run = try sendThrough(order, turn: turn, resets: resets, canvas: canvas)
+                canvas = run.canvas
+                guard !run.fails.isEmpty else { continue }
+                let name = order.joined(separator: "→") + " (turn: \(turn.rawValue))"
+                failing.append(name)
+                if first.count < 12 { first.append("\(name): \(run.fails.first!)") }
+            }
+        }
+        #expect(failing.isEmpty, "\(failing.count) of \(Self.sendOrders.count * TurnArrival.allCases.count) orders fail:\n\(first.joined(separator: "\n"))\nall: \(failing.joined(separator: "; "))")
     }
 
     /// The record may show the message while its receipt still says on its way: the record's message takes the
@@ -377,9 +492,9 @@ struct ZeroKitOutboxRowsTests {
             try h.draw()
             #expect(h.workingLine != nil, "\(ending): carried")
             if ending == "turn ended" {
-                h.push(Self.header(working: false, turn: true).replacingOccurrences(of: #""state":"active""#, with: #""state":"completed""#))
+                h.push(Self.header(working: false, turn: true).replacingOccurrences(of: #""state":"running""#, with: #""state":"ended""#))
             } else {
-                h.c.clock = { Date().addingTimeInterval(ZeroKitChatController.lineWait + 1) }
+                h.c.clock = { Date().addingTimeInterval(ZeroKitSends.lineWait + 1) }
                 h.push(Self.header(working: false, turn: true))
             }
             try h.draw()
@@ -392,7 +507,7 @@ struct ZeroKitOutboxRowsTests {
         h.c.applyPush(.outbox([]))
         try h.draw()
         #expect(h.frame(sid) != nil, "waits for the record")
-        h.c.clock = { Date().addingTimeInterval(ZeroKitChatController.handOverWait + 1) }
+        h.c.clock = { Date().addingTimeInterval(ZeroKitSends.handOverWait + 1) }
         h.push(Self.header(working: false))
         try h.draw()
         #expect(h.frame(sid) == nil && h.workingLine == nil, "gone after the wait")
@@ -482,6 +597,28 @@ struct ZeroKitOutboxRowsTests {
         h.push(header, [item])
         try h.draw()
         #expect(h.c.cachedRows.suffix(2).map(\.id) == ["u-new", "working"])
+    }
+
+    /// The user's own send brings the conversation to its end in the frame its bubble appears; messages of other
+    /// origin (a prompt this client sent another way, an answer) leave a reader who scrolled up where they are.
+    @MainActor
+    @Test func aSendWhileScrolledUpShowsTheEndInTheFrameOfItsBubble() throws {
+        let h = try Harness()
+        h.push(Self.header(working: false), (8..<30).map { Self.assistantItem("a\($0)", ($0 + 1) * 100, "Answer \($0): more of it.") })
+        try h.draw()
+        h.c.isAutoFollow = false
+        h.c.scroll.snapTo(0)
+        try h.draw()
+        h.c.applyPush(.outbox([entry("c0", receipt: "delivered", text: "From the other box")]))
+        h.push(Self.header(working: false), [Self.assistantItem("a99", 9900, "A late answer.")])
+        try h.draw()
+        #expect(h.c.scroll.offset == 0 && h.c.scroll.maxOffset > 0, "messages of other origin leave the reader where they are")
+        let sid = h.c.beginSend("Rebuild the index", attachments: [])
+        try h.draw(settle: false)
+        #expect(h.c.scroll.maxOffset > 0 && h.c.scroll.offset == h.c.scroll.maxOffset, "at the end in the bubble's first frame")
+        #expect(h.frame(sid) != nil && h.frame("working") != nil)
+        try h.draw()
+        #expect(h.c.scroll.offset == h.c.scroll.maxOffset, "and no motion after it")
     }
 
     /// The Mac's box and the touch box send through `ZeroKitPromptSend`: the bubble and the chips leave the box at

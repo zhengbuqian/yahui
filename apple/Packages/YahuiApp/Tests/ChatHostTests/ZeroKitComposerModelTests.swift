@@ -251,6 +251,48 @@ struct ZeroKitComposerModelTests {
         #expect(box(m).text == "next one" && !m.sending)
     }
 
+    /// With the agent working and the box empty the touch box's button stays Stop from the click on: while its own send
+    /// holds the terminal's write gate (`agent.interrupt` off for `input_busy`), before its receipt and after it until
+    /// the gate is let go; not for another device's write. Before: Sending, off, then Send, off, for as long as the
+    /// gate was held.
+    @Test func stopStaysWhileItsOwnSendHoldsTheGate() async {
+        let working = header(available: ["prompt.submit", "agent.interrupt"], working: true)
+        func gated(_ command: String?) -> Header {
+            header(available: [], unavailable: ["prompt.submit": "input_busy", "agent.interrupt": "input_busy"], gate: command, working: true)
+        }
+        let busy = ComposerState(mode: "send", canSend: false, sendReason: "input_busy")
+        let stop = ComposerBox.Control(look: .stop, enabled: true, label: "Stop response")
+        let (m, s) = make(working, draft: "kiwi")
+        #expect(box(m).control.look == .send)
+        let t = m.send(force: false)
+        #expect(box(m).control == stop, "the click: the box is empty")
+        m.update(header: gated(nil), outbox: [], composer: busy)
+        #expect(box(m).control == stop, "its send holds the gate, its receipt not in")
+        await t?.value
+        m.update(header: gated("c1"), outbox: [OutboxEntryValue(commandId: "c1", kind: "prompt.submit", text: "kiwi", receipt: "delivered")],
+                 composer: busy)
+        #expect(box(m).control == stop, "its receipt in, the gate still naming its send")
+        m.update(header: working, outbox: [], composer: ComposerState(mode: "send", canSend: true))
+        #expect(box(m).control == stop, "the gate let go")
+        m.update(header: gated("c9"), outbox: [], composer: busy)
+        #expect(box(m).control == ComposerBox.Control(look: .send, enabled: false, label: "Send"), "another device's send holds the gate")
+        #expect(s.calls == ["send:kiwi:false"])
+    }
+
+    /// Stop pressed while its own send holds the gate goes once that send's receipt is in (the gate refuses a stop until
+    /// then). Before: the button was not Stop, and pressing it sent nothing.
+    @Test func stopPressedWhileItsOwnSendWaitsGoesAfterItsReceipt() async {
+        let (m, s) = make(header(available: ["prompt.submit", "agent.interrupt"], working: true), draft: "kiwi")
+        let t = m.send(force: false)
+        m.update(header: header(available: [], unavailable: ["prompt.submit": "input_busy", "agent.interrupt": "input_busy"], working: true),
+                 outbox: [], composer: ComposerState(mode: "send", canSend: false, sendReason: "input_busy"))
+        let pressed = m.sendOrStop()
+        #expect(pressed != nil, "Stop is offered")
+        await pressed?.value
+        await t?.value
+        #expect(s.calls == ["send:kiwi:false", "stop"])
+    }
+
     @Test func refusedWithAnEmptyBoxTheTextComesBackWithTheReason() async {
         for overridable in [true, false] {
             let (m, s) = make(header(), draft: "hello")

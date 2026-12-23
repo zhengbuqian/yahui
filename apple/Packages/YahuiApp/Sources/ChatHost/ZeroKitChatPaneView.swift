@@ -75,6 +75,9 @@ public struct ZeroKitChatPaneContent: View {
     @State private var cursorUTF16Offset: Int = 0
     @State private var sendError: String?
     @State private var sending = false
+    /// Its last send as Stop sees it (`ComposerPrimaryButton.canInterrupt`), and the task that waits for its receipt.
+    @State private var ownSend: ComposerPrimaryButton.OwnSend?
+    @State private var sendTask: Task<Void, Never>?
     @State private var mediaModal: (items: [ZeroKitMediaModalItem], index: Int)?
 
     @State private var attachmentManager = ZeroKitAttachmentManager()
@@ -279,6 +282,7 @@ public struct ZeroKitChatPaneContent: View {
             draftText = model.chats.draft(key: newKey)
             attachmentManager.sync(draftKey: newKey)
             queuedSendAfterUpload = false
+            ownSend = nil
             anywayAsk = nil
             verifyNote = nil
             slashClosedFor = nil
@@ -1074,17 +1078,9 @@ public struct ZeroKitChatPaneContent: View {
         }
     }
 
-    /// The one button at the end of the box: Stop or Send, by the composer's rule.
+    /// The one button at the end of the box: Stop or Send, by the composer's rule (the touch box's too).
     private var primaryButton: ComposerPrimaryButton {
-        ComposerPrimaryButton.of(
-            mode: composerState.mode,
-            canSend: ZeroKitSend.takes(sendBox),
-            canInterrupt: composerState.mode == "send" && headerState.capabilities.canStop && session != nil,
-            hasText: !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            hasFiles: !attachmentManager.chips.isEmpty,
-            failedFile: attachmentManager.hasFailed,
-            ownSend: sending,
-            dialogOpen: headerState.capabilities.unavailable["prompt.submit"] == "request_pending")
+        ComposerPrimaryButton.of(sendBox, caps: headerState.capabilities, failedFile: attachmentManager.hasFailed, own: ownSend)
     }
 
     @ViewBuilder
@@ -1605,7 +1601,7 @@ public struct ZeroKitChatPaneContent: View {
             sendError = nil
             draftText = ""
             model.chats.setDraft("", key: draftKey)
-            if model.preferences.scrollToBottomOnSend { ctrl.snapToLatest() }
+            ctrl.showOwnSend()
             return
         case .submit:
             break
@@ -1630,6 +1626,7 @@ public struct ZeroKitChatPaneContent: View {
             sendError = "An attachment is not ready yet"
             return
         }
+        ownSend = ComposerPrimaryButton.OwnSend(stop: ComposerPrimaryButton.canInterrupt(sendBox, caps: headerState.capabilities, own: ownSend))
         sending = true
         sendError = nil
         overridableRefusal = nil
@@ -1637,11 +1634,12 @@ public struct ZeroKitChatPaneContent: View {
         slashClosedFor = nil
         mentionClosedFor = nil
         mentionCompleter.clear()
-        Task { @MainActor in
+        sendTask = Task { @MainActor in
             let (receipt, giveBack) = await sent.finish(
                 session: session, force: force, files: attachmentManager, machineId: machineId,
                 boxEmpty: { draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
             sending = false
+            ownSend?.command = receipt.commandId
             guard giveBack else { return }
             draftText = ZeroKitPromptSend.givenBack(original, into: draftText)
             let words = ZeroKitSend.refusalWords(reason: receipt.reason, message: receipt.message,
@@ -1651,9 +1649,13 @@ public struct ZeroKitChatPaneContent: View {
         }
     }
 
+    /// Stop; while its own send holds the terminal's write gate, once that send's receipt is in (the gate is let go
+    /// with it, and refuses a stop until then).
     private func stopAgent() {
         guard let session else { return }
+        let first = sending ? sendTask : nil
         Task { @MainActor in
+            await first?.value
             let r = await session.stop()
             if r.receipt == "refused" {
                 sendError = ZeroKitCommandCatalog.reasonDescription(r.reason, agentName: agentDisplayName, fallback: r.message).text

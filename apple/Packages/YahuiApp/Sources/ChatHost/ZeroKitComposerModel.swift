@@ -24,10 +24,10 @@ private func nul(_ v: Any?) -> Any { v ?? NSNull() }
 extension ChatSession: ZeroKitComposerSession {}
 
 /// The message box's one primary button: Stop while the box holds no text and no attachment and Stop can be sent
-/// (`agent.interrupt` available with a composer that sends; neither the activity nor a send of its own on its way
-/// decides it: the box clears at the click, so a send to a working agent keeps Stop); otherwise Send, off while there
-/// is nothing it can send, and waiting while its own send waits for its receipt. A send while the agent works is an
-/// ordinary send: how the agent takes it (queued, steered) is the conversation's.
+/// (`canInterrupt`; the activity never decides it: the box clears at the click, so a send to a working agent keeps
+/// Stop); otherwise Send, off while there is nothing it can send, and waiting while its own send waits for its
+/// receipt. A send while the agent works is an ordinary send: how the agent takes it (queued, steered) is the
+/// conversation's.
 public struct ComposerPrimaryButton: Equatable, Sendable {
     public enum Kind: String, Sendable { case send, stop }
     public var kind: Kind
@@ -36,6 +36,37 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     public init(kind: Kind, enabled: Bool) {
         self.kind = kind
         self.enabled = enabled
+    }
+
+    /// The box's last send as Stop sees it: whether Stop could be sent at its click, and its command once its receipt
+    /// names it.
+    public struct OwnSend: Equatable, Sendable {
+        public var stop: Bool
+        public var command: String?
+
+        public init(stop: Bool, command: String? = nil) {
+            self.stop = stop
+            self.command = command
+        }
+    }
+
+    /// Stop can be sent from a box with a conversation and a composer that sends: `agent.interrupt` available; or, as
+    /// at the click, while the terminal's write gate is held for the box's own send (`agent.interrupt` unavailable for
+    /// `input_busy`, before its receipt or with its command in `gate_command`). The gate turns every intent off for
+    /// the moment of the delivery only; the agent works on meanwhile.
+    public static func canInterrupt(_ b: ZeroKitSend.Box, caps: ZeroKitChatTimeline.CapabilitiesState, own: OwnSend?) -> Bool {
+        guard b.hasSession, b.composer.mode == "send" else { return false }
+        if caps.canStop { return true }
+        guard let own, own.stop, caps.unavailable["agent.interrupt"] == "input_busy" else { return false }
+        return b.busy || (own.command != nil && caps.gateCommand == own.command)
+    }
+
+    /// The button of a box as it is (the Mac's box and the touch box draw it): `of` with Stop by `canInterrupt`.
+    public static func of(_ b: ZeroKitSend.Box, caps: ZeroKitChatTimeline.CapabilitiesState, failedFile: Bool,
+                          own: OwnSend?) -> ComposerPrimaryButton {
+        of(mode: b.composer.mode, canSend: ZeroKitSend.takes(b), canInterrupt: canInterrupt(b, caps: caps, own: own),
+           hasText: !b.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, hasFiles: b.hasFiles,
+           failedFile: failedFile, ownSend: b.busy, dialogOpen: b.dialogOpen)
     }
 
     /// - Parameters:
@@ -165,6 +196,9 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     @ObservationIgnored private var letGo: Set<String> = []
     /// Counts the sends and the conversations: a receipt for an earlier conversation's send leaves this box alone.
     @ObservationIgnored private var sendSeq = 0
+    /// Its last send as Stop sees it (`ComposerPrimaryButton.canInterrupt`), and the task that waits for its receipt.
+    @ObservationIgnored private var own: ComposerPrimaryButton.OwnSend?
+    @ObservationIgnored private var sendTask: Task<Void, Never>?
     @ObservationIgnored private var seenDraft: String?
     @ObservationIgnored private var textRev = 0
     @ObservationIgnored private var focusRev = 0
@@ -220,7 +254,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     /// chips stay with that conversation's draft). Its chips come with `attachScope`.
     public func reset(draft: String) {
         self.draft = draft
-        sending = false; sendSeq += 1; receipt = nil; anyway = nil; letGo = []
+        sending = false; sendSeq += 1; own = nil; receipt = nil; anyway = nil; letGo = []
         queued = nil; closedFor = nil
         settingBusy = nil; settingFailed = nil; settingUnconfirmed = nil
         verifyBusy = false; verifyNote = nil; contextOpen = false
@@ -263,7 +297,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
             && ["session_moved", "session_unclear", "session_unverified"].contains(composer.sendReason ?? "")
     }
     var dialogOpen: Bool { caps.unavailable["prompt.submit"] == "request_pending" }
-    var canInterrupt: Bool { composer.mode == "send" && caps.canStop }
+    var canInterrupt: Bool { ComposerPrimaryButton.canInterrupt(sendBox, caps: caps, own: own) }
     /// The draft has attachments (chips, whatever their state).
     var hasFiles: Bool { !attachments.chips.isEmpty }
     /// The conversation's limits for attachments; nil: it takes none ("+" is not offered).
@@ -285,9 +319,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     }
 
     func sendState() -> SendState {
-        let button = ComposerPrimaryButton.of(mode: composer.mode, canSend: ZeroKitSend.takes(sendBox), canInterrupt: canInterrupt,
-                                              hasText: !blank, hasFiles: hasFiles, failedFile: attachments.hasFailed,
-                                              ownSend: sending, dialogOpen: dialogOpen)
+        let button = ComposerPrimaryButton.of(sendBox, caps: caps, failedFile: attachments.hasFailed, own: own)
         let stopping = button.kind == .stop
         let busy = sending && !stopping
         let halting = stopping && outbox.contains {
@@ -793,6 +825,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         let text = draft, files = attachments, mid = machineId ?? ""
         guard let sent = ZeroKitPromptSend.begin(text, files: files, bubbles: bubbles) else { return nil }
         // The box clears in the frame its bubble appears in, and stays editable; only Send waits for the receipt.
+        own = ComposerPrimaryButton.OwnSend(stop: canInterrupt)
         draft = ""
         receipt = nil
         sending = true
@@ -800,11 +833,12 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         let seq = sendSeq
         onDraft?(draft)
         publish()
-        return Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             let (r, giveBack) = await sent.finish(session: session, force: force, files: files, machineId: mid,
                                                   boxEmpty: { [weak self] in self?.blank ?? true })
             guard let self, seq == self.sendSeq else { return }
             self.sending = false
+            self.own?.command = r.commandId
             if giveBack {
                 self.draft = ZeroKitPromptSend.givenBack(text, into: self.draft)
                 self.receipt = Refusal(reason: r.reason, message: r.message, overridable: r.overridable, diagnosis: r.diagnosis)
@@ -812,11 +846,19 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
             }
             self.publish()
         }
+        sendTask = task
+        return task
     }
 
+    /// Stop; while its own send holds the terminal's write gate, once that send's receipt is in (the gate is let go
+    /// with it, and refuses a stop until then).
     @discardableResult public func stop() -> Task<Void, Never>? {
         guard canInterrupt, let session else { return nil }
-        return Task { @MainActor in _ = await session.stop() }
+        let first = sending ? sendTask : nil
+        return Task { @MainActor in
+            await first?.value
+            _ = await session.stop()
+        }
     }
 
     /// A status line's or the hint's action, or the answer to Send anyway.

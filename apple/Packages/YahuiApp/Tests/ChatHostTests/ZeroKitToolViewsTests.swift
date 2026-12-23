@@ -342,6 +342,34 @@ struct ZeroKitToolViewsTests {
         }
     }
 
+    /// An opened edit's path is the same link as an opened read's: a link region labelled with the whole path, the file
+    /// it opens (at the edit's first numbered line, as a read's opens at its first line), the pointing hand over it.
+    /// Before: the edit's path was plain text with no region.
+    @Test func anOpenedEditsPathIsALinkAsAReadsIs() throws {
+        for mode in Self.modes {
+            let f = try Fixture(items: [Self.read, Self.edit], light: mode.light, width: mode.width)
+            f.click("tool:r1")
+            f.click("tool:e1")
+            let hits = try f.settle(shot: "edit-path-\(mode.name)")
+            let read = try #require(Self.hit(hits, "link:toolview:r1"), "\(mode.name)")
+            let edit = try #require(Self.hit(hits, "link:diff:e1:0"), "\(mode.name): the edit's path is a link")
+            #expect(edit.role == .link && edit.role == read.role)
+            #expect(edit.label == "/Users/example/project/Sources/App/Model.swift")
+            #expect(f.controller.actionLinks["link:diff:e1:0"] == "/Users/example/project/Sources/App/Model.swift")
+            #expect(f.controller.actionLinkLines["link:diff:e1:0"] == 10, "the first hunk's first line")
+            #expect(f.controller.actionLinkLines["link:toolview:r1"] == 120)
+            #expect(abs(edit.rectPt.height - read.rectPt.height) < 0.5, "the same height of region in the same header")
+            let card = try #require(Self.hit(hits, "tool:e1"))
+            #expect(edit.rectPt.maxX <= card.rectPt.maxX, "\(mode.name): a long path is cut to the card")
+            for id in ["link:toolview:r1", "link:diff:e1:0"] {
+                let r = try #require(Self.hit(hits, id))
+                f.controller.handleHover(id: id, pointerPt: CGPoint(x: r.rectPt.midX, y: r.rectPt.midY))
+                #expect(f.controller.pointer.kind == .link, "\(mode.name): \(id)")
+                f.controller.handleHover(id: nil, pointerPt: nil)
+            }
+        }
+    }
+
     /// An opened search draws each file as a link with its hits under it; a files-only result a link per path; a web
     /// search its results with their links. Before: plain lines without links.
     @Test func openedSearchesAndWebResultsDrawLinks() throws {

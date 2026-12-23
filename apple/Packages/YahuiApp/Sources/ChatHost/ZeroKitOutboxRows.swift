@@ -98,42 +98,13 @@ public struct ZeroKitSentBubble: Equatable, Sendable {
 }
 
 /// Which entries of this client's outbox the transcript draws at its end (03.03 §9 "Where the GUI draws an
-/// entry"), decided by the entry's `kind`, `receipt`, `queue`, `unconfirmed` and command id, and by the record:
-/// - a prompt is a user bubble (`bubbles`) until the record shows it: a confirmed prompt on its way or delivered leaves once a
-///   user message recorded after it was first seen has its text (one the agent holds, `queued` or `steer`, only by
-///   a message the record tags as taken that way), and that message takes its place;
+/// entry"), decided by the entry's `kind`, `receipt`, `queue`, `unconfirmed` and command id:
+/// - a prompt is a user bubble (`ZeroKitSends`) until the record shows it;
 /// - any other command is a row (`rows`) only while its result is unknown, unconfirmed or refused (a refused
 ///   answer too: the request's card here does not say the refusal); a refused `agent.verify_session` is not (the
 ///   session warning's line says why).
 /// Layout and drawing both take the rows from here, so they cannot disagree.
 public enum ZeroKitOutboxRows {
-    /// A send of a message box, drawn from the click on: its command once the receipt names it, else the first
-    /// prompt entry that was not in the outbox when it was sent.
-    public struct Local: Equatable, Sendable {
-        public var id: String
-        public var text: String
-        public var attachments: [String]
-        /// Its attachments' ids: a refused one's Edit puts their chips back in the box.
-        public var attachmentIds: [String] = []
-        public var sentAt: String
-        public var whileWorking: Bool
-        public var earlier: Set<String>
-        public var commandId: String?
-        public init(id: String, text: String, attachments: [String], attachmentIds: [String] = [], sentAt: String,
-                    whileWorking: Bool, earlier: Set<String>, commandId: String? = nil) {
-            self.id = id; self.text = text; self.attachments = attachments; self.attachmentIds = attachmentIds; self.sentAt = sentAt
-            self.whileWorking = whileWorking; self.earlier = earlier; self.commandId = commandId
-        }
-    }
-
-    /// When an entry was first seen, whether the agent worked then, and where the agent last held it (`queue`).
-    public struct Seen: Equatable, Sendable {
-        public var at: String?
-        public var working: Bool
-        public var heldAs: String?
-        public init(at: String?, working: Bool, heldAs: String? = nil) { self.at = at; self.working = working; self.heldAs = heldAs }
-    }
-
     /// The commands that are not prompts drawn as rows, in outbox order.
     public static func rows(_ outbox: [OutboxEntryValue]) -> [OutboxEntryValue] {
         outbox.filter { $0.kind != "prompt.submit" && drawn($0) }
@@ -144,48 +115,12 @@ public enum ZeroKitOutboxRows {
         return o.unconfirmed != nil || o.receipt == "unknown" || o.receipt == "refused"
     }
 
-    /// The outbox entry each local send stands for, by the local send's id.
-    public static func pairs(_ outbox: [OutboxEntryValue], local: [Local]) -> [String: OutboxEntryValue] {
-        var out: [String: OutboxEntryValue] = [:]
-        var taken: Set<String> = []
-        for l in local {
-            let e = l.commandId.map { id in outbox.first { $0.commandId == id } }
-                ?? outbox.first { $0.kind == "prompt.submit" && !l.earlier.contains($0.commandId) && !taken.contains($0.commandId) }
-            if let e { out[l.id] = e; taken.insert(e.commandId) }
+    /// The messages the agent holds that no send of this client draws (`live.queue`): held bubbles after the sends'.
+    public static func queued(_ queue: [ZeroKitQueuedMessage], outbox: [OutboxEntryValue]) -> [ZeroKitSentBubble] {
+        ZeroKitQueuedMessage.atAgent(queue, outbox: outbox).map { q in
+            ZeroKitSentBubble(id: "sent:q:\(q.id)", text: q.text, attachments: [], sentAt: nil,
+                              mark: q.delivery == "steer" ? .steer : .queued, held: true, queued: q)
         }
-        return out
-    }
-
-    /// The bubbles drawn at the conversation's end, in the order sent: the prompts of the outbox the record does not
-    /// show (each local send in its entry's place, or at the end before its entry is seen), then the messages the
-    /// agent holds that no send of this client draws. `recorded`: command ids the record shows.
-    public static func bubbles(_ outbox: [OutboxEntryValue], queue: [ZeroKitQueuedMessage], local: [Local],
-                               recorded: Set<String>, seen: [String: Seen]) -> [ZeroKitSentBubble] {
-        let paired = pairs(outbox, local: local)
-        let localOf = Dictionary(paired.map { ($1.commandId, $0) }, uniquingKeysWith: { a, _ in a })
-        let localById = Dictionary(local.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        var out: [ZeroKitSentBubble] = []
-        for e in outbox where e.kind == "prompt.submit" {
-            var mark = ZeroKitSentBubble.mark(e)
-            if showable(e) && recorded.contains(e.commandId) { continue }
-            let l = localOf[e.commandId].flatMap { localById[$0] }
-            let s = seen[e.commandId]
-            let taken = mark == .delivered ? s?.heldAs.flatMap { $0 == "steer" ? "Steer" : $0 == "queued" ? "Queued" : nil } : nil
-            if taken != nil { mark = .taken }
-            out.append(ZeroKitSentBubble(
-                id: l?.id ?? "sent:\(e.commandId)", text: l?.text ?? e.text ?? "", attachments: l?.attachments ?? [],
-                sentAt: l?.sentAt ?? s?.at, mark: mark,
-                held: e.queue != nil || taken != nil || (l?.whileWorking ?? s?.working ?? false), entry: e, note: taken))
-        }
-        for l in local where paired[l.id] == nil {
-            out.append(ZeroKitSentBubble(id: l.id, text: l.text, attachments: l.attachments, sentAt: l.sentAt,
-                                         mark: .pending, held: l.whileWorking))
-        }
-        for q in ZeroKitQueuedMessage.atAgent(queue, outbox: outbox) {
-            out.append(ZeroKitSentBubble(id: "sent:q:\(q.id)", text: q.text, attachments: [], sentAt: nil,
-                                         mark: q.delivery == "steer" ? .steer : .queued, held: true, queued: q))
-        }
-        return out
     }
 
     /// A delivered, confirmed prompt the agent holds (`queue`: `queued` or `steer`).
@@ -199,36 +134,223 @@ public enum ZeroKitOutboxRows {
         o.kind == "prompt.submit" && (o.receipt == "delivered" || o.receipt == "pending") && o.unconfirmed == nil
     }
 
-    /// The confirmed prompts on their way or delivered whose text a user message shows that was recorded after the
-    /// send was first seen, with that message's id; each message shows one send. A prompt the agent holds is shown
-    /// only by a message the record tags as taken while it worked (`delivery`): the record is then newer than the
-    /// queue the outbox read, and an untagged message of the same text is another send's. `after`: per command id,
-    /// the last item's position then (nil: the record was empty); a send without a mark is not matched. `entries` in
-    /// position order. `within`: the message's text holds the prompt's anywhere (for prompts the outbox already let
-    /// go because the record shows them, which the agent may have recorded joined with others or with its own
-    /// lead-in).
-    public static func recorded(_ outbox: [OutboxEntryValue], entries: [ZeroKitChatTimeline.Entry],
-                                after: [String: ZeroKitChatTimeline.PositionKey?], within: Bool = false) -> [String: String] {
-        var out: [String: String] = [:]
-        var claimed: Set<String> = []
-        for o in outbox where showable(o) {
-            guard let mark = after[o.commandId] else { continue }
-            let want = squash(o.text ?? "")
-            guard !want.isEmpty else { continue }
-            let isHeld = held(o)
-            for e in entries.reversed() {
-                if let mark, e.positionKey <= mark { break }
-                guard case .userMessage(_, _, _, _, let delivery) = e.kind, !claimed.contains(e.id), !isHeld || delivery != nil else { continue }
-                let has = squash(e.rawMarkdown ?? "")
-                if within ? has.contains(want) : has == want { out[o.commandId] = e.id; claimed.insert(e.id); break }
-            }
-        }
-        return out
-    }
-
     /// White space runs as one space, none at the ends.
     static func squash(_ s: String) -> String {
         s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}
+
+/// The working line a send to an idle agent brings: timed from the send, under its message (the bubble, or the
+/// record's message that took its place).
+public struct ZeroKitSendLine: Equatable, Sendable {
+    public var since: String
+    /// The record's message in the bubble's place (nil: the bubble is drawn).
+    public var message: String?
+}
+
+/// The prompts this client sent, each from its click (a message box's `beginSend`) or, sent another way (Retry,
+/// Send anyway, a held message), from its outbox entry first seen, until the record's message has taken its place
+/// and its line has ended (03.03 §9 "Where the GUI draws an entry"). Each event (the receipt, the outbox, the record,
+/// the live state, a refresh that resets the view) only notes here what it says about a send; what is drawn of a
+/// send, its bubble, the record's message in its place and the working line under it, is decided from those notes
+/// in one place (`drawn`). A send's notes outlive a refresh that resets the view (the record and the outbox come
+/// again; positions and command ids are the source's), so no order of events draws a message twice, drops its line,
+/// or brings either back as a new row.
+public struct ZeroKitSends: Equatable, Sendable {
+    public struct Send: Equatable, Sendable {
+        /// Its row's id, from the click until the record's message takes its place (and then that message's).
+        public let id: String
+        public var text: String
+        public var attachments: [String]
+        /// Its attachments' ids: a refused one's Edit puts their chips back in the box.
+        public var attachmentIds: [String]
+        /// When it was sent (or first seen): its time line, and its working line's timer.
+        public let sentAt: String
+        /// The agent worked when it was sent: drawn after the working line, which is the live state's.
+        public let whileWorking: Bool
+        /// The outbox's command ids at the click: its entry is the first prompt entry not among them.
+        let earlier: Set<String>
+        /// The record's last position when it was sent (nil: empty): its message is recorded after it.
+        let after: ZeroKitChatTimeline.PositionKey?
+        public internal(set) var commandId: String?
+        /// Its outbox entry as last seen, kept after the entry leaves.
+        public internal(set) var entry: OutboxEntryValue?
+        /// Where the agent last held it (`queue`).
+        var heldAs: String?
+        /// When its entry left the outbox (nil: in it, or not seen yet).
+        var leftAt: Date?
+        /// The record's message that took its place, for good.
+        public internal(set) var message: String?
+        /// The live state said working after it was sent, then (`workEnded`) not working: the turn it started ended.
+        var worked = false
+        var workEnded = false
+        /// Refused with its text back in the box, or taken back into the box: never drawn again.
+        var withdrawn = false
+    }
+
+    /// What `drawn` decides: the sends' bubbles in the order sent, the bubble each recorded message took the place
+    /// of (by the message's id), the working line a send brings, and when the next of those ends by time.
+    public struct Drawn: Equatable, Sendable {
+        public var bubbles: [ZeroKitSentBubble] = []
+        public var replaced: [String: String] = [:]
+        public var line: ZeroKitSendLine?
+        public var wake: Date?
+    }
+
+    /// How long a bubble whose entry left waits for the record's message (the client library lets a prompt go once
+    /// the record shows it; the conversation's update may come after).
+    static let handOverWait: TimeInterval = 5
+    /// How long a send's working line waits for the agent to work (a turn the record leaves running with no work
+    /// must not keep "Waiting for…").
+    static let lineWait: TimeInterval = 30
+
+    public private(set) var sends: [Send] = []
+    private var seq = 0
+    /// The commands of sends forgotten: an entry of one seen again (a refresh's outbox) is not a new send.
+    private var forgotten: Set<String> = []
+
+    public init() {}
+
+    /// A message box's click: the send's row id.
+    public mutating func begin(_ text: String, attachments: [String], attachmentIds: [String], at: String, working: Bool,
+                               outbox: [OutboxEntryValue], last: ZeroKitChatTimeline.PositionKey?) -> String {
+        seq += 1
+        let id = "sent:local-\(seq)"
+        sends.append(Send(id: id, text: text, attachments: attachments, attachmentIds: attachmentIds, sentAt: at, whileWorking: working,
+                          earlier: Set(outbox.map(\.commandId)), after: last))
+        return id
+    }
+
+    /// The receipt of send `id`: its command. Refused with its text back in the box (`withdraw`), or refused before
+    /// any command, it is withdrawn. A command no longer in the outbox has left already.
+    public mutating func receipt(_ id: String, _ r: SendReceipt, withdraw: Bool, outbox: [OutboxEntryValue], now: Date) {
+        guard let i = sends.firstIndex(where: { $0.id == id }) else { return }
+        if r.receipt == "refused" && (withdraw || r.commandId == nil) {
+            guard r.commandId != nil else { sends.remove(at: i); return }
+            sends[i].withdrawn = true
+        }
+        guard let c = r.commandId else { return }
+        sends[i].commandId = c
+        if let e = outbox.first(where: { $0.commandId == c }) { sends[i].entry = e }
+        else if sends[i].leftAt == nil { sends[i].leftAt = now }
+    }
+
+    /// The outbox as pushed (not the empty one a reset leaves until the next push): each send's entry, found by its
+    /// command (a send without one yet takes the first new prompt entry), or gone; a prompt entry no send stands
+    /// for is a send of its own from now. `working`, `last`: the live state and the record's last position now.
+    public mutating func outbox(_ outbox: [OutboxEntryValue], working: Bool, last: ZeroKitChatTimeline.PositionKey?, now: Date, at: String) {
+        for i in sends.indices where sends[i].commandId == nil {
+            let taken = Set(sends.compactMap(\.commandId))
+            if let e = outbox.first(where: { $0.kind == "prompt.submit" && !sends[i].earlier.contains($0.commandId) && !taken.contains($0.commandId) }) {
+                sends[i].commandId = e.commandId
+            }
+        }
+        for i in sends.indices {
+            guard let c = sends[i].commandId else { continue }
+            if let e = outbox.first(where: { $0.commandId == c }) {
+                sends[i].entry = e
+                sends[i].leftAt = nil
+                if let q = e.queue { sends[i].heldAs = q }
+            } else if sends[i].leftAt == nil {
+                sends[i].leftAt = now
+            }
+        }
+        let ours = Set(sends.compactMap(\.commandId)).union(forgotten)
+        for e in outbox where e.kind == "prompt.submit" && !ours.contains(e.commandId) {
+            sends.append(Send(id: "sent:\(e.commandId)", text: e.text ?? "", attachments: [], attachmentIds: [], sentAt: at,
+                              whileWorking: working, earlier: [], after: last, commandId: e.commandId, entry: e, heldAs: e.queue))
+        }
+    }
+
+    /// The live state of a pushed header: working after a send, then not working, ends the turn it started.
+    public mutating func live(working: Bool) {
+        for i in sends.indices {
+            if working { sends[i].worked = true } else if sends[i].worked { sends[i].workEnded = true }
+        }
+    }
+
+    /// The box took back sends that left the outbox held (Edit of held messages): by their texts.
+    public mutating func takenBack(_ texts: [String]) {
+        let squashed = Set(texts.map(ZeroKitOutboxRows.squash))
+        for i in sends.indices where sends[i].leftAt != nil && sends[i].message == nil && squashed.contains(ZeroKitOutboxRows.squash(sends[i].text)) {
+            sends[i].withdrawn = true
+        }
+    }
+
+    /// The command ids of sends withdrawn while their entry is in the outbox: not drawn.
+    public var withdrawn: Set<String> { Set(sends.filter(\.withdrawn).compactMap(\.commandId)) }
+
+    /// The attachments' ids of the send of command `id`.
+    public func attachmentIds(ofCommand id: String) -> [String] { sends.first { $0.commandId == id }?.attachmentIds ?? [] }
+
+    /// Decides what is drawn of every send now, from its notes and the record (`entries` in position order; the
+    /// turn of a recorded message by its id, `turnEnded`): a send's bubble from the click (its entry's mark), until
+    /// the record's message with its text, recorded after it was sent, takes its place (a send the agent holds only by
+    /// a message the record tags as taken that way; each message takes one send's place), or its entry left and the
+    /// record did not show it within `handOverWait`. A send to an idle agent brings the working line from the click
+    /// until the turn it started ends (the message's turn ended, or the agent worked and stopped), the send fails or
+    /// the agent holds it, or `lineWait` passes with no work; while it lasts the line is under its message, timed
+    /// from the send. Sends with nothing left to draw and no entry in the outbox are forgotten.
+    public mutating func drawn(entries: [ZeroKitChatTimeline.Entry], turnEnded: (String) -> Bool, now: Date) -> Drawn {
+        var claimed = Set(sends.compactMap(\.message))
+        for i in sends.indices where sends[i].message == nil && !sends[i].withdrawn {
+            let s = sends[i]
+            if let e = s.entry, !ZeroKitOutboxRows.showable(e) { continue }
+            let want = ZeroKitOutboxRows.squash(s.text)
+            guard !want.isEmpty else { continue }
+            let isHeld = s.entry.map(ZeroKitOutboxRows.held) ?? false
+            // An entry the outbox let go because the record shows it: the agent may have recorded it joined with
+            // others or with its own lead-in.
+            let within = s.leftAt != nil
+            for e in entries {
+                if let after = s.after, e.positionKey <= after { continue }
+                guard case .userMessage(_, _, _, _, let delivery) = e.kind, !claimed.contains(e.id), !isHeld || delivery != nil else { continue }
+                let has = ZeroKitOutboxRows.squash(e.rawMarkdown ?? "")
+                if within ? has.contains(want) : has == want { sends[i].message = e.id; claimed.insert(e.id); break }
+            }
+        }
+        var out = Drawn()
+        var keep: [Send] = []
+        for s in sends {
+            let bubble = Self.bubble(s, now: now)
+            if let b = bubble { out.bubbles.append(b) }
+            if let m = s.message { out.replaced[m] = s.id }
+            let lineLives = Self.lineLives(s, bubble: bubble, turnEnded: turnEnded, now: now)
+            if lineLives { out.line = ZeroKitSendLine(since: s.sentAt, message: s.message) }
+            if bubble != nil || lineLives || (s.commandId != nil && s.leftAt == nil) { keep.append(s) }
+            else if let c = s.commandId { forgotten.insert(c) }
+            let ends = [bubble != nil ? s.leftAt.map { $0.addingTimeInterval(Self.handOverWait) } : nil,
+                        lineLives && !s.worked ? ZeroKitBanner.date(s.sentAt).map { $0.addingTimeInterval(Self.lineWait) } : nil]
+            for case let t? in ends { out.wake = min(out.wake ?? t, t) }
+        }
+        sends = keep
+        return out
+    }
+
+    /// A send's bubble now (nil: none): withdrawn, or the record's message took its place, or its entry left in a
+    /// state the record does not show (or the wait for the record passed).
+    static func bubble(_ s: Send, now: Date) -> ZeroKitSentBubble? {
+        guard !s.withdrawn, s.message == nil else { return nil }
+        var mark = s.entry.map(ZeroKitSentBubble.mark) ?? .pending
+        let taken = mark == .delivered ? s.heldAs.flatMap { $0 == "steer" ? "Steer" : $0 == "queued" ? "Queued" : nil } : nil
+        if taken != nil { mark = .taken }
+        if let left = s.leftAt {
+            guard [.pending, .delivered, .taken, .queued, .steer].contains(mark), now < left.addingTimeInterval(handOverWait) else { return nil }
+        }
+        return ZeroKitSentBubble(id: s.id, text: s.text, attachments: s.attachments, sentAt: s.sentAt, mark: mark,
+                                 held: s.entry?.queue != nil || taken != nil || s.whileWorking, entry: s.entry, note: taken)
+    }
+
+    /// Whether a send's working line lasts now: sent to an idle agent, not failed, not held, its turn not ended.
+    static func lineLives(_ s: Send, bubble: ZeroKitSentBubble?, turnEnded: (String) -> Bool, now: Date) -> Bool {
+        guard !s.whileWorking, !s.withdrawn, !s.workEnded else { return false }
+        if let m = s.message {
+            if turnEnded(m) { return false }
+        } else {
+            guard let b = bubble, !b.held, b.mark == .pending || b.mark == .delivered else { return false }
+        }
+        guard !s.worked else { return true }
+        return ZeroKitBanner.date(s.sentAt).map { now < $0.addingTimeInterval(lineWait) } ?? false
     }
 }
 
