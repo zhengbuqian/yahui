@@ -269,6 +269,7 @@ extension ZeroKitChatController {
 
     public func handleHover(id: String?, pointerPt: CGPoint?) {
         lastPointerPt = pointerPt
+        pointerMovedForMetaLines()
         if id != lastHoverID {
             lastHoverID = id
             if let id, let raw = actionLinks[id],
@@ -282,9 +283,10 @@ extension ZeroKitChatController {
         updatePointer(at: pointerPt, hoveredID: id)
     }
 
-    /// The window lost key status (or an interaction is aborted): a link's label goes.
+    /// The window lost key status (or an interaction is aborted): a link's label and the pointer's meta line go.
     public func cancelActiveGestures() {
         hideHoverTip()
+        pauseMetaLineHover()
     }
 
     /// While a link's label waits or shows, a key pressed anywhere in the app hides it: the keyboard is mostly in the

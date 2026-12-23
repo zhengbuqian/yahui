@@ -297,8 +297,8 @@ struct ZeroKitStatusLinesTests {
     ]
 
     /// A steered or queued message's tag is the line under its bubble, where a sent bubble has its mark and a plain
-    /// message its time, the time after the tag when message times are on; the bubble is a plain one's, as tall and as
-    /// wide. Before: the bubbles had no tag.
+    /// message its time, the time before the tag when message times are on (shown with the pointer over the message,
+    /// as the message's meta line is); the bubble is a plain one's, as tall and as wide. Before: the bubbles had no tag.
     @Test func steerAndQueuedTagsSitOnTheLineUnderTheBubble() throws {
         for mode in Self.modes {
             for showTimes in [true, false] {
@@ -316,7 +316,7 @@ struct ZeroKitStatusLinesTests {
                 #expect(abs(queued.rectPt.width - plainShort.rectPt.width) < 0.5, "\(stage): a short message's bubble is its text's width")
                 #expect(abs(steer.rectPt.maxX - plain.rectPt.maxX) < 0.5, "\(stage): tagged bubbles keep the bubbles' right edge")
 
-                // The line under the bubble: the tag's, the time after it; a plain message's is its time alone, or none.
+                // The line under the bubble: the tag's, the time before it; a plain message's is its time alone, or none.
                 func under(_ id: String, _ bubble: HitRegion) throws -> Float { try #require(f.height(id)) - Float(bubble.rectPt.height) }
                 let steerUnder = try under("u1", steer), queuedUnder = try under("u2", queued), plainUnder = try under("u3", plain)
                 #expect(abs(steerUnder - queuedUnder) < 0.5)
@@ -330,8 +330,8 @@ struct ZeroKitStatusLinesTests {
                     let row = try #require(f.controller.timeline.visibleRows().first { $0.id == id })
                     guard case .userMessage(_, _, _, _, let delivery) = row.entry.kind else { Issue.record("\(id) is a user message"); continue }
                     let time: String? = showTimes ? f.controller.messageTimeLabelForTesting(id) : nil
-                    #expect(f.controller.underBubble(row, delivery: delivery, palette: palette)?.words == ([tag, time].compactMap { $0 }.joined(separator: " · ")),
-                            "\(stage): \(id)")
+                    let line = f.controller.underBubble(row, delivery: delivery, palette: palette)
+                    #expect(line?.words == tag && line?.time == time, "\(stage): \(id)")
                 }
                 if showTimes {
                     for id in ["u1", "u2", "u3"] { #expect(f.controller.messageTimeLabelForTesting(id) != nil, "\(id): its time under it") }

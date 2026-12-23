@@ -579,6 +579,15 @@ import simd
     var lastHoverID: String?
     private var copiedButtonID: String?
     private var copiedButtonUntil: CFTimeInterval = 0
+    /// The meta lines under messages (`ZeroKitChatController+MetaLine`): the message whose line the pointer shows in
+    /// this frame, the lines drawn in the last frame, each line's fade, the area rows are drawn in, the region with
+    /// keyboard focus, and the pointer's part paused by the window losing key status until the pointer moves again.
+    var metaHoverRowID: String?
+    var drawnMetaLines: [ZeroKitDrawnMetaLine] = []
+    var metaLineFades: [String: ZeroKitMetaLineFade] = [:]
+    var metaHoverArea: CGRect = .zero
+    var metaFocusedID: String?
+    var metaHoverPaused = false
 
     public init(machineId: String, paneId: String, model: AppModel?) {
         self.machineId = machineId
@@ -1254,6 +1263,7 @@ import simd
                 active = true
             }
         }
+        if metaLinesFading { active = true }
 
         if wasScrollingInMotion && !isScrollingInMotion {
             let s = max(1.0, lastRenderScale)
@@ -1311,6 +1321,7 @@ import simd
         horizontalZoneRects.removeAll(keepingCapacity: true)
         nestedVerticalZones.removeAll(keepingCapacity: true)
         if let pointerPt { lastPointerPt = pointerPt }
+        beginMetaLineFrame(focusedID: focusedID)
 
         ctx.withoutStyleTransform {
             ctx.setBackdropAlpha(0.0)
@@ -1359,6 +1370,7 @@ import simd
             drawLatestPillIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette, hoveredID: hoveredID)
             drawScrollbarIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette)
             drawHoverTip(ctx: ctx, vpRect: vpRect, palette: palette, zoom: zoom)
+            metaHoverArea = hoverTipArea(vpRect)
         }
         if !heldHitRegions.isEmpty {
             for region in ZeroKitTouchTargets.sized(heldHitRegions, inline: heldInlineHitIDs) { ctx.registerHit(region) }
@@ -1367,6 +1379,7 @@ import simd
         }
         // Content that moved under a resting pointer changes what is under it.
         updatePointer(at: lastPointerPt, hoveredID: lastPointerPt.flatMap { ctx.currentHitID(at: $0) })
+        endMetaLineFrame()
         liveMotion.endFrame()
         settleUndrawnRowAnimations(viewportPt: viewportPt)
         scheduleLiveClockTickIfNeeded()
@@ -3959,15 +3972,21 @@ import simd
                     }
                 }
             }
+            let metaTop = Float(bubbleRect.maxY) + 4
+            let metaRect = CGRect(x: rect.minX, y: CGFloat(metaTop), width: rect.width, height: CGFloat(14 * zoom))
             if let under = underBubble(row, delivery: delivery, palette: palette) {
-                drawUnderBubble(under, rect: rect, top: Float(bubbleRect.maxY) + 4, ctx: ctx, clip: clip, palette: palette,
-                                zoom: zoom, alpha: alpha)
+                let timeAlpha = under.time == nil ? 0 : metaLineOpacity(row.id, frame: rect, line: metaRect, clip: clip, held: false)
+                drawUnderBubble(under, rect: rect, top: metaTop, ctx: ctx, clip: clip, palette: palette,
+                                zoom: zoom, alpha: alpha, timeAlpha: timeAlpha)
             } else if showMessageTimes, let timeLabel, rect.height >= bubbleH + CGFloat(12 * zoom) {
-                let timeSz = CGFloat(11 * zoom)
-                let tw = Float(ctx.atlas.measureWidth(text: timeLabel, role: .regular, sizePt: timeSz))
-                ctx.drawText(timeLabel, xPt: Float(rect.maxX) - tw - 4, yPt: Float(bubbleRect.maxY) + 4,
-                             role: .regular, sizePt: timeSz, color: palette.textSecondary, opacity: alpha * 0.85,
-                             clipPt: clip, layer: .baseChrome)
+                let shown = metaLineOpacity(row.id, frame: rect, line: metaRect, clip: clip, held: false)
+                if shown > 0 {
+                    let timeSz = CGFloat(11 * zoom)
+                    let tw = Float(ctx.atlas.measureWidth(text: timeLabel, role: .regular, sizePt: timeSz))
+                    ctx.drawText(timeLabel, xPt: Float(rect.maxX) - tw - 4, yPt: metaTop,
+                                 role: .regular, sizePt: timeSz, color: palette.textSecondary, opacity: alpha * shown * 0.85,
+                                 clipPt: clip, layer: .baseChrome)
+                }
             }
 
         case .assistantMessage(let blocks, _, let streaming, let author, let ending):
@@ -4063,20 +4082,32 @@ import simd
                     var fx = textX
                     let fy = max(Float(rect.minY) + 12, y + 3)
                     let footSz = CGFloat(11 * zoom)
+                    let metaRect = CGRect(x: CGFloat(textX), y: CGFloat(fy), width: CGFloat(textW), height: CGFloat(18 * zoom))
+                    let shown = metaLineOpacity(row.id, frame: rect, line: metaRect, clip: clip,
+                                                held: hasCopy && (copiedButtonID == copyId && CACurrentMediaTime() < copiedButtonUntil
+                                                                  || metaFocusedID == copyId))
                     if hasTime, let timeLabel {
-                        let tw = ctx.drawText(timeLabel, xPt: fx, yPt: fy + 2, role: .regular, sizePt: footSz,
-                                              color: palette.textSecondary, opacity: alpha * 0.85, clipPt: clip, layer: .baseChrome)
+                        let tw = Float(ctx.atlas.measureWidth(text: timeLabel, role: .regular, sizePt: footSz))
+                        if shown > 0 {
+                            ctx.drawText(timeLabel, xPt: fx, yPt: fy + 2, role: .regular, sizePt: footSz,
+                                         color: palette.textSecondary, opacity: alpha * shown * 0.85, clipPt: clip, layer: .baseChrome)
+                        }
                         fx += tw + 10
                     }
                     if let usage {
-                        let uw = ctx.drawText(usage, xPt: fx, yPt: fy + 2, role: .regular, sizePt: footSz,
-                                              color: palette.textSecondary, opacity: alpha * 0.85,
-                                              maxWidthPt: max(40, CGFloat(textX + textW - fx - (hasCopy ? 30 : 0))), clipPt: clip, layer: .baseChrome)
+                        let maxW = max(40, textX + textW - fx - (hasCopy ? 30 : 0))
+                        let uw = min(maxW, Float(ctx.atlas.measureWidth(text: usage, role: .regular, sizePt: footSz)))
+                        if shown > 0 {
+                            ctx.drawText(usage, xPt: fx, yPt: fy + 2, role: .regular, sizePt: footSz,
+                                         color: palette.textSecondary, opacity: alpha * shown * 0.85,
+                                         maxWidthPt: CGFloat(maxW), clipPt: clip, layer: .baseChrome)
+                        }
                         fx += uw + 10
                     }
                     if hasCopy {
-                        drawCopyButton(copyId, text: markdown, label: "Copy as Markdown", xPt: fx, yPt: fy, alpha: alpha,
-                                             ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
+                        // Registered while hidden too: the keyboard reaches it, and focus on it shows the line.
+                        drawCopyButton(copyId, text: markdown, label: "Copy as Markdown", xPt: fx, yPt: fy, alpha: alpha * shown,
+                                       ctx: ctx, clip: clip, palette: palette, hoveredID: hoveredID)
                     }
                 }
             }
@@ -6180,12 +6211,14 @@ import simd
     ) {
         let copyRect = CGRect(x: CGFloat(xPt), y: CGFloat(yPt), width: 22, height: 18)
         let isCopied = copiedButtonID == id && CACurrentMediaTime() < copiedButtonUntil
-        if hoveredID == id || isCopied {
-            ctx.addRect(copyRect, radiusPt: 5, fill: palette.codeHover.withAlpha(0.75), opacity: alpha, clipPt: clip, layer: .cards)
+        if alpha > 0 {
+            if hoveredID == id || isCopied {
+                ctx.addRect(copyRect, radiusPt: 5, fill: palette.codeHover.withAlpha(0.75), opacity: alpha, clipPt: clip, layer: .cards)
+            }
+            _ = ctx.drawSymbol(isCopied ? "checkmark" : "doc.on.doc", centerXPt: Float(copyRect.midX), centerYPt: Float(copyRect.midY),
+                               pointSize: 11, role: .medium, color: isCopied ? palette.success : palette.textSecondary,
+                               opacity: alpha, clipPt: clip, layer: .cards)
         }
-        _ = ctx.drawSymbol(isCopied ? "checkmark" : "doc.on.doc", centerXPt: Float(copyRect.midX), centerYPt: Float(copyRect.midY),
-                           pointSize: 11, role: .medium, color: isCopied ? palette.success : palette.textSecondary,
-                           opacity: alpha, clipPt: clip, layer: .cards)
         copyCodeBodies[id] = text
         registerButton(ctx, HitRegion(id: id, rectPt: copyRect, clipRectPt: clip, zOrder: 8, role: .button, label: label),
                        radiusPt: 5, ink: palette.textPrimary, opacity: alpha)
@@ -7784,6 +7817,8 @@ import simd
         var tone: SIMD4<Float>
         /// Each action's hit id, label, and what binds the hit id to it (called when drawn).
         var actions: [(id: String, label: String, bind: () -> Void)]
+        /// A recorded message's time, before its tag: part of the message's meta line, shown as that line is.
+        var time: String? = nil
     }
 
     /// The line under a user bubble; nil: its time line, if message times are on.
@@ -7794,8 +7829,8 @@ import simd
             return UnderBubble(words: words, tone: tone, actions: session?.viewOnly == true ? [] : sentActions(b))
         }
         guard let tag = Self.deliveryTag(delivery) else { return nil }
-        let time = showMessageTimes ? cachedEntryMeta(row.entry).timeLabel : nil
-        return UnderBubble(words: [tag, time].compactMap { $0 }.joined(separator: " · "), tone: palette.textSecondary, actions: [])
+        return UnderBubble(words: tag, tone: palette.textSecondary, actions: [],
+                           time: showMessageTimes ? cachedEntryMeta(row.entry).timeLabel : nil)
     }
 
     /// A sent bubble's actions by its mark: the outbox entry's, the agent's held message's, or the waiting message's.
@@ -7828,7 +7863,7 @@ import simd
     }
 
     private func drawUnderBubble(_ u: UnderBubble, rect: CGRect, top: Float, ctx: RenderContext, clip: CGRect,
-                                 palette: ResolvedColors, zoom: Float, alpha: Float) {
+                                 palette: ResolvedColors, zoom: Float, alpha: Float, timeAlpha: Float) {
         let sz = CGFloat(11 * zoom)
         let two = underBubbleLines(u, width: Float(rect.width), zoom: zoom, atlas: ctx.atlas) == 2
         let actTop = two ? top + 18 * zoom : top
@@ -7850,6 +7885,12 @@ import simd
         let w = min(room, Float(ctx.atlas.measureWidth(text: u.words, role: .regular, sizePt: sz)))
         ctx.drawText(u.words, xPt: end - w, yPt: top, role: .regular, sizePt: sz, color: u.tone, opacity: alpha * 0.9,
                      maxWidthPt: CGFloat(w), clipPt: clip, layer: .baseChrome)
+        if let time = u.time, timeAlpha > 0 {
+            let t = "\(time) · "
+            let tw = Float(ctx.atlas.measureWidth(text: t, role: .regular, sizePt: sz))
+            ctx.drawText(t, xPt: end - w - tw, yPt: top, role: .regular, sizePt: sz, color: palette.textSecondary,
+                         opacity: alpha * timeAlpha * 0.85, clipPt: clip, layer: .baseChrome)
+        }
     }
 
     /// A pending request in the conversation (touch: its form is the dock over the message box): its kicker, title
