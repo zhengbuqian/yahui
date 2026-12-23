@@ -152,6 +152,73 @@ struct ZeroKitRequestCardTests {
         #expect(try Self.heights(c, "r2") == one, "Other typed")
     }
 
+    // MARK: F. Some answers taken: the rest stay on the card
+
+    final class Sent: @unchecked Sendable { var answers: [Form.Answer] = [] }
+
+    static let partQuestions = [
+        #"{"id":"c/q1","header":"Scope","text":"Which part goes first?","options":[{"id":"a","label":"Parser"},{"id":"b","label":"Planner"}]}"#,
+        #"{"id":"c/q2","header":"Tests","text":"Which tests should run?","multi_select":true,"allows_text":true,"options":[{"id":"u","label":"Unit"},{"id":"i","label":"Integration"}]}"#,
+        #"{"id":"c/q3","header":"Notes","text":"Anything else to know?","allows_text":true,"options":[]}"#,
+        #"{"id":"c/q4","header":"Branch","text":"Where does it land?","allows_text":true,"options":[{"id":"m","label":"main"},{"id":"r","label":"release"}]}"#,
+    ]
+
+    /// One request of the questions from `first` on, as the live state carries it while they are left.
+    static func partRequest(from first: Int) -> String {
+        #"{"id":"c/ask","kind":"question","answer_by":"questions","types_text":true,"questions":["#
+            + partQuestions[first...].joined(separator: ",")
+            + #"],"options":[{"id":"submit","label":"Submit answers","kind":"submit"}]}"#
+    }
+
+    /// Four questions answered from the card; the agent took some of the answers and refused the rest
+    /// (`partly_answered`), and the request comes back under its id with the questions left. What was chosen and
+    /// typed for them stays, the card is answered here again, and its line says why. Then once more with one question
+    /// left.
+    @Test func aPartlyAnsweredCardKeepsTheRest() async throws {
+        let c = ZeroKitRequestFormTests.chat([Self.partRequest(from: 0)])
+        c.applyPush(.apply(headerJSON: #"{"conversation":{"agent":{"kind":"codex","name":"Codex"}}}"#, upserts: [], removed: []))
+        let sent = Sent()
+        c.requests.send = { a in sent.answers.append(a); return ("refused", "partly_answered", nil, nil) }
+        let all = try ZeroKitRequestFormTests.request(c, "c/ask")
+        try #require(all.questions.count == 4)
+        c.requests.edit("c/ask") { d in
+            Form.toggle(all.questions[0], "b", &d)
+            Form.toggle(all.questions[1], "u", &d); Form.toggle(all.questions[1], "i", &d)
+            Form.setOther(all.questions[2], "Keep the old index for a day", &d)
+            Form.setOther(all.questions[3], "after the nightly run", &d)
+        }
+        let entries = all.questions.map { Form.answer(all, $0, c.requests.draft("c/ask")) }
+        #expect(entries.allSatisfy { $0 != nil }, "an entry for every question")
+        let words = "Codex took some of the answers. Answer the rest."
+
+        func answerAndTakeSome(_ r: Form.Request, leaving first: Int, _ step: String) async throws {
+            let before = sent.answers.count
+            c.requests.submit(r)
+            await ZeroKitRequestFormTests.until { sent.answers.count > before && c.requests.inflight == nil && c.requests.status(r) != nil }
+            #expect(sent.answers.count == before + 1, "\(step): the answer went")
+            #expect(sent.answers.last?.answers.map(\.questionId) == r.questions.map(\.id), "\(step): every question's entry went")
+            c.applyPush(.apply(headerJSON: #"{"live":{"requests":["# + Self.partRequest(from: first) + "]}}", upserts: [], removed: []))
+            let left = try ZeroKitRequestFormTests.request(c, "c/ask")
+            #expect(left.questions.map(\.id) == Self.partQuestions[first...].indices.map { "c/q\($0 + 1)" }, "\(step): the questions left")
+            let d = c.requests.draft("c/ask")
+            for q in left.questions {
+                let i = try #require(all.questions.firstIndex { $0.id == q.id })
+                #expect(Form.answer(left, q, d) == entries[i], "\(step): \(q.id)'s entry kept")
+            }
+            #expect(c.requests.mode(left) == .questions, "\(step): answered here")
+            #expect(Form.canSubmit(left, c.requests.mode(left), d), "\(step): Submit sends what is left")
+            #expect(c.requests.status(left) == .refused(words), "\(step): the line says why")
+            #expect(c.requests.inflight == nil && !c.requests.busy, "\(step): nothing on its way")
+            for a in [ColorScheme.light, .dark] {
+                let s = a == .light ? "light" : "dark"
+                try ZeroKitRequestCardPictureTests.shot(ZeroKitRequestCardPictureTests.touchCard(c, theme: Theme.system(for: a))
+                    .padding(.vertical, 12), width: 390, a, "touch-partly-answered-\(left.questions.count)-\(s)")
+            }
+        }
+        try await answerAndTakeSome(all, leaving: 2, "two left")
+        try await answerAndTakeSome(try ZeroKitRequestFormTests.request(c, "c/ask"), leaving: 3, "one left")
+    }
+
     // MARK: B. Where the keyboard goes
 
     final class Plate: NSView { override var acceptsFirstResponder: Bool { true } }
