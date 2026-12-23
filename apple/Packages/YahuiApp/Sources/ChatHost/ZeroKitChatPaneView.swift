@@ -72,6 +72,8 @@ public struct ZeroKitChatPaneContent: View {
     @State private var composerState = ComposerState(mode: "send", canSend: false)
     @State private var draftText = ""
     @State private var composerHeight: CGFloat = 22
+    /// The height of the chat and its message box: the request dock takes a share of it at most.
+    @State private var paneHeight: CGFloat = 0
     @State private var cursorUTF16Offset: Int = 0
     @State private var sendError: String?
     @State private var sending = false
@@ -230,6 +232,7 @@ public struct ZeroKitChatPaneContent: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { paneHeight = $0 }
 
             if let panel = subagentPanel {
                 Divider()
@@ -419,7 +422,8 @@ public struct ZeroKitChatPaneContent: View {
                     theme: theme,
                     preferences: model.preferences,
                     autoFocus: draftText.isEmpty,
-                    onLeave: { ctrl.focusComposer() }
+                    onLeave: { ctrl.focusComposer() },
+                    maxHeight: paneHeight > 0 ? paneHeight * DesignTokens.Scale.requestDockPaneShare : .infinity
                 )
             }
             if isSlashPopupShowing || activeMentionPopup {

@@ -219,6 +219,123 @@ struct ZeroKitRequestCardTests {
         try await answerAndTakeSome(try ZeroKitRequestFormTests.request(c, "c/ask"), leaving: 3, "one left")
     }
 
+    // MARK: G. The request as it was at the click, while the answer is on its way
+
+    /// The four questions with an entry each, answered from the card; the answer held on its way.
+    func fourAnswered() async throws -> (ZeroKitChatController, Held, Form.Request, [QuestionAnswerValue?], [CGFloat]) {
+        let c = ZeroKitRequestFormTests.chat([Self.partRequest(from: 0)])
+        c.applyPush(.apply(headerJSON: #"{"conversation":{"agent":{"kind":"codex","name":"Codex"}}}"#, upserts: [], removed: []))
+        c.requests.confirmWait = 60
+        let held = Held()
+        c.requests.send = { _ in await withCheckedContinuation { held.reply = $0 } }
+        let all = try ZeroKitRequestFormTests.request(c, "c/ask")
+        c.requests.edit("c/ask") { d in
+            Form.toggle(all.questions[0], "b", &d)
+            Form.toggle(all.questions[1], "u", &d)
+            Form.setOther(all.questions[2], "Keep the old index for a day", &d)
+            Form.toggle(all.questions[3], "m", &d)
+        }
+        let entries = all.questions.map { Form.answer(all, $0, c.requests.draft("c/ask")) }
+        let before = try Self.heights(c, "c/ask")
+        c.requests.submit(all)
+        await ZeroKitRequestFormTests.until { held.reply != nil }
+        try #require(c.requests.inflight != nil, "the answer is on its way")
+        return (c, held, all, entries, before)
+    }
+
+    /// While the answer is on its way the agent takes the questions one at a time, and the live state carries the
+    /// request under its id with three, two, then one question, and the gate its answer holds: the card draws the
+    /// four as they were at the click, at the same height, with their entries, and nothing in it can be pressed.
+    /// The request leaves: the card leaves.
+    @Test func theCardHoldsTheRequestAsAtTheClick() async throws {
+        let (c, held, all, entries, before) = try await fourAnswered()
+        for first in 1...3 {
+            c.applyPush(.apply(headerJSON: #"{"capabilities":"# + Self.caps(gate: nil) + #","live":{"requests":["#
+                               + Self.partRequest(from: first) + "]}}", upserts: [], removed: []))
+            if first == 2 {
+                c.applyPush(.apply(headerJSON: #"{"capabilities":"# + Self.caps(gate: "cmd-x") + "}", upserts: [], removed: []))
+            }
+            let step = "\(4 - first) left"
+            let r = try ZeroKitRequestFormTests.request(c, "c/ask")
+            #expect(r.questions.map(\.id) == all.questions.map(\.id), "\(step): the rows as at the click")
+            #expect(try Self.heights(c, "c/ask") == before, "\(step): the height")
+            #expect(r.questions.map { Form.answer(r, $0, c.requests.draft("c/ask")) } == entries, "\(step): the entries")
+            #expect(c.requests.mode(r) == .questions && c.requests.busy && c.requests.sending(r) == .submit,
+                    "\(step): nothing to press, the answer on its way in Submit's place")
+        }
+        c.applyPush(.apply(headerJSON: #"{"live":{"requests":[]}}"#, upserts: [], removed: []))
+        #expect(c.requests.pending.isEmpty, "the request left: the card leaves")
+        held.reply?.resume(returning: ("delivered", nil, nil, "cmd-1"))
+        await ZeroKitRequestFormTests.until { c.requests.inflight == nil }
+        #expect(c.requests.inflight == nil && c.requests.pending.isEmpty)
+    }
+
+    /// The agent took two answers and refused the rest (`partly_answered`): with the result the card draws the
+    /// request as it is now, the two questions left with their entries, answered here again.
+    @Test func aRefusedAnswerGivesTheCardTheQuestionsLeft() async throws {
+        let (c, held, _, entries, _) = try await fourAnswered()
+        for first in 1...2 {
+            c.applyPush(.apply(headerJSON: #"{"live":{"requests":["# + Self.partRequest(from: first) + "]}}", upserts: [], removed: []))
+            #expect(try ZeroKitRequestFormTests.request(c, "c/ask").questions.count == 4, "on its way: as at the click")
+        }
+        held.reply?.resume(returning: ("refused", "partly_answered", nil, nil))
+        await ZeroKitRequestFormTests.until { c.requests.inflight == nil }
+        let left = try ZeroKitRequestFormTests.request(c, "c/ask")
+        #expect(left.questions.map(\.id) == ["c/q3", "c/q4"], "the two left")
+        let d = c.requests.draft("c/ask")
+        #expect(left.questions.map { Form.answer(left, $0, d) } == Array(entries[2...]), "their entries kept")
+        #expect(c.requests.mode(left) == .questions && !c.requests.busy && Form.canSubmit(left, .questions, d), "answered here again")
+        #expect(c.requests.status(left) == .refused("Codex took some of the answers. Answer the rest."))
+    }
+
+    // MARK: H. The card's height follows its content
+
+    /// `n` questions of two choices each, answered together.
+    static func manyQuestions(_ n: Int) -> String {
+        let qs = (1...n).map { i in
+            #"{"id":"q\#(i)","header":"Step \#(i)","text":"Which way for step \#(i)?","options":[{"id":"a","label":"The short way"},{"id":"b","label":"The long way"}]}"#
+        }
+        return #"{"id":"m","kind":"question","answer_by":"questions","questions":["# + qs.joined(separator: ",")
+            + #"],"options":[{"id":"submit","label":"Submit answers","kind":"submit"}]}"#
+    }
+
+    /// In a pane of 1000 pt the dock takes at most half: the card of one, two or four questions is as tall as its
+    /// content (each question adds its whole height); the card of twelve is as tall as the half, and its questions
+    /// scroll inside it.
+    @Test func theCardIsAsTallAsItsContentUpToHalfThePane() throws {
+        let pane: CGFloat = 1000, cap = pane * DesignTokens.Scale.requestDockPaneShare
+        var heights: [Int: CGFloat] = [:]
+        for n in [1, 2, 4, 12] {
+            let c = ZeroKitRequestFormTests.chat([Self.manyQuestions(n)])
+            func dock(_ max: CGFloat, _ a: ColorScheme, _ name: String?) throws -> CGFloat {
+                let theme = Theme.system(for: a)
+                return try ZeroKitRequestCardPictureTests.shot(
+                    ZeroKitRequestDockView(requests: c.requests, theme: theme, preferences: AppPreferences(storage: MemoryStorage()),
+                                           autoFocus: false, onLeave: {}, maxHeight: max).padding(16),
+                    width: 640, a, name)
+            }
+            let free = try dock(.infinity, .light, nil) - 32
+            let capped = try dock(cap, .light, "mac-height-\(n)-light") - 32
+            heights[n] = capped
+            _ = try dock(cap, .dark, "mac-height-\(n)-dark")
+            if n < 12 {
+                #expect(free <= cap, "\(n): fits in half the pane")
+                #expect(capped == free, "\(n): as tall as its content, nothing scrolls")
+            } else {
+                #expect(free > cap, "\(n): more than half the pane")
+                #expect(capped <= cap && capped > cap - 1, "\(n): half the pane, its questions scroll")
+            }
+            for a in [ColorScheme.light, .dark] {
+                let s = a == .light ? "light" : "dark"
+                try ZeroKitRequestCardPictureTests.shot(
+                    ZeroKitRequestCardPictureTests.touchCard(c, theme: Theme.system(for: a), maxHeight: 760 * DesignTokens.Scale.requestDockPaneShare)
+                        .padding(.vertical, 12), width: 390, a, "touch-height-\(n)-\(s)")
+            }
+        }
+        let one = heights[1]!, step = heights[2]! - one
+        #expect(abs(heights[4]! - (one + 3 * step)) < 1, "four questions: the whole height of each, nothing scrolls")
+    }
+
     // MARK: B. Where the keyboard goes
 
     final class Plate: NSView { override var acceptsFirstResponder: Bool { true } }
@@ -379,20 +496,26 @@ struct ZeroKitRequestCardPictureTests {
     static let fourInTerminal = fourQuestions.replacingOccurrences(of: #""answer_by":"questions","#,
                                                                      with: #""unavailable":"answer_in_terminal","unavailable_detail":"multiple_questions","#)
 
-    /// The touch card's stack, as the touch dock draws it at iPhone width (Mac text sizes).
-    static func touchCard(_ c: ZeroKitChatController, theme: Theme) -> some View {
+    /// The touch card's stack, as the touch dock draws it at iPhone width (Mac text sizes), at most `maxHeight` tall.
+    static func touchCard(_ c: ZeroKitChatController, theme: Theme, maxHeight: CGFloat = .infinity) -> some View {
         let m = ZeroKitRequestMetrics(touch: true)
         let r = c.requests.pending[0]
         return VStack(alignment: .leading, spacing: 10) {
             ZeroKitRequestKicker(request: r, agentName: c.requests.agentName, index: 0, total: 1, theme: theme, metrics: m)
-            if ZeroKitRequestSubject.shows(r, c.requests, plan: true) {
-                ZeroKitRequestSubject(request: r, requests: c.requests, theme: theme, metrics: m, messageLines: 3, onOpenPlan: {})
+            ZeroKitRequestScrollArea {
+                VStack(alignment: .leading, spacing: 10) {
+                    if ZeroKitRequestSubject.shows(r, c.requests, plan: true) {
+                        ZeroKitRequestSubject(request: r, requests: c.requests, theme: theme, metrics: m, messageLines: 3, onOpenPlan: {})
+                    }
+                    ZeroKitRequestControls(request: r, requests: c.requests, theme: theme, metrics: m)
+                }
             }
-            ZeroKitRequestControls(request: r, requests: c.requests, theme: theme, metrics: m)
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 14)
+        .frame(maxHeight: maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .padding(.horizontal, 10)
     }

@@ -385,7 +385,15 @@ public enum ZeroKitRequestForm {
 @MainActor @Observable public final class ZeroKitRequests {
     public typealias Form = ZeroKitRequestForm
 
-    public private(set) var pending: [Form.Request] = []
+    /// The requests as the live state carries them.
+    public private(set) var live: [Form.Request] = []
+    /// The requests the dock draws: the live state's, but for the one whose answer from here is on its way, drawn
+    /// as it was at the click whatever the live state carries under its id meanwhile (fewer questions as the agent
+    /// takes them, other options): its card changes once, when it leaves or its form comes back (03.03 §6).
+    public var pending: [Form.Request] {
+        guard let f = inflight, !f.late, let held = f.request else { return live }
+        return live.map { $0.id == held.id ? held : $0 }
+    }
     public private(set) var capabilities = ZeroKitChatTimeline.CapabilitiesState()
     public private(set) var agentName = "The agent"
     public private(set) var drafts: [String: Form.Draft] = [:]
@@ -394,10 +402,12 @@ public enum ZeroKitRequestForm {
 
     /// The answer on its way: sent (`delivered`), it waits until its request leaves; still there after
     /// `confirmWait`, it is `late` and the form can be answered again. Until then its card keeps what it was at the
-    /// click (03.03 §6): its form, the control that sent it (where the answer on its way is drawn), and the message
-    /// box's line.
+    /// click (03.03 §6): the request, its form, the control that sent it (where the answer on its way is drawn), and
+    /// the message box's line.
     public struct Inflight: Equatable, Sendable {
         public let requestId: String
+        /// The request as it was at the click.
+        public let request: Form.Request?
         public let optionId: String
         public let label: String
         public let mode: Form.Mode
@@ -446,12 +456,12 @@ public enum ZeroKitRequestForm {
     /// conversation holds it.
     public func update(_ header: ZeroKitChatTimeline.HeaderState, box: ComposerState? = nil,
                        toolPlan: (String) -> ZeroKitChatTimeline.PlanBody? = { _ in nil }) {
-        if pending != header.requests { pending = header.requests }
+        if live != header.requests { live = header.requests }
         if capabilities != header.capabilities { capabilities = header.capabilities }
         if let box, self.box != box { self.box = box }
         let name = (header.agentName ?? "").isEmpty ? "The agent" : header.agentName!
         if agentName != name { agentName = name }
-        let ids = Set(pending.map(\.id))
+        let ids = Set(live.map(\.id))
         if let a = answered, !ids.contains(a.requestId), capabilities.gateCommand != a.commandId { answered = nil }
         let kept = ids.union([inflight?.requestId, answered?.requestId].compactMap { $0 })
         if drafts.keys.contains(where: { !kept.contains($0) }) { drafts = drafts.filter { kept.contains($0.key) } }
@@ -461,9 +471,9 @@ public enum ZeroKitRequestForm {
         if let k = keyboardCard, !ids.contains(k) { keyboardCard = nil }
         // Answered: the request left. An answer not sent yet stays on its way until its receipt.
         if let f = inflight, f.delivered, !ids.contains(f.requestId) { inflight = nil }
-        if pending.isEmpty && collapsed { collapsed = false }
+        if live.isEmpty && collapsed { collapsed = false }
         var found: [String: ZeroKitChatTimeline.PlanBody] = [:]
-        for r in pending where r.kind == "plan_approval" || r.kind == "mode_exit" {
+        for r in live where r.kind == "plan_approval" || r.kind == "mode_exit" {
             if let p = r.plan ?? r.toolCallId.flatMap(toolPlan) { found[r.id] = p }
         }
         if plans != found { plans = found }
@@ -592,8 +602,8 @@ public enum ZeroKitRequestForm {
             let label = req?.options.first { $0.id == a.optionId }?.label ?? a.optionId
             let form = req.map { self.mode($0) } ?? .options
             let sender = req.map { Form.sender($0, form, draft($0.id), optionId: a.optionId) } ?? .submit
-            inflight = Inflight(requestId: a.requestId, optionId: a.optionId, label: label, mode: form, sender: sender,
-                                box: line(box))
+            inflight = Inflight(requestId: a.requestId, request: req, optionId: a.optionId, label: label, mode: form,
+                                sender: sender, box: line(box))
             refusals[a.requestId] = nil
             let r = await send(a)
             guard inflight?.requestId == a.requestId else { return }
@@ -605,7 +615,7 @@ public enum ZeroKitRequestForm {
                     // A typed answer whose secrecy cannot be read is not kept once it went (03.03 §6, `secret_unknown`).
                     edit(req.id) { d in for q in req.questions where q.secretUnknown { d.other[q.id] = nil } }
                 }
-                guard pending.contains(where: { $0.id == a.requestId }) else { inflight = nil; return }
+                guard live.contains(where: { $0.id == a.requestId }) else { inflight = nil; return }
                 inflight?.commandId = r.commandId
                 inflight?.delivered = true
                 let wait = confirmWait

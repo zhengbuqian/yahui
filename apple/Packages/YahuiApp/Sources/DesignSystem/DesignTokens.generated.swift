@@ -614,6 +614,8 @@ public enum DesignTokens {
     public enum Scale {
         /// Touch: a plate or tab picked up by a long press (with the menu shadow).
         public static let touchLift: CGFloat = 1.03
+        /// The request dock's height at most, as a share of the pane's height: past it the card's questions scroll inside it, and the chat above keeps the rest.
+        public static let requestDockPaneShare: CGFloat = 0.5
     }
 
     public enum Motion {

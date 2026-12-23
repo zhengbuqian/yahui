@@ -280,8 +280,9 @@ struct ZeroKitRequestControls: View {
     let requests: ZeroKitRequests
     let theme: Theme
     let metrics: ZeroKitRequestMetrics
-    /// Questions answered together scroll inside this height (nil: they take what they need).
-    var questionsMaxHeight: CGFloat?
+    /// Questions answered together scroll inside the card when it is given less height than they need (the Mac's
+    /// dock); else they take what they need (the sheet's own scroll, the touch dock's).
+    var scrolls = false
     /// A text entry of the form holds the keyboard.
     var editing: Binding<Bool>?
     @FocusState private var entry: String?
@@ -360,8 +361,8 @@ struct ZeroKitRequestControls: View {
         let blocks = VStack(alignment: .leading, spacing: questionGap) {
             ForEach(request.questions) { q in questionBlock(q) }
         }
-        if let h = questionsMaxHeight {
-            ScrollView { blocks }.frame(maxHeight: h).fixedSize(horizontal: false, vertical: true)
+        if scrolls {
+            ZeroKitRequestScrollArea { blocks }
         } else {
             blocks
         }
@@ -696,5 +697,44 @@ struct ZeroKitRequestStatusLine: View {
         .foregroundStyle(theme.color(status == .refused(status.text) ? .danger : .secondary))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(status.inFlight ? "request.sending" : status == .refused(status.text) ? "request.refused" : "request.unconfirmed")
+    }
+}
+
+/// The part of a request card that scrolls: as tall as its content when the card has room for it, and only the
+/// height left to it when the card does not (its card's height capped by the dock); then its rows pass under a soft
+/// edge at the top and the bottom, never cut flat against the header or the buttons.
+struct ZeroKitRequestScrollArea<Content: View>: View {
+    @ViewBuilder let content: Content
+    /// The room at the top and the bottom where rows fade as they scroll out.
+    static var edge: CGFloat { 6 }
+
+    var body: some View {
+        ZeroKitRequestFitHeight {
+            ScrollView {
+                content.padding(.vertical, Self.edge)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: Self.edge)
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: Self.edge)
+                }
+            }
+        }
+    }
+}
+
+/// One view as tall as it would be with all the room it wants, or as the room given when that is less: a scroll
+/// view in it hugs its content and takes only what its stack leaves it.
+struct ZeroKitRequestFitHeight: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let v = subviews.first else { return .zero }
+        let ideal = v.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? ideal.width, height: min(proposal.height ?? ideal.height, ideal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

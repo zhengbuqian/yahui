@@ -17,6 +17,9 @@ import SwiftUI
     /// The message box holds no text: a new request takes the keyboard.
     let autoFocus: Bool
     let onLeave: () -> Void
+    /// The dock's height at most (a share of the pane's): each card is as tall as its content, and past this its
+    /// questions scroll inside it.
+    var maxHeight: CGFloat = .infinity
     @FocusState private var focused: String?
     /// The request whose card's text field holds the keyboard.
     @State private var typing: String?
@@ -29,6 +32,8 @@ import SwiftUI
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(requests.pending.enumerated()), id: \.element.id) { i, r in card(r, index: i) }
         }
+        .frame(maxHeight: maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear(perform: focusFirst)
         .onChange(of: requests.pending.first?.id) { _, _ in focusFirst() }
         .onChange(of: focused) { _, f in requests.keyboardCard = f }
@@ -88,7 +93,7 @@ import SwiftUI
                 ZeroKitRequestSubject(request: r, requests: requests, theme: theme, metrics: metrics,
                                       onOpenPlan: { plan = r.id })
             }
-            ZeroKitRequestControls(request: r, requests: requests, theme: theme, metrics: metrics, questionsMaxHeight: 220,
+            ZeroKitRequestControls(request: r, requests: requests, theme: theme, metrics: metrics, scrolls: true,
                                    editing: editing)
         }
         .padding(12)
