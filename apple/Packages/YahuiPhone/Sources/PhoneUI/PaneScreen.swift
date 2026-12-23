@@ -819,6 +819,7 @@ struct PaneBody: View {
                 ZStack(alignment: .bottom) {
                     ZeroKitTouchChatView(controller: zk, session: model.chatSession(machineId, paneId),
                                          launchJSON: model.paneLaunch(machineId, paneId)?.json, theme: theme,
+                                         settings: ZeroKitChatSettings(model.preferences),
                                          showFrameRate: model.preferences.showFrameRate, interactive: active,
                                          bottomOverlay: composerHeight)
                         .ignoresSafeArea(.keyboard, edges: .bottom)

@@ -10,7 +10,8 @@ import SwiftUI
 // its title bar names the sub-agent with a status chip and Read-only, Done closes it, a swipe down
 // dismisses it. Medium and large detents on the iPhone (opens large; pulled to medium the main
 // conversation shows behind), a form sheet on the iPad. The content is the sub-agent's conversation
-// drawn by the chat page (no composer, the page's read-only note at the end), live while it runs. A
+// drawn as its parent's chat is (the chat page with its read-only note at the end, or ZeroKit), no
+// composer, live while it runs. A
 // sub-agent opened inside it is pushed with a native back button. Hosted once per window
 // (`SubagentSheetHost`).
 
@@ -66,11 +67,21 @@ struct SubagentLevel: View {
         let e = entry
         // A conversation that cannot be watched: its page says why (not "Loading…" forever).
         let session = sheets.session(e, model: model)
-        ChatPhoneView(controller: ChatViewRegistry.shared.controller(machineId: e.machineId, paneId: e.paneKey, model: model),
-                      session: session,
-                      metaJSON: SubagentSheets.metaJSON(e, model: model),
-                      themeId: theme.id,
-                      failure: session == nil ? sheets.failure(e) : nil)
+        Group {
+            // The parent's chat drawn by ZeroKit: the sub-agent's too, by a chat controller of its own (no message box).
+            if let session, model.chatRenderer(e.machineId, e.parentPaneId) == .zerokit {
+                ZeroKitTouchChatView(controller: ZeroKitChatRegistry.shared.controller(machineId: e.machineId, paneId: e.paneKey, model: model),
+                                     session: session, launchJSON: nil, theme: theme,
+                                     settings: ZeroKitChatSettings(model.preferences).forSubagent, showFrameRate: false,
+                                     identifier: "subagentSheet.zerokit")
+            } else {
+                ChatPhoneView(controller: ChatViewRegistry.shared.controller(machineId: e.machineId, paneId: e.paneKey, model: model),
+                              session: session,
+                              metaJSON: SubagentSheets.metaJSON(e, model: model),
+                              themeId: theme.id,
+                              failure: session == nil ? sheets.failure(e) : nil)
+            }
+        }
             .ignoresSafeArea(.container, edges: .bottom)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

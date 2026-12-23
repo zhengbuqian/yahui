@@ -114,8 +114,7 @@ private struct PlanItem: Identifiable {
             ZeroKitChatCanvasRepresentable(
                 controller: document, session: nil, launchJSON: nil, theme: theme,
                 messageWidth: preferences.messageWidth, zoomPercent: preferences.chatZoomPercent,
-                showMessageTimes: false, showCopyFinal: false, showFrameRate: false, showUnrenderable: false,
-                showHooks: false, dimCompacted: false, autoDismissTasks: false, contextMenu: nil
+                settings: .document, showFrameRate: false, contextMenu: nil
             )
             .accessibilityIdentifier("request.plan.document")
             Divider()

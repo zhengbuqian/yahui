@@ -4,7 +4,7 @@ import Foundation
 /// What the touch message box's composer model takes from the app besides the conversation: the machine's home,
 /// the draft's attachments (whose they are, the box's chips, the pickers, a notice for a refused drop, those of a
 /// message taken back), the dismissed tasks, the names of the calls that launched tasks, and the sub-agent sheet a
-/// task row opens.
+/// task row or a sub-agent's row in the conversation opens.
 extension ZeroKitChatController: SubagentSheetOpener {
     /// Called as the chat's view is updated; the closures are set once.
     func hostComposer() {
@@ -17,11 +17,11 @@ extension ZeroKitChatController: SubagentSheetOpener {
             guard let self, case .toolCall(let call)? = self.timeline.itemsById[id]?.kind else { return nil }
             return call.summary.isEmpty ? call.name : call.summary
         }
-        composer.onOpenTask = { [weak self] child, title, state in
+        composer.onOpenTask = { [weak self] child, title, state in self?.openSubagentSheet(child, title: title, state: state) }
+        // A sub-agent's row or Open in the conversation: its sheet, with the state its task has.
+        onOpenSubagent = { [weak self] child, title in
             guard let self else { return }
-            let parent = SubagentSheets.shared.stack.first?.parentPaneId ?? self.paneId
-            SubagentSheets.shared.open(.init(machineId: self.machineId, parentPaneId: parent, conversationId: child, title: title, state: state),
-                                       from: self)
+            self.openSubagentSheet(child, title: title, state: self.timeline.header.tasks.first { $0.childConversationId == child }?.state)
         }
         composer.onTaskState = { child, state in SubagentSheets.shared.setState(child, state) }
         composer.dismissedOf = { [weak self] in
@@ -42,6 +42,13 @@ extension ZeroKitChatController: SubagentSheetOpener {
             onTakeBackToComposer = { [weak self] texts, attachmentIds in self?.composer.takeBack(texts, attachments: attachmentIds) }
         }
         #endif
+    }
+
+    /// The sub-agent's sheet; inside a sheet (this chat is a sub-agent's), pushed onto it.
+    private func openSubagentSheet(_ child: String, title: String, state: String?) {
+        let parent = SubagentSheets.shared.stack.first?.parentPaneId ?? paneId
+        SubagentSheets.shared.open(.init(machineId: machineId, parentPaneId: parent, conversationId: child, title: title, state: state),
+                                   from: self)
     }
 
     func subagentSheetClosed(_ conversationId: String) { composer.taskSheetClosed() }

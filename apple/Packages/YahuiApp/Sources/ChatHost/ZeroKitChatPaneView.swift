@@ -14,13 +14,8 @@ public struct ZeroKitChatCanvasRepresentable: NSViewRepresentable {
     let theme: Theme
     let messageWidth: MessageWidth
     let zoomPercent: Int
-    let showMessageTimes: Bool
-    let showCopyFinal: Bool
+    let settings: ZeroKitChatSettings
     let showFrameRate: Bool
-    let showUnrenderable: Bool
-    let showHooks: Bool
-    let dimCompacted: Bool
-    let autoDismissTasks: Bool
     let contextMenu: (@MainActor () -> [NSMenuItem])?
 
     public func makeNSView(context: Context) -> ZeroKitChatContainerView {
@@ -37,26 +32,16 @@ public struct ZeroKitChatCanvasRepresentable: NSViewRepresentable {
         let appearanceChanged = controller.theme.id != theme.id
             || controller.messageWidth != messageWidth
             || controller.zoomPercent != zoomPercent
-            || controller.showMessageTimes != showMessageTimes
-            || controller.showCopyFinal != showCopyFinal
             || controller.showFrameRate != showFrameRate
-            || controller.showUnrenderable != showUnrenderable
-            || controller.showHooks != showHooks
-            || controller.dimCompacted != dimCompacted
         controller.theme = theme
         controller.messageWidth = messageWidth
         controller.zoomPercent = zoomPercent
-        controller.showMessageTimes = showMessageTimes
-        controller.showCopyFinal = showCopyFinal
         controller.showFrameRate = showFrameRate
-        controller.showUnrenderable = showUnrenderable
-        controller.showHooks = showHooks
-        controller.dimCompacted = dimCompacted
         controller.paneMenu = contextMenu
         container.canvasView.isLightMode = (theme.appearance == .light)
         controller.attach(session: session, launchJSON: launchJSON)
-        controller.autoDismissTasks = autoDismissTasks
-        if appearanceChanged {
+        let settingsChanged = settings.apply(to: controller)
+        if appearanceChanged || settingsChanged {
             controller.requestRender()
         }
     }
@@ -223,13 +208,8 @@ public struct ZeroKitChatPaneContent: View {
                     theme: theme,
                     messageWidth: model.preferences.messageWidth,
                     zoomPercent: model.preferences.chatZoomPercent,
-                    showMessageTimes: model.preferences.showMessageTimes,
-                    showCopyFinal: model.preferences.showCopyFinal,
+                    settings: ZeroKitChatSettings(model.preferences),
                     showFrameRate: model.preferences.showFrameRate,
-                    showUnrenderable: model.preferences.showUnrenderable,
-                    showHooks: model.preferences.showHooks,
-                    dimCompacted: model.preferences.dimCompacted,
-                    autoDismissTasks: model.preferences.autoDismissTasks,
                     contextMenu: contextMenu
                 )
                 .zeroKitPointerStyle(ctrl.pointer)
@@ -632,14 +612,8 @@ public struct ZeroKitChatPaneContent: View {
                     theme: theme,
                     messageWidth: model.preferences.messageWidth,
                     zoomPercent: model.preferences.chatZoomPercent,
-                    showMessageTimes: model.preferences.showMessageTimes,
-                    showCopyFinal: model.preferences.showCopyFinal,
+                    settings: ZeroKitChatSettings(model.preferences).forSubagent,
                     showFrameRate: model.preferences.showFrameRate,
-                    showUnrenderable: model.preferences.showUnrenderable,
-                    showHooks: model.preferences.showHooks,
-                    dimCompacted: model.preferences.dimCompacted,
-                    // A sub-agent's conversation shows no task strip: nothing of it is dismissed.
-                    autoDismissTasks: false,
                     contextMenu: nil
                 )
                 .zeroKitPointerStyle(panel.controller.pointer)

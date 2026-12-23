@@ -142,6 +142,8 @@ import simd
     public let requests = ZeroKitRequests()
     public var onComposerEvent: ((ZeroKitChatTimeline.HeaderState, [OutboxEntryValue], ComposerState) -> Void)?
     public var onPresentMediaModal: (([ZeroKitMediaModalItem], Int) -> Void)?
+    /// The touch viewer: a picture tapped opens it over every picture of the conversation, at the tapped one.
+    public var onPresentMedia: (([ZeroKitMediaEntry], Int) -> Void)?
     public var onTakeBackToComposer: (([String], [String]) -> Void)?
     /// The Mac's box: Send anyway asked from the chat (a launch's card, a held message's row), its question to show.
     public var onAskAnyway: ((ZeroKitAnywayAsk) -> Void)?
@@ -1827,8 +1829,10 @@ import simd
         return .plain
     }
 
-    private func collectMediaModalItems() -> [ZeroKitMediaModalItem] {
-        var items: [ZeroKitMediaModalItem] = []
+    /// The pictures of the conversation a viewer pages through, in the conversation's order: the images of the
+    /// messages (loaded or not) and of opened tool calls, and the Mermaid diagrams with their drawn preview.
+    func mediaEntries() -> [ZeroKitMediaEntry] {
+        var entries: [ZeroKitMediaEntry] = []
         let isDark = theme.appearance != .light
         for row in cachedRows {
             let entry = row.entry
@@ -1838,12 +1842,7 @@ import simd
                     switch b {
                     case .image(let source, let alt):
                         if case .remoteURL = source { continue }
-                        if case .ready(let asset) = ZeroKitImageStore.shared.state(
-                            for: source, machineId: machineId, paneId: paneId, session: session, model: model, onReady: {}
-                        ) {
-                            let id = "img:\(entry.id):\(bIdx)"
-                            items.append(.image(id: id, asset: asset, title: alt.isEmpty ? asset.suggestedName : alt))
-                        }
+                        entries.append(ZeroKitMediaEntry(id: "img:\(entry.id):\(bIdx)", title: alt, kind: .image(source)))
                     case .mermaid(let source):
                         let mmdState = ZeroKitRichBlockRasterizer.shared.mermaidState(
                             source: source, isDark: isDark, maxWidthPt: max(200, lastLayoutWidth - 24), onReady: {}
@@ -1852,8 +1851,8 @@ import simd
                         if case .ready(let asset) = mmdState {
                             preview = asset
                         }
-                        let id = "mmd-zoom:\(entry.id):\(bIdx)"
-                        items.append(.mermaid(id: id, source: source, previewAsset: preview, isDark: isDark, title: "Mermaid Diagram"))
+                        entries.append(ZeroKitMediaEntry(id: "mmd-zoom:\(entry.id):\(bIdx)", title: "Mermaid Diagram",
+                                                         kind: .mermaid(source: source, preview: preview, isDark: isDark)))
                     default:
                         break
                     }
@@ -1862,21 +1861,52 @@ import simd
                 guard row.isExpanded else { continue }
                 for (imgIdx, source) in tc.images.enumerated() {
                     if case .remoteURL = source { continue }
-                    if case .ready(let asset) = ZeroKitImageStore.shared.state(
-                        for: source, machineId: machineId, paneId: paneId, session: session, model: model, onReady: {}
-                    ) {
-                        let id = "tool-img:\(entry.id):\(imgIdx)"
-                        items.append(.image(id: id, asset: asset, title: asset.suggestedName))
-                    }
+                    entries.append(ZeroKitMediaEntry(id: "tool-img:\(entry.id):\(imgIdx)", title: "", kind: .image(source)))
                 }
             default:
                 break
             }
         }
-        return items
+        return entries
     }
 
+    /// The Mac's viewer's items: the pictures that can be shown now (the loaded images, the diagrams).
+    private func collectMediaModalItems() -> [ZeroKitMediaModalItem] {
+        mediaEntries().compactMap { e in
+            switch e.kind {
+            case .image(let source):
+                guard case .ready(let asset) = imageState(source, onReady: {}) else { return nil }
+                return .image(id: e.id, asset: asset, title: e.title.isEmpty ? asset.suggestedName : e.title)
+            case .mermaid(let source, let preview, let isDark):
+                return .mermaid(id: e.id, source: source, previewAsset: preview, isDark: isDark, title: e.title)
+            }
+        }
+    }
+
+    /// An image's load (`ZeroKitImageStore`), started if none ran; `onReady` once a running load ends, which also
+    /// lays the conversation out again with the image.
+    public func imageState(_ source: ZeroKitMarkdown.ImageSource, onReady: @escaping () -> Void) -> ZeroKitImageStore.State {
+        ZeroKitImageStore.shared.state(for: source, machineId: machineId, paneId: paneId, session: session, model: model) { [weak self] in
+            self?.notifyAsyncAssetResolved()
+            onReady()
+        }
+    }
+
+    /// Loads an image that failed to load again.
+    public func retryImage(_ source: ZeroKitMarkdown.ImageSource, onReady: @escaping () -> Void) -> ZeroKitImageStore.State {
+        ZeroKitImageStore.shared.forgetFailure(of: source, machineId: machineId, conversationId: session?.conversationId)
+        return imageState(source, onReady: onReady)
+    }
+
+    /// A picture tapped: the touch viewer gets every picture of the conversation (`onPresentMedia`), the Mac's
+    /// those that can be shown now.
     public func openMediaModal(hitId: String) {
+        if let onPresentMedia {
+            let entries = mediaEntries()
+            guard !entries.isEmpty else { return }
+            onPresentMedia(entries, entries.firstIndex(where: { $0.id == hitId }) ?? 0)
+            return
+        }
         let items = collectMediaModalItems()
         guard !items.isEmpty else { return }
         let idx = items.firstIndex(where: { $0.id == hitId }) ?? 0
@@ -2014,9 +2044,9 @@ import simd
     /// The tooltip over the hovered file link (`updateLinkToolTip`): the link's hit id, its text (the view holds a
     /// tooltip's owner weakly, so it is kept here) and the view's tag for it.
     var linkToolTip: (id: String, text: NSString, tag: NSView.ToolTipTag)?
+#endif
     /// Whether a link's file is in its workspace's Changes (a file link's Show Changes); nil: the model answers.
     var linkHasChange: (@MainActor (String) async -> Bool)?
-#endif
 
     // MARK: - Layout & Scroll Anchor
 
@@ -2576,7 +2606,7 @@ import simd
 
     // MARK: - Measurement
 
-    private func notifyAsyncAssetResolved() {
+    func notifyAsyncAssetResolved() {
         guard pendingAssetNotifyWorkItem == nil else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }

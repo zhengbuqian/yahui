@@ -457,6 +457,12 @@ public struct ZeroKitRasterAsset {
         return .loading
     }
 
+    /// Forgets a failed load of `source`: the next `state(for:)` loads it again.
+    public func forgetFailure(of source: ZeroKitMarkdown.ImageSource, machineId: String, conversationId: String?) {
+        let key = cacheKey(source: source, machineId: machineId, conversationId: conversationId)
+        if case .failed? = states[key] { states[key] = nil }
+    }
+
     private func cacheKey(source: ZeroKitMarkdown.ImageSource, machineId: String, conversationId: String?) -> String {
         switch source {
         case .contentRef(let id, let ver, _, _, _):
@@ -560,6 +566,19 @@ public struct ZeroKitRasterAsset {
         let ptSize = CGSize(width: max(1, CGFloat(cg.width) / 2.0), height: max(1, CGFloat(cg.height) / 2.0))
         return .ready(ZeroKitRasterAsset(cgImage: cg, pointSize: ptSize, rawData: data, suggestedName: name, localPath: localPath))
     }
+}
+
+/// A picture of the conversation for the touch viewer, which also shows an image loading, or why it failed with Retry.
+public struct ZeroKitMediaEntry: Identifiable {
+    public enum Kind {
+        case image(ZeroKitMarkdown.ImageSource)
+        case mermaid(source: String, preview: ZeroKitRasterAsset?, isDark: Bool)
+    }
+
+    public let id: String
+    /// The image's alt text or name; "" for a tool call's image (its file's name once loaded).
+    public let title: String
+    public let kind: Kind
 }
 
 /// Item shown inside the in-pane `ZeroKitPaneMediaModal` viewer (supports ← / → paging).

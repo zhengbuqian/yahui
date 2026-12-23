@@ -275,20 +275,11 @@ extension ZeroKitChatController {
     /// another machine. A file link gets Show Changes after its open item once its workspace's Changes list it
     /// (asked as the menu opens; the item joins the open menu when the answer comes).
     func linkMenuItems(_ raw: String, in menu: NSMenu) -> [NSMenuItem] {
-        let forwards = model?.forwards
-        let mid = machineId
-        let target = LinkRules.classify(raw) { forwards?.plan($0, machineId: mid) != nil }
-        let forward = forwards?.plan(raw, machineId: mid)?.remotePort.flatMap { forwards?.forward(machineId: mid, remotePort: $0) }
-        let address: String
-        if case .file(let path) = target {
-            address = LinkRules.address(path, target: target, cwd: timeline.header.cwd)
-        } else {
-            address = raw
-        }
-        let items = LinkRules.menu(target, forwardExists: forward != nil).map { entry -> NSMenuItem in
+        let link = linkMenu(raw)
+        let items = link.items.map { entry -> NSMenuItem in
             switch entry {
             case .copyAddress:
-                return linkItem(entry.title, "copy-link-address", #selector(ZeroKitChatMenuTarget.copyMessage(_:)), address)
+                return linkItem(entry.title, "copy-link-address", #selector(ZeroKitChatMenuTarget.copyMessage(_:)), link.address)
             case .openLink:
                 return linkItem(entry.title, "open-link", #selector(ZeroKitChatMenuTarget.openLink(_:)), raw)
             case .openFile:
@@ -298,13 +289,13 @@ extension ZeroKitChatController {
             case .copyForwarded:
                 return linkItem(entry.title, "copy-forwarded-address", #selector(ZeroKitChatMenuTarget.copyForwarded(_:)), raw)
             case .stopForwarding:
-                return linkItem(entry.title, "stop-forwarding", #selector(ZeroKitChatMenuTarget.stopForwarding(_:)), forward?.id ?? "")
+                return linkItem(entry.title, "stop-forwarding", #selector(ZeroKitChatMenuTarget.stopForwarding(_:)), link.forwardId ?? "")
             }
         }
-        if case .file = target, let open = items.first(where: { $0.identifier?.rawValue == "yahui.chat.open-file" }) {
+        if link.isFile, let open = items.first(where: { $0.identifier?.rawValue == "yahui.chat.open-file" }) {
             let changes = linkItem("Show Changes", "show-changes", #selector(ZeroKitChatMenuTarget.showChanges(_:)), raw)
             Task { @MainActor [weak self, weak menu] in
-                guard let self, await self.hasChange(raw), let menu, changes.menu == nil else { return }
+                guard let self, await self.linkHasChanges(raw), let menu, changes.menu == nil else { return }
                 let at = menu.index(of: open)
                 guard at >= 0 else { return }
                 menu.insertItem(changes, at: at + 1)
@@ -319,23 +310,6 @@ extension ZeroKitChatController {
         item.target = menuTarget
         item.representedObject = value
         return item
-    }
-
-    private func hasChange(_ link: String) async -> Bool {
-        if let linkHasChange { return await linkHasChange(link) }
-        guard let model else { return false }
-        let pane = model.catalog.catalog(machineId)?.pane(paneId)
-        return await model.resolvedChange(machineId: machineId, link: link, workspaceId: pane?.workspaceId, terminalId: pane?.terminalId,
-                                          conversationId: session?.conversationId) != nil
-    }
-
-    /// A file link's Show Changes: its diff in the workspace's Changes, else the file itself (`AppModel.showChanges`).
-    func showChanges(_ link: String) {
-        guard let model else { return }
-        let pane = model.catalog.catalog(machineId)?.pane(paneId)
-        let mid = machineId, conversation = session?.conversationId
-        Task { await model.showChanges(machineId: mid, link: link, workspaceId: pane?.workspaceId, terminalId: pane?.terminalId,
-                                       conversationId: conversation, line: nil) }
     }
 
     public func handleVerticalScroll(deltaY: Float, isPrecise: Bool, began: Bool, ended: Bool, viewportPt: CGSize) {
@@ -646,16 +620,12 @@ extension ZeroKitChatController {
     }
 
     @objc func copyForwarded(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let c = controller, let forwards = c.model?.forwards else { return }
-        let mid = c.machineId
-        Task { @MainActor in
-            if let u = await forwards.forwardedAddress(raw, machineId: mid) { YahuiPasteboard.copy(u) }
-        }
+        guard let raw = sender.representedObject as? String else { return }
+        controller?.copyForwardedAddress(raw)
     }
 
     @objc func stopForwarding(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, !id.isEmpty else { return }
-        controller?.model?.forwards.stop(id)
+        controller?.stopForwarding(sender.representedObject as? String)
     }
 
     @objc func copyImage(_ sender: NSMenuItem) {

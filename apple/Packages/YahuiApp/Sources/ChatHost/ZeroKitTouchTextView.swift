@@ -101,7 +101,7 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
     private var lastShift: CGFloat = 0
     #if DEBUG
     /// The text the last copy put on the pasteboard, and the lifts of the last finger seen (the UI tests' reading).
-    private(set) var lastCopied: String?
+    var lastCopied: String?
     private(set) var liftsSeen = 0
     #endif
 
@@ -113,6 +113,8 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
         interaction.textInput = self
         interaction.delegate = self
         addInteraction(interaction)
+        // A long press on a link or an image: its menu (`ZeroKitTouchMenus`); elsewhere it selects.
+        addInteraction(UIContextMenuInteraction(delegate: self))
         takeOverDisplay()
     }
 
@@ -135,15 +137,15 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
 
     /// The rows are drawn at `lastDrawnScrollOffset`: a point of this view (the content's) is that much lower than the
     /// canvas's point.
-    private var shift: CGFloat { CGFloat(chat?.lastDrawnScrollOffset ?? 0) }
+    var shift: CGFloat { CGFloat(chat?.lastDrawnScrollOffset ?? 0) }
 
-    private func canvasPoint(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: p.y - shift) }
+    func canvasPoint(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: p.y - shift) }
 
     private func pos(_ l: ZeroKitTextLocation?) -> ZeroKitTouchTextPosition? { l.map(ZeroKitTouchTextPosition.init) }
 
     private func loc(_ p: UITextPosition) -> ZeroKitTextLocation? { (p as? ZeroKitTouchTextPosition)?.location }
 
-    private var hasSelection: Bool { chat?.touchSelection != nil }
+    var hasSelection: Bool { chat?.touchSelection != nil }
 
     /// After each frame: a selection the controller changed (cleared, or its text changed) and geometry that moved
     /// (content shifted above it, its rows drawn or no longer drawn) are given to the system, which asks again.
@@ -214,6 +216,13 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
         }
     }
 
+    /// The selection's edit menu, built through the responder chain: the chat's copy items after Copy
+    /// (`ZeroKitTouchMenus`).
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        addCopyItems(to: builder)
+    }
+
     /// Copies as the Mac copies the same range (`copyReadOnlySelection`).
     override func copy(_ sender: Any?) {
         guard let chat else { return }
@@ -226,12 +235,12 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
 
     // MARK: UITextInteractionDelegate
 
-    /// A held finger (the long press, a handle's drag) is the system's anywhere, also on a link. A lifted finger (a
-    /// tap) is the chat's (`ZeroKitTouchChatAdapter`: controls act, the keyboard goes) while nothing is selected, and
-    /// on a control that acts on a tap (a link, a button) also while text is selected; elsewhere it is the system's,
-    /// which ends the selection.
+    /// A held finger (the long press, a handle's drag) is the system's, except on a link or an image while nothing is
+    /// selected (its long press shows its menu). A lifted finger (a tap) is the chat's (`ZeroKitTouchChatAdapter`:
+    /// controls act, the keyboard goes) while nothing is selected, and on a control that acts on a tap (a link, a
+    /// button) also while text is selected; elsewhere it is the system's, which ends the selection.
     func interactionShouldBegin(_ interaction: UITextInteraction, at point: CGPoint) -> Bool {
-        guard touches?.fingerLifted == true else { return true }
+        guard touches?.fingerLifted == true else { return hasSelection || menuTarget(at: point) == nil }
         guard hasSelection else { return false }
         guard let hit = canvas?.lastScene?.hitTest(pointPt: canvasPoint(point)) else { return true }
         return !ZeroKitTouchTargets.acts(hit.role)

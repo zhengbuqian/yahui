@@ -1,6 +1,7 @@
 #if os(iOS) && DEBUG
 import AppState
 import Foundation
+import UIKit
 
 /// The demo fleet's one conversation (DemoClient: kingfish's agent on build-box), for the chat page and
 /// the native message box without a hub (PhoneComposerTests and their screenshots). Made-up content;
@@ -59,6 +60,7 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         }
         if Self.long { addLongTranscript() }
         if Self.kinds { addKinds() }
+        if Self.media { addMedia() }
         if Self.earlier { holdEarlier() }
         if Self.stream { startStreaming() }
         requests = Self.requestKinds.compactMap { k in Self.requestJSON(k).map { (k, $0) } }
@@ -236,6 +238,64 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
         add(id: "ka", kind: "assistant_message", turn: "K1", text: "مرحبا بالعالم and English after it.")
     }
 
+    /// With `YAHUI_UITEST_DEMO_MEDIA` (the ZeroKit touch chat's viewer and menu tests): one turn more whose answer
+    /// shows two images, links to a file and to a page, and an image that cannot be read; then a sub-agent's row.
+    static let media = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_MEDIA"] != nil
+
+    private func addMedia() {
+        add(id: "mu1", kind: "user_message", turn: "M1", text: "Show me the layout before and after the compaction.")
+        func image(_ id: String, _ name: String) -> [String: Any] {
+            ["type": "image", "name": name, "content": ["id": id, "version": "1", "size": 4096, "mime": "image/png"]]
+        }
+        addBlocks(id: "ma1", kind: "assistant_message", turn: "M1", blocks: [
+            ["type": "text", "body": ["text": "Before the run, each partition holds many small segments:"]],
+            image("demo-img-before", "before.png"),
+            ["type": "text", "body": ["text": "After it, a few segments of the target size:"]],
+            image("demo-img-after", "after.png"),
+            ["type": "text", "body": ["text": "The plan is in [plan.swift](/Users/example/compaction/plan.swift) and the notes are on "
+                + "[the wiki](https://relay.example.com/notes). The chart of last week did not survive:"]],
+            image("demo-img-gone", "chart.png"),
+        ])
+        addRaw(id: "mt1", turn: "M1", json: "\"kind\":\"task_notice\",\"title\":\"Review the compaction plan\",\"state\":\"running\","
+            + "\"child_conversation\":\"\(Self.subagentId)\"")
+    }
+
+    private func addBlocks(id: String, kind: String, turn: String, blocks: [[String: Any]]) {
+        let n = order.count + 1
+        let body = String(decoding: (try? JSONSerialization.data(withJSONObject: blocks)) ?? Data("[]".utf8), as: UTF8.self)
+        items[id] = "{\"id\":\"\(id)\",\"kind\":\"\(kind)\",\"turn_id\":\"\(turn)\",\"position\":\"\(n * 256)\",\"revision\":\"1\","
+            + "\"created_at\":\"2026-12-01T10:0\(min(n, 9)):00Z\",\"phase\":\"answer\",\"blocks\":\(body)}"
+        order.append(id)
+        if !turns.contains(where: { $0.id == turn }) { turns.append((turn, n * 256 - 1)) }
+    }
+
+    /// The media turn's pictures, drawn here: a grid of many small segments (before) or of a few large ones (after).
+    static func demoImage(_ id: String) -> Data? {
+        let few: Bool
+        switch id {
+        case "demo-img-before": few = false
+        case "demo-img-after": few = true
+        default: return nil
+        }
+        let size = CGSize(width: 600, height: 400)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        return UIGraphicsImageRenderer(size: size, format: format).pngData { ctx in
+            UIColor(red: 0.93, green: 0.95, blue: 0.98, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let cols = few ? 3 : 12, rows = few ? 2 : 8
+            let gap: CGFloat = few ? 16 : 6
+            let w = (size.width - gap * CGFloat(cols + 1)) / CGFloat(cols), h = (size.height - gap * CGFloat(rows + 1)) / CGFloat(rows)
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    UIColor(hue: 0.55 + CGFloat((r * cols + c) % 7) / 35, saturation: 0.55, brightness: 0.85, alpha: 1).setFill()
+                    UIBezierPath(roundedRect: CGRect(x: gap + CGFloat(c) * (w + gap), y: gap + CGFloat(r) * (h + gap), width: w, height: h),
+                                 cornerRadius: few ? 12 : 4).fill()
+                }
+            }
+        }
+    }
+
     /// With `YAHUI_UITEST_DEMO_LINKS` (HerdrLinkTests): a second turn whose messages hold Herdr addresses: meadow's logs
     /// and bench panes on studio, and one that names no pane.
     static let links = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_LINKS"] != nil
@@ -307,6 +367,7 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
     func readContent(id: String, version: String, size: UInt64, offset: UInt64, maxBytes: UInt64) async throws -> ContentChunkValue {
         // The plan that never arrives: the read stays in flight.
         if id == "plan-slow" { try await Task.sleep(for: .seconds(3600)) }
+        if let png = Self.demoImage(id) { return ContentChunkValue(data: png, nextOffset: UInt64(png.count), eof: true, size: UInt64(png.count)) }
         throw ChatSendError(code: "not_found", message: "")
     }
     func outbox() -> [OutboxEntryValue] { lock.withLock { box } }

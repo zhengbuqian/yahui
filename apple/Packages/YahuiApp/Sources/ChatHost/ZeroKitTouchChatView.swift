@@ -16,17 +16,21 @@ public struct ZeroKitTouchChatView: UIViewRepresentable {
     /// The pane's launch as JSON while an agent is being started.
     let launchJSON: String?
     let theme: Theme
+    let settings: ZeroKitChatSettings
     let showFrameRate: Bool
     /// False for a pane drawn beside the shown one (the iPhone's tab pager): drawn, not touchable.
     let interactive: Bool
     /// The height of what lies over the chat's bottom edge above the keyboard (the message box).
     let bottomOverlay: CGFloat
+    /// The chat's accessibility identifier while it is touchable (a neighbour's is it with `.neighbour`).
+    let identifier: String
 
     public init(controller: ZeroKitChatController, session: ChatSession?, launchJSON: String?, theme: Theme,
-                showFrameRate: Bool, interactive: Bool = true, bottomOverlay: CGFloat = 0) {
+                settings: ZeroKitChatSettings, showFrameRate: Bool, interactive: Bool = true, bottomOverlay: CGFloat = 0,
+                identifier: String = "pane.chat.zerokit") {
         self.controller = controller; self.session = session; self.launchJSON = launchJSON
-        self.theme = theme; self.showFrameRate = showFrameRate; self.interactive = interactive
-        self.bottomOverlay = bottomOverlay
+        self.theme = theme; self.settings = settings; self.showFrameRate = showFrameRate; self.interactive = interactive
+        self.bottomOverlay = bottomOverlay; self.identifier = identifier
     }
 
     public func makeUIView(context: Context) -> ZeroKitTouchChatHostView { ZeroKitTouchChatHostView() }
@@ -34,11 +38,12 @@ public struct ZeroKitTouchChatView: UIViewRepresentable {
     public func updateUIView(_ view: ZeroKitTouchChatHostView, context: Context) {
         view.isUserInteractionEnabled = interactive
         view.scrollsToTop = interactive
-        view.setIdentifier(interactive ? "pane.chat.zerokit" : "pane.chat.zerokit.neighbour")
-        let changed = controller.theme.id != theme.id || controller.showFrameRate != showFrameRate
+        view.setIdentifier(interactive ? identifier : identifier + ".neighbour")
+        var changed = controller.theme.id != theme.id || controller.showFrameRate != showFrameRate
         controller.theme = theme
         controller.showFrameRate = showFrameRate
         controller.attach(session: session, launchJSON: launchJSON)
+        if settings.apply(to: controller) { changed = true }
         controller.hostComposer()
         view.host(controller, isLight: theme.appearance == .light)
         view.bottomOverlay = bottomOverlay
@@ -196,6 +201,11 @@ public final class ZeroKitTouchChatHostView: UIView {
             adapter.chat = controller
             textView.chat = controller
             controller?.resetExternalScroll(to: Float(scrollView.contentOffset.y))
+            // A picture tapped opens the viewer over this chat.
+            controller?.onPresentMedia = { [weak self, weak controller] entries, index in
+                guard let self, let controller else { return }
+                ZeroKitTouchMediaViewer.present(entries, at: index, chat: controller, from: self)
+            }
         }
         if let controller, controller.canvasHost !== canvas { controller.canvasHost = canvas }
         if canvas.isLightMode != isLight { canvas.isLightMode = isLight }
@@ -785,7 +795,27 @@ final class ZeroKitChatScrollView: UIScrollView {
             + "lastItem=\(Self.oneWord(chat.timeline.orderedEntries.last?.rawMarkdown ?? "")) "
             + "fdown=\(fingerDownAt == nil ? 0 : 1) dragFrames=\(dragFrames) dragHl=\(dragHighlights) dragMoves=\(dragMoves) "
             + "drag=\(dragLog.isEmpty ? "-" : dragLog.joined(separator: ";")) "
+            + "regions=\(menuRegions) "
             + (textView?.debugState ?? "sel=none")
+    }
+
+    /// The drawn regions the UI tests tap or press: pictures, messages, sub-agents' Open (by id) and links (`link:` and
+    /// the link), each `@` its window rect.
+    var menuRegions: String {
+        guard let canvas, let regions = canvas.lastScene?.hitRegions else { return "-" }
+        let found = regions.compactMap { r -> String? in
+            let name: String
+            if case .link(let raw)? = chat?.touchMenuTarget(hitId: r.id) {
+                name = "link:" + raw
+            } else if ["img:", "mmd-zoom:", "subagent:", "msg:"].contains(where: { r.id.hasPrefix($0) }) {
+                name = r.id
+            } else {
+                return nil
+            }
+            let w = canvas.convert(r.rectPt, to: nil)
+            return String(format: "%@@%.0f,%.0f,%.0f,%.0f", name.replacingOccurrences(of: " ", with: "_"), w.minX, w.minY, w.width, w.height)
+        }
+        return found.isEmpty ? "-" : found.joined(separator: ";")
     }
 
     /// The scroll views in the window a status bar tap may scroll (`scrollsToTop`, shown): type, top and height.

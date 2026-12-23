@@ -170,8 +170,8 @@ struct ZeroKitTouchRequestSheet: View {
             Group {
                 if let doc = requests.planDocument(request) {
                     VStack(spacing: 0) {
-                        ZeroKitTouchChatView(controller: doc, session: nil, launchJSON: nil, theme: theme, showFrameRate: false,
-                                             interactive: true, bottomOverlay: 0)
+                        ZeroKitTouchChatView(controller: doc, session: nil, launchJSON: nil, theme: theme, settings: .document,
+                                             showFrameRate: false, interactive: true, bottomOverlay: 0)
                             .accessibilityIdentifier("request.plan.document")
                         Divider()
                         ZeroKitRequestControls(request: request, requests: requests, theme: theme, metrics: metrics)

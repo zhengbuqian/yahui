@@ -159,6 +159,7 @@ app_settings = dict(common, **{
     "INFOPLIST_KEY_NSCameraUsageDescription": "Yahui scans the pairing code your Mac shows. Nothing is recorded.",
     "INFOPLIST_KEY_NSFaceIDUsageDescription": "Yahui asks for Face ID when you turn on Require Face ID.",
     "INFOPLIST_KEY_NSPhotoLibraryUsageDescription": "Yahui reads a pairing code from an image you choose.",
+    "INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription": "Yahui saves an image from a chat when you choose Save Image.",
     # Export compliance: all encryption is standard and non-proprietary, from common libraries: TLS through
     # rustls, and in the Tailscale node TLS, WireGuard (Noise, ChaCha20-Poly1305, Curve25519, BLAKE2s) and
     # NaCl box through Go's libraries. Declared exempt, so App Store Connect does not hold each build as
