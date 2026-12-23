@@ -612,15 +612,17 @@ pub struct Dialog {
 /// `Tests/chat/request-reasons.json` is checked against this list):
 ///
 /// - `multiple_questions`: several questions at once that Yahui does not
-///   answer together: a dialog that shows one question at a time (Codex,
-///   omp, agy), or a header of several questions in a shape a reader does
-///   not know;
+///   answer together: a form that shows one question at a time (Codex's
+///   question form, omp, agy), or a header of several questions in a shape
+///   a reader does not know (Codex's queued questions are answered from one
+///   card, one after the other: [`codex::QueueWalk`]);
 /// - `multi_select`: a question that takes several choices, where the
 ///   agent's dialog is not walked ([`pages`] walks Claude Code's);
 /// - `selection_unreadable`: the read does not show which option the
 ///   cursor is on (a text-only read of a colour-only selection);
 /// - `unknown_dialog`: a dialog this reader does not know;
-/// - `no_options`: nothing to choose (a typed answer only);
+/// - `no_options`: nothing to choose, a typed answer only (Codex: a queued
+///   question without options that is the only one queued);
 /// - `open_key_unknown`: a collapsed question whose key Yahui does not press;
 /// - `menu_open`: a menu over the input box would take the key that opens a
 ///   collapsed question;

@@ -265,10 +265,12 @@ pub struct FTerminal {
     /// is typed (`fake.set_screen {after}`).
     #[serde(default)]
     pub screen_after: Option<String>,
-    /// What the screen shows once another key is pressed (`fake.set_screen
+    /// What the screen shows once a key is pressed (`fake.set_screen
     /// {on_key: {key, text}}`: Codex's collapsed question opened by ⇧←), or
     /// a list of them, each taken in turn when its key is pressed
-    /// (`on_key: [{key, text}, …]`: a take-back, then the box emptied).
+    /// (`on_key: [{key, text}, …]`: a take-back, then the box emptied; the
+    /// pages of Codex's queued questions, one per Enter). The first entry
+    /// wins over the simulated move ([`sim_key`]) when its key is pressed.
     #[serde(default)]
     pub screen_on_key: Vec<(String, String)>,
     /// What the screen shows once a paste is typed (`fake.set_screen
@@ -1953,9 +1955,9 @@ impl FakeBackend {
     /// - `fake.input_log`: what was typed into terminals.
     /// - `fake.set_screen {session, terminal_id, text?, after?, on_key?, on_paste?}`:
     ///   the terminal's visible screen, what it shows once a dialog on it
-    ///   is answered with Enter, what it shows once `on_key.key` (a key
-    ///   that moves nothing) is pressed (`on_key.text`), and what it shows
-    ///   once a paste is typed (`on_paste`).
+    ///   is answered with Enter, what it shows once `on_key.key` is pressed
+    ///   (`on_key.text`, before any simulated move), and what it shows once
+    ///   a paste is typed (`on_paste`).
     /// - `fake.input_fault {code, reason?, after?}`: the next terminal input
     ///   (or the one after `after` inputs that go through) fails
     ///   with `code` (`outcome_unknown`: after it was logged, as if the
@@ -2592,15 +2594,15 @@ impl Backend for FakeBackend {
                 }
                 if kind == "key" && played.is_none() {
                     let t = &mut sw.terminals[i];
-                    if let Some(scr) = t.screen.clone() {
+                    // The next scripted screen for this key wins over the
+                    // simulated move (a page of a walk that Enter turns).
+                    if t.screen_on_key.first().is_some_and(|(k, _)| k == key) {
+                        t.screen = Some(t.screen_on_key.remove(0).1);
+                    } else if let Some(scr) = t.screen.clone() {
                         match sim_key(&scr, key) {
                             Sim::Moved(next) => t.screen = Some(next),
                             Sim::Answered => t.screen = t.screen_after.take().or(Some(String::new())),
-                            Sim::Nothing => {
-                                if t.screen_on_key.first().is_some_and(|(k, _)| k == key) {
-                                    t.screen = Some(t.screen_on_key.remove(0).1);
-                                }
-                            }
+                            Sim::Nothing => {}
                         }
                     }
                 }

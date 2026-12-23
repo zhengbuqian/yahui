@@ -176,10 +176,10 @@ impl ScreenObs {
 /// The id of the request a dialog is: the same while the same dialog is
 /// shown to the same binding.
 pub(super) fn request_id(token: &str, d: &Dialog) -> RequestId {
-    // Several queued questions are answered from the front: named by the
+    // Codex's queued questions are answered from the front: named by the
     // last one, the request keeps its id while the ones before it go
     // (a stop after some answers gives the rest back on the same card).
-    let fp = match d.subject.last().filter(|_| several(d)) {
+    let fp = match d.subject.last().or(d.question.as_ref()).filter(|_| queue_card(d)) {
         Some(last) => format!("{token}\u{1f}queue\u{1f}{}", squash_ws(last)),
         None => format!("{token}\u{1f}{}", d.fingerprint()),
     };
@@ -307,11 +307,12 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
             in_terminal: None,
         });
     }
-    // Several collapsed questions: each one from the record, answered
-    // together with the submit option (one after the other in the editor,
-    // [`scr::codex::QueueWalk`]) unless the panel is answered in the terminal.
-    let several = several(d);
-    let queue = several && d.answerable();
+    // Codex's queued questions (one or several): each one from the record,
+    // answered together with the submit option (one after the other in the
+    // editor, [`scr::codex::QueueWalk`]) unless the panel is answered in the
+    // terminal.
+    let in_queue = queue_card(d);
+    let queue = in_queue && d.answerable();
     if queue {
         options = vec![RequestOption {
             id: OptionId::from(SUBMIT_OPTION),
@@ -326,7 +327,7 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
     }
     let questions = if let Some(qs) = paged.clone() {
         qs
-    } else if several {
+    } else if in_queue {
         queued(d, record)
     } else if d.kind == DialogKind::Question {
         vec![Question {
@@ -379,11 +380,10 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
         unavailable_detail: detail,
         // The form's write-in rows take the text Yahui types (where the
         // runtime can paste: `read_screen`).
-        // A collapsed question's "Other" too (`collapsed_text`: refused
-        // before any key where the runtime cannot paste).
-        types_text: ((paged.is_some() && (d.pages.as_ref().is_some_and(|p| p.types_text) || d.form.as_ref().is_some_and(|f| f.types_text)))
-            || (d.opens_with.is_some() && d.answerable() && d.options.iter().any(|o| o.takes_text)))
-        .then_some(true),
+        // Codex's queued questions too: "Other", or the field of one without
+        // options (refused before any key where the runtime cannot paste:
+        // `answer_queue`).
+        types_text: ((paged.is_some() && (d.pages.as_ref().is_some_and(|p| p.types_text) || d.form.as_ref().is_some_and(|f| f.types_text))) || queue).then_some(true),
         answer_by: (paged.is_some() || queue).then_some(AnswerBy::Questions),
     }
 }
@@ -451,17 +451,19 @@ pub(super) fn pending_async(p: &yahui_agents::Projection) -> Vec<(ItemId, Questi
     out
 }
 
-/// Several questions collapsed in Codex's queue panel (filled from the
-/// record: [`fill_collapsed`] puts the ones after the first in `subject`).
-fn several(d: &Dialog) -> bool {
-    d.kind == DialogKind::Question && d.opens_with.is_some() && !d.subject.is_empty() && d.progress.as_deref().is_some_and(|p| p.ends_with(" questions"))
+/// Codex's queue panel filled from the record ([`fill_collapsed`]: the
+/// first question it holds in `question`, the ones after it in `subject`),
+/// one question or several: one card, answered one question after the
+/// other ([`scr::codex::QueueWalk`]).
+fn queue_card(d: &Dialog) -> bool {
+    d.kind == DialogKind::Question && d.opens_with.is_some() && d.question.is_some() && d.progress.as_deref().is_some_and(|p| p.ends_with(" question") || p.ends_with(" questions"))
 }
 
 fn squash_ws(t: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The questions of several queued ones ([`several`]): the record's
+/// The questions of the queue card ([`queue_card`]): the record's
 /// pending ones the panel counts (the last ones), each with an id made of
 /// its call's and its own and option ids made of it, so they stay the same
 /// while the ones before it are answered; a typed answer where Yahui
@@ -486,16 +488,17 @@ pub(super) fn queued(d: &Dialog, record: Option<&yahui_agents::Projection>) -> V
 
 /// Fills a collapsed question from the record: the first pending
 /// question's text and options (numbered as Codex shows them when opened,
-/// with Codex's "Other" last: a typed answer, given in the terminal), the
-/// other pending questions' texts as its subject (so the request changes
-/// when they do).
+/// with Codex's "Other" last, which takes a typed answer, or the one text
+/// field of a question without options), the other pending questions'
+/// texts as its subject (so the request changes when they do).
 ///
 /// The screen counts the questions Codex still holds. The record can hold
 /// more: a question skipped in the terminal (⌃], nothing recorded) or an
 /// answer queued behind the running turn (recorded once it is sent) leaves
 /// Codex's queue first; Codex keeps the rest in their order, so the last
-/// ones the screen counts are taken. Answering checks the opened editor
-/// shows that very question (`opened_matches`) before any choice is made.
+/// ones the screen counts are taken. Answering checks each page the editor
+/// shows against the record's question before any key on it
+/// ([`scr::codex::QueueWalk`]).
 /// The record can hold fewer (the screen can be read before the record
 /// line is): nothing is filled, `question_not_in_record`, and the record's
 /// next read fills it ([`recheck`]), as does the next screen read.
@@ -524,8 +527,8 @@ pub(super) fn fill_collapsed(d: &mut Dialog, record: Option<&yahui_agents::Proje
         })
         .collect();
     if d.options.is_empty() && n == 1 {
-        // One alone takes typed text in the terminal; one of several is
-        // answered by the queue walk.
+        // A question without options queued alone: typed in the terminal
+        // (its page with no other question queued was never seen).
         d.answer_in_terminal.get_or_insert("no_options");
     } else if d.options.is_empty() {
         // The editor's one row of a question without options, which takes
@@ -536,49 +539,6 @@ pub(super) fn fill_collapsed(d: &mut Dialog, record: Option<&yahui_agents::Proje
         d.options.push(scr::ShownOption { label: "Other".into(), digit: Some(k), key: None, description: None, takes_text: true, ends_agent: false, ..Default::default() });
     }
     d.subject = pending[1..].iter().map(|(_, q)| q.text.clone()).collect();
-}
-
-/// The text of a one-question answer: the option's (`RequestAnswer.text`)
-/// or the question's (`AnswerItem.text`), when not empty.
-fn answer_text_of(ans: &yahui_protocol::agent::RequestAnswer) -> Option<&str> {
-    ans.text.as_deref().filter(|t| !t.is_empty()).or_else(|| ans.answers.iter().find_map(|a| a.text.as_deref().filter(|t| !t.is_empty())))
-}
-
-/// The text Yahui types into a collapsed question's "Other" (`takes_text`:
-/// the option chosen is it), checked before any key: `None` for a preset
-/// option, which takes no text. "Other" needs text, a terminal whose
-/// runtime pastes (`agent.paste`), and text a prompt could hold
-/// ([`scr::answer_text`]) on one line.
-pub(super) fn collapsed_text(takes_text: bool, text: Option<&str>, paste: bool) -> Result<Option<String>, ApiError> {
-    if !takes_text {
-        return match text {
-            Some(_) => Err(not_sent(NotSentReason::TextUnsupported, None, "this option takes no text")),
-            None => Ok(None),
-        };
-    }
-    let Some(t) = text else {
-        return Err(not_sent(NotSentReason::OptionGone, None, "\"Other\" is answered with text"));
-    };
-    if !paste {
-        return Err(not_sent(NotSentReason::TextUnsupported, None, "this terminal cannot paste the answer's text; answer in the terminal"));
-    }
-    let t = scr::answer_text(t).map_err(|r| refusal(ApiErrorCode::Unknown("invalid_input".into()), &r.word(), "the answer's text cannot be typed"))?;
-    if t.contains(['\n', '\t']) {
-        return Err(not_sent(NotSentReason::TextUnsupported, None, "the question's \"Other\" takes one line: no line breaks or tabs"));
-    }
-    Ok(Some(t))
-}
-
-/// Whether `opened` (the dialog the open key showed) is the collapsed
-/// question `d` was filled with: the same question text and the same
-/// options in order ("Other" last in both).
-fn opened_matches(d: &Dialog, opened: &Dialog) -> bool {
-    opened.kind == DialogKind::Question
-        && opened.opens_with.is_none()
-        && opened.answerable()
-        && opened.question.as_deref().map(scr::squash) == d.question.as_deref().map(scr::squash)
-        && opened.options.len() == d.options.len()
-        && opened.options.iter().zip(&d.options).all(|(a, b)| scr::squash(&a.label) == scr::squash(&b.label) && a.takes_text == b.takes_text)
 }
 
 /// Checks a question form ([`scr::pages`]: on any of its questions or its
@@ -809,7 +769,10 @@ impl Drop for Quiet<'_> {
 /// is shown).
 pub(super) fn not_sent(reason: NotSentReason, current: Option<RequestId>, msg: &str) -> ApiError {
     let code = match reason {
-        NotSentReason::RequestGone | NotSentReason::RequestChanged => ApiErrorCode::TargetStale,
+        // `partly_answered`: the agent took some of the answers, so the
+        // request answered is no longer the one shown (the same id, fewer
+        // questions): answered again after a fresh read, as a changed one.
+        NotSentReason::RequestGone | NotSentReason::RequestChanged | NotSentReason::PartlyAnswered => ApiErrorCode::TargetStale,
         NotSentReason::DialogUnreadable | NotSentReason::AnswerInTerminal => ApiErrorCode::CapabilityUnavailable,
         _ => ApiErrorCode::Unknown("invalid_input".into()),
     };
@@ -1578,7 +1541,7 @@ impl AgentService {
         if let Some(req) = self.numbered_question(adm, &state).filter(|r| r.id == ans.request_id) {
             return self.answer_by_number(adm, req).await;
         }
-        let mut d = match state {
+        let d = match state {
             ScreenState::Dialog { dialog } => dialog,
             ScreenState::Unknown { .. } => return Err(not_sent(NotSentReason::DialogUnreadable, None, "the screen shows nothing Yahui can read")),
             _ => return Err(not_sent(NotSentReason::RequestGone, None, "the agent no longer asks")),
@@ -1596,6 +1559,9 @@ impl AgentService {
         if d.form.is_some() {
             return self.answer_form(adm, d).await;
         }
+        if queue_card(&d) {
+            return self.answer_queue(adm, d).await;
+        }
         // The option (or the answer's single choice for a question).
         let oid = ans
             .answers
@@ -1603,50 +1569,6 @@ impl AgentService {
             .and_then(|a| a.option_ids.first())
             .map(|o| o.as_str().to_owned())
             .unwrap_or_else(|| ans.option_id.as_str().to_owned());
-        if several(&d) {
-            return self.answer_queue(adm, d).await;
-        }
-        if let Some(open) = d.opens_with {
-            // A collapsed question (filled from the record): press the key
-            // the screen names, read again, and go on only when the opened
-            // dialog is that question; otherwise nothing more is pressed.
-            let Some(i) = option_index(&oid).filter(|i| *i < d.options.len()) else {
-                return Err(not_sent(NotSentReason::OptionGone, None, "no such option on the question"));
-            };
-            // "Other" takes typed text (checked before any key); a preset
-            // option none.
-            let paste = self
-                .engine
-                .locate(IdKind::Terminal, adm.terminal.as_str())
-                .is_some_and(|(rt, _)| rt.capabilities.iter().any(|k| k == crate::backend::AGENT_PASTE_CAPABILITY));
-            let typed = collapsed_text(d.options[i].takes_text, answer_text_of(ans), paste)?;
-            self.key(adm, open).await.map_err(|_| not_sent(NotSentReason::SelectionNotConfirmed, None, "the key that opens the question was not delivered"))?;
-            let mut opened = None;
-            for _ in 0..6 {
-                tokio::time::sleep(KEY_SETTLE).await;
-                let Ok((s, _)) = self.read_screen(&adm.terminal, &adm.session, &adm.native, reader).await else {
-                    continue;
-                };
-                if let ScreenState::Dialog { dialog } = s {
-                    if dialog.opens_with.is_none() {
-                        opened = Some(dialog);
-                        break;
-                    }
-                }
-            }
-            let Some(o) = opened else {
-                return Err(not_sent(NotSentReason::DialogUnreadable, None, "the question did not open"));
-            };
-            if !opened_matches(&d, &o) {
-                return Err(not_sent(NotSentReason::RequestChanged, Some(request_id(token.as_str(), &o)), "the opened question is not the request"));
-            }
-            if let Some(text) = typed {
-                // The cursor onto "Other", the paste, the row read back, Enter.
-                let walk = scr::codex::OtherWalk::answer(&o, &text).map_err(|(r, m)| not_sent(r, None, m))?;
-                return self.answer_walk(&t, Box::new(walk), o).await;
-            }
-            d = o;
-        }
         // The option the request offers under that id ([`offered`]: never a
         // row shown but not offered, nor one that leaves the session); Esc
         // where the dialog's Esc is a safe cancel and it offers none of its
@@ -1804,8 +1726,8 @@ impl AgentService {
         self.answer_walk(&Bound(adm), Box::new(walk), d).await
     }
 
-    /// Answers several queued questions (Codex's panel, `d` the request,
-    /// checked answerable) with the submit option and one answer per
+    /// Answers Codex's queued questions, one or several (its panel, `d` the
+    /// request, checked answerable) with the submit option and one answer per
     /// question (the record's: [`queued`]). Text needs a runtime that
     /// pastes and is checked as a prompt's is before any key; a
     /// [`scr::codex::QueueWalk`] does the keys, one answer per Enter.
@@ -2056,78 +1978,40 @@ mod tests {
         assert!(d.answerable());
         // Another question: another request.
         assert_ne!(d.fingerprint(), before);
+        // One queued question is the queue card too: the submit option and
+        // one answer for its question, its ids made of its call's.
         let req = request_of(RequestId::from("rq_1"), "now", &d, Some(f.projection()));
         assert_eq!(req.kind, RequestKind::Question);
-        assert_eq!(req.unavailable, None);
-        assert_eq!(req.questions.len(), 1);
-        assert_eq!(req.questions[0].text, "Which color?");
-        assert_eq!(req.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["o1", "o2", "o3"]);
-        assert_eq!(req.options[2].takes_text, Some(true));
-        assert_eq!(req.questions[0].allows_text, Some(true));
+        assert_eq!((req.unavailable, req.answer_by.clone()), (None, Some(AnswerBy::Questions)));
+        assert_eq!(req.options.iter().map(|o| (o.id.as_str(), o.kind.clone())).collect::<Vec<_>>(), [("submit", OptionKind::Submit)]);
+        let [q] = req.questions.as_slice() else { panic!("{req:?}") };
+        assert_eq!((q.text.as_str(), q.allows_text), ("Which color?", Some(true)));
+        assert!(q.id.as_str().starts_with("t:call_9/"), "{q:?}");
+        assert_eq!(q.options.iter().map(|o| o.id.to_string()).collect::<Vec<_>>(), [format!("{}.o1", q.id), format!("{}.o2", q.id)]);
         assert_eq!(req.tool_call.as_ref().map(|i| i.as_str()), Some("t:call_9"));
-        // The opened editor is that question when its text and options are
-        // the same ("Other" last in both); anything else is not.
-        let open = |q: &str, opts: &[&str]| Dialog {
-            question: Some(q.into()),
-            options: opts
-                .iter()
-                .map(|l| scr::ShownOption { label: (*l).into(), digit: None, key: None, description: None, takes_text: *l == "Other", ends_agent: false, ..Default::default() })
-                .collect(),
-            selected: Some(0),
-            opens_with: None,
-            input_below: None,
-            pages: None,
-            form: None,
-            progress: None,
-            esc: EscMeaning::Back,
-            ..d.clone()
-        };
-        assert!(opened_matches(&d, &open("Which color?", &["Red", "Green", "Other"])));
-        assert!(!opened_matches(&d, &open("Which colour?", &["Red", "Green", "Other"])));
-        assert!(!opened_matches(&d, &open("Which color?", &["Green", "Red", "Other"])));
-        assert!(!opened_matches(&d, &open("Which color?", &["Red", "Green"])));
-        assert!(!opened_matches(&d, &open("Which color?", &["Red", "Green", "Blue"])));
-    }
-
-    /// Codex 0.175's editor with text in "Other" (typed in the terminal,
-    /// kept when it was collapsed): still "Other", the text its description.
-    fn opened_with_other(held: &str) -> Dialog {
-        let raw = format!("• Queued follow-up inputs\n\n\n  Which color?\n\n    1. Red\n    2. Green\n  › 3. {held}\n\n  enter submit   ⌃] skip   ⇧→ main prompt\n");
-        match scr::codex::read(&scr::Screen::from_text(&raw)) {
-            ScreenState::Dialog { dialog } => dialog,
-            other => panic!("{other:?}"),
-        }
     }
 
     #[test]
     fn a_collapsed_questions_other_takes_text_typed_from_yahui() {
+        // The card takes typed text (03.03 §9: `types_text`), one question
+        // queued or several: "Other", or the field of one without options.
         let (_d, f) = async_record(false);
         let mut d = collapsed(1);
         fill_collapsed(&mut d, Some(f.projection()));
-        // The card takes the text for "Other" (03.03 §9: `types_text`).
         let req = request_of(RequestId::from("rq_1"), "now", &d, Some(f.projection()));
-        assert_eq!((req.types_text, req.options[2].takes_text), (Some(true), Some(true)));
-        // Several collapsed questions are answered from the card, typed answers too.
+        assert_eq!((req.types_text, req.questions[0].allows_text), (Some(true), Some(true)));
         let (_d2, f2) = async_record(true);
         let mut two = collapsed(2);
         fill_collapsed(&mut two, Some(f2.projection()));
-        assert_eq!(request_of(RequestId::from("rq_2"), "now", &two, Some(f2.projection())).types_text, Some(true));
-        // The opened editor is the question whatever "Other" holds; what it
-        // holds is read, so the walk refuses to paste over it.
-        let opened = opened_with_other("aux");
-        assert!(opened_matches(&d, &opened));
-        assert_eq!((opened.options[2].label.as_str(), opened.options[2].description.as_deref()), ("Other", Some("aux")));
-        assert!(opened_matches(&d, &opened_with_other("Other")));
-        // Checked before any key.
-        let word = |r: Result<Option<String>, ApiError>| r.err().and_then(|e| e.details.and_then(|d| d.get("reason").and_then(|v| v.as_str().map(str::to_owned))));
-        assert_eq!(collapsed_text(true, Some("harbor café #7"), true).unwrap(), Some("harbor café #7".to_owned()));
-        assert_eq!(collapsed_text(false, None, true).unwrap(), None);
-        assert_eq!(word(collapsed_text(false, Some("x"), true)).as_deref(), Some("text_unsupported"));
-        assert_eq!(word(collapsed_text(true, None, true)).as_deref(), Some("option_gone"));
-        assert_eq!(word(collapsed_text(true, Some("x"), false)).as_deref(), Some("text_unsupported"));
-        assert_eq!(word(collapsed_text(true, Some("a\nb"), true)).as_deref(), Some("text_unsupported"));
-        assert_eq!(word(collapsed_text(true, Some("a\tb"), true)).as_deref(), Some("text_unsupported"));
-        assert!(collapsed_text(true, Some("a\u{7}b"), true).is_err());
+        let req = request_of(RequestId::from("rq_2"), "now", &two, Some(f2.projection()));
+        assert_eq!((req.types_text, req.questions.iter().map(|q| q.allows_text).collect::<Vec<_>>()), (Some(true), vec![Some(true), Some(true)]));
+        // A question without options queued alone: typed in the terminal.
+        let (_d3, f3) = async_calls(&[("call_1", r#"[{"title":"Any title?"}]"#)], &[]);
+        let mut lone = collapsed(1);
+        fill_collapsed(&mut lone, Some(f3.projection()));
+        let req = request_of(RequestId::from("rq_3"), "now", &lone, Some(f3.projection()));
+        assert_eq!((lone.question.as_deref(), lone.answer_in_terminal), (Some("Any title?"), Some("no_options")));
+        assert_eq!((req.unavailable, req.unavailable_detail.as_deref(), req.answer_by, req.types_text), (Some(UnavailableReason::AnswerInTerminal), Some("no_options"), None, None));
     }
 
     /// A Codex 0.172 record with the given async question calls in the
@@ -2303,6 +2187,17 @@ mod tests {
         let ids = |r: &Request| r.questions.iter().map(|q| q.id.to_string()).collect::<Vec<_>>();
         assert_eq!(ids(&rest), ids(&req)[2..].to_vec());
         assert_eq!(rest.answer_by, Some(AnswerBy::Questions));
+        // Three answered, one left: still that request, its last question's id.
+        let (_d3, f3) = async_calls(
+            &[("call_q", qs)],
+            &[("call_q", 0, "Colour — Which colour?", "Red"), ("call_q", 1, "Shape — Which shape?", "Square"), ("call_q", 2, "Name — What name?", "violet")],
+        );
+        let mut one = collapsed(1);
+        fill_collapsed(&mut one, Some(f3.projection()));
+        let last = request_of(request_id("tok", &one), "now", &one, Some(f3.projection()));
+        assert_eq!(request_id("tok", &one), request_id("tok", &d));
+        assert_eq!((ids(&last), last.answer_by, last.unavailable), (ids(&req)[3..].to_vec(), Some(AnswerBy::Questions), None));
+        assert_eq!(last.questions[0].options, req.questions[3].options);
     }
 
     /// A Claude Code record whose last call asks two questions (Test Run's
@@ -2546,7 +2441,8 @@ mod tests {
         let req = request_of(RequestId::from("rq_1"), "now", d, Some(f.projection()));
         assert_eq!((req.kind, req.unavailable, req.unavailable_detail.as_deref()), (RequestKind::Question, None, None));
         assert_eq!(req.questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["Which color for the fence?"]);
-        assert_eq!(req.options.iter().map(|o| (o.id.as_str(), o.takes_text)).collect::<Vec<_>>(), [("o1", None), ("o2", None), ("o3", None), ("o4", Some(true))]);
+        assert_eq!(req.options.iter().map(|o| (o.id.as_str(), o.kind.clone())).collect::<Vec<_>>(), [("submit", OptionKind::Submit)]);
+        assert_eq!((req.answer_by, req.questions[0].options.len()), (Some(AnswerBy::Questions), 3));
         assert_eq!((req.types_text, req.blocking), (Some(true), Some(false)));
         assert_eq!(req.tool_call.as_ref().map(|i| i.as_str()), Some("t:call_fence"));
         // Filled once, it stays as it is.

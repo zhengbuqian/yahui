@@ -1,11 +1,11 @@
 //! Codex 0.175 screens observed in test sessions at 119 columns
 //! (`tests/fixtures/screens/codex/v175-*`, synthetic prompts; the session
 //! ids are placeholders): the asynchronous question's editor with text in
-//! "Other", and the `/status` panel.
+//! "Other" and its answer from the queue card, and the `/status` panel.
 
 use std::path::Path;
 use yahui_agents::screen::{codex, Dialog, InputBox, MenuKind, Move, Screen, ScreenState, Walk};
-use yahui_protocol::agent::NotSentReason;
+use yahui_protocol::agent::{AnswerItem, NotSentReason, OptionId, Question, QuestionId, QuestionOption};
 
 fn raw(name: &str, ext: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/screens/codex").join(format!("{name}.{ext}"));
@@ -63,45 +63,82 @@ fn other_stays_the_write_in_when_text_replaces_its_label() {
     assert_eq!(codex::read(&ansi("v175-async-turn-ended")), ScreenState::Input { input: InputBox::Draft });
 }
 
+/// The record's question the panel holds ("1 question").
+fn harbor(id: &str) -> Question {
+    Question {
+        id: QuestionId::from(id),
+        text: "Which test harbor?".into(),
+        header: None,
+        options: ["East", "West"]
+            .iter()
+            .enumerate()
+            .map(|(j, l)| QuestionOption { id: OptionId::from(format!("{id}.o{}", j + 1)), label: (*l).into(), description: None, preview: None })
+            .collect(),
+        multi_select: Some(false),
+        allows_text: Some(true),
+        secret: None,
+        value_type: None,
+        secret_unknown: None,
+        required: None,
+    }
+}
+
+/// A typed answer to the question `id`.
+fn typed(id: &str, text: &str) -> AnswerItem {
+    AnswerItem { question_id: QuestionId::from(id), option_ids: Vec::new(), text: Some(text.into()) }
+}
+
+/// One queued question is answered the way several are ([`codex::QueueWalk`]):
+/// the panel's key, then on its page (no "k of N" row) the cursor onto
+/// "Other", the paste, the row read back, Enter once.
 #[test]
-fn other_walk_moves_types_checks_and_sends_once() {
-    let open = dialog(codex::read(&ansi("v175-async-open")));
-    let mut w = codex::OtherWalk::answer(&open, "harbor café #7").unwrap();
+fn one_queued_question_walk_moves_types_checks_and_sends_once() {
+    let panel = dialog(codex::read(&ansi("v175-async-collapsed")));
+    let mut w = codex::QueueWalk::answer(&panel, &[harbor("h")], &[typed("h", "harbor café #7")]).unwrap();
     let st = |name: &str| codex::read(&ansi(name));
-    assert_eq!(w.next(&st("v175-async-open")), Move::Keys(vec!["down", "down"]));
+    assert_eq!(w.next(&st("v175-async-collapsed")), Move::Keys(vec!["shift+left"]));
     // Not redrawn yet: read again.
+    assert_eq!(w.next(&st("v175-async-collapsed")), Move::Again);
+    assert_eq!(w.next(&st("v175-async-open")), Move::Keys(vec!["down", "down"]));
     assert_eq!(w.next(&st("v175-async-open")), Move::Again);
     assert_eq!(w.next(&st("v175-async-other")), Move::Type("harbor café #7".into()));
     // The paste not shown yet: read again; shown: Enter, once.
     assert_eq!(w.next(&st("v175-async-other")), Move::Again);
     assert_eq!(w.next(&st("v175-async-pasted")), Move::Submit("enter"));
-    assert_eq!(w.stalled().0, NotSentReason::AnswerInTerminal);
+    assert_eq!((w.taken(), w.stalled().0), (0, NotSentReason::AnswerInTerminal));
 }
 
 #[test]
-fn other_walk_presses_nothing_more_on_what_it_does_not_expect() {
-    let open = dialog(codex::read(&ansi("v175-async-open")));
+fn one_queued_question_walk_presses_nothing_more_on_what_it_does_not_expect() {
+    let panel = dialog(codex::read(&ansi("v175-async-collapsed")));
     let st = |name: &str| codex::read(&ansi(name));
+    let opened = |text: &str| {
+        let mut w = codex::QueueWalk::answer(&panel, &[harbor("h")], &[typed("h", text)]).unwrap();
+        assert_eq!(w.next(&st("v175-async-collapsed")), Move::Keys(vec!["shift+left"]));
+        w
+    };
     // Other text than Yahui's in the row after the paste.
-    let mut w = codex::OtherWalk::answer(&open, "harbor café #7").unwrap();
+    let mut w = opened("harbor café #7");
     assert_eq!(w.next(&st("v175-async-other")), Move::Type("harbor café #7".into()));
     assert!(matches!(w.next(&st("v175-async-typed")), Move::Stop(NotSentReason::AnswerInTerminal, _)));
     // The turn ended after the paste: the text is a draft now; no Enter.
-    let mut w = codex::OtherWalk::answer(&open, "aux").unwrap();
+    let mut w = opened("aux");
     assert_eq!(w.next(&st("v175-async-other")), Move::Type("aux".into()));
     assert!(matches!(w.next(&st("v175-async-turn-ended")), Move::Stop(NotSentReason::RequestGone, _)));
     // "Other" already holds text typed in the terminal: a paste would add to it.
-    let mut w = codex::OtherWalk::answer(&open, "aux").unwrap();
+    let mut w = opened("aux");
     assert!(matches!(w.next(&st("v175-async-retained")), Move::Stop(NotSentReason::AnswerInTerminal, _)));
-    let retained = dialog(st("v175-async-retained"));
-    assert_eq!(codex::OtherWalk::answer(&retained, "aux").err().map(|e| e.0), Some(NotSentReason::AnswerInTerminal));
-    // Text over two lines, or with a tab.
-    assert_eq!(codex::OtherWalk::answer(&open, "a\nb").err().map(|e| e.0), Some(NotSentReason::TextUnsupported));
-    assert_eq!(codex::OtherWalk::answer(&open, "a\tb").err().map(|e| e.0), Some(NotSentReason::TextUnsupported));
     // Another question in the editor.
-    let mut w = codex::OtherWalk::answer(&open, "aux").unwrap();
+    let mut w = opened("aux");
     let other = raw("v175-async-other", "ansi").replace("Which test harbor?", "Which test river?");
-    assert!(matches!(w.next(&codex::read(&Screen::from_ansi(&other))), Move::Stop(NotSentReason::RequestChanged, _)));
+    assert!(matches!(w.next(&codex::read(&Screen::from_ansi(&other))), Move::Stop(NotSentReason::AnswerInTerminal, _)));
+    // Refused before any key: text over two lines or with a tab; a record
+    // that asks two questions where the panel counts one.
+    for t in ["a\nb", "a\tb"] {
+        assert_eq!(codex::QueueWalk::answer(&panel, &[harbor("h")], &[typed("h", t)]).err().map(|e| e.0), Some(NotSentReason::TextUnsupported), "{t:?}");
+    }
+    let two = codex::QueueWalk::answer(&panel, &[harbor("h"), harbor("i")], &[typed("h", "aux"), typed("i", "aux")]);
+    assert_eq!(two.err().map(|e| e.0), Some(NotSentReason::AnswerInTerminal));
 }
 
 // ---------------------------------------------------------------------------

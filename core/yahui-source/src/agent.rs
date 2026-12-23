@@ -6699,19 +6699,9 @@ mod delivery_tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// While the source presses an answer's keys, the screen shows the
-    /// question opened, the selection moved, the dialog gone; its own reads
-    /// and the background reads see that, and none of them is recorded.
-    /// Every live state from the answer's start to its result carries only
-    /// the request answered, until the read made once the answer has ended
-    /// shows the dialog gone: the request leaves then and does not come
-    /// back. Codex's queued question (hand-written screens: collapsed above
-    /// the input box, opened by ⇧←) answered with an option: the key that
-    /// opens it, the arrow, Enter. Before: the opened question was published
-    /// as another request while the keys went.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_answers_own_keys_publish_no_other_request() {
-        let r = rig_for("codex", "blocked", true).await;
+    /// A Codex record whose running turn has one `request_user_input_async`
+    /// call asking `questions` (its JSON), unanswered, as the conversation's.
+    fn queued_record(r: &Rig, questions: &str) {
         let ts = "2026-01-01T00:00:00Z";
         let sid = "0199a0a0-0000-7000-8000-000000000009";
         let rec = |t: &str, p: Value| json!({"timestamp": ts, "type": t, "payload": p}).to_string();
@@ -6719,24 +6709,68 @@ mod delivery_tests {
             rec("session_meta", json!({"id": sid, "source": "cli", "cwd": "/w", "cli_version": "0.172.0", "originator": "codex_cli_rs", "timestamp": ts})),
             rec("event_msg", json!({"type": "task_started", "turn_id": "t1"})),
             rec("event_msg", json!({"type": "item_completed", "turn_id": "t1", "item": {"type": "UserMessage", "id": "u1", "content": [{"type": "text", "text": "ask me"}]}})),
-            rec("response_item", json!({"type": "function_call", "name": "request_user_input_async", "arguments": "{\"questions\":[{\"title\":\"Which color?\",\"options\":[\"Red\",\"Green\"]}]}", "call_id": "call_9"})),
+            rec("response_item", json!({"type": "function_call", "name": "request_user_input_async", "arguments": json!({"questions": serde_json::from_str::<Value>(questions).unwrap()}).to_string(), "call_id": "call_9"})),
             rec("response_item", json!({"type": "function_call_output", "call_id": "call_9", "output": "{\"accepted\":true}"})),
         ];
         let path = r._dir.path().join(format!("rollout-2026-01-01T00-00-00-{sid}.jsonl"));
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         r.svc.inner.lock().unwrap().convs.get_mut(&ConversationId::from("c_1")).unwrap().path = Some(path);
+    }
+
+    /// The answer to `q`: its option `choice`, or `text`.
+    fn answer_item(q: &Question, choice: Option<usize>, text: Option<&str>) -> yahui_protocol::agent::AnswerItem {
+        yahui_protocol::agent::AnswerItem { question_id: q.id.clone(), option_ids: choice.map(|i| q.options[i].id.clone()).into_iter().collect(), text: text.map(str::to_owned) }
+    }
+
+    impl Rig {
+        /// `request.answer` with the submit option and one answer per question.
+        fn answering_all(&self, request: RequestId, answers: Vec<yahui_protocol::agent::AnswerItem>) -> Admitted {
+            let mut adm = self.answering(request, "submit");
+            adm.answer.as_mut().unwrap().answers = answers;
+            adm
+        }
+
+        /// What went into the terminal: each key, and each paste as `paste:<text>`.
+        fn inputs(&self) -> Vec<String> {
+            self.typed().into_iter().map(|(kind, text, key)| if kind == "paste" { format!("paste:{text}") } else { key }).collect()
+        }
+
+        /// The one request the live state holds after a screen read.
+        async fn the_request(&self) -> Request {
+            Rig::screen_rpc(self.svc.clone(), self.id.clone()).await;
+            let (live, _) = self.poll();
+            let [req] = live.requests.as_slice() else { panic!("one request: {live:?}") };
+            req.clone()
+        }
+    }
+
+    /// While the source presses an answer's keys, the screen shows the
+    /// question opened, the selection moved, the dialog gone; its own reads
+    /// and the background reads see that, and none of them is recorded.
+    /// Every live state from the answer's start to its result carries only
+    /// the request answered, until the read made once the answer has ended
+    /// shows the dialog gone: the request leaves then and does not come
+    /// back. Codex's queued question (hand-written screens: collapsed above
+    /// the input box, opened by ⇧←) answered from its card (the submit
+    /// option, an option for its one question): the key that opens it, the
+    /// arrow, Enter. Before: the opened question was published as another
+    /// request while the keys went.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answers_own_keys_publish_no_other_request() {
+        let r = rig_for("codex", "blocked", true).await;
+        queued_record(&r, r#"[{"title": "Which color?", "options": ["Red", "Green"]}]"#);
         let foot = "\n  GPT-6-Luna low · ~/w\n  ← for agents · ? for shortcuts\n";
         let idle = format!("› Ask Codex to do anything\n{foot}");
         let collapsed = format!("• Working (12s • esc to interrupt)\n\n• Queued follow-up inputs\n  ? 1 question\n    ⇧← to answer\n\n\n{idle}");
         let opened = "• Working (13s • esc to interrupt)\n\n• Queued follow-up inputs\n\n\n  Which color?\n\n  › 1. Red\n    2. Green\n    3. Other\n\n  enter submit   ⌃] skip   ⇧→ main prompt";
         r.set_screen(json!({"text": collapsed, "after": idle, "on_key": {"key": "shift+left", "text": opened}}));
         let (_w, _q) = r.watch().await;
-        Rig::screen_rpc(r.svc.clone(), r.id.clone()).await;
-        let (live, _) = r.poll();
-        let [req] = live.requests.as_slice() else { panic!("one request: {live:?}") };
-        assert_eq!((req.unavailable, req.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>()), (None, vec!["Red", "Green", "Other"]), "{req:?}");
+        let req = r.the_request().await;
+        assert_eq!((req.unavailable, req.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>()), (None, vec!["submit"]), "{req:?}");
+        let [q] = req.questions.as_slice() else { panic!("one question: {req:?}") };
+        assert_eq!(q.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Red", "Green"]);
 
-        let (svc, adm) = (r.svc.clone(), r.answering(req.id.clone(), "o2"));
+        let (svc, adm) = (r.svc.clone(), r.answering_all(req.id.clone(), vec![answer_item(q, Some(1), None)]));
         let answer = tokio::spawn(async move { svc.answer(&adm).await });
         let mut seen: Vec<Vec<RequestId>> = Vec::new();
         while !answer.is_finished() {
@@ -6750,6 +6784,66 @@ mod delivery_tests {
         let left = seen.iter().position(|ids| ids.is_empty()).unwrap_or(seen.len());
         assert!(left > 0 && seen[..left].iter().all(|ids| *ids == [req.id.clone()]) && seen[left..].iter().all(|ids| ids.is_empty()), "{seen:?}");
         assert!(r.poll().0.requests.is_empty());
+    }
+
+    /// Codex's four queued questions (0.177.3 screens; the record's titles
+    /// as they show) answered from one card with the submit option: the
+    /// panel's key, then page by page the option or the pasted text, one
+    /// Enter each; the last Enter closes the editor. Pages of that order not
+    /// observed are CONSTRUCTED from observed ones by an edit (as in
+    /// `yahui-agents/tests/codex_v177_queue.rs`). Then the same answer where
+    /// the third page is not the record's third question: the two answers
+    /// Codex took stand, nothing is pressed after them, and the result is
+    /// `partly_answered` (`target_stale`). Before: the card was answered in
+    /// the terminal (`multiple_questions`).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn codexs_queued_questions_are_answered_page_by_page_from_one_card() {
+        let page = |name: &str| codex_fixture(&format!("v177-async4-{name}.txt"));
+        // 1 of 2 on the question without options, empty and typed (CONSTRUCTED).
+        let name = page("3of4-text").replace("  3 of 4", "  1 of 2");
+        let typed = page("text-typed").replace("  2 of 3", "  1 of 2");
+        // Size alone (CONSTRUCTED from Shape alone).
+        let size = page("last-left").replace("Shape — Which shape should it have?", "Size — Which size should it be?").replace("Circle", "Small").replace("Square", "Large");
+        let titles = [
+            "Colour — Which colour should the test card use?",
+            "Shape — Which shape should it have?",
+            "Name — What short name should the test card have?",
+            "Size — Which size should it be?",
+        ];
+        let questions = json!([
+            {"title": titles[0], "options": ["Red", "Blue"]},
+            {"title": titles[1], "options": ["Circle", "Square"]},
+            {"title": titles[2]},
+            {"title": titles[3], "options": ["Small", "Large"]},
+        ]);
+        for partial in [false, true] {
+            let r = rig_for("codex", "blocked", true).await;
+            queued_record(&r, &questions.to_string());
+            let mut on_key = vec![json!({"key": "shift+left", "text": page("1of4")}), json!({"key": "enter", "text": page("after-first")})];
+            if partial {
+                on_key.push(json!({"key": "enter", "text": page("4of4")}));
+            } else {
+                on_key.extend([json!({"key": "enter", "text": name}), json!({"key": "enter", "text": size})]);
+            }
+            r.set_screen(json!({"text": page("queued"), "after": page("done"), "on_key": on_key, "on_paste": typed}));
+            let (_w, _q) = r.watch().await;
+            let req = r.the_request().await;
+            assert_eq!((req.unavailable, req.answer_by.clone(), req.types_text), (None, Some(AnswerBy::Questions), Some(true)), "{req:?}");
+            assert_eq!(req.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["submit"]);
+            assert_eq!(req.questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), titles);
+            let q = &req.questions;
+            let answers = vec![answer_item(&q[0], Some(0), None), answer_item(&q[1], Some(1), None), answer_item(&q[2], None, Some("violet test")), answer_item(&q[3], Some(1), None)];
+            let got = r.svc.answer(&r.answering_all(req.id.clone(), answers)).await;
+            if partial {
+                let e = got.expect_err("partly answered");
+                assert_eq!((reason(&e).as_deref(), e.code.clone()), (Some("partly_answered"), ApiErrorCode::TargetStale), "{e:?}");
+                assert_eq!(r.inputs(), ["shift+left", "enter", "down", "enter"]);
+            } else {
+                let out = got.unwrap();
+                assert_eq!((out.outcome, out.confirmed), (AnswerOutcome::Sent, Some(true)));
+                assert_eq!(r.inputs(), ["shift+left", "enter", "down", "enter", "paste:violet test", "enter", "down", "enter"]);
+            }
+        }
     }
 
     /// A read that overlaps an answer is not recorded even when it is
