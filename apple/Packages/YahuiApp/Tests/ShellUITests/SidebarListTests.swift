@@ -269,13 +269,13 @@ struct SidebarListTests {
         func remove(id: String, deleteRemoteFiles: Bool) async -> Result<MachineRemoval, SetupProblem> { .failure(none) }
     }
 
-    /// Add Machine… in the main window's sidebar footer, with the app's own hub, reports its frame: at the window's
-    /// bottom, above the Settings gear; also while the first-launch sheet is over the window and after it closed. The
-    /// store is set before the window is drawn or after it (then the window's content is built again, and a second
-    /// Add Machine… shown for a moment took the frame of the one drawn as it left). (Each case in a window of its
-    /// own height: a closed window's frames stay.)
+    /// The main window's sidebar footer has no Add Machine… row (a machine is added from Settings › Machines, and
+    /// from the window with no machine): with the app's own hub, the store set before the window is drawn or after
+    /// it, the footer draws the Settings gear at the window's bottom and nothing with the row's id; also while the
+    /// first-launch sheet is over the window. (Each case in a window of its own height: a closed window's frames
+    /// stay.)
     @Test(arguments: [false, true])
-    func addMachineInTheFooterHasItsFrame(storeAfterTheWindow: Bool) async throws {
+    func theFooterHasNoAddMachineRow(storeAfterTheWindow: Bool) async throws {
         let runtime = try #require(Self.runtime, "a Ghostty runtime for the shell")
         DebugFrames.recordsAll = true
         let height: CGFloat = storeAfterTheWindow ? 720 : 760
@@ -302,7 +302,7 @@ struct SidebarListTests {
         }
         func footer(_ when: String) {
             let add = DebugFrames.shared.frames["footer-add-machine"], gear = DebugFrames.shared.frames["footer-settings"]
-            #expect(add.map { $0.minY > height - 150 && $0.maxY <= height } == true && gear.map { add!.maxY <= $0.minY + 0.5 } == true,
+            #expect(add == nil && gear.map { $0.minY > height - 80 && $0.maxY <= height } == true,
                     "\(when): Add Machine… \(String(describing: add)), the gear \(String(describing: gear))")
         }
         footer("drawn")

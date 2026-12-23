@@ -67,7 +67,7 @@ struct DebugFramesTests {
     }
 
     /// The other order: the later view leaves first and the earlier one stays; its next move gives the id its frame.
-    /// The main window's content built again (when the app's hub starts) showed a second Add Machine… for a moment,
+    /// The main window's content built again (when the app's hub starts) drew a second copy of a view for a moment,
     /// and after it left the one drawn never had a frame again.
     @Test func theDrawnViewHasTheFrameWhenALaterOneLeavesBeforeIt() async throws {
         DebugFrames.recordsAll = true

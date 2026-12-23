@@ -1223,18 +1223,6 @@ private struct SidebarFooter: View {
                 .help([L10n.t("sidebar.newWorkspace"), model.shortcuts.chord(.newWorkspace)?.display].compactMap { $0 }.joined(separator: " "))
                 .debugFrame("footer-new-workspace")
             }
-            if let store = model.machineStore {
-                Button { store.openAddMachine() } label: {
-                    Label(L10n.t("machines.addMachine"), systemImage: "plus.rectangle.on.rectangle")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(theme.color(.nativeText))
-                .padding(.horizontal, Layout.macSidebarRowInset)
-                .padding(.vertical, 8)
-                .debugFrame("footer-add-machine")
-            }
             HStack(spacing: Layout.macStatusPillSpacing) {
                 SettingsButton {
                     Image(systemName: "gearshape")

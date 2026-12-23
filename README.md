@@ -98,7 +98,7 @@ You need:
 Then:
 
 1. Open 雅灰 Yahui. If Herdr runs on this Mac, choose **Add This Mac**.
-2. Add other machines from **Add Machine…** (or Settings › Machines): pick one of Herdr's saved machines or type `user@host`. The app installs its gateway into `~/.yahui` on that machine over ssh.
+2. Add other machines from **Settings › Machines › Add Machine…**: pick one of Herdr's saved machines or type `user@host`. The app installs its gateway into `~/.yahui` on that machine over ssh.
 3. To use an iPhone or iPad: install the app from TestFlight (or build it: [apple/YahuiPhone/README.md](apple/YahuiPhone/README.md)), then on the Mac open Settings › Devices › **Add Device**, choose Control or Read only, and scan the code in 雅灰 Yahui on the device.
 4. Optional, to reach your machines when no direct route works: Settings › Remote Access sets up a relay. Guide: [docs/guides/relay-setup.md](docs/guides/relay-setup.md). If your machines are on a tailnet, the iPhone and iPad app can join it instead: Settings › Tailscale, or the Tailscale row of its pairing screen.
 
