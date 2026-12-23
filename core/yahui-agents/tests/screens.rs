@@ -250,6 +250,47 @@ fn codex_async_question_editor() {
     assert_eq!((d.progress.as_deref(), d.answer_in_terminal), (Some("2 of 2"), Some("no_options")));
 }
 
+/// Codex 0.177.3, four async questions queued at once (a Plan-mode test
+/// session with invented questions, 120 columns; the model's titles carry
+/// "Header — question"; the third has no options). Observed: the panel
+/// counts them with a running timer ("? 4 questions · 7s"); ⇧← opens the
+/// editor at "1 of 4", ⇧← shows the next one and ⇧→ the one before (on the
+/// first: the main prompt); the last has no next key and ⇧← there changes
+/// nothing (no wrap); the question without options shows a text field,
+/// "Type your answer" faint until text is pasted into it. Enter answers the
+/// question shown alone and sends it at once ("↪ Re: <question>" in the
+/// transcript); the editor stays open on the question that took its place
+/// ("1 of 3" after the first, the last remaining without "k of N"), and
+/// closes after the last. The pages are read as one question each; the
+/// panel of several stays answered in the terminal.
+#[test]
+fn codex_v177_four_async_questions() {
+    let d = dialog(codex::read(&text("codex", "v177-async4-queued")));
+    assert_eq!((d.kind, d.progress.as_deref(), d.opens_with), (DialogKind::Question, Some("4 questions"), Some("shift+left")));
+    assert_eq!(d.answer_in_terminal, Some("multiple_questions"));
+    for (name, progress, question, options) in [
+        ("v177-async4-1of4", Some("1 of 4"), "Colour — Which colour should the test card use?", &["Red", "Blue", "Other"][..]),
+        ("v177-async4-4of4", Some("4 of 4"), "Size — Which size should it be?", &["Small", "Large", "Other"][..]),
+        ("v177-async4-after-first", Some("1 of 3"), "Shape — Which shape should it have?", &["Circle", "Square", "Other"][..]),
+        // After the text answer to "2 of 3": the last question in its place.
+        ("v177-async4-after-text", Some("2 of 2"), "Size — Which size should it be?", &["Small", "Large", "Other"][..]),
+        ("v177-async4-last-left", None, "Shape — Which shape should it have?", &["Circle", "Square", "Other"][..]),
+    ] {
+        let d = dialog(codex::read(&text("codex", name)));
+        assert_eq!((d.progress.as_deref(), d.question.as_deref(), labels(&d)), (progress, Some(question), options.to_vec()), "{name}");
+        assert!(d.answerable() && d.selected == Some(0) && d.options[options.len() - 1].takes_text, "{name}");
+    }
+    // The text field, empty (faint placeholder) and holding pasted text.
+    for (s, progress) in [(text("codex", "v177-async4-3of4-text"), "3 of 4"), (ansi("codex", "v177-async4-3of4-text"), "3 of 4"), (text("codex", "v177-async4-text-typed"), "2 of 3")] {
+        let d = dialog(codex::read(&s));
+        assert_eq!(d.question.as_deref(), Some("Name — What short name should the test card have?"));
+        assert!(d.options.is_empty());
+        assert_eq!((d.progress.as_deref(), d.answer_in_terminal), (Some(progress), Some("no_options")));
+    }
+    // Every question answered: the editor is gone, the turn still runs.
+    assert!(!matches!(codex::read(&text("codex", "v177-async4-done")), ScreenState::Dialog { .. }));
+}
+
 #[test]
 fn codex_plan_approval() {
     let d = dialog(codex::read(&text("codex", "plan-approval")));

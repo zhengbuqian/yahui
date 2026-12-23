@@ -1,0 +1,40 @@
+[0m[1m[2m[38;2;238;238;238m[48;2;68;68;68m› [0m[38;2;238;238;238m[48;2;68;68;68mNow call the blocking tool request_user_input (not request_user_input_async) once, with the same four questions in … [0m
+[0m[2m  Worked for 9s • 01:47                                                                                                [0m
+ 
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                                                       [0m
+[0m[1m[2m[38;2;238;238;238m[48;2;68;68;68m› [0m[38;2;238;238;238m[48;2;68;68;68mCall request_user_input_async once with the same four questions in the same order (Name with no options). Then run   [0m
+[0m[38;2;238;238;238m[48;2;68;68;68m  the shell command sleep 140 and wait for it to finish before you reply.                                              [0m
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                                                       [0m
+ 
+[0m[38;2;99;168;248m? Colour — Which colour should the test card use?[0m
+ 
+  [0m[38;2;148;226;213m• [0mRed
+  [0m[38;2;148;226;213m• [0mBlue
+ 
+[0m[38;2;99;168;248m? Shape — Which shape should it have?[0m
+ 
+  [0m[38;2;148;226;213m• [0mCircle
+  [0m[38;2;148;226;213m• [0mSquare
+ 
+[0m[38;2;99;168;248m? Name — What short name should the test card have?[0m
+ 
+[0m[38;2;99;168;248m? Size — Which size should it be?[0m
+ 
+  [0m[38;2;148;226;213m• [0mSmall
+  [0m[38;2;148;226;213m• [0mLarge
+ 
+[0m[2m    ▸ Running sleep 140                                                                                                [0m
+ 
+[0m[1m[38;2;128;128;128m• [0m[2mWorking (40s • [0m[1mesc[0m[2m to interrupt) · 1 background terminal running · /ps to view · /stop to close[0m
+ 
+[0m[2m• [0mQueued follow-up inputs
+ 
+ 
+  [0m[2m3 of 4[0m
+ 
+  [0m[38;2;99;168;248mName — What short name should the test card have?[0m
+ 
+  [0m[2mType your answer[0m
+ 
+  [0m[1menter[0m submit   [0m[1m⌃] [0mskip   [0m[1m⇧→ [0mprev question   [0m[1m⇧←[0m next question
+ 

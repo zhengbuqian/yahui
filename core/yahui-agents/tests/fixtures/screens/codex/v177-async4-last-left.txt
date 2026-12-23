@@ -1,0 +1,40 @@
+› Call request_user_input_async once with the same four questions in the same order (Name with no options). Then run …
+  • Circle
+  • Square
+
+? Name — What short name should the test card have?
+
+? Size — Which size should it be?
+
+  • Small
+  • Large
+    ▸ Running sleep 140
+
+
+↪ Re: Colour — Which colour should the test card use?
+
+  Red
+
+↪ Re: Name — What short name should the test card have?
+
+  violet test
+
+↪ Re: Size — Which size should it be?
+
+  Small
+
+
+• Waiting for background terminal (1m 20s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to…
+  └ sleep 140
+
+• Queued follow-up inputs
+
+
+  Shape — Which shape should it have?
+
+  › 1. Circle
+    2. Square
+    3. Other
+
+  enter submit   ⌃] skip   ⇧→ main prompt
+

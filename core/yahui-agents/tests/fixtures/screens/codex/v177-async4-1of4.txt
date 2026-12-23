@@ -1,0 +1,40 @@
+  Worked for 9s • 01:47
+
+
+› Call request_user_input_async once with the same four questions in the same order (Name with no options). Then run
+  the shell command sleep 140 and wait for it to finish before you reply.
+
+
+? Colour — Which colour should the test card use?
+
+  • Red
+  • Blue
+
+? Shape — Which shape should it have?
+
+  • Circle
+  • Square
+
+? Name — What short name should the test card have?
+
+? Size — Which size should it be?
+
+  • Small
+  • Large
+
+    ▸ Running sleep 140
+
+• Working (30s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+
+• Queued follow-up inputs
+
+
+  1 of 4
+  Colour — Which colour should the test card use?
+
+  › 1. Red
+    2. Blue
+    3. Other
+
+  enter submit   ⌃] skip   ⇧→ main prompt   ⇧← next question
+

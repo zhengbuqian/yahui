@@ -1,0 +1,40 @@
+  the shell command sleep 140 and wait for it to finish before you reply.
+
+
+? Colour — Which colour should the test card use?
+
+  • Red
+  • Blue
+
+? Shape — Which shape should it have?
+
+  • Circle
+  • Square
+
+? Name — What short name should the test card have?
+
+? Size — Which size should it be?
+
+  • Small
+  • Large
+    ▸ Running sleep 140
+
+
+↪ Re: Colour — Which colour should the test card use?
+
+  Red
+
+
+• Working (1m 07s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+
+• Queued follow-up inputs
+
+
+  2 of 3
+
+  Name — What short name should the test card have?
+
+  violet test
+
+  enter submit   ⌃] skip   ⇧→ prev question   ⇧← next question
+

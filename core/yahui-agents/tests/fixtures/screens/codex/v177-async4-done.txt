@@ -1,0 +1,40 @@
+› Call request_user_input_async once with the same four questions in the same order (Name with no options). Then run …
+  • Circle
+  • Square
+
+? Name — What short name should the test card have?
+
+? Size — Which size should it be?
+
+  • Small
+  • Large
+    ▸ Running sleep 140
+
+
+↪ Re: Colour — Which colour should the test card use?
+
+  Red
+
+↪ Re: Name — What short name should the test card have?
+
+  violet test
+
+↪ Re: Size — Which size should it be?
+
+  Small
+
+↪ Re: Shape — Which shape should it have?
+
+  Circle
+
+
+• Waiting for background terminal (1m 22s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to…
+  └ sleep 140
+  └ Tip: Use ⌃x p to open presets.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  gpt-6-luna medium · ~/work/w-codex · Ask for test card details
+  ← for agents · ? for shortcuts                                                                             Plan mode
+

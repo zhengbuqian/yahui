@@ -1,0 +1,40 @@
+
+
+? Colour — Which colour should the test card use?
+
+  • Red
+  • Blue
+
+? Shape — Which shape should it have?
+
+  • Circle
+  • Square
+
+? Name — What short name should the test card have?
+
+? Size — Which size should it be?
+
+  • Small
+  • Large
+    ▸ Running sleep 140
+
+
+↪ Re: Colour — Which colour should the test card use?
+
+  Red
+
+
+• Working (58s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+
+• Queued follow-up inputs
+
+
+  1 of 3
+  Shape — Which shape should it have?
+
+  › 1. Circle
+    2. Square
+    3. Other
+
+  enter submit   ⌃] skip   ⇧→ main prompt   ⇧← next question
+
