@@ -92,16 +92,28 @@ final class ZeroKitComposerTests: XCTestCase {
     /// The text as the reading words it (`lastItem`: whitespace as `_`).
     func oneWord(_ s: String) -> String { s.split(whereSeparator: { $0.isWhitespace }).joined(separator: "_") }
 
-    /// The last rows drawn (`tail`), the working line left out: a message sent is its last, as a bubble (`sent:`).
-    func bubbleLast(_ s: [String: String]) -> Bool {
-        (s["tail"] ?? "").split(separator: ",").filter { $0 != "working" }.last?.hasPrefix("sent:") == true
+    /// The last row drawn (`tail`), the working line left out.
+    func lastRow(_ s: [String: String]) -> String? {
+        (s["tail"] ?? "").split(separator: ",").filter { $0 != "working" }.last.map(String.init)
+    }
+
+    /// A message sent is the conversation's last as its bubble (`sent:`) until the record shows it (the demo holds
+    /// the record back until the delivery).
+    func bubbleLast(_ s: [String: String]) -> Bool { lastRow(s)?.hasPrefix("sent:") == true }
+
+    /// The record shows the message sent, `text`: its item is the last row, in the bubble's place (no `sent:` row
+    /// left, 03.03 §9 "Where the GUI draws an entry").
+    func recordedLast(_ s: [String: String], _ text: String) -> Bool {
+        s["lastItem"] == oneWord(text) && lastRow(s).map { !$0.hasPrefix("sent:") } == true
+            && !(s["tail"] ?? "").contains("sent:")
     }
 
     /// The demo with ZeroKit chosen in Settings › Appearance, then kingfish's chat and its box; `demo`: further demo
     /// switches.
     func openChat(dark: Bool = false, demo: [String] = []) {
         app.launchArguments = ["-YahuiReset", "-appearanceTheme", dark ? "dark" : "light"]
-        app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
+        // Only this launch's switches: an earlier launch's stay in the environment otherwise.
+        app.launchEnvironment = ["YAHUI_UITEST_DEMO": "1"]
         app.launchEnvironment["YAHUI_UITEST_DEMO_LONG"] = "1"
         for d in demo { app.launchEnvironment["YAHUI_UITEST_DEMO_" + d] = "1" }
         // "+" picks an image without the system's pickers.
@@ -168,7 +180,7 @@ final class ZeroKitComposerTests: XCTestCase {
 
         // Delivered: Send again; the message the transcript's latest, the transcript at its end above the box.
         XCTAssertTrue(waitFor(15) { self.sendButton.isEnabled }, "delivered: Send again")
-        XCTAssertTrue(waitFor(10) { self.state()["lastItem"] == self.oneWord(prompt) }, "the message in the transcript")
+        XCTAssertTrue(waitFor(10) { self.recordedLast(self.state(), prompt) }, "the recorded message in the bubble's place: \(state()["tail"] ?? "")")
         XCTAssertTrue(waitFor(5) { self.atEnd(self.state()) }, "the transcript at the new message")
         XCTAssertTrue(keyboard.exists, "the keyboard stays")
         XCTAssertEqual(value(field), next, "the text typed meanwhile stays")
@@ -289,7 +301,7 @@ final class ZeroKitComposerTests: XCTestCase {
         XCTAssertTrue(waitFor(3) { self.value(self.field).isEmpty }, "the box empty at the tap: \(value(field))")
         XCTAssertTrue(waitFor(3) { self.bubbleLast(self.state()) }, "the bubble the last message: \(state()["tail"] ?? "")")
         shot("zkc-34-sent-with-file")
-        XCTAssertTrue(waitFor(15) { self.state()["lastItem"] == self.oneWord(prompt) }, "the message in the transcript")
+        XCTAssertTrue(waitFor(15) { self.recordedLast(self.state(), prompt) }, "the recorded message in the bubble's place: \(state()["tail"] ?? "")")
         shot("zkc-35-sent-with-file")
     }
 
@@ -390,6 +402,12 @@ final class ZeroKitComposerTests: XCTestCase {
             XCTAssertTrue(field.isEnabled, "the box takes text")
             shot("zkc-50-sent-\(theme)")
 
+            // Delivered (the demo shows the record then): the recorded message in the bubble's place, the working
+            // line under it until the answer.
+            XCTAssertTrue(waitFor(10) { self.recordedLast(self.state(), prompt) && self.state()["tail"]?.hasSuffix(",working") == true },
+                          "the recorded message in the bubble's place, the working line under it: \(state()["tail"] ?? "")")
+            shot("zkc-50b-recorded-\(theme)")
+
             // The answer: the latest message, the working line gone.
             let answer = oneWord("Done. The sealed segments were kept, so the build read only the new ones.")
             XCTAssertTrue(waitFor(20) { self.state()["lastItem"] == answer }, "the answer: \(state()["lastItem"] ?? "")")
@@ -402,8 +420,12 @@ final class ZeroKitComposerTests: XCTestCase {
             field.typeText(refused)
             XCTAssertTrue(waitFor(3) { self.sendButton.isEnabled }, "Send")
             sendButton.tap()
+            // The demo refuses it for a draft in the agent's input box: the line says so in the reason's words, and
+            // offers the terminal, where the draft is.
             let status = wait(el("composer.status"), 10, "the refusal")
-            XCTAssertTrue(status.staticTexts["Not sent"].exists, "its head: \(status.debugDescription)")
+            XCTAssertTrue(status.staticTexts["Not sent · Claude's input box in the terminal has text you haven't sent"].exists,
+                          "the head and the reason: \(status.debugDescription)")
+            XCTAssertTrue(el("composer.act.open-terminal").exists, "Open terminal")
             XCTAssertEqual(value(field), refused, "the text back in the box")
             XCTAssertFalse(bubbleLast(state()), "the bubble withdrawn: \(state()["tail"] ?? "")")
             XCTAssertEqual(state()["lastItem"], answer, "nothing new in the conversation")
@@ -428,14 +450,27 @@ final class ZeroKitComposerTests: XCTestCase {
                 tasks.tap()
                 wait(el("taskSheet"), 5, "the tasks sheet")
                 wait(el("taskSheet.finished"), 5, "Finished").tap()
-                wait(el("taskSheet.row.task-bench"), 5, "Finished open")
+                XCTAssertTrue(waitFor(5) { self.value(self.el("taskSheet.finished")) == "expanded" }, "Finished open")
+            }
+            let dismissFinished = el("taskSheet.dismissFinished")
+            // Dismiss Completed sits under Finished: with Finished open the list is taller than the sheet at rest,
+            // and a swipe up the list brings it into view (the sheet rises to its full height), as it does Load more.
+            func revealDismissFinished() {
+                let list = el("taskSheet").collectionViews.firstMatch
+                for _ in 0..<3 where !(dismissFinished.exists && dismissFinished.isHittable) {
+                    list.swipeUp()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+                }
+                if !(dismissFinished.exists && dismissFinished.isHittable) { shot("fail-dismissFinished") }
+                XCTAssertTrue(dismissFinished.exists && dismissFinished.isHittable, "Dismiss under Finished, in view after a swipe: \(list.frame)")
             }
             openSheet()
+            wait(el("taskSheet.row.task-bench"), 5, "the benchmark's row")
             XCTAssertTrue(el("taskSheet.jump.task-bench").exists, "↑ on the row whose call is loaded")
             XCTAssertFalse(el("taskSheet.jump.task-lint").exists, "no ↑ without a launching call")
             XCTAssertTrue(el("taskSheet.dismiss.task-bench").exists && el("taskSheet.dismiss.task-lint").exists, "✕ on the finished rows")
             XCTAssertFalse(el("taskSheet.dismiss.task-review").exists, "no ✕ on the running one")
-            let dismissFinished = el("taskSheet.dismissFinished")
+            revealDismissFinished()
             XCTAssertEqual(dismissFinished.label, "Dismiss Completed")
             XCTAssertGreaterThanOrEqual(el("taskSheet.dismiss.task-bench").frame.height, 44, "a finger-sized ✕")
             shot("zkc-24-task-actions-\(theme)")
@@ -453,12 +488,13 @@ final class ZeroKitComposerTests: XCTestCase {
 
             // ✕: that row only.
             openSheet()
-            el("taskSheet.dismiss.task-bench").tap()
+            wait(el("taskSheet.dismiss.task-bench"), 5, "the benchmark's ✕").tap()
             XCTAssertTrue(waitFor(5) { !self.el("taskSheet.row.task-bench").exists }, "the benchmark dismissed")
             XCTAssertTrue(el("taskSheet.row.task-lint").exists, "the other finished row stays")
             shot("zkc-26-task-dismissed-\(theme)")
 
             // Dismiss Completed: the finished rows go, the running one stays.
+            revealDismissFinished()
             dismissFinished.tap()
             XCTAssertTrue(waitFor(5) { !self.el("taskSheet.row.task-lint").exists && !self.el("taskSheet.finished").exists }, "the finished rows dismissed")
             XCTAssertFalse(dismissFinished.exists, "nothing left to dismiss")
@@ -473,6 +509,7 @@ final class ZeroKitComposerTests: XCTestCase {
             wait(tasks, 10, "the tasks button")
             openSheet()
             XCTAssertFalse(el("taskSheet.running").exists, "nothing runs")
+            revealDismissFinished()
             XCTAssertEqual(dismissFinished.label, "Dismiss All")
             shot("zkc-28-dismiss-all-\(theme)")
             dismissFinished.tap()

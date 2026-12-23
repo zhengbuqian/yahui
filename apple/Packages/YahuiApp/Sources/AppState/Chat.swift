@@ -675,12 +675,14 @@ public enum ChatPush: Equatable, Sendable {
         let started = Date()
         guard let h = handle.header() else { return }
         refreshes += 1
-        if h.generation != generation {
+        let restarted = h.generation != generation
+        if restarted {
             generation = h.generation
             known = [:]
             changesToken = nil
             sentTurns = nil
             attached = [:]
+            lastComposer = nil
             emit(.reset)
         }
         header = h
@@ -715,6 +717,12 @@ public enum ChatPush: Equatable, Sendable {
                 emit(.apply(headerJSON: i == 0 ? head : "{}", upserts: part, removed: i == 0 ? removed : []))
                 i += 1000
             }
+        }
+        // The reset emptied the view's outbox too: what the handle holds again, as a replay ends (no outbox
+        // signal may come until the next entry changes).
+        if restarted {
+            emit(.outbox(handle.outbox()))
+            if loadingEarlier { emit(.loading(true, error: nil)) }
         }
         pushComposer()
         let kinds = Self.requestKinds(liveJSON: h.liveJSON)

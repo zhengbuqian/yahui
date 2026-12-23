@@ -260,6 +260,32 @@ struct ChatTests {
         #expect(fake.closed)
     }
 
+    /// A refresh that starts the view over (its first, after an observer was given the held state; a new
+    /// generation) pushes the outbox after the reset: the reset emptied it, and the handle may not signal the
+    /// outbox again until an entry changes, so a prompt on its way would vanish from the view meanwhile.
+    @Test func aResetByARefreshPushesTheOutboxAgain() {
+        let fake = FakeConversation()
+        fake.head = ConversationHeaderValue(conversationId: "c", agentKind: "claude", generation: "g1", revision: "1")
+        fake.stamps = ["a": "1"]
+        let s = ChatSession(machineId: "m", conversationId: "c", handle: fake)
+        var pushes: [ChatPush] = []
+        s.addObserver { pushes.append($0) }
+        let entry = OutboxEntryValue(commandId: "c1", kind: "prompt.submit", text: "hello", receipt: "pending")
+        fake.box = [entry]
+        func outboxAfterTheLastReset() -> [OutboxEntryValue]? {
+            guard let r = pushes.lastIndex(of: .reset) else { return nil }
+            return pushes[r...].compactMap { if case let .outbox(o) = $0 { return o } else { return nil } }.last
+        }
+        pushes = []
+        s.refresh()
+        #expect(pushes.first == .reset, "the first refresh starts over")
+        #expect(outboxAfterTheLastReset() == [entry], "\(pushes)")
+        pushes = []
+        fake.head?.generation = "g2"
+        s.refresh()
+        #expect(outboxAfterTheLastReset() == [entry], "a new generation: \(pushes)")
+    }
+
     /// Earlier pages are read a page at a time with the page size, not hundreds of entries.
     @Test func earlierPagesAreSmall() async throws {
         let fake = FakeConversation()
