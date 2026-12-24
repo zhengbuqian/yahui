@@ -417,7 +417,8 @@ final class ZeroKitChatScrollView: UIScrollView {
     }
 
     /// Over the frames built: the canvas's least and greatest height, how often the bottom inset changed and in how
-    /// many frames the keyboard moved, and the furthest the offset was from the end, following, as the inset changed.
+    /// many frames the keyboard moved, the furthest the offset was from the end, following, as the inset changed, and
+    /// the bottom inset the last frame was built with (`drawnBottom`).
     var canvasMinHeight: CGFloat = .infinity
     var canvasMaxHeight: CGFloat = 0
     var insetChanges = 0
@@ -487,24 +488,31 @@ final class ZeroKitChatScrollView: UIScrollView {
     var bottomInset: (() -> CGFloat)?
     var bottomMoving: (() -> Bool)?
 
-    private func setInsets(_ chat: ZeroKitChatController, _ safeArea: UIEdgeInsets) {
+    /// Sets the chat's insets; true if they changed.
+    @discardableResult
+    private func setInsets(_ chat: ZeroKitChatController, _ safeArea: UIEdgeInsets) -> Bool {
         #if DEBUG
         lastSafeTop = safeArea.top
         #endif
         let bottom = bottomInset?() ?? safeArea.bottom
+        let changed = chat.contentInsetTop != Float(safeArea.top) || chat.contentInsetBottom != Float(bottom)
         chat.contentInsetTop = Float(safeArea.top)
         chat.contentInsetBottom = Float(bottom)
         if let sv = scrollView, sv.verticalScrollIndicatorInsets.bottom != bottom { sv.verticalScrollIndicatorInsets.bottom = bottom }
+        return changed
     }
 
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
         guard let chat else { return false }
-        setInsets(chat, safeArea)
+        // The content's layout holds the insets, and they change without a frame of their own (the safe area's
+        // bottom shrinking as a tab bar goes): a frame lays the content out with the new ones, or it stays drawn
+        // with the old ones until something else draws.
+        let insetsChanged = setInsets(chat, safeArea)
         let moving = chat.step(dt: dt, viewportPt: viewportPt, now: now)
         apply()
         // The pressed look appearing or a tap's flash ending need frames of their own, and so does each step of the
         // keyboard's motion.
-        return moving || press.changes(after: now) || (bottomMoving?() ?? false)
+        return moving || insetsChanged || press.changes(after: now) || (bottomMoving?() ?? false)
     }
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool,
@@ -823,7 +831,7 @@ final class ZeroKitChatScrollView: UIScrollView {
             + "h=\(f(sv.contentSize.height)) vh=\(f(sv.bounds.height)) track=\(sv.isTracking ? 1 : 0) dec=\(sv.isDecelerating ? 1 : 0) "
             + "anim=\(animating ? 1 : 0) moving=\(chat.isExternalScrollMoving ? 1 : 0) follow=\(chat.isAutoFollow ? 1 : 0) "
             + "downs=\(downs) taps=\(taps) lastTap=\(lastTap.isEmpty ? "none" : lastTap) "
-            + "insetTop=\(f(chat.contentInsetTop)) safeTop=\(f(lastSafeTop)) insetBottom=\(f(chat.contentInsetBottom)) "
+            + "insetTop=\(f(chat.contentInsetTop)) safeTop=\(f(lastSafeTop)) insetBottom=\(f(chat.contentInsetBottom)) drawnBottom=\(f(lastInsetBottom)) "
             + "ch=\(f(canvas?.bounds.height ?? 0)) cTop=\(f(canvas?.convert(CGPoint.zero, to: nil).y ?? 0)) indBottom=\(f(sv.verticalScrollIndicatorInsets.bottom)) "
             + "chMin=\(f(canvasMinHeight)) chMax=\(f(canvasMaxHeight)) insetChanges=\(insetChanges) kbFrames=\(keyboardFrames) endGap=\(f(endGap)) "
             + "indicator=\(sv.showsVerticalScrollIndicator ? 1 : 0) stt=\(scrollsToTopViews) "

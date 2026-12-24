@@ -40,6 +40,9 @@ extension ZeroKitTouchChatTests {
         let chat = openChat()
         atRest(chat)
         var s = state()
+        // At rest the chat is drawn with what lies over its bottom now: a frame left built with an older inset (the
+        // tab bar's, before the chat was pushed) moves every row once the next frame is drawn, under the press below.
+        XCTAssertEqual(s["drawnBottom"], s["insetBottom"], "the chat drawn with the bottom inset it has")
         var answer = noteAnswer(chat, s)
         for _ in 0..<6 where answer == nil {
             point(chat.frame.midX, chat.frame.minY + chat.frame.height * 0.3)
