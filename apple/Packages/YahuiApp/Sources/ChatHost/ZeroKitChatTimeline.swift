@@ -1710,16 +1710,26 @@ public final class ZeroKitChatTimeline {
                 working = DisplayRow(entry: workEntry, indented: false, isExpanded: false, isLoading: true)
             }
         }
+        // A bubble whose entry left waits for the record's message where it was drawn then: rows recorded since go
+        // under it, never it under them.
+        var atEnd = sent
+        for b in sent {
+            guard let a = b.leftAfter,
+                  let k = rows.firstIndex(where: { $0.sent == nil && ($0.earlier.first ?? $0.entry).positionKey > a }),
+                  let row = sentRow(b) else { continue }
+            rows.insert(row, at: k)
+            atEnd.removeAll { $0.id == b.id }
+        }
         // The working line stands before every message the agent holds at the end, recorded or not: the record
         // taking a held bubble keeps its frame.
         var heldRecorded: [DisplayRow] = []
         if working != nil {
             while let last = rows.last, isHeldAtEnd(last, entriesByTurn: entriesByTurn) { heldRecorded.insert(rows.removeLast(), at: 0) }
         }
-        rows += sent.filter { !$0.held }.compactMap(sentRow)
+        rows += atEnd.filter { !$0.held }.compactMap(sentRow)
         if let working { rows.append(working) }
         rows += heldRecorded
-        rows += sent.filter(\.held).compactMap(sentRow)
+        rows += atEnd.filter(\.held).compactMap(sentRow)
 
         rows = withTurnLines(rows, entriesByTurn: entriesByTurn, answerIdByTurn: answerIdByTurn, lastTurnId: lastTurnId)
 

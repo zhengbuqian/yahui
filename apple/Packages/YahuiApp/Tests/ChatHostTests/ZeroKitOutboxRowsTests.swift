@@ -428,7 +428,7 @@ struct ZeroKitOutboxRowsTests {
         let id = sends.begin("Rebuild the index", attachments: [], attachmentIds: [], at: Self.at, working: false, outbox: [], last: nil)
         sends.outbox([entry("c1", receipt: "pending")], working: false, last: nil, now: t, at: Self.at)
         #expect(sends.drawn(entries: [], turn: { _ in nil }, now: t).wake == nil, "pending: nothing by time")
-        sends.receipt(id, SendReceipt(receipt: "delivered", commandId: "c1"), withdraw: true, outbox: [entry("c1", receipt: "delivered")], now: t)
+        sends.receipt(id, SendReceipt(receipt: "delivered", commandId: "c1"), withdraw: true, outbox: [entry("c1", receipt: "delivered")], last: nil, now: t)
         let shows = t.addingTimeInterval(ZeroKitSends.waitingDelay)
         var d = sends.drawn(entries: [], turn: { _ in nil }, now: t)
         #expect(d.line == nil && d.wake == shows)
@@ -748,6 +748,82 @@ struct ZeroKitOutboxRowsTests {
         h.push(Self.header(working: true), [Self.assistantItem("a-new", 5100, "Rebuilding the docs.")])
         try h.draw()
         #expect(h.c.cachedRows.suffix(3).map(\.id) == ["u-new", "a-new", "working"])
+    }
+
+    static let joinedTexts = ["Alpha note: the kite is blue.", "Bravo note: the lantern is green.", "Charlie note: the boat is red."]
+
+    /// Held messages the agent then takes (no longer held, not recorded yet): bubbles marked as taken.
+    @MainActor
+    private func takenBubbles(_ h: Harness, _ texts: [String]) throws {
+        let queue = "[" + texts.enumerated().map { #"{"id":"q\#($0.offset)","text":{"text":"\#($0.element)"},"delivery":"queued","command_id":"c\#($0.offset)"}"# }
+            .joined(separator: ",") + "]"
+        h.push(Self.header(working: true, queue: queue))
+        h.c.applyPush(.outbox(texts.enumerated().map { entry("c\($0.offset)", receipt: "delivered", text: $0.element, queue: "queued") }))
+        try h.draw()
+        #expect(h.c.cachedRows.compactMap(\.sent).map(\.mark) == Array(repeating: .queued, count: texts.count))
+        h.push(Self.header(working: true))
+        h.c.applyPush(.outbox(texts.enumerated().map { entry("c\($0.offset)", receipt: "delivered", text: $0.element) }))
+        try h.draw()
+        #expect(h.c.cachedRows.compactMap(\.sent).map(\.mark) == Array(repeating: .taken, count: texts.count))
+    }
+
+    /// The agent takes several held messages together and records them as one user message (their texts, one per
+    /// paragraph) with its answer, in one update that also empties the outbox: in that update's frame no bubble is
+    /// left, the message is drawn once, in the earliest bubble's place, and the answer under it. The record before
+    /// the outbox, and the outbox before the record.
+    @MainActor
+    @Test(arguments: [(2, true), (2, false), (3, true), (3, false)])
+    func aMessageThatHoldsSeveralSendsTakesAllTheirPlacesInOneFrame(_ n: Int, _ recordFirst: Bool) throws {
+        let h = try Harness(working: true)
+        let texts = Array(Self.joinedTexts.prefix(n))
+        try takenBubbles(h, texts)
+        let record = { h.push(Self.header(working: true), [Self.userItem("u-joined", 5000, texts.joined(separator: "\\n\\n")),
+                                                            Self.assistantItem("a-joined", 5100, "All of them noted.")]) }
+        if recordFirst { record(); h.c.applyPush(.outbox([])) } else { h.c.applyPush(.outbox([])); record() }
+        try h.draw(settle: false)
+        let ids = h.c.cachedRows.map(\.id)
+        #expect(h.c.cachedRows.allSatisfy { $0.sent == nil }, "\(ids)")
+        #expect(ids.filter { $0 == "u-joined" }.count == 1)
+        let u = try #require(ids.firstIndex(of: "u-joined")), a = try #require(ids.firstIndex(of: "a-joined"))
+        #expect(u < a)
+        #expect(h.c.timeline.sentReplaced == ["u-joined": "sent:c0"])
+    }
+
+    /// A recorded message that holds one of two held messages' lines among others: that one goes, the other stays
+    /// held, "Queued".
+    @MainActor
+    @Test func aMessageThatHoldsOneOfTwoSendsReleasesOnlyThatOne() throws {
+        let h = try Harness(working: true)
+        let texts = Array(Self.joinedTexts.prefix(2))
+        h.c.applyPush(.outbox([entry("c0", receipt: "delivered", text: texts[0]), entry("c1", receipt: "delivered", text: texts[1], queue: "queued")]))
+        try h.draw()
+        h.push(Self.header(working: true), [Self.userItem("u-one", 5000, texts[0] + "\\nAnd one more line typed in the terminal.")])
+        try h.draw(settle: false)
+        let sent = h.c.cachedRows.compactMap(\.sent)
+        #expect(sent.map(\.id) == ["sent:c1"] && sent.map(\.mark) == [.queued])
+        #expect(h.c.timeline.sentReplaced == ["u-one": "sent:c0"])
+    }
+
+    /// Entries that left the outbox, then a recorded message that holds neither: nothing is released, the bubbles
+    /// keep their look for the hold and stay where they were drawn when their entries left (the rows recorded since go
+    /// under them); after the hold they go.
+    @MainActor
+    @Test func anUnrelatedMessageReleasesNothingAndIsDrawnUnderTheWaitingBubbles() throws {
+        let h = try Harness(working: true)
+        let texts = Array(Self.joinedTexts.prefix(2))
+        try takenBubbles(h, texts)
+        h.c.applyPush(.outbox([]))
+        h.push(Self.header(working: true), [Self.userItem("u-other", 5000, "Something else entirely."),
+                                            Self.assistantItem("a-other", 5100, "Noted the other thing.")])
+        try h.draw(settle: false)
+        let ids = h.c.cachedRows.map(\.id)
+        #expect(h.c.cachedRows.compactMap(\.sent).map(\.mark) == [.taken, .taken])
+        let b0 = try #require(ids.firstIndex(of: "sent:c0")), b1 = try #require(ids.firstIndex(of: "sent:c1"))
+        let u = try #require(ids.firstIndex(of: "u-other")), a = try #require(ids.firstIndex(of: "a-other"))
+        #expect(b0 < b1 && b1 < u && u < a, "\(ids)")
+        h.at(h.time.addingTimeInterval(ZeroKitSends.handOverWait + 0.1))
+        try h.draw(settle: false)
+        #expect(h.c.cachedRows.allSatisfy { $0.sent == nil })
     }
 
     /// Taken by the agent before the record shows it: the bubble keeps its line and frame, and the record's message

@@ -41,6 +41,9 @@ public struct ZeroKitSentBubble: Equatable, Sendable {
     public var waiting: ZeroKitHeldMessage?
     /// The words of a `waiting` (`ZeroKitHeldMessage.badge`) or `taken` mark.
     public var note: String?
+    /// Its entry left the outbox while the record ended here (nil: in the outbox, or the record was empty): it
+    /// waits for the record's message where it was then, before the rows recorded since.
+    public var leftAfter: ZeroKitChatTimeline.PositionKey?
 
     /// The words under the bubble, where the time line sits (nil: the time line).
     func word(agentName: String) -> String? {
@@ -138,6 +141,22 @@ public enum ZeroKitOutboxRows {
     static func squash(_ s: String) -> String {
         s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
+
+    /// Whether a recorded user message's text (`have`) holds the prompt `want` as whole lines, in order, among other
+    /// lines: prompts the agent took together and recorded as one message. The test the outbox lets each of them go
+    /// by (03.03 §9).
+    static func holdsLines(_ have: String, _ want: String) -> Bool {
+        let have = lines(have), want = lines(want)
+        guard !want.isEmpty, have.count > want.count else { return false }
+        return (0...(have.count - want.count)).contains { Array(have[$0..<($0 + want.count)]) == want }
+    }
+
+    /// A prompt's lines as the outbox compares them: line ends as `\n`, white space trimmed at both ends of the whole.
+    static func lines(_ s: String) -> [String] {
+        let t = s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? [] : t.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    }
 }
 
 /// The line a send to an idle agent brings, under its message (the bubble, or the record's message that took its
@@ -178,10 +197,13 @@ public struct ZeroKitSends: Equatable, Sendable {
         public internal(set) var entry: OutboxEntryValue?
         /// Where the agent last held it (`queue`).
         var heldAs: String?
-        /// When its entry left the outbox (nil: in it, or not seen yet).
+        /// When its entry left the outbox (nil: in it, or not seen yet), and the record's last position then.
         var leftAt: Date?
+        var leftAfter: ZeroKitChatTimeline.PositionKey?
         /// The record's message that took its place, for good.
         public internal(set) var message: String?
+        /// That message holds other sends' lines too (the agent took them together): it is not this send's alone.
+        var joined = false
         /// When it was first seen delivered (its receipt, its entry, or the record showing it).
         var deliveredAt: Date?
         /// The live state said working after it was sent, then (`workEnded`) not working: the turn it started ended.
@@ -201,6 +223,15 @@ public struct ZeroKitSends: Equatable, Sendable {
             entry = e
             if let q = e.queue { heldAs = q }
             if e.receipt == "delivered" { delivered(now) }
+            leftAt = nil
+            leftAfter = nil
+        }
+
+        /// Its entry is no longer in the outbox (first noted at `now`, the record ending at `last`).
+        mutating func left(_ now: Date, last: ZeroKitChatTimeline.PositionKey?) {
+            guard leftAt == nil else { return }
+            leftAt = now
+            leftAfter = last
         }
     }
 
@@ -243,8 +274,10 @@ public struct ZeroKitSends: Equatable, Sendable {
     }
 
     /// The receipt of send `id`: its command. Refused with its text back in the box (`withdraw`), or refused before
-    /// any command, it is withdrawn. A command no longer in the outbox has left already.
-    public mutating func receipt(_ id: String, _ r: SendReceipt, withdraw: Bool, outbox: [OutboxEntryValue], now: Date) {
+    /// any command, it is withdrawn. A command no longer in the outbox has left already (`last`: the record's last
+    /// position now).
+    public mutating func receipt(_ id: String, _ r: SendReceipt, withdraw: Bool, outbox: [OutboxEntryValue],
+                                 last: ZeroKitChatTimeline.PositionKey?, now: Date) {
         guard let i = sends.firstIndex(where: { $0.id == id }) else { return }
         if r.receipt == "refused" && (withdraw || r.commandId == nil) {
             guard r.commandId != nil else { sends.remove(at: i); return }
@@ -254,7 +287,7 @@ public struct ZeroKitSends: Equatable, Sendable {
         sends[i].commandId = c
         if r.receipt == "delivered" { sends[i].delivered(now) }
         if let e = outbox.first(where: { $0.commandId == c }) { sends[i].seen(e, now: now) }
-        else if sends[i].leftAt == nil { sends[i].leftAt = now }
+        else { sends[i].left(now, last: last) }
     }
 
     /// The outbox as pushed (not the empty one a reset leaves until the next push): each send's entry, found by its
@@ -269,12 +302,7 @@ public struct ZeroKitSends: Equatable, Sendable {
         }
         for i in sends.indices {
             guard let c = sends[i].commandId else { continue }
-            if let e = outbox.first(where: { $0.commandId == c }) {
-                sends[i].seen(e, now: now)
-                sends[i].leftAt = nil
-            } else if sends[i].leftAt == nil {
-                sends[i].leftAt = now
-            }
+            if let e = outbox.first(where: { $0.commandId == c }) { sends[i].seen(e, now: now) } else { sends[i].left(now, last: last) }
         }
         let ours = Set(sends.compactMap(\.commandId)).union(forgotten)
         for e in outbox where e.kind == "prompt.submit" && !ours.contains(e.commandId) {
@@ -308,27 +336,37 @@ public struct ZeroKitSends: Equatable, Sendable {
 
     /// Decides what is drawn of every send now, from its notes and the record (`entries` in position order; the
     /// state of a recorded message's turn by the message's id, `turn`): a send's bubble from the click (its entry's
-    /// mark), until the record's message with its text, recorded after it was sent, takes its place (a send the agent
-    /// holds only by a message the record tags as taken that way; each message takes one send's place), or its entry
-    /// left and the record did not show it within `handOverWait`. The line a send to an idle agent brings (`line`):
-    /// one row under the last such message for all of them, working once any of them works. Sends with nothing left
-    /// to draw and no entry in the outbox are forgotten.
+    /// mark), until the record's message that shows it, recorded after it was sent, takes its place, or its entry
+    /// left and the record did not show it within `handOverWait`. A message shows a send by its text (a send the
+    /// agent holds only by a message the record tags as taken that way; each such message takes one send's place), or
+    /// by holding its lines among others (the agent took several together: that message takes the place of every
+    /// send it holds, the earliest one's row, in the update that draws it). The line a send to an idle agent brings
+    /// (`line`): one row under the last such message for all of them, working once any of them works. Sends with
+    /// nothing left to draw and no entry in the outbox are forgotten.
     public mutating func drawn(entries: [ZeroKitChatTimeline.Entry], turn: (String) -> String?, now: Date) -> Drawn {
-        var claimed = Set(sends.compactMap(\.message))
+        // Shown by its text: one message, one send, in the order sent.
+        var claimed = Set(sends.filter { !$0.joined }.compactMap(\.message))
         for i in sends.indices where sends[i].message == nil && !sends[i].withdrawn {
             let s = sends[i]
             if let e = s.entry, !ZeroKitOutboxRows.showable(e) { continue }
             let want = ZeroKitOutboxRows.squash(s.text)
             guard !want.isEmpty else { continue }
             let isHeld = s.entry.map(ZeroKitOutboxRows.held) ?? false
-            // An entry the outbox let go because the record shows it: the agent may have recorded it joined with
-            // others or with its own lead-in.
-            let within = s.leftAt != nil
             for e in entries {
                 if let after = s.after, e.positionKey <= after { continue }
                 guard case .userMessage(_, _, _, _, let delivery) = e.kind, !claimed.contains(e.id), !isHeld || delivery != nil else { continue }
-                let has = ZeroKitOutboxRows.squash(e.rawMarkdown ?? "")
-                if within ? has.contains(want) : has == want { sends[i].message = e.id; claimed.insert(e.id); break }
+                if ZeroKitOutboxRows.squash(e.rawMarkdown ?? "") == want { sends[i].message = e.id; claimed.insert(e.id); break }
+            }
+        }
+        // Held as whole lines by a message that holds others' too (a send of text only): each send it holds, none
+        // claiming it whole.
+        for i in sends.indices where sends[i].message == nil && !sends[i].withdrawn && sends[i].attachments.isEmpty {
+            let s = sends[i]
+            if let e = s.entry, !ZeroKitOutboxRows.showable(e) { continue }
+            for e in entries {
+                if let after = s.after, e.positionKey <= after { continue }
+                guard case .userMessage = e.kind, !claimed.contains(e.id) else { continue }
+                if ZeroKitOutboxRows.holdsLines(e.rawMarkdown ?? "", s.text) { sends[i].message = e.id; sends[i].joined = true; break }
             }
         }
         var out = Drawn()
@@ -342,7 +380,7 @@ public struct ZeroKitSends: Equatable, Sendable {
             let s = sends[i]
             let bubble = Self.bubble(s, now: now)
             if let b = bubble { out.bubbles.append(b) }
-            if let m = s.message { out.replaced[m] = s.id }
+            if let m = s.message, out.replaced[m] == nil { out.replaced[m] = s.id }
             let line = Self.line(s, bubble: bubble, turn: turn, now: now)
             if line.state == .waiting || line.state == .working {
                 out.line = ZeroKitSendLine(working: line.state == .working || out.line?.working == true, message: s.message)
@@ -367,7 +405,8 @@ public struct ZeroKitSends: Equatable, Sendable {
             guard [.pending, .delivered, .taken, .queued, .steer].contains(mark), now < left.addingTimeInterval(handOverWait) else { return nil }
         }
         return ZeroKitSentBubble(id: s.id, text: s.text, attachments: s.attachments, sentAt: s.sentAt, mark: mark,
-                                 held: s.entry?.queue != nil || taken != nil || s.whileWorking, entry: s.entry, note: taken)
+                                 held: s.entry?.queue != nil || taken != nil || s.whileWorking, entry: s.entry, note: taken,
+                                 leftAfter: s.leftAfter)
     }
 
     /// A send's line now, and when it changes by time (03.03 §9): only for a send to an idle agent that is on its

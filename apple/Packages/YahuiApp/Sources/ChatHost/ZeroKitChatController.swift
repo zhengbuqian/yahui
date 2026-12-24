@@ -1071,7 +1071,8 @@ import simd
     /// A send's receipt: it names the send's command. Refused with `withdraw` (its text went back into the box), or
     /// refused before any command, the bubble is withdrawn (`ZeroKitPromptSend` lets the entry go).
     public func endSend(_ id: String, receipt: SendReceipt, withdraw: Bool) {
-        sends.receipt(id, receipt, withdraw: withdraw, outbox: timeline.outbox, now: clock())
+        sends.receipt(id, receipt, withdraw: withdraw, outbox: timeline.outbox, last: timeline.orderedEntries.last?.positionKey,
+                      now: clock())
         requestRender(immediateWake: true)
     }
 

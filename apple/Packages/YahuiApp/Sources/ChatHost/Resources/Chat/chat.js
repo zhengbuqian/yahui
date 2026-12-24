@@ -2244,7 +2244,7 @@
     if (o.receipt !== 'delivered' || HELD.has(o.queue)) return false;
     const id = cid(o);
     if (!sentAfter.has(id)) sentAfter.set(id, isOwn(o) && own.after !== undefined ? own.after : lastPos());
-    return recordOf(o.text, sentAfter.get(id), id).match;
+    return recordOf(o.text, sentAfter.get(id), id);
   }
   function place(o) {
     // A session check refused: the warning's line says why (its entry is let go when the answer comes).
@@ -2255,20 +2255,31 @@
     if (!mine && !held && takingBack.has(cid(o))) return null;
     return P.sendPlace(o, mine, held);
   }
-  /** After `after` (a position; null: the start), the record's user messages: how many, and whether one has this
-   *  text, or carries every attachment send `id` was sent with (an attachments-only message has no text to match). */
+  /** A prompt's lines as the outbox compares them: line ends as `\n`, white space trimmed at both ends of the whole. */
+  const promptLines = s => { const t = String(s || '').replace(/\r\n?/g, '\n').trim(); return t ? t.split('\n') : []; };
+  /** Whether a recorded user message's text (`have`) holds the prompt `want` as whole lines, in order, among other
+   *  lines: prompts the agent took together and recorded as one message (the test the outbox lets each go by). */
+  function holdsLines(have, want) {
+    const h = promptLines(have), w = promptLines(want);
+    if (!w.length || h.length <= w.length) return false;
+    for (let i = 0; i + w.length <= h.length; i++) if (w.every((l, j) => h[i + j] === l)) return true;
+    return false;
+  }
+  /** After `after` (a position; null: the start), whether the record has a user message that shows send `id`: one with
+   *  its text, one that holds its lines among others' (several sends the agent took together: that message shows each
+   *  of them), or one that carries every attachment it was sent with (an attachments-only message has no text). */
   function recordOf(text, after, id) {
     const want = squash(text), ids = (sentAtts.get(id) || []).map(b => b.attachment_id);
-    let n = 0, match = false;
     for (let i = store.items.length - 1; i >= 0; i--) {
       const it = store.items[i];
       if (after != null && P.cmpPos(it.position, after) <= 0) break;
       if (it.kind !== 'user_message') continue;
-      n++;
-      if (!match && want && squash((it.blocks || []).filter(b => b.type === 'text').map(b => (b.body && b.body.text) || '').join('\n')) === want) match = true;
-      if (!match && ids.length && ids.every(a => (it.blocks || []).some(b => b.attachment_id === a))) match = true;
+      const has = (it.blocks || []).filter(b => b.type === 'text').map(b => (b.body && b.body.text) || '').join('\n');
+      if (want && squash(has) === want) return true;
+      if (!ids.length && holdsLines(has, text)) return true;
+      if (ids.length && ids.every(a => (it.blocks || []).some(b => b.attachment_id === a))) return true;
     }
-    return { n, match };
+    return false;
   }
   // A prompt whose text was typed into the agent's input box and whose submit key was not pressed (an `unknown`
   // outbox entry with `typed`, 03.03 §7.3): the text waits in the terminal; the gate holds until Unblock.
@@ -2306,13 +2317,13 @@
       const id = cid(o);
       if (!sentAfter.has(id)) sentAfter.set(id, last);
       const s = sentEntry(o);
-      if (s.state === 'delivered' && recordOf(s.text, sentAfter.get(id), id).match) { sendShown(id); continue; }
+      if (s.state === 'delivered' && recordOf(s.text, sentAfter.get(id), id)) { sendShown(id); continue; }
       out.push(s); drawn.set(id, s);
     }
     for (const [id, h] of handoff) {
-      const r = recordOf(h.text, h.after, id);
-      if (r.match || r.n > h.n || now >= h.until) { handoff.delete(id); if (r.match || r.n > h.n) sendShown(id); continue; }
-      const s = { id, text: h.text, state: 'delivered', note: null, atts: sentAtts.get(id) || null };
+      const shown = recordOf(h.text, h.after, id);
+      if (shown || now >= h.until) { handoff.delete(id); if (shown) sendShown(id); continue; }
+      const s = { id, text: h.text, state: 'delivered', note: null, atts: sentAtts.get(id) || null, leftAfter: h.leftAfter };
       out.push(s); drawn.set(id, s);
     }
     sentDrawn = drawn;
@@ -2344,12 +2355,12 @@
     const c = outbox.filter(o => o.kind === 'prompt.submit' && !own.snap.has(cid(o)));
     return c.length === 1 ? cid(c[0]) : null;
   }
-  /** A delivered send gone from the outbox before its record is drawn: drawn until it is, or for HANDOFF_MS. */
+  /** A delivered send gone from the outbox before its record is drawn: drawn until it is, or for HANDOFF_MS, where it
+   *  was drawn then (`leftAfter`: the record's last position; rows recorded since go under it). */
   function handOff(id, text, after) {
     if (handoff.has(id) || isCommandText(text)) return;
-    const r = recordOf(text, after, id);
-    if (r.match) { sendShown(id); return; }
-    handoff.set(id, { text, after, n: r.n, until: Date.now() + HANDOFF_MS });
+    if (recordOf(text, after, id)) { sendShown(id); return; }
+    handoff.set(id, { text, after, leftAfter: lastPos(), until: Date.now() + HANDOFF_MS });
     setTimeout(() => schedule(true), HANDOFF_MS + 50);
   }
   /** Delivered (or for a held message, out of its row): its text leaves the composer (only its text); unlocked.

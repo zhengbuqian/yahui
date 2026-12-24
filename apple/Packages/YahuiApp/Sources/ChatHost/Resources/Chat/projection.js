@@ -605,11 +605,22 @@
         }
       }
     }
-    // After everything recorded, before the working row.
+    // After everything recorded, before the working row. A send whose entry left (`leftAfter`: the record's last
+    // position then) waits for its record where it was drawn then: before the rows recorded since (a turn's origin
+    // line goes with its first row), never under them.
     if (sent.length) {
+      const rowPos = r => r.item ? r.item.position : (r.items || []).reduce((a, m) => a == null || cmpPos(m.position, a) < 0 ? m.position : a, null);
+      const end = [];
+      for (const s of sent) {
+        const a = s.sent.leftAfter;
+        let k = a == null ? -1 : rows.findIndex(r => !r.sent && rowPos(r) != null && cmpPos(rowPos(r), a) > 0);
+        if (k < 0) { end.push(s); continue; }
+        while (k > 0 && rows[k - 1].type === 'origin') k--;
+        rows.splice(k, 0, s);
+      }
       let at = rows.length;
       while (at > 0 && rows[at - 1].type === 'working') at--;
-      rows.splice(at, 0, ...sent);
+      rows.splice(at, 0, ...end);
     }
     const d = dock(state, rows);
     // The terminal's working after an ended last turn is live work outside the last turn (the source
