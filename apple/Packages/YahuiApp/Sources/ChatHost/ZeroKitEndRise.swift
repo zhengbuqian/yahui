@@ -8,7 +8,8 @@ import Foundation
 /// motion retargets it from where it is: on in the same direction at the speed it has (no jump, no restart from the
 /// beginning; a motion that already moves faster than a fresh ease-out of the rest would start ends sooner, so its
 /// speed never drops at once), or back the other way by a fresh ease-out from where it is. Pure: the controller steps
-/// it with the frame's time and stops it at the reader's own touch or scroll.
+/// it with the frame's time and stops it at the reader's own touch or scroll. The line that leaves with a settle fades
+/// by the same curve (one from 1 to 0, begun at the same step), so the two are one motion.
 ///
 /// A rise starts below the end by the height the new rows add, whatever the content's height, so it may start above
 /// the content's start (an offset under 0) where the content was shorter than the view: the view shows the offset as

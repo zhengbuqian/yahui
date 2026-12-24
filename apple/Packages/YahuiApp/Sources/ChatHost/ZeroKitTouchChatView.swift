@@ -443,7 +443,7 @@ final class ZeroKitChatScrollView: UIScrollView {
     /// before: ms since the send, then how far the scroll view's offset is from its end, the Latest pill, an animation
     /// of the scroll view's own, following, the send's row (`b` its bubble or `m` the record's message, its bottom
     /// against the top of what lies over the chat's bottom, its opacity in percent), the content's height, the line
-    /// (`w` waiting, no timer; `W` working, timed; `-` none), the message box's field (`e` empty, `t` text, `-` not
+    /// (`w` waiting, no timer; `W` working, timed; `l` leaving with the turn's end; `-` none), the message box's field (`e` empty, `t` text, `-` not
     /// known) and the line's bottom against the same top (`-`: none), as the frame draws them.
     private var sendLog: [String] = []
     private var sendLogSince: CFTimeInterval?
@@ -461,11 +461,14 @@ final class ZeroKitChatScrollView: UIScrollView {
         let row = chat.sendRow.flatMap { id in chat.rowDrawnForTesting(id).map { (id.hasPrefix("sent:") ? "b" : "m", $0) } }
         let rowPart = row.map { String(format: "%@/%.0f/%.0f", $0.0, $0.1.bottom - band, $0.1.alpha * 100) } ?? "-"
         var line = "-"
+        var lineBottom = chat.rowDrawnForTesting("working").map { String(format: "%.0f", $0.bottom - band) } ?? "-"
         if case .workingStatus(_, _, let since)? = chat.cachedRows.last(where: { $0.entry.id == "working" })?.entry.kind {
             line = since == nil ? "w" : "W"
+        } else if let leaving = chat.leavingLineForTesting() {
+            line = "l"
+            lineBottom = String(format: "%.0f", leaving.bottom - band)
         }
         let field = ComposerGeometry.fields["\(chat.machineId)/\(chat.paneId)"].map { $0.isEmpty ? "e" : "t" } ?? "-"
-        let lineBottom = chat.rowDrawnForTesting("working").map { String(format: "%.0f", $0.bottom - band) } ?? "-"
         let entry = String(format: "%.0f,%d,%d,%d,%@,%.0f,%@,%@,%@", gap, chat.showsLatestPill ? 1 : 0, animating ? 1 : 0,
                            chat.isAutoFollow ? 1 : 0, rowPart, sv.contentSize.height, line, field, lineBottom)
         guard entry != lastSendEntry, sendLog.count < 240 else { return }

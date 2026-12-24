@@ -268,6 +268,22 @@ import simd
     /// (not a first batch of rows, which come in at once).
     private var ownSendToLayOut = false
     private var settleRef: (id: String, screenY: Float)?
+    /// The working line a layout of new rows no longer has, with its place on screen and its height before it.
+    private var departingLine: (row: ZeroKitChatTimeline.DisplayRow, screenY: Float, height: Float)?
+    /// The working line the turn's end took while the view settles: the settle and the line's leaving are one motion.
+    /// It stays drawn where it was, under the last row in the room the settle holds under the content, so it comes down
+    /// with the rows, and fades out by the settle's curve over the settle's time (`fade`, from 1 to 0): the end never
+    /// shows the line's place empty. Never part of the content's height, hit regions or text.
+    private var leavingLine: LeavingLine?
+    private struct LeavingLine {
+        let row: ZeroKitChatTimeline.DisplayRow
+        var docTop: Float
+        let height: Float
+        var fade: ZeroKitEndRise
+    }
+    /// Reduce Motion as the end's motion reads it (`motionReducedForTesting` stands for the system's setting).
+    var motionReducedForTesting: Bool?
+    private var reducesEndMotion: Bool { motionReducedForTesting ?? Self.reducesMotion }
     public private(set) var maxAnchorDriftPt: Float = 0
     var lastScrollWasPrecise: Bool = true
     var isDirectTouchGestureActive: Bool = false
@@ -703,6 +719,7 @@ import simd
             composerSessionChanged()
             rowAnimById.removeAll()
             animatingRowIds.removeAll()
+            leavingLine = nil
             invalidateMeasureCaches()
             horizontalOffsets.removeAll()
             horizontalMaxOffsets.removeAll()
@@ -1269,9 +1286,16 @@ import simd
                 active = true
             }
         }
+        // Its first step is one frame into it: the frame that laid out its rows showed its start.
+        let motionBegan = now - min(Double(max(0, dt)), 1.0 / 60.0)
+        if var leaving = leavingLine {
+            // Begun at the same step as the settle it leaves with.
+            leaving.fade = leaving.fade.begun(at: motionBegan)
+            leavingLine = leaving.fade.ended(at: now) ? nil : leaving
+            active = true
+        }
         if let made = endRise {
-            // Its first step is one frame into it: the frame that laid out its rows showed its start.
-            let rise = made.begun(at: now - min(Double(max(0, dt)), 1.0 / 60.0))
+            let rise = made.begun(at: motionBegan)
             let done = rise.ended(at: now)
             endRise = done ? nil : rise
             if rise.movesView { showEnd(at: done ? contentEnd : rise.offset(at: now)) }
@@ -2629,11 +2653,16 @@ import simd
     /// Content shorter than the view (before the new rows, or after them too) has less offset to move than the rows
     /// add: the rise starts above the content's start, and that part lowers the new rows (`riseDrop`), so they come up
     /// by their height into the space under the last row while the rows above move only as far as the end does.
+    /// The working line that left with a settle stays in its place on screen in that frame and leaves with the settle
+    /// (`leavingLine`); without a settle (Reduce Motion, nothing to move) it goes with the layout, and the frame that
+    /// lays the rows out shows them at the new end.
     private func holdBottom() {
         let ref = settleRef
         settleRef = nil
+        let departing = departingLine
+        departingLine = nil
         let end = contentEnd
-        if endRise == nil && !Self.reducesMotion {
+        if endRise == nil && !reducesEndMotion {
             if !risingRowIds.isEmpty && rowTopY.count == cachedRows.count && rowHeights.count == cachedRows.count {
                 var added: Float = 0
                 var first: String?
@@ -2652,6 +2681,11 @@ import simd
                 if from - end > 0.5 {
                     endRise = ZeroKitEndRise(from: from, to: end)
                     riseRowsFrom = nil
+                    if let departing {
+                        leavingLine = LeavingLine(row: departing.row, docTop: from + departing.screenY, height: departing.height,
+                                                  fade: ZeroKitEndRise(from: 1, to: 0))
+                        placeLeavingLine()
+                    }
                 }
             }
         }
@@ -2678,6 +2712,21 @@ import simd
         let y = max(0, motion)
         scroll.updateExtents(content: totalContentH + max(0, y - contentEnd), viewport: scroll.viewportExtent)
         if isOffsetExternal { scroll.offset = y } else { scroll.snapTo(y) }
+    }
+
+    /// The leaving line under the last row at least (a row that grew into its place pushes it down, so nothing is drawn
+    /// over another).
+    private func placeLeavingLine() {
+        guard var leaving = leavingLine, let last = cachedRows.last,
+              rowTopY.count == cachedRows.count, rowHeights.count == cachedRows.count else { return }
+        let under = rowTopY[rowTopY.count - 1] + rowHeights[rowHeights.count - 1] + entryGap(after: last, before: leaving.row)
+        leaving.docTop = max(leaving.docTop, under)
+        leavingLine = leaving
+    }
+
+    /// The leaving line's place on screen and the opacity it is drawn at (nil: none).
+    func leavingLineForTesting() -> (top: Float, bottom: Float, alpha: Float)? {
+        leavingLine.map { ($0.docTop - scroll.offset, $0.docTop + $0.height - scroll.offset, $0.fade.offset(at: lastStepNow)) }
     }
 
     /// The part of the running rise above the content's start, which the scroll cannot show: the rows from the first one
@@ -2778,6 +2827,14 @@ import simd
             let isDark = !palette.isLight
             let snapExistingHeights = widthChanged || styleChanged
             settleRef = isAutoFollow && !snapExistingHeights ? topRowOnScreen() : nil
+            departingLine = nil
+            if nextRows.contains(where: { $0.entry.id == "working" }) {
+                // A line at the end again: the one leaving goes with this layout.
+                leavingLine = nil
+            } else if settleRef != nil, let i = cachedRows.firstIndex(where: { $0.entry.id == "working" }),
+                      i < rowTopY.count, i < rowHeights.count {
+                departingLine = (cachedRows[i], rowTopY[i] - scroll.offset, rowHeights[i])
+            }
 
             // During resize/zoom/theme change or a bulk history load (e.g. loadEarlier) on large timelines, rows start
             // with an estimated height; `layoutMeasuringDrawnRows` then measures every estimated row the frame draws,
@@ -2878,6 +2935,7 @@ import simd
             }
             layoutMeasuringDrawnRows(viewportPt: viewportPt, palette: palette, atlas: atlas, hold: hold)
             settleRef = nil
+            departingLine = nil
 
             if case .row(let newIdx, let prevY, true) = hold {
                 if collapseMayRestoreAutoFollow && scroll.maxOffset > 0 && scroll.offset >= scroll.maxOffset - 1.0 && animatingRowIds.isEmpty {
@@ -3189,6 +3247,7 @@ import simd
             rowAlphas[i] = anim?.alpha ?? 1.0
             curY += h
         }
+        placeLeavingLine()
         var footerH: Float = 0
         if !drawnOutbox.isEmpty {
             footerH += Float(drawnOutbox.count) * 48 + 8
@@ -4001,6 +4060,14 @@ import simd
                 hoveredID: hoveredID
             )
             if liveJumpFlash?.rowId == row.id { drawLiveJumpFlash(rowId: row.id, rect: rowRect, ctx: ctx, clip: rowClip, palette: palette) }
+        }
+        if let leaving = leavingLine {
+            let screenY = Float(vpRect.minY) + leaving.docTop - curScroll
+            if screenY <= botCull && screenY + leaving.height >= topCull {
+                let rect = CGRect(x: colRect.minX, y: CGFloat(screenY), width: colRect.width, height: CGFloat(leaving.height))
+                drawRow(leaving.row, index: cachedRows.count, rect: rect, alpha: leaving.fade.offset(at: lastStepNow), ctx: ctx,
+                        clip: rowClip, palette: palette, zoom: zoom, hoveredID: nil)
+            }
         }
 
         drawnSearchMatchRect = nil

@@ -1262,6 +1262,120 @@ struct ZeroKitOutboxRowsTests {
                 "no motion, at the new end: \(h.c.scroll.offset) of \(h.c.scroll.maxOffset), before \(before)")
     }
 
+    /// The most a row moves in one frame of a motion over `distance`: the curve's first step (an ease-out leaves at a
+    /// slope of 3, its steepest).
+    static func largestStep(_ distance: Float) -> Float {
+        abs(distance) * Float(1 - pow(1 - 1 / (60 * ZeroKitEndRise.duration), 3)) + 0.01
+    }
+
+    /// The turn's end, followed, is one motion: the line leaves as the rows come down. In every frame the line is drawn
+    /// or the last row has moved (never the line's place empty with the rows where they were); the line is drawn where
+    /// it was in the frame that lays the rows out and then comes down with them (its place under the last row stays),
+    /// fading out by the settle's curve to none at its end; the last row moves by no more than the curve's steepest
+    /// step per frame; at rest the rows are where the end puts them without the line, a frame asked for on every step
+    /// and none after, and the steps build no rows.
+    @MainActor
+    @Test(arguments: ["pointer", "touch"])
+    func theLineLeavesWithTheSettle(_ idiom: String) throws {
+        let h = try turnAtItsEnd(touch: idiom == "touch")
+        let answer = try #require(h.c.rowReadingForTesting("a-new"))
+        let line = try #require(h.c.rowReadingForTesting("working"))
+        let before = h.c.scroll.offset
+        let shot = { (n: Int) in _ = try h.draw(settle: false, shot: String(format: "turn-end-%@-%02d", idiom, n)) }
+        try shot(0)
+        h.push(Self.turnEnded)
+        try shot(1)
+        #expect(h.workingLine == nil, "\(idiom): the line gone from the rows")
+        let settle = try #require(h.c.endRise, "\(idiom): a settle")
+        let drop = before - settle.to
+        let largest = Self.largestStep(drop)
+        var tops: [Float] = [], asked: [Bool] = []
+        func read(_ at: String) {
+            guard let a = h.c.rowReadingForTesting("a-new") else { Issue.record("\(idiom) \(at): the answer"); return }
+            let leaving = h.c.leavingLineForTesting()
+            if leaving == nil && h.c.endRise != nil {
+                Issue.record("\(idiom) \(at): the line's place empty, the rows not at rest: answer at \(a.top) of \(answer.top) and \(answer.top + drop)")
+            }
+            if let l = leaving {
+                #expect(abs((l.top - a.top) - (line.top - answer.top)) < 0.01, "\(idiom) \(at): the line under the answer where it was: \(l.top - a.top) for \(line.top - answer.top)")
+            }
+            tops.append(a.top)
+        }
+        read("the first frame")
+        let first = try #require(h.c.leavingLineForTesting(), "\(idiom): the line drawn in the frame of the turn's end")
+        #expect(abs(first.top - line.top) < 0.01 && first.alpha > 0.99 && abs(tops[0] - answer.top) < 0.01,
+                "\(idiom): the first frame shows the line and the rows where they were: \(first) for \(line), answer \(tops[0]) for \(answer.top)")
+        var alphas: [Float] = [first.alpha]
+        let builds = h.c.timeline.rowBuilds
+        while (h.c.endRise != nil || h.c.leavingLineForTesting() != nil) && asked.count < 60 {
+            asked.append(step(h))
+            try shot(asked.count + 1)
+            read("frame \(asked.count)")
+            alphas.append(h.c.leavingLineForTesting()?.alpha ?? 0)
+        }
+        let steps = zip(tops, tops.dropFirst()).map { $1 - $0 }
+        #expect(steps.allSatisfy { $0 >= -0.01 && $0 <= largest }, "\(idiom): only down, no step over \(largest): \(tops)")
+        #expect(steps.filter { $0 > 0.5 }.count >= 8, "\(idiom): over many frames: \(tops)")
+        #expect(zip(alphas, alphas.dropFirst()).allSatisfy { $1 <= $0 } && alphas.last == 0 && alphas.dropLast().allSatisfy { $0 > 0 },
+                "\(idiom): the line fades out over the settle, to none at its end: \(alphas)")
+        #expect(abs((tops.last ?? 0) - (answer.top + drop)) < 0.01 && h.c.scroll.offset == settle.to && h.c.scroll.maxOffset == settle.to && h.c.isAutoFollow,
+                "\(idiom): at rest where the end puts the rows: \(tops.last ?? 0) for \(answer.top + drop)")
+        #expect(asked.count >= Int(ZeroKitEndRise.duration * 60) - 1 && asked.allSatisfy { $0 }, "\(idiom): a frame on every step: \(asked)")
+        #expect(!step(h) && h.c.leavingLineForTesting() == nil, "\(idiom): none after")
+        #expect(h.c.timeline.rowBuilds == builds, "\(idiom): the steps build no rows")
+    }
+
+    /// Reduce Motion: the turn's end is one step, in the frame that lays the rows out: the rows at the new end, no line
+    /// left drawn, no motion, no frame of the line's place empty.
+    @MainActor
+    @Test func withReduceMotionTheTurnsEndIsOneStep() throws {
+        let h = try turnAtItsEnd(touch: false)
+        h.c.motionReducedForTesting = true
+        let answer = try #require(h.c.rowReadingForTesting("a-new"))
+        let line = try #require(h.c.rowReadingForTesting("working"))
+        h.push(Self.turnEnded)
+        try h.draw(settle: false)
+        let a = try #require(h.c.rowReadingForTesting("a-new"))
+        #expect(h.workingLine == nil && h.c.endRise == nil && h.c.leavingLineForTesting() == nil, "no motion, no line")
+        #expect(h.c.scroll.offset == h.c.scroll.maxOffset && a.top - answer.top > 20 && a.top - answer.top <= line.bottom - answer.bottom + 0.01,
+                "at the new end in the same frame: down by \(a.top - answer.top) of the line's \(line.bottom - answer.bottom)")
+        #expect(!step(h) && h.c.rowReadingForTesting("a-new")?.top == a.top, "at rest")
+    }
+
+    /// A send during the turn's end: the frame that lays the bubble out moves no row on screen; the motion turns up to
+    /// the new end from where it is (no step over the curve's steepest of either motion), the leaving line is never
+    /// drawn over the bubble, and at rest the bubble is at the end, followed.
+    @MainActor
+    @Test func aSendDuringTheSettleRisesFromWhereThingsAre() throws {
+        let h = try turnAtItsEnd(touch: false)
+        let before = h.c.scroll.offset
+        h.push(Self.turnEnded)
+        try h.draw(settle: false)
+        let drop = before - (h.c.endRise?.to ?? before)
+        for _ in 0..<4 { step(h) }
+        let mid = try #require(h.c.rowReadingForTesting("a-new"))
+        #expect(h.c.endRise != nil, "settling")
+        let sid = h.c.beginSend("Then rebuild the docs", attachments: [])
+        try h.draw(settle: false)
+        let laid = try #require(h.c.rowReadingForTesting("a-new"))
+        #expect(abs(laid.top - mid.top) < 0.01, "the bubble's frame moves no row: \(laid.top) for \(mid.top)")
+        let bubble = try #require(h.c.rowReadingForTesting(sid))
+        let largest = Self.largestStep(max(drop, bubble.bottom - laid.bottom))
+        var tops = [laid.top]
+        var n = 0
+        while (h.c.endRise != nil || h.c.leavingLineForTesting() != nil) && n < 60 {
+            step(h)
+            n += 1
+            if let l = h.c.leavingLineForTesting(), let b = h.c.rowReadingForTesting(sid) {
+                #expect(l.top >= b.bottom - 0.01, "the line under the bubble, not over it: \(l) for \(b)")
+            }
+            tops.append(h.c.rowReadingForTesting("a-new")?.top ?? .nan)
+        }
+        let steps = zip(tops, tops.dropFirst()).map { abs($1 - $0) }
+        #expect(steps.allSatisfy { $0 <= largest }, "no step over \(largest): \(tops)")
+        #expect(h.c.cachedRows.last?.id == sid && h.c.scroll.offset == h.c.scroll.maxOffset && h.c.isAutoFollow, "the bubble at the end, followed")
+    }
+
     // MARK: - Content shorter than the view
 
     /// A conversation of the first `kept` one-line answers (the harness's eight, more added past eight), at its start.

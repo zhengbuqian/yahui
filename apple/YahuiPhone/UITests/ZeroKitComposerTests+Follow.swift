@@ -7,8 +7,8 @@ import XCTest
 /// box is empty and the bubble rises alone from behind the box to the end over several frames, in its own look (no
 /// fade); 0.4 s after the delivery "Waiting for…" rises under it (no timer), and at working the same line gets its
 /// timer; the offset only grows, every frame is at the end except during those two rises, no animation of the scroll
-/// view's own, no Latest pill; at the turn's end the line leaves and the view settles to the new end frame by frame
-/// (no jump). Screenshots (YAHUI_SHOTS, zkf-*.png); the send's time goes to YAHUI_CTL
+/// view's own, no Latest pill; at the turn's end the line leaves in its place, coming down with the rows as the view
+/// settles to the new end frame by frame (no jump, no frame of the line's place empty). Screenshots (YAHUI_SHOTS, zkf-*.png); the send's time goes to YAHUI_CTL
 /// (`send-*.txt`) for a recording.
 extension ZeroKitComposerTests {
     /// One frame of the reading: ms from the send, how far the offset is from the end, the pill, an animation of the
@@ -118,7 +118,7 @@ extension ZeroKitComposerTests {
             // The offset only grows (the content's height less the view's, less the gap); no animation, no pill,
             // following throughout; from the rise's end on, at the end with the send's row above the box.
             // Until the turn ends: then its line leaves the end, and the view settles to the new end (below).
-            let turnEnd = frames.firstIndex { $0.ms > 4000 && $0.line == "-" } ?? frames.count
+            let turnEnd = frames.firstIndex { $0.ms > 4000 && ($0.line == "-" || $0.line == "l") } ?? frames.count
             var last = -Double.infinity
             for f in frames[..<turnEnd] {
                 let offset = f.height - vh - f.gap
@@ -149,6 +149,22 @@ extension ZeroKitComposerTests {
                 for f in settle {
                     XCTAssertTrue(f.follow && !f.pill && !f.anim, "following, no pill, no animation: \(f)")
                 }
+                // One motion: the line leaves in its place (`l`, its bottom where it was) and comes down with the rows
+                // while they settle; no frame shows its place empty before the rows are at rest; the send's row moves by
+                // no more than the curve's steepest (a slope of 3 over the settle's 0.28 s) for the time between frames.
+                let lineAt = settle.first.map { $0.lineBottom } ?? .nan
+                XCTAssertEqual(settle.dropFirst().first?.line, "l", "the line leaves in its place: \(settle.prefix(3))")
+                if let l = settle.dropFirst().first, l.line == "l" {
+                    XCTAssertLessThanOrEqual(abs(l.lineBottom - lineAt), 1, "where it was in the turn's end's frame: \(l) for \(lineAt)")
+                }
+                for (f, offset) in zip(settle, offsets) where f.line == "-" {
+                    XCTAssertLessThanOrEqual(abs(offset - (offsets.last ?? 0)), 0.5, "no empty band: the line gone before the rows are at rest: \(f)")
+                }
+                for (a, b) in zip(settle, settle.dropFirst()) where !a.rowBottom.isNaN && !b.rowBottom.isNaN {
+                    let bound = drop * 3 * Double(b.ms - a.ms) / 280 + 1.5
+                    XCTAssertLessThanOrEqual(abs(b.rowBottom - a.rowBottom), bound, "no row jumps: \(a) to \(b)")
+                }
+                XCTAssertTrue(settle.contains { $0.line == "l" }, "the line drawn while it leaves: \(settle)")
             }
             // From the rise's end on, at the end with the send's row above the box, but for the line's own rise.
             let lineRise = lined.map { frames[$0].ms }
