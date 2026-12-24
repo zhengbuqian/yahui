@@ -2156,7 +2156,7 @@ public final class ZeroKitChatTimeline {
         header.settings = Self.mergeSettings(info: header.infoSettings, live: header.liveSettings)
     }
 
-    private static func parseSettingChips(_ raw: [[String: Any]], fromLive: Bool) -> [SettingChip] {
+    static func parseSettingChips(_ raw: [[String: Any]], fromLive: Bool) -> [SettingChip] {
         raw.compactMap { s in
             guard let cat = s["category"] as? String else { return nil }
             let value = s["value"] as? String
@@ -2165,7 +2165,7 @@ public final class ZeroKitChatTimeline {
         }
     }
 
-    private static func mergeSettings(info: [SettingChip], live: [SettingChip]) -> [SettingChip] {
+    static func mergeSettings(info: [SettingChip], live: [SettingChip]) -> [SettingChip] {
         var out: [SettingChip] = []
         var seen: Set<String> = []
         for s in live {

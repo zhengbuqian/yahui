@@ -8,6 +8,21 @@ struct ZeroKitChipEntry: Equatable {
     let id: String
     let text: String
     let kind: Kind
+
+    /// The setting chips of the Mac row (`ZeroKitBoxChips`), in their order, those `ZeroKitBoxChips.drawn` keeps: the
+    /// model shortens; in a conversation the effort and every chip that opens something keep their width and a chip
+    /// that opens nothing is a read-only label; a launch's chips open nothing, so all but the model are labels.
+    /// `busy`: the category whose change is on its way; `interactive`: the chip opens something.
+    static func settings(header: ZeroKitChatTimeline.HeaderState, launch: ZeroKitLaunch?, catalog: ZeroKitCommandCatalog?,
+                         busy: String? = nil, interactive: (String) -> Bool) -> [ZeroKitChipEntry] {
+        let launched = ZeroKitBoxChips.fromLaunch(header, launch)
+        return ZeroKitBoxChips.categories(header: header, launch: launch, catalog: catalog).compactMap { cat in
+            guard let chip = ZeroKitBoxChips.chip(cat, header: header, launch: launch, catalog: catalog),
+                  ZeroKitBoxChips.drawn(chip, opens: interactive(cat), busy: busy == cat) else { return nil }
+            let kind: Kind = cat == "model" ? .shortens : (!launched && (cat == "effort" || interactive(cat)) ? .fixed : .label)
+            return ZeroKitChipEntry(id: cat, text: chip.label, kind: kind)
+        }
+    }
 }
 
 /// The setting chips and the context reading under the Mac message box, fitted to the width they get by
@@ -146,6 +161,39 @@ private struct ZeroKitOfferedWidth: Layout {
         for s in subviews {
             s.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
         }
+    }
+}
+
+/// The attach control at the start of the Mac row (`ZeroKitBoxChips.attach`): live, off in its place, or not drawn.
+struct ZeroKitAttachControl: View {
+    let state: ZeroKitBoxChips.Attach
+    let pick: () -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        switch state {
+        case .live:
+            Button(action: pick) { mark(theme.color(.secondary)) }
+                .buttonStyle(.plain)
+                .help("Attach Files…")
+        case .waiting:
+            // Drawn as a disabled control and not one (a disabled button shows no tooltip).
+            mark(theme.color(.nativeTertiary))
+                .contentShape(Rectangle())
+                .help("Attachments can be added after the first message")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Attach Files")
+                .accessibilityHint("Attachments can be added after the first message")
+                .accessibilityAddTraits(.isButton)
+        case .none:
+            EmptyView()
+        }
+    }
+
+    private func mark(_ color: Color) -> some View {
+        Image(systemName: "plus.circle")
+            .font(.system(size: 16))
+            .foregroundStyle(color)
     }
 }
 

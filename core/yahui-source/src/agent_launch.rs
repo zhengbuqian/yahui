@@ -185,6 +185,9 @@ pub(super) struct Launch {
     next_probe: Instant,
     /// What of the agent's own the reads last showed ([`shown_of`]).
     shown: Option<&'static str>,
+    /// The settings the agent's input box showed at the last read that
+    /// found it ([`AgentDef::shown_settings`]): a `ready` launch's.
+    settings: Vec<yahui_protocol::agent::Setting>,
     /// When the line was about to be typed (an agent started by hand: when
     /// its process started): records begun since may be the agent's.
     launched_at: SystemTime,
@@ -442,6 +445,7 @@ impl AgentService {
                             probing: false,
                             next_probe: now,
                             shown: None,
+                            settings: Vec::new(),
                             launched_at: SystemTime::now(),
                             prompt: None,
                             worked: false,
@@ -621,6 +625,7 @@ impl AgentService {
                     probing: false,
                     next_probe: now + self.cfg.bind_interval,
                     shown: None,
+                    settings: Vec::new(),
                     launched_at: since,
                     prompt: None,
                     worked: false,
@@ -696,9 +701,18 @@ impl AgentService {
             };
             (front, ended)
         };
-        let (read, (front, ended)) = tokio::join!(read, front);
+        // What tells the box's status line parts apart (the agent's cached
+        // choices; read off the async thread).
+        let known = async {
+            let (svc, def) = (self.clone(), d.def.agent);
+            match def.status_line {
+                Some(_) => tokio::task::spawn_blocking(move || svc.known_for(def, None)).await.unwrap_or_default(),
+                None => Default::default(),
+            }
+        };
+        let (read, (front, ended), known) = tokio::join!(read, front, known);
         let now = Instant::now();
-        let (step, probe_now, check, lookup) = {
+        let (step, probe_now, check, lookup, settings_moved) = {
             let mut inner = self.inner.lock().unwrap();
             let unbound = inner.bindings.get(t).filter(|b| b.token.is_none()).and_then(|b| b.process.clone());
             let Some(l) = inner.launches.get_mut(t).filter(|l| l.id == *id && !l.busy && !l.track.state.is_final()) else {
@@ -714,6 +728,7 @@ impl AgentService {
                 l.agent_seen = true;
             }
             let mut probe_now = false;
+            let mut settings_moved = false;
             let step = match &read {
                 // The process of an agent started by hand ended.
                 _ if ended => Step::Remove,
@@ -726,6 +741,13 @@ impl AgentService {
                     let shell = Shell { command: &l.command, before: l.before.as_deref(), returned: was_there && front == Some(Front::Shell) };
                     let seen = l.def.read(&screen, &shell);
                     empty_box = matches!(seen, LaunchScreen::Ready { input: Some(InputBox::Empty), .. });
+                    // The settings its box shows (a menu over it hides the
+                    // line: the last read stands).
+                    if matches!(seen, LaunchScreen::Ready { input: Some(_), .. }) {
+                        let settings = l.def.agent.shown_settings(&screen, &known);
+                        settings_moved = settings != l.settings && l.track.state == LaunchState::Ready;
+                        l.settings = settings;
+                    }
                     // Something new of the agent's own: its session may be
                     // there to bind.
                     if let Some(s) = shown_of(&seen).filter(|s| l.shown != Some(*s)) {
@@ -789,7 +811,7 @@ impl AgentService {
             if check {
                 l.checked = true;
             }
-            (step, probe_now, check, lookup)
+            (step, probe_now, check, lookup, settings_moved)
         };
         if probe_now {
             self.probe_launch(t, id);
@@ -806,6 +828,8 @@ impl AgentService {
                 // What is installed may have changed.
                 self.launch_probe.notify_one();
             }
+            self.engine.republish();
+        } else if settings_moved {
             self.engine.republish();
         }
     }
@@ -1168,7 +1192,8 @@ impl AgentService {
         if !l.track.published() {
             return;
         }
-        t.launch = Some(TerminalLaunch { id: l.id.clone(), agent: l.def.kind().to_owned(), state: l.track.state.clone() });
+        let settings = if l.track.state == LaunchState::Ready { l.settings.clone() } else { Vec::new() };
+        t.launch = Some(TerminalLaunch { id: l.id.clone(), agent: l.def.kind().to_owned(), state: l.track.state.clone(), settings });
     }
 }
 
@@ -1945,6 +1970,9 @@ mod tests {
         assert_eq!(w.term().await.launch, None, "nothing offered before the hold");
         let l = w.watch("ready", |l| l.is_some_and(|l| l.state == LaunchState::Ready)).await.unwrap();
         assert_eq!((l.agent.as_str(), &l.id), ("agy", &adopted.unwrap().0));
+        // Before any session exists, the model its box's footer shows.
+        let model = |v: &str| yahui_protocol::agent::Setting { category: yahui_protocol::agent::SettingCategory::Model, value: v.into(), label: None, observed_at: None };
+        assert_eq!(l.settings, vec![model("router/codex/gpt-6-luna:low")]);
 
         w.send(1, &l.id, "hello").await.expect("typed");
         assert_eq!(w.keys().last().unwrap(), "prompt:hello");

@@ -379,6 +379,130 @@ struct ZeroKitSessionViewsTests {
         #expect(f.controller.launch == nil && f.firstLineTop != nil)
     }
 
+    // MARK: - A ready launch's settings
+
+    static let readyWithSettings = #"{"id":"l1","agent":"example","name":"Example","state":"ready","settings":[{"category":"effort","value":"low"},{"category":"model","value":"provider/example-model"}]}"#
+
+    /// The chips under the message box: the touch box's (`chipStates`) and the Mac row's entries.
+    static func chips(_ f: Fixture) -> (touch: [[String]], mac: [ZeroKitChipEntry]) {
+        let c = f.controller.composer
+        let touch = c.chipStates().map { [$0["cat"] as? String ?? "", $0["label"] as? String ?? "", $0["action"] as? String ?? ""] }
+        let mac = ZeroKitChipEntry.settings(header: c.header, launch: c.chipLaunch, catalog: c.catalog) { cat in
+            ZeroKitBoxChips.opens(c.chipAction(cat))
+        }
+        return (touch, mac)
+    }
+
+    /// The touch box's "+" (`attach.can`, `attach.waits`).
+    static func attach(_ c: ZeroKitComposerModel) -> [String: Bool] {
+        let a = c.boxState()["attach"] as? [String: Bool] ?? [:]
+        return ["can": a["can"] ?? false, "waits": a["waits"] ?? false]
+    }
+
+    /// Before any conversation, a ready launch's settings are the chips under the message box, model then effort, and
+    /// open nothing: on the Mac the model shortens and the effort is a read-only label.
+    @Test func aReadyLaunchShowsItsSettingsAsReadOnlyChips() throws {
+        let f = try Fixture(launch: Self.readyWithSettings, attached: false)
+        let (touch, mac) = Self.chips(f)
+        #expect(touch == [["model", "provider/example-model", "none"], ["effort", "low", "none"]])
+        #expect(mac == [ZeroKitChipEntry(id: "model", text: "provider/example-model", kind: .shortens),
+                        ZeroKitChipEntry(id: "effort", text: "low", kind: .label)])
+    }
+
+    /// A ready launch whose screen shows no setting has no chips.
+    @Test func aReadyLaunchWithoutSettingsHasNoChips() throws {
+        let f = try Fixture(launch: Self.ready, attached: false)
+        let (touch, mac) = Self.chips(f)
+        #expect(touch.isEmpty && mac.isEmpty)
+    }
+
+    /// The conversation bound in the launch's place shows its own chips; the model it shows the same keeps its id and
+    /// its place, the effort it does not show leaves.
+    @Test func theBoundConversationsChipsTakeOverAndTheSameModelKeepsItsId() async throws {
+        let f = try Fixture(live: #"{"activity":{"state":"idle"},"settings":[{"category":"model","value":"provider/example-model"}]}"#,
+                            launch: Self.readyWithSettings, attached: false)
+        #expect(Self.chips(f).mac.map(\.id) == ["model", "effort"])
+        f.controller.attach(session: f.session, launchJSON: nil)
+        await f.wait("the conversation's settings") { !f.controller.composer.header.settings.isEmpty }
+        let (touch, mac) = Self.chips(f)
+        #expect(touch == [["model", "provider/example-model", "none"]])
+        #expect(mac.map(\.id) == ["model"] && mac.first?.text == "provider/example-model")
+    }
+
+    /// A ready launch and no conversation: "+" is drawn off in its place (the touch box's `attach.waits`, the Mac's
+    /// `.waiting`), so the chips stand where they stay when the conversation binds; a launch still starting has none,
+    /// and a conversation that takes attachments has it live.
+    @Test func aReadyLaunchDrawsAttachOffInItsPlace() throws {
+        let f = try Fixture(launch: Self.readyWithSettings, attached: false)
+        let c = f.controller.composer
+        #expect(ZeroKitBoxChips.attach(takesAttachments: false, header: c.header, launch: c.chipLaunch) == .waiting)
+        #expect(Self.attach(c) == ["can": false, "waits": true])
+        #expect(ZeroKitBoxChips.attach(takesAttachments: true, header: c.header, launch: c.chipLaunch) == .live)
+        let s = try Fixture(launch: Self.starting, attached: false)
+        let sc = s.controller.composer
+        #expect(ZeroKitBoxChips.attach(takesAttachments: false, header: sc.header, launch: sc.chipLaunch) == .none)
+        #expect(Self.attach(sc) == ["can": false, "waits": false])
+    }
+
+    /// Handed over (the launch gone, the conversation's settings not come yet): the launch's chips and the "+" off in
+    /// its place stay; the conversation's own settings then take over, and "+" leaves as it takes no attachments.
+    @Test func handedOverTheLaunchsChipsStayUntilTheConversationShowsItsOwn() async throws {
+        let f = try Fixture(launch: Self.readyWithSettings, attached: false)
+        let before = Self.chips(f)
+        #expect(before.mac.map(\.id) == ["model", "effort"])
+        f.controller.attach(session: f.session, launchJSON: nil)
+        await f.wait("the conversation's header") { !f.controller.composer.header.capabilities.available.isEmpty }
+        #expect(f.controller.composer.launch == nil && f.controller.composer.header.settings.isEmpty)
+        let held = Self.chips(f)
+        #expect(held.touch == before.touch, "touch: \(held.touch)")
+        #expect(held.mac == before.mac, "mac: \(held.mac.map(\.id))")
+        #expect(Self.attach(f.controller.composer) == ["can": false, "waits": true])
+        f.setLive(#"{"activity":{"state":"idle"},"settings":[{"category":"model","value":"provider/other-model"}]}"#)
+        await f.wait("its own settings") { !f.controller.composer.header.settings.isEmpty }
+        let own = Self.chips(f)
+        #expect(own.touch == [["model", "provider/other-model", "none"]])
+        #expect(own.mac.map(\.id) == ["model"])
+        #expect(Self.attach(f.controller.composer) == ["can": false, "waits": false])
+    }
+
+    /// A chip with no value is drawn only while it opens something: the effort a model cannot change and no effort
+    /// shown is not drawn; with a menu it is the setting's name; a change on its way keeps it; a value shown stays
+    /// drawn though it cannot be changed.
+    @Test func aChipWithNoValueIsDrawnOnlyWhenItOpensSomething() async throws {
+        let f = try Fixture(live: #"{"activity":{"state":"idle"},"settings":[{"category":"model","value":"provider/fixed-model"}]}"#,
+                            capabilities: #"{"available":["prompt.submit","setting.set"]}"#)
+        await f.wait("its settings and its capabilities") {
+            !f.controller.composer.header.settings.isEmpty && f.controller.composer.header.capabilities.available.contains("setting.set")
+        }
+        let c = f.controller.composer
+        // The conversation's own commands are read once it binds (this one lists none: an empty catalog); the catalogs
+        // set below come after that answer, so it cannot land on top of them.
+        await f.wait("the conversation's commands") { c.catalog != nil }
+        func catalog(efforts: [String]?) -> ZeroKitCommandCatalog {
+            ZeroKitCommandCatalog(settings: [
+                .init(category: "model", switchKind: "command",
+                      options: [.init(value: "provider/fixed-model", label: "provider/fixed-model", efforts: efforts)]),
+                .init(category: "effort", switchKind: "command", options: [.init(value: "low", label: "Low"), .init(value: "high", label: "High")]),
+            ])
+        }
+        c.setCatalog(catalog(efforts: []))
+        let fixed = Self.chips(f)
+        #expect(fixed.touch.map { $0[0] } == ["model"])
+        #expect(fixed.mac.map(\.id) == ["model"])
+        #expect(ZeroKitChipEntry.settings(header: c.header, launch: nil, catalog: c.catalog, busy: "effort") { _ in false }.map(\.id)
+                == ["model", "effort"], "a change on its way")
+        c.setCatalog(catalog(efforts: nil))
+        let menu = Self.chips(f)
+        #expect(menu.touch == [["model", "provider/fixed-model", "menu"], ["effort", "Effort", "menu"]])
+        #expect(menu.mac.map(\.id) == ["model", "effort"] && menu.mac.last?.text == "Effort")
+        c.setCatalog(catalog(efforts: []))
+        f.setLive(#"{"activity":{"state":"idle"},"settings":[{"category":"model","value":"provider/fixed-model"},{"category":"effort","value":"low"}]}"#)
+        await f.wait("the effort shown") { f.controller.composer.header.settings.count == 2 }
+        let shown = Self.chips(f)
+        #expect(shown.touch == [["model", "provider/fixed-model", "menu"], ["effort", "Low", "none"]])
+        #expect(shown.mac.map(\.id) == ["model", "effort"])
+    }
+
     // MARK: - What Send does
 
     /// One rule decides what the box's Send does with its text, for the Mac's box and the touch box alike: sent, held

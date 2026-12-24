@@ -733,3 +733,23 @@ fn an_earlier_runs_screen_above_the_command_line_is_not_the_agents() {
         assert!(matches!(launch_read(kind, &before, &fresh, false), LaunchScreen::NeedsTerminal { reason: LaunchReason::SignedOut, .. }), "{kind}");
     }
 }
+
+/// agy 1.6.4 started, before its first message (observed: no conversation
+/// yet, so no record and no session to bind; the launch is `ready`): the
+/// model its box's footer shows is the ready launch's setting. The banner's
+/// model row is not read (only the footer under the box proves the line),
+/// and a start screen whose footer shows no model gives no setting.
+#[test]
+fn agy_start_screen_gives_the_ready_launch_its_model() {
+    let def = agents::find("agy").unwrap();
+    let known = yahui_agents::screen::Known::default();
+    let model = |v: &str| yahui_protocol::agent::Setting { category: yahui_protocol::agent::SettingCategory::Model, value: v.into(), label: None, observed_at: None };
+    let start = text("agy", "v164-start");
+    assert!(matches!(seen("agy", &start), LaunchScreen::Ready { input: Some(_), .. }));
+    assert_eq!(def.shown_settings(&start, &known), vec![model("provider/codex/gpt-6-luna:low")]);
+    for name in ["v164-start-no-footer-model", "v164-start-no-model"] {
+        let s = text("agy", name);
+        assert!(matches!(seen("agy", &s), LaunchScreen::Ready { input: Some(_), .. }), "{name}");
+        assert!(def.shown_settings(&s, &known).is_empty(), "{name}: no setting, no guess");
+    }
+}

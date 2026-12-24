@@ -15,6 +15,7 @@ Wire fields and examples for starting an agent in a terminal's shell. Design and
 | launch | `id` | assigned by the source at acceptance |
 | launch | `agent` | the launcher's `agent` |
 | launch | `state` | `starting` · `asking` · `ready` · `needs_terminal` |
+| launch, `ready` | `settings` | the settings the agent's input box shows now (`model`, `effort`, `mode`; the `Setting` shape of `live.settings`), read by the same status-line reader as a conversation's `live.settings` (03.03 §7.1), so the composer can show the current model and effort before any session exists; GUI: display, the chips under the message box while the conversation shows no setting of its own, model then effort then the others, read-only (nothing sets a setting before a session exists), each with its category as its id so a chip the bound conversation shows the same stays in place; the last read that found the box stands while a menu covers it; left out when the screen shows none, and in every other state |
 | launch, `asking` | `ask` | a request (03.03 §6), kind `trust`, `yolo_confirm` or `update`; at least one option grants nothing (kind `decline`, `reject_once`, `reject_always`, `skip` or `cancel`), at most one has kind `decline` (ends the agent, back to the shell); an option with `in_terminal: true` is chosen only in the terminal (`launch.answer` naming it is refused `answer_in_terminal`, nothing pressed) |
 | launch, `needs_terminal` | `reason` | `signed_out` · `first_run_setup` · `screen_unknown` · `launch_timeout` · `command_not_found` (final) · `agent_exited` (final) |
 | launch, `needs_terminal` | `detail` | optional: the screen's most prominent line, at most 200 characters |
@@ -50,7 +51,8 @@ An agent whose process never holds its record (Codex on its background server) i
 An agent the user started by hand in a terminal, recognised by its process and waiting for its first message (`chat_binding` unavailable, reason `awaiting_first_prompt`), gets a launch from the source when the terminal has none (or only a final one) and the runtime lists `launch.send`. Its screen is read as a typed launch's is, but only two states are published: `ready` (its empty input box, held for the ready hold) and `asking` (a startup ask it knows; after an answer, `starting` until the box shows). On any other screen nothing is published: no `starting`, no `needs_terminal`. `launch.send` and `launch.answer` work as for a typed launch; the records are searched from the agent process's start. The launch is removed, with no card, when the session is bound, when the agent's process ends or the shell is in front again after it, and when it offered its box or an ask and then offered nothing for 3 s with no message sent through it. The wire is the same as a typed launch's; the GUI treats both alike.
 
 ```json
-{"id": "ln_5c19a0e2", "agent": "agy", "state": "ready"}
+{"id": "ln_5c19a0e2", "agent": "agy", "state": "ready",
+ "settings": [{"category": "model", "value": "provider/codex/gpt-6-luna:low"}]}
 ```
 
 ## Examples

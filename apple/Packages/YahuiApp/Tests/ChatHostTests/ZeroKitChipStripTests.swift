@@ -293,6 +293,94 @@ struct ZeroKitChipStripTests {
         window.close()
     }
 
+    @MainActor @Observable final class AttachStage {
+        var attach: ZeroKitBoxChips.Attach
+        var entries: [ZeroKitChipEntry]
+        var frames: [String: CGRect] = [:]
+        init(attach: ZeroKitBoxChips.Attach, entries: [ZeroKitChipEntry]) { self.attach = attach; self.entries = entries }
+    }
+
+    /// The row's start as the pane draws it: the attach control in its state, then the chips, then send.
+    struct AttachRow: View {
+        @Bindable var stage: AttachStage
+        @Environment(\.colorScheme) private var scheme
+
+        var body: some View {
+            HStack(spacing: 8) {
+                ZeroKitAttachControl(state: stage.attach) {}
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("row")) } action: { stage.frames["attach"] = $0 }
+                ZeroKitChipStrip(
+                    entries: stage.entries,
+                    chip: { e in
+                        ZeroKitSettingChipLabel(text: e.text, interactive: e.kind != .label, busy: false)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("row")) } action: { stage.frames[e.id] = $0 }
+                    },
+                    look: { e, text in ZeroKitSettingChipLabel(text: text, interactive: e.kind != .label, busy: false) },
+                    hasTrailing: false,
+                    trailing: { _ in EmptyView() },
+                    trailingLook: { _ in EmptyView() }
+                )
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 22)).frame(width: 24, height: 24)
+            }
+            .padding(.horizontal, 12)
+            .frame(width: 420, height: 40)
+            .background(Color(white: scheme == .dark ? 0.2 : 0.99))
+            .coordinateSpace(.named("row"))
+        }
+    }
+
+    /// The model chip's frame with the attach control in each state, and the row's picture.
+    func attachRow(_ states: [ZeroKitBoxChips.Attach], entries: [ZeroKitChipEntry], dark: Bool = false,
+                   shot: String? = nil) async throws -> [CGRect] {
+        let stage = AttachStage(attach: states[0], entries: entries)
+        let theme = Theme.system(for: dark ? .dark : .light)
+        let view = NSHostingView(rootView: AttachRow(stage: stage).environment(\.theme, theme)
+            .environment(\.colorScheme, theme.appearance.colorScheme))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 40), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = view
+        window.orderFront(nil)
+        view.frame = NSRect(x: 0, y: 0, width: 420, height: 40)
+        var out: [CGRect] = []
+        for (i, state) in states.enumerated() {
+            stage.attach = state
+            for _ in 0..<20 {
+                view.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            out.append(try #require(stage.frames["model"]))
+            if let shot, let dir = ProcessInfo.processInfo.environment["YAHUI_CHIP_SHOTS_DIR"], !dir.isEmpty {
+                try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: rep)
+                let png = try #require(rep.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: "\(dir)/\(shot)-\(i)-\(dark ? "dark" : "light").png"))
+            }
+        }
+        window.close()
+        return out
+    }
+
+    /// A ready launch's row (the attach control off, the launch's chips) and the row once the conversation binds and
+    /// takes attachments (the control live, the conversation's chips with the same ids): the model chip does not
+    /// move. Only a conversation that takes none moves it, by the control's width and the gap.
+    @Test func bindingWithAttachmentsMovesNothing() async throws {
+        let launched: [ZeroKitChipEntry] = [.init(id: "model", text: "provider/example-model", kind: .shortens),
+                                            .init(id: "effort", text: "low", kind: .label)]
+        let bound: [ZeroKitChipEntry] = [.init(id: "model", text: "provider/example-model", kind: .shortens),
+                                         .init(id: "effort", text: "low", kind: .fixed)]
+        for dark in [false, true] {
+            let before = try await attachRow([.waiting], entries: launched, dark: dark, shot: "attach-launch")
+            let after = try await attachRow([.live, .none], entries: bound, dark: dark, shot: "attach-bound")
+            #expect(after[0].minX == before[0].minX, "live: \(after[0].minX) against \(before[0].minX)")
+            #expect(after[0].midY == before[0].midY)
+            #expect(after[1].minX < before[0].minX - 16, "none: \(after[1].minX)")
+        }
+    }
+
     @Test func pictures() async throws {
         guard let dir = ProcessInfo.processInfo.environment["YAHUI_CHIP_SHOTS_DIR"], !dir.isEmpty else { return }
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)

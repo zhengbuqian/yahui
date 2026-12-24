@@ -535,6 +535,9 @@ html[data-input="touch"] #pane.drop-no::after { content: attr(data-drop-reason);
 #composer button.snd.uploading { background: conic-gradient(var(--agent, var(--link)) var(--p, 0%), color-mix(in srgb, var(--agent, var(--link)) 35%, transparent) 0); }
 #composer .mc-add[hidden] { display: none; }
 #composer button.mc-add { border: 0; padding: 0; background: transparent; }
+/* Off in its place while the agent's conversation is still to come: the controls beside it do not move when it binds. */
+#composer button.mc-add:disabled { opacity: .4; cursor: default; }
+#composer button.mc-add:disabled:hover { background: transparent; }
 @media (max-width: 600px) { [data-input="touch"] .kf-pane #composer .mc-att { flex: 1 0 100%; order: -2; padding-top: 0; } }
 /* Sending: until the receipt is final the text stays, read-only and dimmed, and Send is a
  * spinner. A result not known yet, or why it was not sent, is a line above the text inside the composer.

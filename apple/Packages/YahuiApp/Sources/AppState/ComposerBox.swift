@@ -83,6 +83,9 @@ public struct ComposerBox: Decodable, Equatable, Sendable {
         public var can: Bool
         /// Send was pressed during an upload: it goes when the upload finishes.
         public var queued: Bool
+        /// "+" is drawn off in its place: the agent is ready and its conversation, which may take attachments, comes
+        /// with the first message (the controls beside it stay where they are when it binds).
+        public var waits = false
     }
 
     public struct Option: Decodable, Equatable, Sendable {

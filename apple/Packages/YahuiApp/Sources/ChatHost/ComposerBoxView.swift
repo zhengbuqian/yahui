@@ -223,6 +223,15 @@ public struct ComposerBoxView: View {
                 } else {
                     addLabel
                 }
+            } else if box.attach.waits {
+                // A ready agent whose conversation comes with the first message: "+" stands off in its place, so
+                // the capsule does not move when the conversation binds.
+                Button {} label: { addLabel.opacity(0.4) }
+                    .tint(.primary)
+                    .disabled(true)
+                    .accessibilityLabel(L10n.t("composer.attach"))
+                    .accessibilityHint(L10n.t("composer.attachAfterFirst"))
+                    .accessibilityIdentifier("composer.add")
             }
             if let c = box.capsule { capsule(c) }
             links

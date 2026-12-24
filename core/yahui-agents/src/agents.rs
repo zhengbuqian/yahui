@@ -104,6 +104,17 @@ pub struct AgentDef {
     pub server: Option<&'static crate::server::ServerDef>,
 }
 
+impl AgentDef {
+    /// The settings the agent's screen shows now (its status-line reader:
+    /// model, effort, mode) as the protocol carries them: a conversation's
+    /// `live.settings`, a ready launch's `settings` before any session
+    /// exists. Nothing without a reader or a line it reads; never a guess.
+    pub fn shown_settings(&self, s: &crate::screen::Screen, known: &crate::screen::Known) -> Vec<yahui_protocol::agent::Setting> {
+        let Some(read) = self.status_line else { return Vec::new() };
+        read(s, known).into_iter().map(|(category, value)| yahui_protocol::agent::Setting { category, value, label: None, observed_at: None }).collect()
+    }
+}
+
 /// The agent's own command that names its session on the screen, and how
 /// its panel is read and closed.
 pub struct SessionCheck {

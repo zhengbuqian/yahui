@@ -706,6 +706,7 @@ public enum L10n {
         // The native message box under a chat on touch (the iPhone's pane, the iPad's chat plate) and its sheets
         "composer.message": "Message",
         "composer.attach": "Attach",
+        "composer.attachAfterFirst": "Attachments can be added after the first message",
         "composer.photos": "Photo Library",
         "composer.files": "Choose Files",
         "composer.selectModel": "Select model",

@@ -30,6 +30,8 @@ public struct ZeroKitLaunch: Equatable, Sendable {
     public let overridable: Bool
     public let screenShape: String?
     public let agentVersion: String?
+    /// `ready`: the settings the agent's screen shows (`launch.settings`), model first, then effort, then the rest.
+    public let settings: [ZeroKitChatTimeline.SettingChip]
 
     public static func parse(_ json: String?) -> ZeroKitLaunch? {
         guard let json, let data = json.data(using: .utf8),
@@ -39,11 +41,13 @@ public struct ZeroKitLaunch: Equatable, Sendable {
         let diag = o["diagnosis"] as? [String: Any]
         let shape = (diag?["screen_shape"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let detail = (o["detail"] as? String).flatMap { $0.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) }
+        let settings = ZeroKitChatTimeline.mergeSettings(
+            info: [], live: ZeroKitChatTimeline.parseSettingChips(o["settings"] as? [[String: Any]] ?? [], fromLive: true))
         return ZeroKitLaunch(id: o["id"] as? String ?? "", name: name, state: o["state"] as? String ?? "starting",
                              ask: (o["ask"] as? [String: Any]).flatMap(ZeroKitChatTimeline.parsePendingRequest),
                              reason: o["reason"] as? String, detail: detail.flatMap { $0.isEmpty ? nil : $0 },
                              overridable: o["overridable"] as? Bool == true,
-                             screenShape: shape, agentVersion: diag?["agent_version"] as? String)
+                             screenShape: shape, agentVersion: diag?["agent_version"] as? String, settings: settings)
     }
 
     public var view: View {
@@ -62,6 +66,81 @@ public struct ZeroKitLaunch: Equatable, Sendable {
     public var terminalText: String {
         ZeroKitSend.refusalWords(reason: reason, message: "\(name) needs you in the terminal", agentVersion: agentVersion, agentName: name)
     }
+}
+
+/// The setting chips under the message box, one rule for the Mac's row and the touch box: the conversation's (through
+/// its command catalog), and while the conversation shows none, those a ready launch's screen shows (`launch.settings`).
+/// A launch's chips open nothing: no command sets a setting before the agent has a conversation. Each chip's id is its
+/// category, so a chip the conversation shows the same when it binds stays where it was.
+enum ZeroKitBoxChips {
+    typealias Chip = ZeroKitCommandCatalog.ResolvedSettingChip
+
+    /// The launch's chips stand in for the conversation's.
+    static func fromLaunch(_ header: ZeroKitChatTimeline.HeaderState, _ launch: ZeroKitLaunch?) -> Bool {
+        header.settings.isEmpty && !(launch?.settings.isEmpty ?? true)
+    }
+
+    /// The categories shown: model, then effort, then the others in their order; with a catalog, also the settings
+    /// it can set by a command that the conversation does not show.
+    static func categories(header: ZeroKitChatTimeline.HeaderState, launch: ZeroKitLaunch?, catalog: ZeroKitCommandCatalog?) -> [String] {
+        if fromLaunch(header, launch) { return launch?.settings.map(\.category) ?? [] }
+        var cats: [String] = []
+        var seen: Set<String> = []
+        for s in header.settings where seen.insert(s.category).inserted { cats.append(s.category) }
+        for def in catalog?.settings ?? [] where !seen.contains(def.category) && def.switchKind == "command" && !def.options.isEmpty {
+            seen.insert(def.category)
+            cats.append(def.category)
+        }
+        let rank: (String) -> Int = { $0 == "model" ? 0 : ($0 == "effort" ? 1 : 2) }
+        return cats.sorted { rank($0) < rank($1) }
+    }
+
+    /// A category's chip as shown now.
+    static func chip(_ category: String, header: ZeroKitChatTimeline.HeaderState, launch: ZeroKitLaunch?,
+                     catalog: ZeroKitCommandCatalog?) -> Chip? {
+        let launched = fromLaunch(header, launch)
+        if !launched, let c = catalog?.resolvedChip(category: category, header: header) { return c }
+        let shown = launched ? launch?.settings ?? [] : header.settings
+        return shown.first { $0.category == category }.map {
+            Chip(category: category, value: $0.value, label: $0.label, fromLive: $0.fromLive, definition: nil)
+        }
+    }
+
+    /// A chip is drawn when it shows a value, opens something, or waits for a change: a placeholder that opens
+    /// nothing (a setting that cannot be chosen and has no value to show) is left out.
+    static func drawn(_ chip: Chip, opens: Bool, busy: Bool) -> Bool {
+        !chip.placeholder || opens || busy
+    }
+
+    /// The action opens something (a menu or the agent's own picker).
+    static func opens(_ action: ZeroKitCommandCatalog.ChipMenuAction) -> Bool {
+        if case .none = action { return false }
+        return true
+    }
+
+    /// The attach control under the message box. `live`: the conversation takes attachments. `waiting`: a ready launch
+    /// and no setting of the conversation shown yet: drawn off in its place, so the chips beside it already stand
+    /// where they stay once the conversation binds. `none`: the conversation takes no attachments.
+    enum Attach: Equatable { case live, waiting, none }
+
+    static func attach(takesAttachments: Bool, header: ZeroKitChatTimeline.HeaderState, launch: ZeroKitLaunch?) -> Attach {
+        if takesAttachments { return .live }
+        return launch?.ready == true && header.settings.isEmpty ? .waiting : .none
+    }
+}
+
+/// The launch the message box's chips and attach control stand on: the pane's launch, and once a ready launch leaves
+/// (handed over to the conversation it started), that launch until the conversation shows a setting of its own or
+/// another launch comes, so the row neither blinks nor moves while the conversation's header is on its way.
+struct ZeroKitLaunchHold: Equatable {
+    private(set) var held: ZeroKitLaunch?
+
+    mutating func see(launch: ZeroKitLaunch?, header: ZeroKitChatTimeline.HeaderState) {
+        if let launch { held = launch.ready ? launch : nil } else if !header.settings.isEmpty { held = nil }
+    }
+
+    /// The pane's launch, else the held one.
+    func standing(_ launch: ZeroKitLaunch?) -> ZeroKitLaunch? { launch ?? held }
 }
 
 /// A message held by Yahui, never typed into the terminal. Sent while the agent starts (`launch`): it goes by itself,

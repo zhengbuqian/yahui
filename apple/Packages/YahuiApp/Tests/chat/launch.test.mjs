@@ -15,6 +15,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openPage, longConversation, skip, skipWebKit} from './pagekit.mjs';
 
+const SHOTS = process.env.YAHUI_PAGE_SHOTS_DIR || '';
 const META = {agentName: 'Claude Code', agentKind: 'claude', provider: 'claude', machine: 'machine-a', home: '/Users/example', markHtml: '<span class="mk"></span>'};
 const CODEX = {agentName: 'Codex', agentKind: 'codex', provider: 'codex', machine: 'machine-a', home: '/Users/example', markHtml: '<span class="mk"></span>'};
 const PANE = 'machine-a/pane-3', CONV = 'machine-a/conv-1';
@@ -754,6 +755,114 @@ for (const engine of ['chromium', 'webkit']) {
     } finally { await t.browser.close(); }
   });
 
+  // A ready launch's `settings` (the screen before any conversation): the chips under the message box, read-only.
+  const SETTINGS = [{category: 'effort', value: 'low'}, {category: 'model', value: 'provider/example-model'}];
+  const chips = t => t.page.$$eval('#composer .chips-c [data-chip]', els => els.map(e => {
+    const r = e.getBoundingClientRect();
+    return {cat: e.dataset.chip, text: e.textContent.trim(), off: e.disabled && e.classList.contains('off'), x: Math.round(r.left)};
+  }));
+
+  test(`${engine}: a ready launch's settings are the model and effort chips, read-only`, opts, async () => {
+    const t = await setUp(engine, {launch: L('ready', {settings: SETTINGS})});
+    try {
+      assert.deepEqual((await chips(t)).map(({cat, text, off}) => [cat, text, off]),
+        [['model', 'provider/example-model', true], ['effort', 'low', true]]);
+      if (SHOTS) await t.page.locator('#composer').screenshot({path: `${SHOTS}/page-launch-chips-${engine}.png`});
+      await t.page.click('#composer [data-chip="model"]', {force: true});
+      await t.frame();
+      assert.equal(((await t.dbg()).menu || {}).chipMenu || null, null, 'no menu');
+      assert.equal(t.posts('pickerInTerminal').length + t.posts('setSetting').length, 0, 'nothing sent');
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  test(`${engine}: a ready launch without settings has no chips`, opts, async () => {
+    const t = await setUp(engine, {launch: L('ready')});
+    try {
+      assert.deepEqual(await chips(t), []);
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  // "+": its state and its left edge.
+  const add = t => t.page.$eval('#composer-add', e => ({shown: !e.hidden, off: e.disabled, title: e.title, x: Math.round(e.getBoundingClientRect().left)}));
+  const POLICY = {maxBytes: 20971520, maxCount: 10};
+  const OWN = [{category: 'model', value: 'provider/example-model'}, {category: 'effort', value: 'low'}];
+  // Bound: the host shows the conversation the agent started (`settings`: its live settings, none: its header has not
+  // come yet), then says the launch is gone.
+  const bindWith = async (t, settings) => {
+    await t.page.evaluate(([k, c, settings]) => {
+      yahuiChat.reset({draftKey: k, draft: ''});
+      if (settings) yahuiChat.apply({header: {turns: c.turns, info: {}, live: {activity: {state: 'idle', observed_at: '2026-12-03T10:00:00Z', freshness: 'live'},
+        settings}, capabilities: {available: ['prompt.submit'], unavailable: {}}, has_more: false},
+        upserts: c.items.map(i => JSON.stringify(i))});
+    }, [CONV, longConversation(1), settings]);
+    await t.frame();
+    await t.setLaunch(null);
+  };
+
+  test(`${engine}: a ready launch draws "+" off in its place; bound to a conversation that takes attachments, it is live and nothing moves`, opts, async () => {
+    const t = await setUp(engine, {launch: L('ready', {settings: SETTINGS})});
+    try {
+      const before = await chips(t), plus = await add(t);
+      assert.deepEqual([plus.shown, plus.off, plus.title], [true, true, 'Attachments can be added after the first message']);
+      assert.ok(before.length === 2 && before[0].x > plus.x, JSON.stringify({before, plus}));
+      if (SHOTS) await t.page.locator('#composer').screenshot({path: `${SHOTS}/page-launch-plus-waiting-${engine}.png`});
+      await t.page.click('#composer-add', {force: true});
+      await t.frame();
+      assert.equal(t.posts('attachPick').length, 0, 'off: no picker');
+      await bindWith(t, OWN);
+      await t.page.evaluate(p => yahuiChat.setAttachments({chips: [], policy: p}), POLICY);
+      await t.composer(SEND);
+      const after = await chips(t), live = await add(t);
+      assert.deepEqual([live.shown, live.off, live.title, live.x], [true, false, 'Attach Files…', plus.x], '"+" live in its place');
+      assert.deepEqual(after.map(({cat, text, x}) => [cat, text, x]), before.map(({cat, text, x}) => [cat, text, x]), 'each chip stays where it was');
+      if (SHOTS) await t.page.locator('#composer').screenshot({path: `${SHOTS}/page-launch-plus-live-${engine}.png`});
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  test(`${engine}: bound to a conversation that takes no attachments, "+" leaves`, opts, async () => {
+    const t = await setUp(engine, {launch: L('ready', {settings: SETTINGS})});
+    try {
+      assert.equal((await add(t)).shown, true);
+      await bindWith(t, OWN);
+      await t.composer(SEND);
+      assert.equal((await add(t)).shown, false);
+      assert.deepEqual((await chips(t)).map(c => c.cat), ['model', 'effort']);
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  test(`${engine}: handed over, the conversation's header not come yet: the launch's chips and "+" stay where they were`, opts, async () => {
+    const t = await setUp(engine, {launch: L('ready', {settings: SETTINGS})});
+    try {
+      const before = await chips(t), plus = await add(t);
+      await bindWith(t, null);
+      // The host gives the conversation's composer state before its header (the box is drawn again).
+      await t.composer(SEND);
+      assert.deepEqual((await chips(t)).map(({cat, text, x}) => [cat, text, x]), before.map(({cat, text, x}) => [cat, text, x]), 'no blink');
+      assert.deepEqual(await add(t), plus);
+      // Its own settings come: they take over.
+      await t.page.evaluate(([c, settings]) => yahuiChat.apply({header: {turns: c.turns, info: {}, live: {activity: {state: 'idle', observed_at: '2026-12-03T10:00:00Z', freshness: 'live'},
+        settings}, capabilities: {available: ['prompt.submit'], unavailable: {}}, has_more: false}, upserts: []}), [longConversation(1), [{category: 'model', value: 'provider/other-model'}]]);
+      await t.frame();
+      assert.deepEqual((await chips(t)).map(c => [c.cat, c.text]), [['model', 'provider/other-model']]);
+      assert.equal((await add(t)).shown, false, 'no policy, no launch: "+" leaves');
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
+  test(`${engine}: a launch that is not ready yet: no "+"`, opts, async () => {
+    const t = await setUp(engine, {launch: L('starting')});
+    try {
+      assert.equal((await add(t)).shown, false, 'starting');
+      await t.setLaunch(L('ready'));
+      assert.equal((await add(t)).shown, true, 'ready');
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
+
   test(`${engine}: the iPhone's native box: a message waits the same way`, opts, async () => {
     const t = await setUp(engine, {native: true});
     try {
@@ -767,8 +876,10 @@ for (const engine of ['chromium', 'webkit']) {
       await t.frame();
       assert.equal((await state()).text, '');
       assert.equal(await t.text('#tray'), `Sends when ready ${TEXT} Edit Dismiss`);
+      assert.equal((await state()).attach.waits, false, 'starting: no "+"');
       await t.setLaunch(L('ready'));
       assert.deepEqual(t.posts('launchSend').map(m => m.text), [TEXT]);
+      assert.deepEqual((await state()).attach, {can: false, queued: false, waits: true}, 'ready: "+" off in its place');
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });

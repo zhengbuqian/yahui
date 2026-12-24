@@ -149,10 +149,18 @@
   /**
    * One chip: the agent's value now (`live.settings` from its screen, else
    * the record's `info.settings`), a display label where the source has one
-   * (the choices of `agent.commands`), else the raw value.
+   * (the choices of `agent.commands`), else the raw value. While the
+   * conversation shows no setting at all, `launched` (a ready launch's
+   * `settings`, the screen before any conversation) stands in: read-only,
+   * since no command sets a setting before there is a conversation.
    */
-  function chip(category, info, live, list) {
+  function chip(category, info, live, list, launched) {
     const pick = arr => (arr || []).find(s => s.category === category);
+    const own = ((live && live.settings) || []).length || ((info && info.settings) || []).length;
+    if (!own && (launched || []).length) {
+      const l = pick(launched);
+      return l ? { category, value: l.value, label: l.label || l.value, from: 'screen', choices: null } : null;
+    }
     const shown = pick(live && live.settings);
     const rec = pick(info && info.settings);
     const s = shown || rec;
@@ -192,6 +200,15 @@
     return { kind: 'none' };
   }
 
+  /**
+   * Whether a chip is drawn: it shows a value, opens something (`act`, chipAction's), or waits for a change
+   * (`busy`). A chip that only names its setting and opens nothing (the effort a model cannot change, and no
+   * value shown) is left out.
+   */
+  function drawn(ch, act, busy) {
+    return !!ch && (ch.from !== 'unknown' || (!!act && act.kind !== 'none') || !!busy);
+  }
+
   /** A chip's menu with this many options or more takes a filter. */
   const FILTER_FROM = 10;
 
@@ -226,7 +243,7 @@
     return `Changing the ${category === 'effort' ? 'effort' : 'model'}…`;
   }
 
-  const api = { menu, query, insertion, typed, warning, answeredInTerminal, provenance, option, efforts, effortAfter, chip, chipAction, filterOptions, settingNote, settingBusyWords };
+  const api = { menu, query, insertion, typed, warning, answeredInTerminal, provenance, option, efforts, effortAfter, chip, chipAction, drawn, filterOptions, settingNote, settingBusyWords };
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.YahuiChatCommands = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -2415,6 +2415,21 @@ mod launch_tests {
         assert_eq!((r.error_overridable, r.error_diagnosis), (false, None));
     }
 
+    /// A ready launch's `settings` reach Swift in its JSON, the one shape both renderers read the launch from.
+    #[test]
+    fn a_ready_launchs_settings_cross_in_its_json() {
+        let mut t = fixture("terminal_ready");
+        let settings = json!([{"category": "model", "value": "provider/example-model"}, {"category": "effort", "value": "low"}]);
+        t["launch"]["settings"] = settings.clone();
+        let snap = json!({"machine_id": "machine-a", "revision": "1",
+            "runtimes": [fixture("runtime")], "workspaces": [], "tabs": [], "panes": [], "terminals": [t]});
+        let st = pc::CatalogState::from_snapshot(serde_json::from_value(snap).unwrap()).unwrap();
+        let l = Catalog::of(&st, 0, false).terminals[0].launch.clone().unwrap();
+        assert_eq!(l.state, "ready");
+        let j: Value = serde_json::from_str(&l.json).unwrap();
+        assert_eq!(j["settings"], settings);
+    }
+
     #[test]
     fn a_terminal_without_a_launch_has_none() {
         let mut t = fixture("terminal_starting");

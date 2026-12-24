@@ -2148,12 +2148,8 @@ impl AgentService {
                 .as_ref()
                 .and_then(|t| inner.bindings.get(t))
                 .is_some_and(|b| b.conversation.as_ref() == Some(id) && !agents::proof_verified(b.reason));
-            let status_line = inner.convs.get(id).and_then(|c| c.agent.status_line);
-            let shown: Vec<Setting> = match (native.as_ref().and_then(|n| inner.shown.get(n)), status_line) {
-                (Some(screen), Some(f)) => f(screen, &known)
-                    .into_iter()
-                    .map(|(c, x)| Setting { category: c, value: x, label: None, observed_at: None })
-                    .collect(),
+            let shown: Vec<Setting> = match (native.as_ref().and_then(|n| inner.shown.get(n)), inner.convs.get(id)) {
+                (Some(screen), Some(c)) => c.agent.shown_settings(screen, &known),
                 _ => Vec::new(),
             };
             let working = terminal.as_ref().and_then(|t| t.status.as_ref()).is_some_and(|s| s.state == "working");

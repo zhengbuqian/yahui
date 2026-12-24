@@ -1243,6 +1243,11 @@
   // the conversation shown now (they go with prompt.submit); `launchStall`: the launch as it was when
   // `launch.send` was refused not_ready or launch_ended (nothing is sent again until it changes).
   let launch = null, launchLeft = false, launchCarried = false, launchStall = null, launchSendSeq = 0, lastLaunch = null;
+  // A ready launch handed over to the conversation it started (reset): its settings stand in for the chips and "+"
+  // stays off in its place until the conversation shows a setting of its own, so the row neither blinks nor moves
+  // while the conversation's header is on its way (chipLaunch). Null once another launch comes, the launch ends
+  // without a conversation, or the pane shows another conversation.
+  let heldLaunch = null;
   let outbox = [];
   let draft = '', receipt = null;
   // A snapshot of complete prompts in this conversation, newest first. Edits leave
@@ -2714,7 +2719,7 @@
           ...(line.anyway ? [{ act: 'anyway', label: 'Send anyway' }] : [])] } : null,
       // Send anyway asked: the box asks it (its one sentence; Send anyway or Cancel → composer.act).
       confirm: anyway ? { text: anyway.text } : null,
-      attach: { can: !!atts.policy && c.mode === 'send', queued: !!atts.queued },
+      attach: { can: !!atts.policy && c.mode === 'send', queued: !!atts.queued, waits: attachWaits() },
       chips: c.mode === 'readonly' ? [] : chipStates(ctx.setting('model'), ctx.setting('effort')).map(x => ({
         cat: x.cat, label: x.label, busy: x.busy, failed: x.failed, unconfirmed: x.unk, action: x.act.kind,
         current: x.act.current == null ? null : x.act.current, command: x.act.command || null, note: x.act.note || null,
@@ -3551,7 +3556,12 @@
   function renderAtts() {
     const row = $('#composer-att'), add = $('#composer-add');
     if (!row) return;
-    if (add) add.hidden = !atts.policy || composer.mode !== 'send';
+    if (add) {
+      const waits = attachWaits();
+      add.hidden = !waits && (!atts.policy || composer.mode !== 'send');
+      add.disabled = waits;
+      add.title = waits ? 'Attachments can be added after the first message' : 'Attach Files…';
+    }
     const h = atts.chips.map(chipHtml).join('') + (atts.queued ? '<div class="att-q" role="status">Sends when the upload finishes · esc cancels</div>' : '');
     if (row.dataset.html !== h) { row.innerHTML = h; row.dataset.html = h; }
     row.hidden = !atts.chips.length && !atts.queued;
@@ -3871,7 +3881,20 @@
 
   function canSet() { return ((store.header.capabilities || {}).available || []).includes('setting.set'); }
   function canType() { return composer.mode === 'send' && !!composer.canSend && !dialogOpen(); }
-  function chipFor(cat) { return C.chip(cat, store.header.info || {}, store.header.live || null, cmd.list); }
+  function chipFor(cat) { const l = chipLaunch(); return C.chip(cat, store.header.info || {}, store.header.live || null, cmd.list, l && l.settings); }
+  /** The conversation shows a setting of its own. */
+  function ownSettings() { return !!(((store.header.live || {}).settings || []).length || ((store.header.info || {}).settings || []).length); }
+  /** The launch the chips and "+" stand on: the pane's, else the one handed over (`heldLaunch`) until the
+   * conversation shows a setting of its own. */
+  function chipLaunch() {
+    if (heldLaunch && !launch && ownSettings()) heldLaunch = null;
+    return launch || heldLaunch;
+  }
+  /** "+" off in its place: a ready launch and no setting of the conversation shown yet (not on a device that only views). */
+  function attachWaits() {
+    const l = chipLaunch();
+    return !atts.policy && !meta.readOnly && !!l && l.state === 'ready' && !ownSettings();
+  }
   /** The model as the chips have it now: asked (pending), confirmed or asked unconfirmed, else the agent's reading. */
   function modelNow() {
     for (const x of [cmd.busy, cmd.confirmed, cmd.unconfirmed]) if (x && x.category === 'model') return x.value;
@@ -3907,6 +3930,7 @@
       let label = ch ? ch.label : raw;
       let act = chipAct(cat, canSet() && composer.mode === 'send');
       const busy = cmd.busy && cmd.busy.category === cat;
+      if (ch && !C.drawn(ch, act, busy)) return null;
       const failed = !busy && cmd.failed && cmd.failed.category === cat;
       // Not confirmed until the agent shows the asked value (or another pick replaces it).
       if (cmd.unconfirmed && cmd.unconfirmed.category === cat && ch && ch.value === cmd.unconfirmed.value) cmd.unconfirmed = null;
@@ -5404,11 +5428,11 @@
           // text; after that conversation's own saved draft, so both are kept and neither overwrites the other.
           // The old key keeps nothing.
           const mine = draftToKeep();
-          heldMsgs = []; launchCarried = false;
+          heldMsgs = []; launchCarried = false; heldLaunch = null;
           draft = !mine || mine === saved ? saved : saved.trim() ? saved + '\n' + mine : mine;
           if (mine) { post({ type: 'draft', text: '', key: old }); keepDraftNow(); }
         } else {
-          heldMsgs = []; launchCarried = false;
+          heldMsgs = []; launchCarried = false; heldLaunch = null;
           draft = saved;
         }
         renderOutbox();
@@ -5562,6 +5586,7 @@
       const was = launch;
       if (!was && !l) return;
       launch = l;
+      heldLaunch = l && l.state === 'ready' ? l : null;
       if (l) {
         launchLeft = false; launchCarried = false;
         // The host's placeholder (no id until the catalog shows the launch) is this launch.

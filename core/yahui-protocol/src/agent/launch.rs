@@ -11,7 +11,7 @@
 //! holds the launch and its words.
 
 use super::request::Request;
-use super::{LaunchId, ScreenDiagnosis};
+use super::{LaunchId, ScreenDiagnosis, Setting};
 use crate::error::ApiErrorCode;
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +28,12 @@ pub struct TerminalLaunch {
     pub agent: String,
     #[serde(flatten)]
     pub state: LaunchState,
+    /// `ready`: the settings the agent's screen shows now (model, effort,
+    /// mode), read by the agent's status-line reader as `live.settings` is,
+    /// so a composer can show them before any session exists. Left out when
+    /// the screen shows none, and in every other state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<Setting>,
 }
 
 /// Where a launch is, tagged by `state`.
@@ -288,6 +294,7 @@ mod tests {
             id: LaunchId::from("ln-9"),
             agent: "codex".into(),
             state: LaunchState::NeedsTerminal { reason: LaunchReason::LaunchTimeout, detail: None, overridable: false, diagnosis: None },
+            settings: Vec::new(),
         })
         .unwrap();
         assert_eq!(v, json!({"id": "ln-9", "agent": "codex", "state": "needs_terminal", "reason": "launch_timeout"}));

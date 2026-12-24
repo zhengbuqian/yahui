@@ -13,7 +13,7 @@ import Testing
             "mode": "send", "reason": "", "agent": "Codex", "text": "", "textRev": 1, "focusRev": 0,
             "placeholder": "Message Codex", "editable": true, "locked": false, "asking": false, "moved": false,
             "send": ["kind": "send", "busy": false, "halting": false, "uploading": false, "progress": 0, "enabled": false, "label": "Send"],
-            "status": NSNull(), "attach": ["can": true, "queued": false],
+            "status": NSNull(), "attach": ["can": true, "queued": false, "waits": false],
             "chips": [
                 ["cat": "model", "label": "Big", "busy": false, "failed": false, "unconfirmed": false, "action": "menu", "current": "big", "command": NSNull(),
                  "options": [["value": "big", "label": "Big", "description": "For the hardest work"], ["value": "small", "label": "Small", "description": NSNull()]]],

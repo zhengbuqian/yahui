@@ -106,6 +106,8 @@ public struct ZeroKitCommandCatalog: Equatable, Sendable {
         public let label: String
         public let fromLive: Bool
         public let definition: SettingDefinition?
+        /// Neither shown nor recorded: the chip names the setting (its category) and only offers its choices.
+        public var placeholder = false
     }
 
     public enum ChipMenuAction: Equatable, Sendable {
@@ -308,7 +310,8 @@ public struct ZeroKitCommandCatalog: Equatable, Sendable {
         guard let s else {
             if let def, def.switchKind == "command", !def.options.isEmpty {
                 let fallbackLabel = category == "effort" ? "Effort" : category.capitalized
-                return ResolvedSettingChip(category: category, value: nil, label: fallbackLabel, fromLive: false, definition: def)
+                return ResolvedSettingChip(category: category, value: nil, label: fallbackLabel, fromLive: false, definition: def,
+                                           placeholder: true)
             }
             return nil
         }

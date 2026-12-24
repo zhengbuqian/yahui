@@ -104,6 +104,20 @@ test("chips: the agent's value now, its label, and what a click does", () => {
   assert.equal(C.chipAction(C.chip('effort', info, null, null), true, true).kind, 'none');
 });
 
+test('a chip is drawn when it shows a value, opens something or waits for a change', () => {
+  const list = {settings: [{category: 'effort', switch: 'command', options: [{value: 'low'}, {value: 'high'}]}]};
+  const blank = C.chip('effort', {}, null, list);
+  assert.equal(C.drawn(blank, C.chipAction(blank, true, true), false), true, 'a placeholder with a menu');
+  assert.equal(C.drawn(blank, C.chipAction(blank, true, true, []), false), false, 'a placeholder the model cannot change');
+  assert.equal(C.drawn(blank, C.chipAction(blank, false, true), false), false, 'a placeholder that opens nothing now');
+  assert.equal(C.drawn(blank, C.chipAction(blank, true, true, []), true), true, 'a change on its way');
+  const fixed = C.chip('effort', {settings: [{category: 'effort', value: 'low'}]}, null, list);
+  assert.equal(C.drawn(fixed, C.chipAction(fixed, true, true, []), false), true, 'a value shown, fixed');
+  const launched = C.chip('model', {}, null, null, [{category: 'model', value: 'provider/example-model'}]);
+  assert.equal(C.drawn(launched, C.chipAction(launched, true, true), false), true, "a launch's value");
+  assert.equal(C.drawn(null, {kind: 'menu'}, false), false);
+});
+
 test('words after a setting change', () => {
   assert.equal(C.settingNote({receipt: 'delivered', result: {confirmed: true}}), null);
   assert.ok(C.settingNote({receipt: 'delivered', result: {confirmed: false}}, 'Codex').terminal);

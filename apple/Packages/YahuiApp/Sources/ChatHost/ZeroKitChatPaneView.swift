@@ -97,6 +97,8 @@ public struct ZeroKitChatPaneContent: View {
     @State private var activeChipPopover: String?
     @State private var chipFilterQuery: String = ""
     @State private var settingBusyCategory: String?
+    /// The launch the chips and the attach control stand on (`ZeroKitLaunchHold`).
+    @State private var launchHold = ZeroKitLaunchHold()
     @State private var showContextPopover = false
     @State private var showLinksPopover = false
     @State private var queuedSendAfterUpload = false
@@ -163,6 +165,9 @@ public struct ZeroKitChatPaneContent: View {
         let zoom = CGFloat(max(70, min(200, model.preferences.chatZoomPercent))) / 100.0
         return ChatColumn.boxMaxWidth(model.preferences.messageWidth, zoom: zoom)
     }
+
+    /// The pane's launch, else the ready launch it handed over to the conversation (until its own settings show).
+    private var chipLaunch: ZeroKitLaunch? { launchHold.standing(ZeroKitLaunch.parse(launchJSON)) }
 
     private var agentDisplayName: String {
         headerState.agentName ?? ZeroKitLaunch.parse(launchJSON)?.name ?? "The agent"
@@ -1011,18 +1016,10 @@ public struct ZeroKitChatPaneContent: View {
     @ViewBuilder
     private func bottomControlsBar(controller ctrl: ZeroKitChatController) -> some View {
         HStack(spacing: 8) {
-            if session?.attachmentPolicy != nil {
-                Button {
-                    if let err = attachmentManager.pickFiles(window: ctrl.composerTextView?.window, session: session) {
-                        sendError = err
-                    }
-                } label: {
-                    Image(systemName: "plus.circle")
-                        .font(.system(size: 16))
-                        .foregroundStyle(theme.color(.secondary))
+            ZeroKitAttachControl(state: attachState) {
+                if let err = attachmentManager.pickFiles(window: ctrl.composerTextView?.window, session: session) {
+                    sendError = err
                 }
-                .buttonStyle(.plain)
-                .help("Attach Files…")
             }
 
             if !headerState.links.isEmpty {
@@ -1052,6 +1049,15 @@ public struct ZeroKitChatPaneContent: View {
             .disabled(!button.enabled)
             .help(button.kind == .stop ? "Stop agent" : "Send message (Return · Shift+Return for newline)")
         }
+        .onChange(of: launchJSON, initial: true) { launchHold.see(launch: ZeroKitLaunch.parse(launchJSON), header: headerState) }
+        .onChange(of: headerState.settings) { launchHold.see(launch: ZeroKitLaunch.parse(launchJSON), header: headerState) }
+    }
+
+    /// Live while the conversation takes attachments; off in its place while a ready launch stands for the
+    /// conversation to come (not on a device that only views).
+    private var attachState: ZeroKitBoxChips.Attach {
+        let state = ZeroKitBoxChips.attach(takesAttachments: session?.attachmentPolicy != nil, header: headerState, launch: chipLaunch)
+        return state == .waiting && session?.viewOnly == true ? .none : state
     }
 
     /// The one button at the end of the box: Stop or Send, by the composer's rule (the touch box's too).
@@ -1115,20 +1121,21 @@ public struct ZeroKitChatPaneContent: View {
     }
 
     /// The setting chips and the context reading, fitted to the row's width by `ZeroKitChipFit`: a chip that opens
-    /// nothing (a read-only label) leaves whole into the "…" item, the model shortens, the effort never does.
+    /// nothing (a read-only label) leaves whole into the "…" item, the model shortens, the effort never does. Before
+    /// any conversation, a ready launch's settings are its read-only chips.
     @ViewBuilder
     private var settingChipsRow: some View {
-        let modelValue = commandCatalog?.resolvedChip(category: "model", header: headerState)?.value
-        let entries = settingCategoriesToDisplay().compactMap { cat -> ZeroKitChipEntry? in
-            guard let s = settingChipState(category: cat, activeModelValue: modelValue) else { return nil }
-            let kind: ZeroKitChipEntry.Kind = cat == "model" ? .shortens : (cat == "effort" || s.interactive ? .fixed : .label)
-            return ZeroKitChipEntry(id: cat, text: s.chip.label, kind: kind)
+        let launch = chipLaunch
+        let modelValue = ZeroKitBoxChips.chip("model", header: headerState, launch: launch, catalog: commandCatalog)?.value
+        let entries = ZeroKitChipEntry.settings(header: headerState, launch: launch, catalog: commandCatalog,
+                                                busy: settingBusyCategory) { cat in
+            settingChipState(category: cat, launch: launch, activeModelValue: modelValue)?.interactive ?? false
         }
         ZeroKitChipStrip(
             entries: entries,
-            chip: { e in settingChipButton(category: e.id, activeModelValue: modelValue) },
+            chip: { e in settingChipButton(category: e.id, launch: launch, activeModelValue: modelValue) },
             look: { e, text in
-                let s = settingChipState(category: e.id, activeModelValue: modelValue)
+                let s = settingChipState(category: e.id, launch: launch, activeModelValue: modelValue)
                 ZeroKitSettingChipLabel(text: text, interactive: s?.interactive ?? false, busy: settingBusyCategory == e.id)
             },
             hasTrailing: (headerState.windowTokens ?? 0) > 0 && headerState.usedTokens != nil,
@@ -1160,14 +1167,11 @@ public struct ZeroKitChatPaneContent: View {
         }
     }
 
-    /// A category's chip as it is now and what pressing it does.
-    private func settingChipState(category: String, activeModelValue: String?)
+    /// A category's chip as it is now and what pressing it does (a launch's chip: nothing).
+    private func settingChipState(category: String, launch: ZeroKitLaunch?, activeModelValue: String?)
         -> (chip: ZeroKitCommandCatalog.ResolvedSettingChip, action: ZeroKitCommandCatalog.ChipMenuAction, interactive: Bool)? {
-        let chip = commandCatalog?.resolvedChip(category: category, header: headerState)
-            ?? headerState.settings.first { $0.category == category }.map {
-                ZeroKitCommandCatalog.ResolvedSettingChip(category: category, value: $0.value, label: $0.label, fromLive: $0.fromLive, definition: nil)
-            }
-        guard let chip else { return nil }
+        guard let chip = ZeroKitBoxChips.chip(category, header: headerState, launch: launch, catalog: commandCatalog) else { return nil }
+        if ZeroKitBoxChips.fromLaunch(headerState, launch) { return (chip, .none(fixed: false), false) }
         let gate = ZeroKitSend.chips(composerState, headerState.capabilities)
         let action = commandCatalog?.chipAction(
             category: category,
@@ -1183,27 +1187,9 @@ public struct ZeroKitChatPaneContent: View {
         return (chip, action, interactive)
     }
 
-    private func settingCategoriesToDisplay() -> [String] {
-        var cats: [String] = []
-        var seen: Set<String> = []
-        for s in headerState.settings where seen.insert(s.category).inserted {
-            cats.append(s.category)
-        }
-        if let catalog = commandCatalog {
-            for def in catalog.settings where !seen.contains(def.category) {
-                if def.switchKind == "command" && !def.options.isEmpty {
-                    seen.insert(def.category)
-                    cats.append(def.category)
-                }
-            }
-        }
-        let rank: (String) -> Int = { $0 == "model" ? 0 : ($0 == "effort" ? 1 : 2) }
-        return cats.sorted { rank($0) < rank($1) }
-    }
-
     @ViewBuilder
-    private func settingChipButton(category: String, activeModelValue: String?) -> some View {
-        if let state = settingChipState(category: category, activeModelValue: activeModelValue) {
+    private func settingChipButton(category: String, launch: ZeroKitLaunch?, activeModelValue: String?) -> some View {
+        if let state = settingChipState(category: category, launch: launch, activeModelValue: activeModelValue) {
             let (chip, action, interactive) = state
             let isBusy = settingBusyCategory == category
             let isOpen = Binding<Bool>(

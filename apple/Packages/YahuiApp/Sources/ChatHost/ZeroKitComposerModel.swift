@@ -143,7 +143,15 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     /// the tasks. Read through an observation, so a dismissal anywhere updates the box.
     @ObservationIgnored public var dismissedOf: (() -> [String])? { didSet { watchDismissed() } }
     /// The pane's launch while the agent starts: a message sent now waits for it (`onHold`) instead of being sent.
-    public var launch: ZeroKitLaunch? { didSet { if launch != oldValue { publish() } } }
+    public var launch: ZeroKitLaunch? {
+        didSet {
+            launchHold.see(launch: launch, header: header)
+            if launch != oldValue { publish() }
+        }
+    }
+    /// The launch the chips and the attach control stand on (`ZeroKitLaunchHold`).
+    @ObservationIgnored private var launchHold = ZeroKitLaunchHold()
+    var chipLaunch: ZeroKitLaunch? { launchHold.standing(launch) }
     /// Takes a message to wait for the launch or the sign-in; false when nothing holds it.
     @ObservationIgnored public var onHold: ((String, ZeroKitHeldMessage.Until) -> Bool)?
     /// The text sent anyway to the launch (`launch.send` with `force`); false when it was not taken.
@@ -227,6 +235,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         self.header = header
         self.outbox = outbox
         self.composer = composer
+        launchHold.see(launch: launch, header: header)
         settleSetting()
         if verifyNote != nil && verifyState == nil { verifyNote = nil }
         // A new breakdown while the popover is open is read (a failed one is read again only when it is opened).
@@ -300,6 +309,10 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     }
     var dialogOpen: Bool { caps.unavailable["prompt.submit"] == "request_pending" }
     var canInterrupt: Bool { ComposerPrimaryButton.canInterrupt(sendBox, caps: caps, own: own) }
+    /// "+" is drawn off in its place (`ZeroKitBoxChips.attach`): a ready launch, no setting of the conversation yet.
+    var attachWaits: Bool {
+        policy == nil && !readOnly && ZeroKitBoxChips.attach(takesAttachments: false, header: header, launch: chipLaunch) == .waiting
+    }
     /// The draft has attachments (chips, whatever their state).
     var hasFiles: Bool { !attachments.chips.isEmpty }
     /// The conversation's limits for attachments; nil: it takes none ("+" is not offered).
@@ -440,13 +453,11 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
     }
 
     private func chipFor(_ cat: String) -> ZeroKitCommandCatalog.ResolvedSettingChip? {
-        if let c = catalog?.resolvedChip(category: cat, header: header) { return c }
-        return header.settings.first { $0.category == cat }.map {
-            ZeroKitCommandCatalog.ResolvedSettingChip(category: cat, value: $0.value, label: $0.label, fromLive: $0.fromLive, definition: nil)
-        }
+        ZeroKitBoxChips.chip(cat, header: header, launch: chipLaunch, catalog: catalog)
     }
 
     func chipAction(_ cat: String) -> ZeroKitCommandCatalog.ChipMenuAction {
+        if ZeroKitBoxChips.fromLaunch(header, chipLaunch) { return .none(fixed: false) }
         let gate = ZeroKitSend.chips(composer, caps)
         return catalog?.chipAction(category: cat, header: header, canSet: gate.canSet, canType: gate.canType && !dialogOpen,
                                    activeModelValue: activeModelValue) ?? .none(fixed: false)
@@ -456,19 +467,21 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
         chip?.definition?.options.first { $0.value == value }?.label ?? value
     }
 
-    /// The chips as they are now: model, then effort.
+    /// The chips as they are now: model, then effort; only those `ZeroKitBoxChips.drawn` keeps.
     func chipStates() -> [[String: Any]] {
         ["model", "effort"].compactMap { cat -> [String: Any]? in
             guard let ch = chipFor(cat) else { return nil }
             var label = ch.label
             let busy = settingBusy?.category == cat
+            let action = chipAction(cat)
+            guard ZeroKitBoxChips.drawn(ch, opens: ZeroKitBoxChips.opens(action), busy: busy) else { return nil }
             let failed = !busy && settingFailed == cat
             let unk = !busy && !failed && settingUnconfirmed?.category == cat
             if busy, let b = settingBusy { label = optionLabel(ch, b.value) }
             else if unk, let u = settingUnconfirmed { label = optionLabel(ch, u.value) }
             var d: [String: Any] = ["cat": cat, "label": label, "busy": busy, "failed": failed, "unconfirmed": unk,
                                     "current": NSNull(), "command": NSNull(), "note": NSNull(), "options": [Any]()]
-            switch chipAction(cat) {
+            switch action {
             case .none: d["action"] = "none"
             case .terminal(let command): d["action"] = "terminal"; d["command"] = command
             case .menu(let options, let current, let note, _):
@@ -728,7 +741,7 @@ public struct ComposerPrimaryButton: Equatable, Sendable {
             "send": ["kind": s.kind, "busy": s.busy, "halting": s.halting, "uploading": s.uploading, "progress": s.progress,
                      "enabled": !s.disabled, "label": s.label, "why": nul(s.disabled ? s.off : nil)] as [String: Any],
             "confirm": nul(anyway.map { ["text": $0.question] }),
-            "attach": ["can": policy != nil && mode == "send", "queued": queued != nil],
+            "attach": ["can": policy != nil && mode == "send", "queued": queued != nil, "waits": attachWaits],
             "commands": nul(menu().map(menuJSON)),
             "warning": nul(warningState()),
             "chips": mode == "readonly" ? [] : chipStates(),
