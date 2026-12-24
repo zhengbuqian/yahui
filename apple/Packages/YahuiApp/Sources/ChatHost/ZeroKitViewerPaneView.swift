@@ -429,7 +429,7 @@ public struct ZeroKitViewerPaneView: View {
             Button("Copy Patch") { controller.command("copyPatch", tabId: tab.id) }
             Button("Open File") { controller.command("openFile", tabId: tab.id) }
         }
-        if controller.model.isThisMac(tab.file.machineId) {
+        if controller.model?.isThisMac(tab.file.machineId) == true {
             Divider()
             Button("Reveal in Finder") { controller.command("revealInFinder", tabId: tab.id) }
             Button("Open Externally") { controller.command("openExternal", tabId: tab.id) }

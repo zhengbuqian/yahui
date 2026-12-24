@@ -162,7 +162,9 @@ public final class ZeroKitViewerController {
     private static let maxImageBytes: UInt64 = 20 * 1024 * 1024
     private static let chunkBytes: UInt64 = 262_144
 
-    public unowned let model: AppModel
+    /// The window's model, held weakly (the window owns both): a read that answers after the model is gone finds nil
+    /// and touches nothing.
+    @ObservationIgnored public private(set) weak var model: AppModel?
     public let canvasController = ZeroKitViewerCanvasController()
     @ObservationIgnored private var _media: ViewerMedia?
     public var media: ViewerMedia {
@@ -228,7 +230,7 @@ public final class ZeroKitViewerController {
 
     /// The diff layout the user chose (`unified`, `split`).
     public var diffLayout: String {
-        model.filePanel.diffLayout == "split" ? "split" : "unified"
+        model?.filePanel.diffLayout == "split" ? "split" : "unified"
     }
 
     /// Below this width a diff chosen side by side is shown unified, unless the viewer is maximised.
@@ -259,7 +261,7 @@ public final class ZeroKitViewerController {
 
     public func setDiffLayout(_ layout: String) {
         let normalized = layout == "split" ? "split" : "unified"
-        guard model.filePanel.diffLayout != normalized else { return }
+        guard let model, model.filePanel.diffLayout != normalized else { return }
         model.filePanel.diffLayout = normalized
         canvasController.invalidateLayout()
         syncFindMatches(jumpToFirst: false)
@@ -293,10 +295,11 @@ public final class ZeroKitViewerController {
         sourceTops = [:]
         pendingSourceTops = []
 
-        guard let key, let snap = Optional(model.filePanel.current), model.filePanel.key == key else {
+        guard let key, let model, model.filePanel.key == key else {
             canvasController.syncFromActiveTab(jumpToLine: nil)
             return
         }
+        let snap = model.filePanel.current
         let (rawTabs, savedActive) = snap.pageTabs()
         var restored: [ZeroKitViewerTab] = []
         for t in rawTabs {
@@ -347,6 +350,7 @@ public final class ZeroKitViewerController {
     }
 
     public func open(_ p: FilePanelStore.PendingOpen) {
+        guard let model else { return }
         if model.filePanel.pendingOpen?.serial == p.serial {
             model.filePanel.pendingOpen = nil
         }
@@ -403,7 +407,7 @@ public final class ZeroKitViewerController {
         if let active = activeTab, active.isDiff {
             beginLoad(for: active.id)
         }
-        media.follow(model.filesAPI)
+        media.follow(model?.filesAPI)
     }
 
     public func closeAll() {
@@ -651,7 +655,7 @@ public final class ZeroKitViewerController {
             do {
                 while true {
                     if Task.isCancelled || self.readSerials[tabId] != readSeq { return }
-                    let chunk = try await self.model.withFiles(machineId: file.machineId) { api in
+                    guard let chunk = try await self.model?.withFiles(machineId: file.machineId, { api in
                         try await api.filesRead(
                             machineId: file.machineId,
                             scope: file.scope,
@@ -660,7 +664,7 @@ public final class ZeroKitViewerController {
                             maxBytes: Self.chunkBytes,
                             revision: revision
                         )
-                    }
+                    }) else { return }
                     if Task.isCancelled || self.readSerials[tabId] != readSeq { return }
 
                     if offset == 0 {
@@ -769,7 +773,7 @@ public final class ZeroKitViewerController {
     }
 
     private func startWatch(tabId: String, file: FileRef) {
-        guard let handle = model.filesAPI?.watchFile(machineId: file.machineId, scope: file.scope, path: file.path) else { return }
+        guard let handle = model?.filesAPI?.watchFile(machineId: file.machineId, scope: file.scope, path: file.path) else { return }
         watchHandles[tabId] = handle
         watchTasks[tabId] = Task { @MainActor [weak self] in
             var isFirst = true
@@ -799,6 +803,7 @@ public final class ZeroKitViewerController {
             return
         }
 
+        guard let model else { return }
         if let changes = model.changesModel(machineId: file.machineId, workspaceId: ws) {
             let lid = changes.addListener { [weak self] ev in
                 guard let self, self.readSerials[tabId] == readSeq else { return }
@@ -848,7 +853,7 @@ public final class ZeroKitViewerController {
         readTasks[tabId] = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let (oldState, newState) = try await self.model.withGit(machineId: file.machineId) { git -> (SideState, SideState) in
+                guard let (oldState, newState) = try await self.model?.withGit(machineId: file.machineId, { git -> (SideState, SideState) in
                     async let oldSide: SideState = {
                         guard let old = diffRef.old else { return .absent }
                         return .loaded(try await git.readSide(machineId: file.machineId, workspaceId: ws, side: old))
@@ -858,7 +863,7 @@ public final class ZeroKitViewerController {
                         return .loaded(try await git.readSide(machineId: file.machineId, workspaceId: ws, side: new))
                     }()
                     return try await (oldSide, newSide)
-                }
+                }) else { return }
                 if Task.isCancelled || self.readSerials[tabId] != readSeq { return }
                 let cf = ChangedFile(path: file.path, oldPath: diffRef.oldPath, section: diffRef.section, status: diffRef.status,
                                      old: diffRef.old, new: diffRef.new)
@@ -991,7 +996,7 @@ public final class ZeroKitViewerController {
 
     private func setFileMessage(tabId: String, title: String, detail: String?, code: String, canRetry: Bool, file: FileRef, isClean: Bool = false) {
         guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
-        let isLocal = model.isThisMac(file.machineId)
+        let isLocal = model?.isThisMac(file.machineId) == true
         tabs[idx].content = .message(title: title, detail: detail, code: code, canRetry: canRetry, canOpenExternal: isLocal, isClean: isClean)
         if activeTabId == tabId {
             canvasController.syncFromActiveTab(jumpToLine: nil)
@@ -1021,7 +1026,7 @@ public final class ZeroKitViewerController {
 
     private func stepChangedFile(delta: Int) {
         guard let tab = activeTab, let diffRef = tab.file.diff, let ws = tab.file.scope.workspaceId,
-              let changes = model.changesModel(machineId: tab.file.machineId, workspaceId: ws) else { return }
+              let model, let changes = model.changesModel(machineId: tab.file.machineId, workspaceId: ws) else { return }
         let files = changes.files
         guard !files.isEmpty else { return }
         let cur = files.firstIndex(where: { $0.section == diffRef.section && $0.path == tab.file.path }) ?? 0
@@ -1038,7 +1043,7 @@ public final class ZeroKitViewerController {
                              old: diffRef.old, new: diffRef.new)
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if let patch = try? await self.model.changesPatch(machineId: tab.file.machineId, workspaceId: ws, file: cf) {
+            if let patch = try? await self.model?.changesPatch(machineId: tab.file.machineId, workspaceId: ws, file: cf) {
                 NSPasteboard.yahui.clearContents()
                 NSPasteboard.yahui.setString(patch.patch, forType: .string)
             }
@@ -1048,19 +1053,19 @@ public final class ZeroKitViewerController {
     private func openUnderlyingFile(for tabId: String?) {
         guard let tab = tabs.first(where: { $0.id == tabId }) ?? activeTab else { return }
         let plain = FileRef(machineId: tab.file.machineId, scope: tab.file.scope, path: tab.file.path, diff: nil)
-        model.filePanel.open(plain, line: nil, column: nil, preview: false)
+        model?.filePanel.open(plain, line: nil, column: nil, preview: false)
     }
 
     private func openExternalOrReveal(tabId: String?, reveal: Bool) {
         guard let tab = tabs.first(where: { $0.id == tabId }) ?? activeTab else { return }
-        guard model.isThisMac(tab.file.machineId) else { return }
+        guard let model, model.isThisMac(tab.file.machineId) else { return }
         let (termId, convId): (String?, String?) = {
             if case .link(let t, let c) = tab.file.scope { return (t, c) }
             return (nil, nil)
         }()
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if let r = try? await self.model.withFiles(machineId: tab.file.machineId, {
+            if let r = try? await self.model?.withFiles(machineId: tab.file.machineId, {
                 try await $0.filesResolve(machineId: tab.file.machineId, link: tab.file.path,
                                           workspaceId: tab.file.scope.workspaceId, terminalId: termId,
                                           conversationId: convId)
@@ -1143,7 +1148,7 @@ public final class ZeroKitViewerController {
         if let lid = changesListeners.removeValue(forKey: tabId),
            let tab = tabs.first(where: { $0.id == tabId }),
            let ws = tab.file.scope.workspaceId {
-            model.changesModel(machineId: tab.file.machineId, workspaceId: ws)?.removeListener(lid)
+            model?.changesModel(machineId: tab.file.machineId, workspaceId: ws)?.removeListener(lid)
         }
     }
 
@@ -1156,7 +1161,7 @@ public final class ZeroKitViewerController {
         watchHandles.removeAll()
         for (tid, lid) in changesListeners {
             if let tab = tabs.first(where: { $0.id == tid }), let ws = tab.file.scope.workspaceId {
-                model.changesModel(machineId: tab.file.machineId, workspaceId: ws)?.removeListener(lid)
+                model?.changesModel(machineId: tab.file.machineId, workspaceId: ws)?.removeListener(lid)
             }
         }
         changesListeners.removeAll()
@@ -1168,7 +1173,7 @@ public final class ZeroKitViewerController {
     /// the entry the web viewer would make for it.
     private func pushTabsSnapshot() {
         // Only into the list of the owner this viewer shows.
-        guard currentOwnerKey == model.filePanel.key else { return }
+        guard let model, currentOwnerKey == model.filePanel.key else { return }
         var top: [String: Any] = [:]
         if let s = model.filePanel.current.pageJSON, let d = s.data(using: .utf8),
            let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
@@ -1225,6 +1230,7 @@ public final class ZeroKitViewerController {
 
     /// The name of the root a file is read from: its workspace's, else its machine's.
     private func rootLabel(_ f: FileRef) -> String {
+        guard let model else { return "" }
         if case .workspace(let w) = f.scope { return model.catalog.catalog(f.machineId)?.workspace(w)?.label ?? "" }
         return model.machineName(f.machineId)
     }
@@ -1421,7 +1427,7 @@ struct ZeroKitViewerSelectionText {
 
     public func step(dt: Float, viewportPt: CGSize, now: CFTimeInterval) -> Bool {
         var active = false
-        pacing.stepBegan(enabled: viewer?.model.preferences.showFrameRate == true, target: now,
+        pacing.stepBegan(enabled: viewer?.model?.preferences.showFrameRate == true, target: now,
                          momentum: isMomentumScrollActive)
         if isMomentumScrollActive && (now - lastMomentumEventTime) > 0.10 {
             isMomentumScrollActive = false
@@ -2738,7 +2744,7 @@ struct ZeroKitViewerSelectionText {
                     return (nil, nil)
                 }()
                 Task { @MainActor in
-                    await viewer.model.openFileLink(
+                    await viewer.model?.openFileLink(
                         machineId: tab.file.machineId,
                         link: href,
                         workspaceId: tab.file.scope.workspaceId,
@@ -3086,7 +3092,7 @@ struct ZeroKitViewerSelectionText {
             wrap.target = self
             menu.addItem(wrap)
         }
-        if viewer.model.isThisMac(tab.file.machineId) {
+        if viewer.model?.isThisMac(tab.file.machineId) == true {
             menu.addItem(.separator())
             let rev = NSMenuItem(title: "Reveal in Finder", action: #selector(menuCommand(_:)), keyEquivalent: "")
             rev.representedObject = "revealInFinder"

@@ -2358,7 +2358,7 @@ struct ZeroKitChatTests {
     @MainActor
     @Test func viewerDragFromBlankSpaceSelectsFromTheNearestTextPosition() async throws {
         let source = "import Foundation\nfunc greet(name: String) -> String {\n    return name\n}"
-        // The model is kept: the viewer holds it unowned.
+        // The model is kept: the viewer holds it weakly.
         let (viewer, container, _, model) = try await Self.openViewerFile("Sources/Greet.swift", files: ["Sources/Greet.swift": source])
         defer { withExtendedLifetime(model) {} }
         let ctl = viewer.canvasController
