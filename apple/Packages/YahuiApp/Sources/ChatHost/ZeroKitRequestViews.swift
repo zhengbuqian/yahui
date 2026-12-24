@@ -293,7 +293,15 @@ struct ZeroKitRequestControls: View {
     var scrolls = false
     /// A text entry of the form holds the keyboard.
     var editing: Binding<Bool>?
+    /// The question whose typed answer took the keyboard (nil: none holds it), for the scroll view around the form
+    /// to bring it into view (`questionAnchor`).
+    var reveal: ((String?) -> Void)?
     @FocusState private var entry: String?
+
+    /// The scroll id of a question of a form answered together: the strip of `revealMargin` under it.
+    static func questionAnchor(_ question: String) -> String { "request.question." + question }
+    /// The room left under a question brought into view, so its entry does not sit flush against the keyboard.
+    static let revealMargin: CGFloat = 12
 
     private var mode: Form.Mode { requests.mode(request) }
     private var draft: Form.Draft { requests.draft(request.id) }
@@ -311,7 +319,10 @@ struct ZeroKitRequestControls: View {
                 ZeroKitRequestStatusLine(status: status, theme: theme, metrics: metrics)
             }
         }
-        .onChange(of: entry) { _, e in editing?.wrappedValue = e != nil }
+        .onChange(of: entry) { _, e in
+            editing?.wrappedValue = e != nil
+            reveal?(e.flatMap { $0.hasPrefix("q:") ? String($0.dropFirst(2)) : nil })
+        }
     }
 
     /// `control` (Submit, Send) as it is, or, while the answer it sent is on its way, the answer's mark in its place.
@@ -366,9 +377,18 @@ struct ZeroKitRequestControls: View {
     private var questionGap: CGFloat { metrics.touch ? 12 : 8 }
 
     @ViewBuilder private var questionsBody: some View {
-        let blocks = VStack(alignment: .leading, spacing: questionGap) {
-            ForEach(request.questions) { q in questionBlock(q) }
+        // Brought into view by a scroll view around the form: under each question an empty strip of `revealMargin`,
+        // its scroll target, laid in the gap to what follows (the spacing and the end give it back).
+        let margin = reveal == nil ? 0 : Self.revealMargin
+        let blocks = VStack(alignment: .leading, spacing: max(0, questionGap - margin)) {
+            ForEach(request.questions) { q in
+                VStack(alignment: .leading, spacing: 0) {
+                    questionBlock(q)
+                    if margin > 0 { Color.clear.frame(height: margin).id(Self.questionAnchor(q.id)) }
+                }
+            }
         }
+        .padding(.bottom, -margin)
         if scrolls {
             ZeroKitRequestScrollArea { blocks }
         } else {
@@ -632,6 +652,8 @@ struct ZeroKitRequestControls: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: pick)
         .disabled(busy)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("\(fieldId).row")
     }
 
     /// `text` as one paragraph: a Return typed into a field that wraps answers as Return does instead of breaking

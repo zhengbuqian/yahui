@@ -25,9 +25,16 @@ public struct ZeroKitTouchRequestDock: View {
     public var body: some View {
         Group {
             if let r = requests.pending.first {
+                // While its sheet is up the card is not drawn (it keeps its place): the sheet holds the same form, and
+                // a sheet of partial height lets what is under it show through, the card's buttons as stray marks.
+                let underSheet = requests.sheet == r.id
                 Group {
                     if requests.collapsed { folded(r) } else { open(r) }
                 }
+                .opacity(underSheet ? 0 : 1)
+                .allowsHitTesting(!underSheet)
+                .accessibilityHidden(underSheet)
+                .animation(.easeOut(duration: 0.2), value: underSheet)
                 .sheet(isPresented: Binding(get: { requests.sheet != nil }, set: { if !$0 { requests.sheet = nil } })) {
                     if let s = requests.pending.first(where: { $0.id == requests.sheet }) {
                         ZeroKitTouchRequestSheet(request: s, requests: requests, theme: theme)
@@ -135,6 +142,16 @@ struct ZeroKitTouchRequestSheet: View {
     let requests: ZeroKitRequests
     let theme: Theme
     private let metrics = ZeroKitRequestMetrics(touch: true)
+    /// The question whose typed answer holds the keyboard.
+    @State private var revealed: String?
+
+    /// The question whose entry holds the keyboard, scrolled whole into the room above it: its end (the entry) a
+    /// little above the room's bottom (`revealMargin`), so its text shows above it as far as the room allows. The
+    /// system brings only the field's line of text into view, flush with the keyboard, its row and its question cut.
+    private func reveal(_ proxy: ScrollViewProxy) {
+        guard let q = revealed else { return }
+        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(ZeroKitRequestControls.questionAnchor(q), anchor: .bottom) }
+    }
 
     var body: some View {
         let mode = requests.mode(request)
@@ -151,17 +168,23 @@ struct ZeroKitTouchRequestSheet: View {
                             .padding(.vertical, 12)
                     }
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            if ZeroKitRequestSubject.shows(request, requests, plan: false) {
-                                ZeroKitRequestSubject(request: request, requests: requests, theme: theme, metrics: metrics, onOpenPlan: nil)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 14) {
+                                if ZeroKitRequestSubject.shows(request, requests, plan: false) {
+                                    ZeroKitRequestSubject(request: request, requests: requests, theme: theme, metrics: metrics, onOpenPlan: nil)
+                                }
+                                ZeroKitRequestControls(request: request, requests: requests, theme: theme, metrics: metrics,
+                                                       reveal: { q in revealed = q; reveal(proxy) })
                             }
-                            ZeroKitRequestControls(request: request, requests: requests, theme: theme, metrics: metrics)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
+                        .scrollDismissesKeyboard(.interactively)
+                        // The keyboard arriving (or leaving) changes the room at the bottom after the entry took focus:
+                        // the question is brought into view again in the room left.
+                        .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.bottom } action: { _, _ in reveal(proxy) }
                     }
-                    .scrollDismissesKeyboard(.interactively)
                 }
             }
             .navigationTitle(Form.kicker(request, agentName: requests.agentName))

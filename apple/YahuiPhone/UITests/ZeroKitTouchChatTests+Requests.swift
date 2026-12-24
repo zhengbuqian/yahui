@@ -313,6 +313,182 @@ extension ZeroKitTouchChatTests {
         XCTAssertTrue(waitFor(5) { !self.el("request.sheet").exists && !self.el("request.dock").exists }, "the sheet and the dock leave")
     }
 
+    // MARK: The sheet's form reached whole, with the keyboard up or down
+
+    /// The sheet's element `id`, looked up inside the sheet: the dock under it has some of the same controls
+    /// (Dismiss), and XCUITest may list them while the sheet is up.
+    func sheetEl(_ id: String) -> XCUIElement {
+        el("request.sheet").descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    /// The top of the keyboard host (`inputView`: the keyboard and its bar of typing predictions; the keyboard
+    /// element starts under that bar), or the screen's bottom above the home indicator when the keyboard is down.
+    var reachBottom: CGFloat {
+        let input = app.otherElements["inputView"], kb = app.keyboards.firstMatch
+        if input.exists { return min(input.frame.minY, kb.exists ? kb.frame.minY : .infinity) }
+        return kb.exists ? kb.frame.minY : app.windows.firstMatch.frame.maxY - 34
+    }
+
+    /// The sheet's room for its form: from its bar's bottom to `reachBottom`.
+    var sheetRoom: (top: CGFloat, bottom: CGFloat) { (sheetEl("request.sheet.close").frame.maxY, reachBottom) }
+
+    /// A finger put down in the middle of the sheet's room and moved up by `by`: held at the end (no fling), or
+    /// let go moving (`flick`).
+    func dragSheet(_ by: CGFloat, flick: Bool = false) {
+        let x = app.windows.firstMatch.frame.midX, room = sheetRoom, y = (room.top + room.bottom) / 2
+        point(x, y).press(forDuration: 0.05, thenDragTo: point(x, y - by), withVelocity: flick ? .fast : .slow,
+                          thenHoldForDuration: flick ? 0 : 0.2)
+        Thread.sleep(forTimeInterval: flick ? 0.8 : 0.4)
+    }
+
+    /// The sheet's bar is near the screen's top: the sheet at full height.
+    var sheetIsFull: Bool { sheetEl("request.sheet.close").frame.minY < app.windows.firstMatch.frame.height / 4 }
+
+    /// Drags the sheet's content up a little at a time from the middle of its room until `last` stops moving: the
+    /// form's end, whatever a swipe's length. Bounded.
+    func scrollSheetToEnd(_ last: XCUIElement) {
+        var y = last.frame.minY
+        for _ in 0..<16 {
+            let room = sheetRoom
+            dragSheet(min(120, (room.bottom - room.top) / 3))
+            let now = last.frame.minY
+            if abs(now - y) < 0.5 { return }
+            y = now
+        }
+    }
+
+    /// `e` lies whole above the keyboard (or the home indicator) and takes a tap.
+    func assertReachable(_ e: XCUIElement, _ what: String) {
+        XCTAssertTrue(e.isHittable, "\(what) takes a tap")
+        XCTAssertLessThanOrEqual(e.frame.maxY, reachBottom + 0.5, "\(what) whole above the keyboard or the home indicator: \(e.frame), bottom \(reachBottom)")
+        XCTAssertGreaterThanOrEqual(e.frame.minY, sheetEl("request.sheet.close").frame.maxY, "\(what) under the sheet's bar: \(e.frame)")
+    }
+
+    /// The lapsed form's sheet opens at half height; a finger swiping up from the middle of its content pulls it to
+    /// full height, and drags there scroll the form to its end (Dismiss and Submit); with the keyboard up for the
+    /// note the end is reached again above the keyboard; Dismiss pressed there sends.
+    func testRequestLapsedFormSheetEndWithTheKeyboardUp() {
+        openRequests("lapsedform")
+        el("request.open").tap()
+        wait(el("request.sheet"), 5, "the sheet")
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertFalse(sheetIsFull, "the sheet opens at half height: \(sheetEl("request.sheet.close").frame)")
+        dragSheet(240, flick: true)
+        XCTAssertTrue(waitFor(2) { self.sheetIsFull }, "a swipe on its content pulls the sheet to full height: \(sheetEl("request.sheet.close").frame)")
+        let dismiss = sheetEl("request.option.dismiss"), submit = sheetEl("request.submit")
+        scrollSheetToEnd(dismiss)
+        assertReachable(dismiss, "Dismiss")
+        assertReachable(submit, "Submit")
+        shot("request-lapsedform-sheet-end-light")
+        let note = sheetEl("request.other.call_2/q4")
+        note.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the keyboard comes up for the note")
+        note.typeText("round corners")
+        Thread.sleep(forTimeInterval: 0.6)
+        scrollSheetToEnd(dismiss)
+        shot("request-lapsedform-sheet-keyboard-end-light")
+        assertReachable(dismiss, "Dismiss with the keyboard up")
+        assertReachable(submit, "Submit with the keyboard up")
+        dismiss.tap()
+        let a = sentAnswer()
+        XCTAssertEqual(a?["request"] as? String, "lapsedform")
+        XCTAssertEqual(a?["option"] as? String, "dismiss")
+    }
+
+    /// A typed answer's entry that takes the keyboard ends with its whole row above the keyboard host, with room
+    /// under it, and its question's text in view: the first question's Other tapped in the half-height sheet, and
+    /// the note at the end of the lapsed form tapped after one swipe on the sheet, where it is in view but low (the
+    /// system scrolls only the field's line of text into view, flush with the bar of typing predictions).
+    func testRequestSheetEntryFocusedAboveTheKeyboard() {
+        for (id, title, name) in [("request.other.call_2/q1", "Which colour should the banner use?", "first"),
+                                  ("request.other.call_2/q4", "Anything to add?", "note")] {
+            openRequests("lapsedform")
+            el("request.open").tap()
+            let sheet = wait(el("request.sheet"), 5, "the sheet")
+            Thread.sleep(forTimeInterval: 0.6)
+            if name == "note" {
+                sheet.swipeUp(velocity: .slow)
+                Thread.sleep(forTimeInterval: 0.6)
+            }
+            let field = sheetEl(id)
+            field.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the keyboard comes up for the \(name) entry")
+            Thread.sleep(forTimeInterval: 1)
+            shot("request-lapsedform-sheet-focused-\(name)-light")
+            let row = sheetEl(id + ".row").frame, bottom = reachBottom
+            XCTAssertLessThanOrEqual(row.maxY, bottom - 8, "the \(name) entry's whole row above the keyboard host with room under it: \(row), host from \(bottom)")
+            XCTAssertGreaterThanOrEqual(row.minY, sheetRoom.top, "the \(name) entry's row under the sheet's bar: \(row)")
+            let t = app.staticTexts.matching(identifier: title).allElementsBoundByIndex.last ?? app.staticTexts[title]
+            XCTAssertTrue(t.exists, "the \(name) question's text")
+            XCTAssertGreaterThanOrEqual(t.frame.minY, sheetRoom.top, "the \(name) question's text in view: \(t.frame)")
+            app.terminate()
+        }
+    }
+
+    /// The screen's pixels (RGBA) and how many there are to a point.
+    struct ScreenPixels {
+        let bytes: [UInt8], width: Int, height: Int, scale: CGFloat
+        init(_ shot: XCUIScreenshot, pointsWide: CGFloat) {
+            let cg = shot.image.cgImage!
+            width = cg.width; height = cg.height; scale = CGFloat(cg.width) / pointsWide
+            var b = [UInt8](repeating: 0, count: width * height * 4)
+            let ctx = CGContext(data: &b, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            bytes = b
+        }
+        /// The share of the pixels in `r` (points) whose blue stands clearly over their red: the link colour's tint.
+        func blueShare(_ r: CGRect) -> Double {
+            var n = 0, blue = 0
+            for y in max(0, Int(r.minY * scale))..<min(height, Int(r.maxY * scale)) {
+                for x in max(0, Int(r.minX * scale))..<min(width, Int(r.maxX * scale)) {
+                    let i = (y * width + x) * 4
+                    n += 1
+                    if Int(bytes[i + 2]) - Int(bytes[i]) > 16 { blue += 1 }
+                }
+            }
+            return n == 0 ? 0 : Double(blue) / Double(n)
+        }
+    }
+
+    /// While the sheet is up at half height the dock's card under it is not drawn: on the screen, where the dock's
+    /// Dismiss (drawn in the link colour) would show through the translucent sheet, no trace of its tint.
+    func testRequestDockCardHiddenUnderItsSheet() {
+        openRequests("lapsedform")
+        let wide = app.windows.firstMatch.frame.width
+        let dismiss = el("request.option.dismiss").frame.insetBy(dx: 4, dy: 6)
+        let drawn = ScreenPixels(XCUIScreen.main.screenshot(), pointsWide: wide).blueShare(dismiss)
+        el("request.open").tap()
+        wait(el("request.sheet"), 5, "the sheet")
+        Thread.sleep(forTimeInterval: 0.8)
+        XCTAssertFalse(sheetIsFull, "the sheet at half height")
+        XCTAssertLessThan(sheetEl("request.sheet.close").frame.maxY, dismiss.minY - 40, "the dock's Dismiss under the sheet")
+        shot("request-lapsedform-sheet-over-dock-light")
+        let under = ScreenPixels(XCUIScreen.main.screenshot(), pointsWide: wide).blueShare(dismiss)
+        print("dock tint: drawn \(drawn), under the sheet \(under), at \(dismiss)")
+        XCTAssertGreaterThan(drawn, 0.03, "the dock's Dismiss seen on the screen before the sheet: \(drawn)")
+        XCTAssertLessThan(under, drawn / 10, "no trace of the dock's Dismiss under the sheet: \(under) of \(drawn)")
+    }
+
+    /// The older form of several questions: with the keyboard up for the last question's Other, its last button
+    /// (Submit, beside Chat about this) is reached by scrolling.
+    func testRequestQuestionsSheetEndWithTheKeyboardUp() {
+        openRequests("questions")
+        el("request.open").tap()
+        wait(el("request.sheet"), 5, "the sheet")
+        Thread.sleep(forTimeInterval: 0.6)
+        let other = sheetEl("request.other.q2")
+        if !other.isHittable { scrollSheetToEnd(other) }
+        other.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the keyboard comes up")
+        other.typeText("after lunch")
+        let submit = sheetEl("request.submit"), decline = sheetEl("request.option.decline")
+        scrollSheetToEnd(submit)
+        shot("request-questions-sheet-keyboard-end-light")
+        assertReachable(submit, "Submit with the keyboard up")
+        assertReachable(decline, "Chat about this with the keyboard up")
+    }
+
     func testRequestLapsedFormDismissedFromTheDock() {
         openRequests("lapsedform")
         el("request.option.dismiss").tap()
@@ -324,7 +500,8 @@ extension ZeroKitTouchChatTests {
         XCTAssertTrue(waitFor(5) { !self.el("request.dock").exists }, "the request left")
     }
 
-    /// The lapsed cards in dark: the question in the dock, the form in the dock and in its sheet.
+    /// The lapsed cards in dark: the question in the dock, the form in the dock and in its sheet (half height over
+    /// the dock, the note taking the keyboard, the end with the keyboard up).
     func testRequestLapsedPicturesDark() {
         openRequests("lapsed", theme: "dark")
         shot("request-lapsed-dock-dark")
@@ -335,6 +512,14 @@ extension ZeroKitTouchChatTests {
         wait(el("request.sheet"), 5, "the sheet")
         Thread.sleep(forTimeInterval: 0.6)
         shot("request-lapsedform-sheet-dark")
+        el("request.sheet").swipeUp(velocity: .slow)
+        Thread.sleep(forTimeInterval: 0.6)
+        sheetEl("request.other.call_2/q4").tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the keyboard comes up for the note")
+        Thread.sleep(forTimeInterval: 1)
+        shot("request-lapsedform-sheet-focused-note-dark")
+        scrollSheetToEnd(sheetEl("request.option.dismiss"))
+        shot("request-lapsedform-sheet-keyboard-end-dark")
     }
 
     /// Each kind in dark: the dock, the plan sheet, the questions sheet, the entry with the keyboard up, the address.
