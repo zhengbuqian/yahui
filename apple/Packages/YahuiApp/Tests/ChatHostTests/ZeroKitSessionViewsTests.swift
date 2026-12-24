@@ -47,8 +47,11 @@ private final class SessionConversation: ConversationHandle, @unchecked Sendable
         ContentChunkValue(data: Data(), nextOffset: 0, eof: true, size: 0)
     }
     func outbox() -> [OutboxEntryValue] { locked { outboxValue } }
+    /// Runs while a send is on its way (after the client tracked it, before its receipt).
+    var whileSending: (@MainActor (String) async -> Void)?
     func sendPrompt(_ text: String) async throws -> SentValue {
         locked { sentTexts.append(text) }
+        if let whileSending { await whileSending(text) }
         return SentValue(commandId: "c\(locked { sentTexts.count })", receipt: "delivered")
     }
     func sendPrompt(_ text: String, attachments: [String], force: Bool) async throws -> SentValue {
@@ -626,6 +629,36 @@ struct ZeroKitSessionViewsTests {
     }
 
     // MARK: - Queued at the agent
+
+    /// A setting chip whose choice is made in the agent's own picker types the picker's command: that command is not a
+    /// message of the user, so no bubble stands for it, neither while it is on its way nor after its delivery
+    /// report; a prompt the user sends still has its bubble.
+    @Test func aPickerCommandIsNeverABubble() async throws {
+        let f = try Fixture(rows: 2)
+        let pending = OutboxEntryValue(commandId: "c1", kind: "prompt.submit", text: "/model", receipt: "pending")
+        final class Rows { var ids: [String] = [] }
+        let onItsWay = Rows()
+        f.conversation.whileSending = { _ in
+            f.conversation.setOutbox([pending])
+            await f.session.check("c1")
+            _ = try? f.settle()
+            onItsWay.ids = f.controller.cachedRows.map(\.id)
+        }
+        f.controller.composer.onPicker?("/model")
+        await f.wait("the picker's command sent") { f.conversation.sent == ["/model"] && !onItsWay.ids.isEmpty }
+        #expect(!onItsWay.ids.contains { $0.hasPrefix("sent:") }, "on its way: \(onItsWay.ids)")
+        // Delivered, the entry still held until the client settles it.
+        f.conversation.setOutbox([OutboxEntryValue(commandId: "c1", kind: "prompt.submit", text: "/model", receipt: "delivered")])
+        await f.session.check("c1")
+        _ = try f.settle()
+        #expect(!f.controller.cachedRows.contains { $0.id.hasPrefix("sent:") }, "delivered: \(f.controller.cachedRows.map(\.id))")
+        // A prompt of the user's own, sent the same way: its bubble.
+        f.conversation.whileSending = nil
+        f.conversation.setOutbox([OutboxEntryValue(commandId: "c2", kind: "prompt.submit", text: "Run the tests", receipt: "delivered")])
+        await f.session.check("c2")
+        _ = try f.settle()
+        #expect(f.controller.cachedRows.contains { $0.id == "sent:c2" })
+    }
 
     /// The messages the agent holds are user bubbles at the conversation's end, after the recorded transcript and the
     /// working line, in the order held, each with Edit and Send now as the capabilities offer on the line under it;

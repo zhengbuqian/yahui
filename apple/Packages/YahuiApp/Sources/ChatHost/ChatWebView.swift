@@ -707,10 +707,10 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
                 self?.call("yahuiChat.gapRetryResult(\(Self.js(id)), \(j ?? "null"))")
             }
         case "pickerInTerminal":
-            // A chip whose setting is chosen in the agent's own picker: its command is typed, the terminal shown.
+            // A chip whose setting is chosen in the agent's own picker: its command is typed (not a message: no bubble), the terminal shown.
             guard let s = session, let text = m["text"] as? String else { return }
             Task { @MainActor [weak self] in
-                let r = await s.send(text)
+                let r = await s.sendCommand(text)
                 guard let self else { return }
                 if r.receipt == "refused" {
                     self.call("yahuiChat.settingResult(\(Self.jsonAny(["receipt": "refused", "reason": r.reason as Any, "message": r.message as Any])))")

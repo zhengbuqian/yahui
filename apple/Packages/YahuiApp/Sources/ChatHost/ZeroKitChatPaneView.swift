@@ -1492,7 +1492,7 @@ public struct ZeroKitChatPaneContent: View {
     private func runPickerInTerminal(_ cmd: String) {
         guard let session else { return }
         Task { @MainActor in
-            let r = await session.send(cmd)
+            let r = await session.sendCommand(cmd)
             if r.receipt == "refused" {
                 sendError = ZeroKitCommandCatalog.reasonDescription(r.reason, agentName: agentDisplayName, fallback: r.message).text
             } else {

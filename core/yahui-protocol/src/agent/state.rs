@@ -680,13 +680,12 @@ fn holds_lines(m: &UserMessage, want: &str) -> bool {
 ///   holding or showing it, `unseen` (dismissable; "worked": this client
 ///   saw it working, or the record shows a turn that began after the send
 ///   and ended);
-///   a delivered command ([`is_command_text`]) records no user message: it
-///   settles into the agent's own command row for it (a `CommandEcho` of
-///   the same command recorded after it: Codex's `/goal`, Claude Code's
-///   local commands), which keeps the trace; for a command the agent
-///   records no row for, it leaves once the agent shows other evidence
-///   (anything recorded after it, or it worked and waits again). A
-///   delivered setting change leaves at once (the chat shows its effect);
+///   a delivered command ([`is_command_text`]) records no user message and
+///   leaves at once; an unconfirmed one settles into the agent's own
+///   command row for it (a `CommandEcho` of the same command recorded after
+///   it: Codex's `/goal`, Claude Code's local commands), or leaves once the
+///   agent records anything after it. A delivered setting change leaves at
+///   once (the chat shows its effect);
 /// - a delivered stop stays while the agent still works;
 /// - an answer stays until it was not sent or the agent stops asking;
 /// - a refused intent stays until dismissed ("Not delivered");
@@ -915,11 +914,16 @@ impl Outbox {
                         .is_some_and(|r| r.outcome == AnswerOutcome::NotSent);
                     !not_sent && state.is_pending(a.request_id.as_str())
                 }
-                // A command the agent records no row for leaves on its other evidence: the
-                // agent recorded something after it, or worked and waits again.
+                // A command leaves once delivered: the agent records no user
+                // message for it, and many commands (a picker closed without
+                // a choice, a panel) leave no trace at all, so nothing later
+                // could settle it.
+                (AgentIntent::Prompt(p), Some(CommandState::Submitted)) if is_command_text(&p.text) && e.unconfirmed.is_none() => false,
+                // Unconfirmed (delivery not known): it leaves on the agent's
+                // evidence: its command row, or anything recorded after it.
                 (AgentIntent::Prompt(p), Some(CommandState::Submitted)) if is_command_text(&p.text) => {
                     let later = state.item_values().any(|it| after_sent(&e.after, &generation, it) && !claimed.contains(&it.id));
-                    e.shown_by.is_none() && !later && !(e.saw_working && !working)
+                    e.shown_by.is_none() && !later
                 }
                 (AgentIntent::Prompt(_), Some(CommandState::Submitted)) => e.shown_by.is_none(),
                 (AgentIntent::Setting(_), Some(CommandState::Submitted)) => false,

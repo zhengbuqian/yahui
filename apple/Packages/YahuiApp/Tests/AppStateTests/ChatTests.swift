@@ -231,6 +231,27 @@ struct ChatTests {
         #expect(pushes.last == .closed("runtime_offline"), "a page reloaded: again")
     }
 
+    /// A command a chip sends for the user is no entry of any view's outbox: delivered, it stays out while the client
+    /// still holds it; refused, it is dismissed (the chip says the reason). Other entries are pushed as they are.
+    @Test func aChipCommandIsNotInTheViewsOutbox() async throws {
+        let fake = FakeConversation()
+        let s = ChatSession(machineId: "m", conversationId: "c", handle: fake)
+        var pushes: [ChatPush] = []
+        s.sink = { pushes.append($0) }
+        let other = OutboxEntryValue(commandId: "c0", kind: "prompt.submit", text: "/model", receipt: "delivered")
+        // (The fake's send names the entry `c1`; it is held when the receipt comes.)
+        fake.box = [other, OutboxEntryValue(commandId: "c1", kind: "prompt.submit", text: "/model", receipt: "delivered")]
+        let r = await s.sendCommand("/model")
+        #expect(r.receipt == "delivered")
+        pushes = []
+        await s.check("c1")
+        #expect(pushes == [.outbox([other])], "the user's own /model stays, the chip's does not")
+        #expect(s.outbox == [other])
+        fake.box = []
+        let refused = await s.sendCommand("/quit")
+        #expect(refused.receipt == "refused" && fake.dismissed == ["c1"])
+    }
+
     @Test func sessionPushesOnlyWhatChanged() async throws {
         let fake = FakeConversation()
         fake.head = ConversationHeaderValue(conversationId: "c", agentKind: "claude", generation: "g1", revision: "1")

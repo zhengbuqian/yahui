@@ -1164,7 +1164,7 @@ import simd
         composer.onPicker = { [weak self] command in
             guard let self, let session = self.session else { return }
             Task { @MainActor [weak self] in
-                let r = await session.send(command)
+                let r = await session.sendCommand(command)
                 guard let self, r.receipt != "refused", let model = self.model else { return }
                 model.showTerminal(self.machineId, self.paneId)
             }

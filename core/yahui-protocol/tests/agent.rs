@@ -1156,60 +1156,64 @@ fn command_patch(st: &ConversationState, id: &str, position: &str, name: &str, a
     p
 }
 
-/// `/goal …` sent from the composer (Codex writes no user message for it,
-/// only its own record of the command, read as a command row): the entry
-/// stays until that row, then leaves with the row named (its trace).
+/// A delivered command leaves the outbox at once (03.03 §9: the agent
+/// records no user message for it): `/model` opens a picker that is closed
+/// without a choice (nothing recorded, no work), `/goal …` gets a command
+/// row later. Neither waits for anything.
 #[test]
-fn outbox_command_settles_into_the_agents_command_row() {
+fn outbox_delivered_command_leaves_at_once() {
     let mut st = small();
+    st.apply_patch(&live_patch(&st, "idle", &[])).unwrap();
     let mut ob = Outbox::default();
+    ob.track(CommandId::new("m1"), prompt("/model"), &st);
     ob.track(CommandId::new("g1"), prompt("/goal Say the word fig once."), &st);
+    ob.settle(&st);
+    assert_eq!(ob.get("m1").unwrap().receipt(), Receipt::Pending, "on its way: it stays");
+    ob.on_command(&delivered("m1", PROMPT_SUBMIT));
     ob.on_command(&delivered("g1", PROMPT_SUBMIT));
-    ob.settle(&st);
-    assert_eq!(ob.get("g1").unwrap().receipt(), Receipt::Delivered, "delivered, not yet recorded: it stays");
-    // Another command's row is not its record (it is evidence the agent went on: it leaves, unnamed).
-    st.apply_patch(&command_patch(&st, "c:1", "910", "/model", "")).unwrap();
-    ob.settle(&st);
+    assert!(ob.settle(&st));
+    assert!(ob.get("m1").is_none(), "delivered, nothing recorded, no work: gone");
     assert!(ob.get("g1").is_none());
-    assert_eq!(ob.shown("g1"), None);
 }
 
+/// An unconfirmed command (the client stopped following it before its
+/// record was final) settles into the agent's own command row for it, which
+/// names it; another command's row is evidence the agent went on (it
+/// leaves, unnamed).
 #[test]
-fn outbox_command_row_names_the_settled_command() {
+fn outbox_unconfirmed_command_settles_into_the_agents_command_row() {
     let mut st = small();
     let mut ob = Outbox::default();
     ob.track(CommandId::new("g1"), prompt("/goal Say the word fig once."), &st);
-    ob.on_command(&delivered("g1", PROMPT_SUBMIT));
+    ob.track(CommandId::new("g2"), prompt("/goal Say the word plum once."), &st);
+    assert!(ob.unconfirmed("g1", "source_lost"));
     ob.settle(&st);
+    assert!(ob.get("g1").is_some(), "no evidence yet: it stays");
     st.apply_patch(&command_patch(&st, "c:9", "920", "/goal", "Say the word fig once.")).unwrap();
     ob.settle(&st);
     assert!(ob.get("g1").is_none());
     assert_eq!(ob.shown("g1").map(|i| i.as_str()), Some("c:9"));
+    assert!(ob.unconfirmed("g2", "source_lost"));
+    st.apply_patch(&command_patch(&st, "c:10", "930", "/model", "")).unwrap();
+    ob.settle(&st);
+    assert!(ob.get("g2").is_none());
+    assert_eq!(ob.shown("g2"), None);
 }
 
-/// A command the agent records no row for leaves on the agent's other
-/// evidence: something recorded after it, or a turn it worked and ended.
+/// An unconfirmed command the agent records no row for leaves on the
+/// agent's other evidence: something recorded after it.
 #[test]
-fn outbox_command_without_a_row_leaves_on_other_evidence() {
+fn outbox_unconfirmed_command_without_a_row_leaves_on_other_evidence() {
     let mut st = small();
     st.apply_patch(&live_patch(&st, "idle", &[])).unwrap();
     let mut ob = Outbox::default();
     ob.track(CommandId::new("s1"), prompt("/status"), &st);
-    ob.on_command(&delivered("s1", PROMPT_SUBMIT));
+    assert!(ob.unconfirmed("s1", "source_lost"));
     ob.settle(&st);
-    assert!(ob.get("s1").is_some(), "no evidence yet: it stays (Delivered)");
+    assert!(ob.get("s1").is_some(), "no evidence yet: it stays");
     st.apply_patch(&user_patch(&st, "i9", "930", "next question", None)).unwrap();
     ob.settle(&st);
     assert!(ob.get("s1").is_none());
-    // Worked and waits again.
-    ob.track(CommandId::new("s2"), prompt("/compact"), &st);
-    ob.on_command(&delivered("s2", PROMPT_SUBMIT));
-    st.apply_patch(&live_patch(&st, "working", &[])).unwrap();
-    ob.settle(&st);
-    assert!(ob.get("s2").is_some());
-    st.apply_patch(&live_patch(&st, "idle", &[])).unwrap();
-    ob.settle(&st);
-    assert!(ob.get("s2").is_none());
 }
 
 #[test]

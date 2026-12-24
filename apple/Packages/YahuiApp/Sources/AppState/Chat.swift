@@ -598,7 +598,7 @@ public enum ChatPush: Equatable, Sendable {
                                        agentName: h.agentName.map(Self.displayName) ?? Self.displayName(h.agentKind))
             handler(.composer(c))
         }
-        handler(.outbox(handle.outbox()))
+        handler(.outbox(visibleOutbox()))
         if loadingEarlier { handler(.loading(true, error: nil)) }
         if let closedReason { handler(.closed(closedReason)) }
     }
@@ -626,6 +626,15 @@ public enum ChatPush: Equatable, Sendable {
     private var lastComposer: ComposerState?
     /// The files the loaded items attach (image and file blocks' `path`), by item id.
     private var attached: [String: [String]] = [:]
+    /// `sendCommand`'s entries by command id, and its sends whose id is not known yet.
+    private var quiet: Set<String> = []
+    private var quietSends: [QuietSend] = []
+    private final class QuietSend {
+        let text: String
+        /// The outbox's entries before the send: a new entry with its text is its own.
+        let before: Set<String>
+        init(text: String, before: Set<String>) { self.text = text; self.before = before }
+    }
 
     public init(machineId: String, conversationId: String, handle: any ConversationHandle) {
         self.machineId = machineId; self.conversationId = conversationId; self.handle = handle
@@ -640,7 +649,7 @@ public enum ChatPush: Equatable, Sendable {
         }
     }
 
-    public var outbox: [OutboxEntryValue] { handle.outbox() }
+    public var outbox: [OutboxEntryValue] { visibleOutbox() }
 
     /// Whether it holds the conversation (a snapshot was read): what it holds stays readable while the machine
     /// can't be reached.
@@ -721,7 +730,7 @@ public enum ChatPush: Equatable, Sendable {
         // The reset emptied the view's outbox too: what the handle holds again, as a replay ends (no outbox
         // signal may come until the next entry changes).
         if restarted {
-            emit(.outbox(handle.outbox()))
+            emit(.outbox(visibleOutbox()))
             if loadingEarlier { emit(.loading(true, error: nil)) }
         }
         pushComposer()
@@ -770,7 +779,7 @@ public enum ChatPush: Equatable, Sendable {
     /// view has its reason once this push is out), so it leaves the outbox
     /// here instead of waiting for a Dismiss: the card follows the agent.
     private func pushOutbox() {
-        let o = handle.outbox()
+        let o = visibleOutbox()
         emit(.outbox(o))
         for e in o where e.kind == "request.answer" && e.receipt == "refused" { handle.dismiss(commandId: e.commandId) }
     }
@@ -790,7 +799,7 @@ public enum ChatPush: Equatable, Sendable {
         generation = nil
         lastComposer = nil
         if header != nil || handle.header() != nil { refresh() }
-        emit(.outbox(handle.outbox()))
+        emit(.outbox(visibleOutbox()))
         if loadingEarlier { emit(.loading(true, error: nil)) }
         // The watch ended: a page made again says why instead of loading forever.
         if let closedReason { emit(.closed(closedReason)) }
@@ -861,7 +870,7 @@ public enum ChatPush: Equatable, Sendable {
         do {
             let r = force ? try await handle.sendPrompt(text, attachments: attachments, force: true)
                 : attachments.isEmpty ? try await handle.sendPrompt(text) : try await handle.sendPrompt(text, attachments: attachments)
-            emit(.outbox(handle.outbox()))
+            emit(.outbox(visibleOutbox()))
             return SendReceipt(r)
         } catch let e as ChatSendError {
             return SendReceipt(receipt: "refused", reason: e.code, message: e.message)
@@ -870,11 +879,38 @@ public enum ChatPush: Equatable, Sendable {
         }
     }
 
+    /// A command a control of the chat sends for the user (a setting chip's `terminal_command`, 03.03 §9), not a
+    /// message of the user: its outbox entry is never pushed to a view, from the moment it is tracked (before the
+    /// submission returns its id: the entry this send added, by its text) until it leaves; a refused one is
+    /// dismissed here (the caller says the reason).
+    public func sendCommand(_ text: String) async -> SendReceipt {
+        let send = QuietSend(text: text, before: Set(handle.outbox().map(\.commandId)))
+        quietSends.append(send)
+        let r = await self.send(text)
+        quietSends.removeAll { $0 === send }
+        if let id = r.commandId {
+            if r.receipt == "refused" { handle.dismiss(commandId: id) } else { quiet.insert(id) }
+        }
+        pushOutbox()
+        return r
+    }
+
+    /// The outbox a view draws: without the entries of `sendCommand`.
+    private func visibleOutbox() -> [OutboxEntryValue] {
+        let all = handle.outbox()
+        quiet.formIntersection(all.map(\.commandId))
+        guard !quiet.isEmpty || !quietSends.isEmpty else { return all }
+        return all.filter { e in
+            !quiet.contains(e.commandId)
+                && !quietSends.contains { $0.text == e.text && e.kind == "prompt.submit" && !$0.before.contains(e.commandId) }
+        }
+    }
+
     /// "Send anyway" on a refused entry whose refusal may be overridden: a new command with `force` in its place.
     public func sendAnyway(_ commandId: String) async -> SendReceipt {
         do {
             let r = try await handle.sendAnyway(commandId: commandId)
-            emit(.outbox(handle.outbox()))
+            emit(.outbox(visibleOutbox()))
             return SendReceipt(r)
         } catch let e as ChatSendError {
             return SendReceipt(receipt: "refused", reason: e.code, message: e.message)
@@ -886,7 +922,7 @@ public enum ChatPush: Equatable, Sendable {
     public func stop() async -> (receipt: String, reason: String?, message: String?) {
         do {
             let r = try await handle.stop()
-            emit(.outbox(handle.outbox()))
+            emit(.outbox(visibleOutbox()))
             return (r.receipt, r.reason, r.message)
         } catch let e as ChatSendError {
             return ("refused", e.code, e.message)
@@ -899,7 +935,7 @@ public enum ChatPush: Equatable, Sendable {
     public func steer() async -> (receipt: String, reason: String?, message: String?) {
         do {
             let r = try await handle.steer()
-            emit(.outbox(handle.outbox()))
+            emit(.outbox(visibleOutbox()))
             return (r.receipt, r.reason, r.message)
         } catch let e as ChatSendError {
             return ("refused", e.code, e.message)
@@ -914,7 +950,7 @@ public enum ChatPush: Equatable, Sendable {
     public func editQueued(_ text: String) async -> (receipt: String, reason: String?, message: String?, taken: [TakenBackValue]) {
         do {
             let (r, taken) = try await handle.editQueued(text: text)
-            emit(.outbox(handle.outbox()))
+            emit(.outbox(visibleOutbox()))
             return (r.receipt, r.reason, r.message, r.receipt == "delivered" ? taken : [])
         } catch let e as ChatSendError {
             return ("refused", e.code, e.message, [])
@@ -985,16 +1021,16 @@ public enum ChatPush: Equatable, Sendable {
         defer { pushOutbox() }
         do { try await handle.resolve(commandId: id); return nil } catch let e as ChatSendError { return e.code } catch { return "not_sent" }
     }
-    public func dismiss(_ id: String) { handle.dismiss(commandId: id); emit(.outbox(handle.outbox())) }
+    public func dismiss(_ id: String) { handle.dismiss(commandId: id); emit(.outbox(visibleOutbox())) }
 
     /// "Retry" (Couldn't confirm delivery): the same text and attachments as a new command; the receipt and that command.
     public func retry(_ id: String) async -> (receipt: String, reason: String?, message: String?, commandId: String?) {
         do {
             let r = try await handle.retry(commandId: id)
-            emit(.outbox(handle.outbox()))
+            emit(.outbox(visibleOutbox()))
             return (r.receipt, r.reason, r.message, r.commandId)
         } catch let e as ChatSendError {
-            emit(.outbox(handle.outbox()))
+            emit(.outbox(visibleOutbox()))
             return ("refused", e.code, e.message, nil)
         } catch {
             return ("refused", "not_sent", "\(error)", nil)
