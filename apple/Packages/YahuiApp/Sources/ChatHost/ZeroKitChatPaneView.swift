@@ -1031,40 +1031,6 @@ public struct ZeroKitChatPaneContent: View {
 
             settingChipsRow
 
-            if let used = headerState.usedTokens, let win = headerState.windowTokens, win > 0 {
-                let pct = Int((Double(used) / Double(win) * 100.0).rounded())
-                let est = headerState.windowEstimated ? "~" : ""
-                Button {
-                    showContextPopover.toggle()
-                    if showContextPopover {
-                        breakdownModel.loadIfNeeded(ref: headerState.breakdown, windowTokens: win, session: session)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        ZStack {
-                            Circle()
-                                .stroke(theme.color(.line), lineWidth: 1.5)
-                            Circle()
-                                .trim(from: 0, to: min(1.0, max(0.0, Double(used) / Double(win))))
-                                .stroke(pct >= 85 ? theme.color(.danger) : theme.color(.link),
-                                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                        }
-                        .frame(width: 11, height: 11)
-                        Text("\(est)\(pct)%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(theme.color(.secondary))
-                    }
-                }
-                .buttonStyle(.plain)
-                .help("Context \(ZeroKitContextBreakdownModel.formatTokens(used)) / \(est)\(ZeroKitContextBreakdownModel.formatTokens(win))")
-                .popover(isPresented: $showContextPopover, arrowEdge: .top) {
-                    contextPopoverView(used: used, window: win, est: est)
-                }
-            }
-
-            Spacer(minLength: 0)
-
             let button = primaryButton
             Button {
                 if button.kind == .stop { stopAgent() } else { submitPrompt(controller: ctrl, force: false) }
@@ -1148,15 +1114,73 @@ public struct ZeroKitChatPaneContent: View {
         }
     }
 
+    /// The setting chips and the context reading, fitted to the row's width by `ZeroKitChipFit`: a chip that opens
+    /// nothing (a read-only label) leaves whole into the "…" item, the model shortens, the effort never does.
     @ViewBuilder
     private var settingChipsRow: some View {
         let modelValue = commandCatalog?.resolvedChip(category: "model", header: headerState)?.value
-        let categories = settingCategoriesToDisplay()
-        HStack(spacing: 6) {
-            ForEach(categories, id: \.self) { cat in
-                settingChipButton(category: cat, activeModelValue: modelValue)
+        let entries = settingCategoriesToDisplay().compactMap { cat -> ZeroKitChipEntry? in
+            guard let s = settingChipState(category: cat, activeModelValue: modelValue) else { return nil }
+            let kind: ZeroKitChipEntry.Kind = cat == "model" ? .shortens : (cat == "effort" || s.interactive ? .fixed : .label)
+            return ZeroKitChipEntry(id: cat, text: s.chip.label, kind: kind)
+        }
+        ZeroKitChipStrip(
+            entries: entries,
+            chip: { e in settingChipButton(category: e.id, activeModelValue: modelValue) },
+            look: { e, text in
+                let s = settingChipState(category: e.id, activeModelValue: modelValue)
+                ZeroKitSettingChipLabel(text: text, interactive: s?.interactive ?? false, busy: settingBusyCategory == e.id)
+            },
+            hasTrailing: (headerState.windowTokens ?? 0) > 0 && headerState.usedTokens != nil,
+            trailing: { withText in contextReading(showsText: withText) },
+            trailingLook: { withText in
+                ZeroKitContextRingLabel(used: headerState.usedTokens ?? 0, window: max(1, headerState.windowTokens ?? 1),
+                                        estimated: headerState.windowEstimated, showsText: withText)
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func contextReading(showsText: Bool) -> some View {
+        if let used = headerState.usedTokens, let win = headerState.windowTokens, win > 0 {
+            let est = headerState.windowEstimated ? "~" : ""
+            Button {
+                showContextPopover.toggle()
+                if showContextPopover {
+                    breakdownModel.loadIfNeeded(ref: headerState.breakdown, windowTokens: win, session: session)
+                }
+            } label: {
+                ZeroKitContextRingLabel(used: used, window: win, estimated: headerState.windowEstimated, showsText: showsText)
+            }
+            .buttonStyle(.plain)
+            .help("Context \(ZeroKitContextBreakdownModel.formatTokens(used)) / \(est)\(ZeroKitContextBreakdownModel.formatTokens(win))")
+            .popover(isPresented: $showContextPopover, arrowEdge: .top) {
+                contextPopoverView(used: used, window: win, est: est)
             }
         }
+    }
+
+    /// A category's chip as it is now and what pressing it does.
+    private func settingChipState(category: String, activeModelValue: String?)
+        -> (chip: ZeroKitCommandCatalog.ResolvedSettingChip, action: ZeroKitCommandCatalog.ChipMenuAction, interactive: Bool)? {
+        let chip = commandCatalog?.resolvedChip(category: category, header: headerState)
+            ?? headerState.settings.first { $0.category == category }.map {
+                ZeroKitCommandCatalog.ResolvedSettingChip(category: category, value: $0.value, label: $0.label, fromLive: $0.fromLive, definition: nil)
+            }
+        guard let chip else { return nil }
+        let gate = ZeroKitSend.chips(composerState, headerState.capabilities)
+        let action = commandCatalog?.chipAction(
+            category: category,
+            header: headerState,
+            canSet: gate.canSet,
+            canType: gate.canType,
+            activeModelValue: activeModelValue
+        ) ?? .none(fixed: false)
+        let interactive: Bool = switch action {
+        case .none: false
+        case .menu, .terminal: true
+        }
+        return (chip, action, interactive)
     }
 
     private func settingCategoriesToDisplay() -> [String] {
@@ -1179,19 +1203,8 @@ public struct ZeroKitChatPaneContent: View {
 
     @ViewBuilder
     private func settingChipButton(category: String, activeModelValue: String?) -> some View {
-        let chip = commandCatalog?.resolvedChip(category: category, header: headerState)
-            ?? headerState.settings.first { $0.category == category }.map {
-                ZeroKitCommandCatalog.ResolvedSettingChip(category: category, value: $0.value, label: $0.label, fromLive: $0.fromLive, definition: nil)
-            }
-        if let chip {
-            let gate = ZeroKitSend.chips(composerState, headerState.capabilities)
-            let action = commandCatalog?.chipAction(
-                category: category,
-                header: headerState,
-                canSet: gate.canSet,
-                canType: gate.canType,
-                activeModelValue: activeModelValue
-            ) ?? .none(fixed: false)
+        if let state = settingChipState(category: category, activeModelValue: activeModelValue) {
+            let (chip, action, interactive) = state
             let isBusy = settingBusyCategory == category
             let isOpen = Binding<Bool>(
                 get: { activeChipPopover == category },
@@ -1205,10 +1218,6 @@ public struct ZeroKitChatPaneContent: View {
                     }
                 }
             )
-            let interactive: Bool = switch action {
-            case .none: false
-            case .menu, .terminal: true
-            }
 
             Button {
                 switch action {
@@ -1222,25 +1231,7 @@ public struct ZeroKitChatPaneContent: View {
                     break
                 }
             } label: {
-                HStack(spacing: 3) {
-                    if isBusy {
-                        ProgressView().controlSize(.mini)
-                    }
-                    Text(chip.label)
-                        .font(.caption)
-                        .lineLimit(1)
-                    if interactive && !isBusy {
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                    }
-                }
-                .foregroundStyle(interactive ? theme.color(.text) : theme.color(.secondary))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    interactive ? theme.color(.code).opacity(0.65) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                )
+                ZeroKitSettingChipLabel(text: chip.label, interactive: interactive, busy: isBusy)
             }
             .buttonStyle(.plain)
             .disabled(!interactive || isBusy)
