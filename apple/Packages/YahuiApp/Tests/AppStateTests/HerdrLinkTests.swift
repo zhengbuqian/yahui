@@ -62,6 +62,17 @@ import Testing
         #expect(HerdrAddressRules.parts("machine-a:w1G:t1:p2") == ["machine-a", "w1G", "t1", "p2"])
     }
 
+    /// Herdr's IDs after `w`, `t`, `p` may start with a capital letter (the tenth tab is `tA`, pane 92 is `p2T`).
+    @Test func idsWithLettersResolve() {
+        let cats = Self.catalogs + [CatalogSnapshot(machineId: "m1", panes: [Self.pane("p6", "e", "te", "w11:tF:p2T"),
+                                                                             Self.pane("p7", "e", "tz", "w11:tA:pZ")])]
+        #expect(Self.resolve("machine-a:w11:tF:p2T", catalogs: cats) == Self.at("m1", "e", "te", "p6"))
+        #expect(Self.resolve("w11:tF:p2T", catalogs: cats) == Self.at("m1", "e", "te", "p6"))
+        #expect(Self.resolve("tF:p2T", workspace: "e", catalogs: cats) == Self.at("m1", "e", "te", "p6"))
+        #expect(Self.resolve("tA:pZ", workspace: "e", catalogs: cats) == Self.at("m1", "e", "tz", "p7"))
+        #expect(Self.resolve("tF:p2t", workspace: "e", catalogs: cats) == .none, "Herdr's IDs have no lower case")
+    }
+
     @Test func severalPanes() {
         let twin = HerdrAddressMachine(id: "m3", label: "other", herdrName: "machine-a")
         let cats = Self.catalogs + [CatalogSnapshot(machineId: "m3", panes: [Self.pane("p5", "d", "td", "w1G:t1:p2")])]

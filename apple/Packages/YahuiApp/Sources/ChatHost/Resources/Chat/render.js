@@ -158,13 +158,15 @@
   // ------------------------------------------------------------------
   // Herdr addresses in the text of a user's or an agent's message: `machine:workspace:tab:pane`,
   // `workspace:tab:pane` or `tab:pane`, written as Copy Herdr Address writes them (Herdr's own IDs:
-  // `machine-a:w1:t2:p3`). Recognised by their shape alone (the page knows no machines and no catalog):
-  // not inside a word, a URL or a path, not in a fenced code block; a code span that holds one address and
-  // nothing else is one too. Drawn as a link (`.lk-herdr`); a click posts `herdrAddress {address}` and the
+  // `machine-a:w1:t2:p3`, `machine-a:w11:tF:p2T`: each number after `w`, `t`, `p` in Herdr's alphabet of digits
+  // and capital letters without I, L, O, U, never lower case). Recognised by their shape alone (the page knows no
+  // machines and no catalog): not inside a word, a URL or a path, not in a fenced code block; a code span that
+  // holds one address and nothing else is one too. Drawn as a link (`.lk-herdr`); a click posts `herdrAddress {address}` and the
   // host finds the pane, missing parts taken from the pane the page shows.
 
   const HERDR_NAME = '[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?';
-  const HERDR_ADDR = `(?:(?:${HERDR_NAME}:)?w[0-9][A-Za-z0-9]*:)?t[0-9][A-Za-z0-9]*:p[0-9][A-Za-z0-9]*`;
+  const HERDR_ID = '[0-9A-HJKMNP-TV-Z]+';
+  const HERDR_ADDR = `(?:(?:${HERDR_NAME}:)?w${HERDR_ID}:)?t${HERDR_ID}:p${HERDR_ID}`;
   // Not part of a longer word, number, URL, path, address or e-mail on either side (a sentence's full stop may follow).
   const HERDR_BEFORE = '(?<![A-Za-z0-9_.:/@\\\\~-])', HERDR_AFTER = '(?![A-Za-z0-9_:/@\\\\~-]|\\.[A-Za-z0-9_])';
   const HERDR_IN_TEXT = new RegExp(HERDR_BEFORE + HERDR_ADDR + HERDR_AFTER, 'g');

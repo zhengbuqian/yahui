@@ -13,6 +13,28 @@ import ZeroKitMac
 
 @Suite("ZeroKit chat timeline & rendering", .serialized)
 struct ZeroKitChatTests {
+    /// Herdr writes the number after `w`, `t`, `p` in digits and capital letters without I, L, O, U
+    /// (`w11:tF:p2T`); lower case and the four left-out letters never form an address.
+    @Test func herdrAddressesWithLetterIDs() {
+        func herdr(_ nodes: [ZeroKitMarkdown.InlineNode]) -> [String] {
+            nodes.compactMap {
+                if case .text(_, let st) = $0, case .herdr(let addr) = st.target { return addr }
+                return nil
+            }
+        }
+        for a in ["machine-a:w11:tF:p2T", "w11:tF:p2T", "tF:p2T", "tA:pZ", "w1:t0:p10"] {
+            #expect(ZeroKitMarkdown.isHerdrAddress(a), "\(a)")
+            #expect(herdr(ZeroKitMarkdown.linkifyPlainText("go to \(a) now")) == [a], "plain text: \(a)")
+            #expect(herdr(ZeroKitMarkdown.parseInline("see \(a).")) == [a], "Markdown text: \(a)")
+            #expect(herdr(ZeroKitMarkdown.parseInline("in `\(a)`")) == [a], "a code span: \(a)")
+        }
+        for s in ["text:plain", "tI:p1", "tL:pO", "ta:p1", "time:pm", "tF:p2t"] {
+            #expect(!ZeroKitMarkdown.isHerdrAddress(s), "\(s)")
+            #expect(herdr(ZeroKitMarkdown.linkifyPlainText("go to \(s) now")).isEmpty, "plain text: \(s)")
+            #expect(herdr(ZeroKitMarkdown.parseInline("in `\(s)`")).isEmpty, "a code span: \(s)")
+        }
+    }
+
     @Test func timelineParsesSurfaceItemsOrdersPositionsAndGroupsWork() {
         let tl = ZeroKitChatTimeline()
         let header = """

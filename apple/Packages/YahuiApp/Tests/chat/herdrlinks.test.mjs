@@ -22,6 +22,17 @@ test('the three forms, each as written', () => {
   assert.deepEqual(R.herdrAddresses('t2:p4'), ['t2:p4'], 'the whole text');
 });
 
+test("Herdr's IDs: digits and capital letters without I, L, O, U after w, t, p", () => {
+  for (const a of ['machine-a:w11:tF:p2T', 'w11:tF:p2T', 'tF:p2T', 'tA:pZ', 'w1:t0:p10']) {
+    assert.deepEqual(R.herdrAddresses(`go to ${a} now`), [a], a);
+    assert.deepEqual(linked(md('in `' + a + '`')), [a], 'a code span: ' + a);
+  }
+  for (const s of ['text:plain', 'tI:p1', 'tL:pO', 'ta:p1', 'time:pm', 'tF:p2t']) {
+    assert.deepEqual(R.herdrAddresses(`go to ${s} now`), [], s);
+    assert.deepEqual(linked(md('in `' + s + '`')), [], 'a code span: ' + s);
+  }
+});
+
 test('boundaries: no address inside URLs, paths, times, IPv6, words or longer addresses', () => {
   for (const s of [
     'https://example.com/t1:p2', 'http://machine-a:w1:t2:p3/x', 'file:///tmp/t1:p2', '/Users/example/t1:p2', '~/t1:p2', './w1:t1:p1',

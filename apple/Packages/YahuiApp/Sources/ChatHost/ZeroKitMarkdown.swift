@@ -396,7 +396,10 @@ public enum ZeroKitMarkdown {
 
     // MARK: - Link & Herdr Helpers
 
-    private static let herdrPattern = #"(?:(?:[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:)?w[0-9][A-Za-z0-9]*:)?t[0-9][A-Za-z0-9]*:p[0-9][A-Za-z0-9]*"#
+    /// `machine:workspace:tab:pane`, `workspace:tab:pane` or `tab:pane`. Herdr writes each number after `w`, `t`, `p`
+    /// in its own alphabet (digits and capital letters without I, L, O, U): `w11:tF:p2T`. No lower case, so words
+    /// such as `type:path` are never addresses.
+    private static let herdrPattern = #"(?:(?:[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:)?w[0-9A-HJKMNP-TV-Z]+:)?t[0-9A-HJKMNP-TV-Z]+:p[0-9A-HJKMNP-TV-Z]+"#
     private static let herdrWholeRegex = try! NSRegularExpression(pattern: "^\(herdrPattern)$")
     private static let herdrInlineRegex = try! NSRegularExpression(
         pattern: #"(?<![A-Za-z0-9_.:/@\\~-])"# + herdrPattern + #"(?![A-Za-z0-9_:/@\\~-]|\.[A-Za-z0-9_])"#
