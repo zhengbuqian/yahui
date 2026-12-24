@@ -1561,7 +1561,7 @@ struct ZeroKitChatTests {
         }
         #expect(foldRow.workStatus != nil)
         #expect(foldRow.workStatus?.liveCount == 1)
-        #expect(foldRow.workStatus?.singleLiveStep != nil)
+        #expect(foldRow.workStatus?.liveSteps.count == 1)
         #expect(foldRow.workStatus?.askingLabel == "Needs approval")
 
         let canvas = try ZeroKitCanvasView(frame: NSRect(origin: .zero, size: CGSize(width: 720, height: 480)))

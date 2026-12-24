@@ -148,7 +148,9 @@ public final class ZeroKitChatTimeline {
         public let liveCount: Int
         public let moreLiveCount: Int
         public let askingLabel: String?
-        public let singleLiveStep: WorkFoldLiveStep?
+        /// The lines under a folded header: the first three running calls in their order, or the thinking after the
+        /// last call when none runs.
+        public let liveSteps: [WorkFoldLiveStep]
     }
 
     public struct UserAttachment: Equatable, Sendable {
@@ -1524,20 +1526,20 @@ public final class ZeroKitChatTimeline {
                 }
             }
 
-            var singleLiveStep: WorkFoldLiveStep? = nil
+            var liveSteps: [WorkFoldLiveStep] = []
             if !isFoldExpanded && foldRunning {
-                if liveCalls.count == 1, case .toolCall(let tc) = liveCalls[0].kind {
-                    let callId = liveCalls[0].id
-                    let detail = !tc.summary.isEmpty ? tc.summary : tc.command
-                    singleLiveStep = WorkFoldLiveStep(
-                        stepKey: callId,
+                for call in liveCalls.prefix(3) {
+                    guard case .toolCall(let tc) = call.kind else { continue }
+                    liveSteps.append(WorkFoldLiveStep(
+                        stepKey: call.id,
                         icon: Self.stepIcon(for: tc),
                         title: tc.name,
-                        detail: detail,
+                        detail: !tc.summary.isEmpty ? tc.summary : tc.command,
                         isThinking: false,
-                        askingLabel: askingLabel(forToolId: callId) ?? foldAsking
-                    )
-                } else if liveCalls.isEmpty && thinkingTail {
+                        askingLabel: askingLabel(forToolId: call.id) ?? (liveCalls.count == 1 ? foldAsking : nil)
+                    ))
+                }
+                if liveCalls.isEmpty && thinkingTail {
                     let latestThought = memberEntries.reversed().first { if case .reasoning = $0.kind { return true }; return false }
                     var thoughtDetail: String? = nil
                     var thoughtKey = "think:live"
@@ -1550,14 +1552,14 @@ public final class ZeroKitChatTimeline {
                             thoughtDetail = first.replacingOccurrences(of: "**", with: "").trimmingCharacters(in: .whitespaces)
                         }
                     }
-                    singleLiveStep = WorkFoldLiveStep(
+                    liveSteps.append(WorkFoldLiveStep(
                         stepKey: thoughtKey,
                         icon: "sparkles",
                         title: "Thinking",
                         detail: thoughtDetail,
                         isThinking: true,
                         askingLabel: foldAsking
-                    )
+                    ))
                 }
             }
 
@@ -1569,7 +1571,7 @@ public final class ZeroKitChatTimeline {
                 liveCount: liveCalls.count,
                 moreLiveCount: (liveCalls.count > 3 ? liveCalls.count - 3 : 0),
                 askingLabel: foldAsking,
-                singleLiveStep: singleLiveStep
+                liveSteps: liveSteps
             )
 
             let foldEntry: Entry
@@ -1609,15 +1611,6 @@ public final class ZeroKitChatTimeline {
             }
             if isFoldExpanded {
                 for m in memberEntries {
-                    rows.append(DisplayRow(
-                        entry: m,
-                        indented: true,
-                        isExpanded: expandedItemIds.contains(m.id),
-                        isLoading: loadingItemIds.contains(m.id)
-                    ))
-                }
-            } else if liveCalls.count > 1 {
-                for m in liveCalls.prefix(3) {
                     rows.append(DisplayRow(
                         entry: m,
                         indented: true,

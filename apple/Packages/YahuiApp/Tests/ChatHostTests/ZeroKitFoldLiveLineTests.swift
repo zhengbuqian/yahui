@@ -47,22 +47,22 @@ private final class TaskConversation: ConversationHandle, @unchecked Sendable {
     func close() {}
 }
 
-/// A folded work group of an ended turn whose calls started tasks that still run: under its header it draws the one
-/// running call's line, or the count of the calls past three; the group's measured height holds what it draws, so the
-/// answer under it starts below it. The count of running calls changes with the tasks alone (no entry of the group
-/// changes), and the group's height follows it.
+/// A folded work group of an ended turn whose calls started tasks that still run: under its header it draws a line for
+/// each of the first three running calls in their order, then the count of the calls past three; the group's measured
+/// height holds what it draws, so the answer under it starts below it. The count of running calls changes with the
+/// tasks alone (no entry of the group changes), and the group's height follows it.
 @Suite("ZeroKit running calls under a folded group", .serialized)
 @MainActor
 struct ZeroKitFoldLiveLineTests {
     typealias S = ZeroKitEntrySpacingTests
 
-    /// The calls i3 to i6 each started a task (`ta` … `td`).
-    static let launches = ["i3", "i4", "i5", "i6"]
+    /// The calls i3 to i7 each started a task (`t0` … `t4`).
+    static let launches = ["i3", "i4", "i5", "i6", "i7"]
 
     static func items() -> [(String, String)] {
         var out: [(String, String)] = [
             S.user("u1", 100, "t1", "Review the docs in the background"),
-            S.work("w:1", 200, "t1", last: 260, tools: 5),
+            S.work("w:1", 200, "t1", last: 260, tools: 6),
             S.item("i2", 210, "t1", #""kind":"tool_call","call_id":"c2","name":"Read","tool_kind":"read","state":"succeeded","summary":"docs/index.md""#),
         ]
         for (n, id) in launches.enumerated() {
@@ -96,6 +96,7 @@ struct ZeroKitFoldLiveLineTests {
         let viewport: CGSize
         let touch: Bool
         private var now = 10.0
+        private(set) var hits: [HitRegion] = []
 
         init(running: Int, touch: Bool = false, light: Bool = false) throws {
             self.touch = touch
@@ -132,11 +133,23 @@ struct ZeroKitFoldLiveLineTests {
 
         func frame(shot: String? = nil) throws {
             let snap = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
-            if let shot, let dir = ProcessInfo.processInfo.environment["YAHUI_SPACING_SHOTS_DIR"], !dir.isEmpty,
-               let png = ZeroKitRichBlockRasterizer.encodePNG(snap.image) {
-                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(shot).png"))
-            }
+            hits = snap.scene.hitRegions
+            if let shot { save(snap.image, name: shot) }
+        }
+
+        /// The picture over the window's background, so the dark one reads as it shows.
+        private func save(_ image: CGImage, name: String) {
+            guard let dir = ProcessInfo.processInfo.environment["YAHUI_SPACING_SHOTS_DIR"], !dir.isEmpty,
+                  let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            let light = controller.theme.appearance == .light
+            let all = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+            ctx.setFillColor(light ? CGColor(red: 1, green: 1, blue: 1, alpha: 1) : CGColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1))
+            ctx.fill(all)
+            ctx.draw(image, in: all)
+            guard let flat = ctx.makeImage(), let png = ZeroKitRichBlockRasterizer.encodePNG(flat) else { return }
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
         }
 
         func settle(shot: String? = nil) throws {
@@ -156,9 +169,9 @@ struct ZeroKitFoldLiveLineTests {
             try #require(controller.rowReadingForTesting(id), "row \(id)")
         }
 
-        /// What the group drew under its header in the last frame.
-        func liveLines(_ id: String = "w:1") -> [CGRect] {
-            controller.drawnFoldLiveLines.filter { $0.rowId == id }.map(\.rect)
+        /// What the group drew under its header in the last frame, top down.
+        func liveLines(_ id: String = "w:1") -> [ZeroKitChatController.DrawnFoldLiveLine] {
+            controller.drawnFoldLiveLines.filter { $0.rowId == id }.sorted { $0.rect.minY < $1.rect.minY }
         }
 
         /// The top of the first line of text drawn for `id`.
@@ -167,15 +180,35 @@ struct ZeroKitFoldLiveLineTests {
         }
     }
 
-    /// The group's measured height holds every line it draws, the answer under it starts below them, and every row on
-    /// screen has the height it measures to now (none kept from an earlier state).
-    static func expectLaidOut(_ f: Fixture, lines want: Int, _ what: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
+    /// With `running` calls running: a line for each of the first three in their order, each with a spinner, then
+    /// "+N more" for the rest; the header counts the same calls; no line is a finished call's row (no arrow, no tick)
+    /// or a button. The group's measured height holds every line, the lines do not overlap, the answer under it starts
+    /// below them, and every row on screen has the height it measures to now (none kept from an earlier state).
+    static func expectLaidOut(_ f: Fixture, running: Int, _ what: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
         let lines = f.liveLines()
-        #expect(lines.count == want, "\(what): lines under the header \(lines)", sourceLocation: sourceLocation)
+        let steps = lines.filter { $0.stepKey != nil }
+        #expect(steps.map(\.stepKey) == Array(launches.prefix(min(running, 3))), "\(what): the running calls' lines \(lines)",
+                sourceLocation: sourceLocation)
+        let spinning = steps.filter(\.spinner).count
+        #expect(spinning == steps.count, "\(what): each running call's line spins", sourceLocation: sourceLocation)
+        let more = lines.filter { $0.stepKey == nil }
+        #expect(more.map(\.more) == (running > 3 ? [running - 3] : []), "\(what): the count past three \(more)", sourceLocation: sourceLocation)
+        if let m = more.first { #expect(lines.last == m, "\(what): the count comes last", sourceLocation: sourceLocation) }
+        for (a, b) in zip(lines, lines.dropFirst()) {
+            #expect(a.rect.maxY <= b.rect.minY + 0.01, "\(what): \(a.rect) over \(b.rect)", sourceLocation: sourceLocation)
+        }
+        let header = try #require(f.hits.first { $0.id == "work:w:1" }, "\(what): the group's header", sourceLocation: sourceLocation)
+        #expect(running > 0 ? header.label.contains("\(running) running") : !header.label.contains("running"),
+                "\(what): the header says \(header.label)", sourceLocation: sourceLocation)
+        let onScreen = f.controller.rowsOnScreenForTesting().map(\.id)
+        #expect(!onScreen.contains { launches.contains($0) }, "\(what): no call's own row under the folded group \(onScreen)",
+                sourceLocation: sourceLocation)
+        let buttons = f.hits.filter { h in h.id != "work:w:1" && lines.contains { $0.rect.intersects(h.rectPt) } }.map(\.id)
+        #expect(buttons.isEmpty, "\(what): no button on the lines \(buttons)", sourceLocation: sourceLocation)
         let fold = try f.row("w:1")
         let answer = try f.row("a1")
         let textTop = try f.textTop("a1")
-        for r in lines {
+        for r in lines.map(\.rect) {
             #expect(Float(r.minY) >= fold.top - 0.01 && Float(r.maxY) <= fold.bottom + 0.01,
                     "\(what): \(r) inside the group \(fold.top)…\(fold.bottom)", sourceLocation: sourceLocation)
             #expect(Float(r.maxY) <= answer.top + 0.01 && Float(r.maxY) <= textTop,
@@ -193,27 +226,43 @@ struct ZeroKitFoldLiveLineTests {
     @Test(arguments: [false, true])
     func oneRunningCallUnderAnEndedGroup(touch: Bool) throws {
         let fresh = try Fixture(running: 1, touch: touch)
-        try Self.expectLaidOut(fresh, lines: 1, "one running from the start")
+        try Self.expectLaidOut(fresh, running: 1, "one running from the start")
 
         let f = try Fixture(running: 2, touch: touch)
-        try Self.expectLaidOut(f, lines: 0, "two running")
+        try Self.expectLaidOut(f, running: 2, "two running")
         f.setRunning(1)
         try f.settle()
-        try Self.expectLaidOut(f, lines: 1, "two running, then one")
+        try Self.expectLaidOut(f, running: 1, "two running, then one")
     }
 
-    /// More than three running: the count of the rest under the header; going down to three takes the line away, and
-    /// the group's height with it.
+    /// Four running: the first three calls' lines in order, each the one-call line, then "+1 more".
     @Test(arguments: [false, true])
-    func severalRunningCalls(touch: Bool) throws {
+    func fourRunningCalls(touch: Bool) throws {
         let f = try Fixture(running: 4, touch: touch)
-        try Self.expectLaidOut(f, lines: 1, "four running")
-        f.setRunning(3)
-        try f.settle()
-        try Self.expectLaidOut(f, lines: 0, "three running")
-        f.setRunning(1)
-        try f.settle()
-        try Self.expectLaidOut(f, lines: 1, "one running")
+        try Self.expectLaidOut(f, running: 4, "four running")
+        let lines = f.liveLines()
+        #expect(lines.count == 4, "three calls and the count: \(lines)")
+        let one = try Fixture(running: 1, touch: touch).liveLines()
+        for line in lines.dropLast() {
+            #expect(line.rect.minX == one[0].rect.minX && line.rect.size == one[0].rect.size, "\(line.rect) drawn as the one-call line \(one[0].rect)")
+        }
+    }
+
+    /// The tasks end one after another, 5 → 4 → 3 → 1 → 0: each time the ended call's line leaves, the lines below move
+    /// up, the header's count and the lines agree, and the group's height is what it measures to.
+    @Test(arguments: [false, true])
+    func runningCallsEndInSteps(touch: Bool) throws {
+        let f = try Fixture(running: 5, touch: touch)
+        try Self.expectLaidOut(f, running: 5, "five running")
+        var height = try f.row("w:1").bottom - f.row("w:1").top
+        for n in [4, 3, 1, 0] {
+            f.setRunning(n)
+            try f.settle()
+            try Self.expectLaidOut(f, running: n, "\(n) running")
+            let h = try f.row("w:1").bottom - f.row("w:1").top
+            #expect(h <= height + 0.01, "\(n) running: the group does not grow (\(height) → \(h))")
+            height = h
+        }
     }
 
     /// The last running call ends: its line leaves and the rows under the group move up by the line's height in one
@@ -228,14 +277,14 @@ struct ZeroKitFoldLiveLineTests {
         for _ in 0..<40 {
             try f.frame()
             let answer = try f.row("a1")
-            for r in f.liveLines() {
+            for r in f.liveLines().map(\.rect) {
                 #expect(Float(r.maxY) <= answer.top + 0.01, "a frame draws the line \(r) under the answer at \(answer.top)")
             }
             tops.append(answer.top)
             f.step()
         }
         try f.settle()
-        try Self.expectLaidOut(f, lines: 0, "none running")
+        try Self.expectLaidOut(f, running: 0, "none running")
         let fold1 = try f.row("w:1")
         let after = try f.row("a1").top
         S.near(before - after, (fold0.bottom - fold0.top) - (fold1.bottom - fold1.top), "the answer moves by the group's change")
@@ -256,16 +305,17 @@ struct ZeroKitFoldLiveLineTests {
         }
         f.click("work:w:1")
         try f.settle()
-        try Self.expectLaidOut(f, lines: 1, "folded again")
+        try Self.expectLaidOut(f, running: 1, "folded again")
     }
 
-    /// Pictures: one call running under the ended group, the Mac and touch, light and dark.
+    /// Pictures: one and four calls running under the ended group, the Mac and touch, light and dark.
     @Test(arguments: [true, false])
     func pictures(light: Bool) throws {
         let mode = light ? "light" : "dark"
         try Fixture(running: 1, light: light).settle(shot: "fold-one-running-mac-\(mode)")
         try Fixture(running: 4, light: light).settle(shot: "fold-four-running-mac-\(mode)")
         try Fixture(running: 1, touch: true, light: light).settle(shot: "fold-one-running-touch-\(mode)")
+        try Fixture(running: 4, touch: true, light: light).settle(shot: "fold-four-running-touch-\(mode)")
     }
 }
 #endif
