@@ -500,6 +500,7 @@ mod tests {
                 status: None,
                 times: ProcessTimes::default(),
                 shell_seen: None,
+                screen_holds: false,
             };
             svc.inner.lock().unwrap().bindings.insert(id.clone(), b);
             terms.push((id, key));

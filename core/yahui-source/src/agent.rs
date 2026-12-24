@@ -160,6 +160,11 @@ struct Bind {
     /// as the last read of its record showed it: taken into `times` once
     /// the next read shows it again ([`ProcessTimes::take`]).
     shell_seen: Option<i64>,
+    /// The last read of the terminal's screen showed messages the agent
+    /// holds for after its turn (its queue reader; only an agent whose
+    /// records do not own its queue: agy). One of the facts of
+    /// [`Bind::works_by_screen`].
+    screen_holds: bool,
 }
 
 impl Bind {
@@ -174,6 +179,20 @@ impl Bind {
     /// record left open is ever working by this.
     fn works_by_record(&self, turn_runs: bool) -> bool {
         turn_runs && self.moved.is_none() && self.times.started_at.is_some() && self.status.as_ref().is_some_and(|(s, _)| *s == "working")
+    }
+
+    /// The same correction from the agent's screen, for an agent that
+    /// writes no process status: its last read shows messages the agent
+    /// holds for after its turn (`screen_holds`), and the bound
+    /// conversation's record shows the main session's turn running. agy
+    /// holds a typed message only inside a turn, so its held rows are its
+    /// own word that it works; Herdr reports it `done` while it waits on a
+    /// background command and its scheduled checks with messages held
+    /// (agy 1.6.4), so there the screen and the record go over the backend.
+    /// None while the process runs another session than the bound one, and
+    /// none once the reader closes (`turn_runs` goes with it).
+    fn works_by_screen(&self, turn_runs: bool) -> bool {
+        turn_runs && self.moved.is_none() && self.screen_holds
     }
 }
 
@@ -220,7 +239,8 @@ struct Conv {
     /// Its records show the main session's turn still running
     /// ([`main_turn_runs`]) as of its reader's last read; cleared when the
     /// reader closes, which publishes its terminal again. One of the facts
-    /// that correct the backend's word to working ([`Bind::works_by_record`]).
+    /// that correct the backend's word to working ([`Bind::works_by_record`],
+    /// [`Bind::works_by_screen`]).
     turn_runs: bool,
     /// Its records say the agent needs a sign-in (`live.auth`) as of its
     /// reader's last read; cleared when the reader closes. Capabilities
@@ -239,9 +259,10 @@ impl Conv {
     }
 }
 
-/// The published status of an agent terminal whose own process status and
-/// record agree that the main session works (`works`,
-/// [`Bind::works_by_record`]): working, derived, while the backend says
+/// The published status of an agent terminal whose own process status (or
+/// held rows on screen) and record agree that the main session works
+/// (`works`, [`Bind::works_by_record`], [`Bind::works_by_screen`]):
+/// working, derived, while the backend says
 /// idle or done. Stop is offered then: the turn is the agent's own work,
 /// which its stop key stops.
 fn publish_turn(s: &mut TerminalStatus, works: bool) {
@@ -382,16 +403,18 @@ fn admit_key_by_status(state: Option<&str>, is_answer: bool) -> Result<(), ApiEr
     }
 }
 
-/// The messages the screen shows held, for `live.queue`, while the agent
-/// works: only for an agent whose records do not own its queue (agy). For
-/// Claude Code the screen's held rows are only the proof its gestures need
-/// (03.03 §7): its record queue, empty included, is the answer.
+/// The messages the screen shows held, for `live.queue`: only for an agent
+/// whose records do not own its queue (agy). For Claude Code the screen's
+/// held rows are only the proof its gestures need (03.03 §7): its record
+/// queue, empty included, is the answer. Whatever the terminal's status
+/// says: agy draws its held rows only while it holds them, and Herdr may
+/// report it `done` meanwhile (a message it holds is not one it dropped).
 /// A row it shows cut is tied to one of the prompts Yahui `delivered` there
 /// that the record does not show yet, when only one can be it
 /// ([`yahui_agents::screen::queue_entries`]).
-fn screen_held(def: &AgentDef, screen: &yahui_agents::screen::Screen, working: bool, delivered: &[DeliveredPrompt]) -> Vec<QueueEntry> {
+fn screen_held(def: &AgentDef, screen: &yahui_agents::screen::Screen, delivered: &[DeliveredPrompt]) -> Vec<QueueEntry> {
     match def.queue {
-        Some(f) if working && !def.queue_from_records => yahui_agents::screen::queue_entries(f(screen), delivered),
+        Some(f) if !def.queue_from_records => yahui_agents::screen::queue_entries(f(screen), delivered),
         _ => Vec::new(),
     }
 }
@@ -1387,6 +1410,7 @@ impl AgentService {
                         status: None,
                         times: ProcessTimes::default(),
                         shell_seen: None,
+                        screen_holds: false,
                     },
                 );
                 true
@@ -1497,6 +1521,7 @@ impl AgentService {
                         status: None,
                         times,
                         shell_seen,
+                        screen_holds: false,
                     },
                 );
                 true
@@ -1523,6 +1548,7 @@ impl AgentService {
                         status: None,
                         times,
                         shell_seen,
+                        screen_holds: false,
                     },
                 );
                 drop(inner);
@@ -1582,11 +1608,12 @@ impl AgentService {
             t.status = Some(TerminalStatus { state: word.to_owned(), reason: None, source: StatusSource::ProgramReported, observed_at: at, extra: Default::default() });
         }
         let b = inner.bindings.get(&t.id).expect("read above");
-        // The backend says idle or done while the agent's own status and
-        // its record agree that the main session works: working.
+        // The backend says idle or done while the agent's own status (or,
+        // for agy, its held rows on screen) and its record agree that the
+        // main session works: working.
         let turn_runs = b.conversation.as_ref().and_then(|c| inner.convs.get(c)).is_some_and(|c| c.turn_runs);
         if let Some(s) = t.status.as_mut() {
-            publish_turn(s, b.works_by_record(turn_runs));
+            publish_turn(s, b.works_by_record(turn_runs) || b.works_by_screen(turn_runs));
         }
         match (&b.token, &b.conversation) {
             (Some(token), Some(conv)) => {
@@ -2239,9 +2266,8 @@ impl AgentService {
                 (Some(screen), Some(c)) => c.agent.shown_settings(screen, &known),
                 _ => Vec::new(),
             };
-            let working = terminal.as_ref().and_then(|t| t.status.as_ref()).is_some_and(|s| s.state == "working");
             let held = match (inner.convs.get(id), native.as_ref().and_then(|n| inner.shown.get(n))) {
-                (Some(c), Some(screen)) => screen_held(c.agent, screen, working, &delivered),
+                (Some(c), Some(screen)) => screen_held(c.agent, screen, &delivered),
                 _ => Vec::new(),
             };
             // The question only the record shows (03.03 §6): the terminal
@@ -4497,6 +4523,7 @@ mod self_status_tests {
                 status: None,
                 times: ProcessTimes::default(),
                 shell_seen: None,
+                screen_holds: false,
             },
         );
         if path.is_some() {
@@ -5224,6 +5251,7 @@ mod delivery_tests {
                     status: None,
                     times: ProcessTimes::default(),
                     shell_seen: None,
+                    screen_holds: false,
                 },
             );
             inner.convs.insert(
@@ -6288,6 +6316,38 @@ mod delivery_tests {
         assert_eq!(reason(&e), Some(UnavailableReason::MenuOpen.word()));
         assert!(!may_send_anyway(&e), "{e:?}");
         assert_eq!(r.typed(), [("key".to_owned(), String::new(), "0".to_owned())]);
+    }
+
+    /// agy holds a typed message only inside a turn: a read of its screen
+    /// that shows held rows, while its record shows the main session's turn
+    /// running, publishes working (derived) over the backend's `done`; with
+    /// the turn no longer running, or nothing held, the backend's word
+    /// stands again. Observed: Herdr reported `done` while agy 1.6.4 waited
+    /// on a background command and its scheduled checks with two messages
+    /// held. Before: the backend's `done` stood (the app showed agy idle).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn agy_holding_messages_in_a_running_turn_is_working_over_the_backends_done() {
+        let r = rig_for("agy", "done", true).await;
+        let reader = agents::find("agy").unwrap().screen.unwrap();
+        let status = |r: &Rig| r.engine.terminal(r.id.as_str()).and_then(|t| t.status).map(|s| (s.state, s.source == StatusSource::Derived));
+        let turn_runs = |r: &Rig, on: bool| {
+            r.svc.inner.lock().unwrap().convs.get_mut(&ConversationId::from("c_1")).unwrap().turn_runs = on;
+            r.engine.republish();
+        };
+        let working = Some(("working".to_owned(), true));
+        let done = Some(("done".to_owned(), false));
+        turn_runs(&r, true);
+        assert_eq!(status(&r), done, "nothing read held yet");
+        r.set_screen(json!({"text": agy_fixture("v164-tasks-more-queued.txt")}));
+        r.svc.read_screen(&r.id, "main", "term-1", reader).await.unwrap();
+        assert_eq!(status(&r), working);
+        turn_runs(&r, false);
+        assert_eq!(status(&r), done, "the record's turn no longer runs");
+        turn_runs(&r, true);
+        assert_eq!(status(&r), working);
+        r.set_screen(json!({"text": agy_fixture("v164-tasks-more.txt")}));
+        r.svc.read_screen(&r.id, "main", "term-1", reader).await.unwrap();
+        assert_eq!(status(&r), done, "nothing held");
     }
 
     // -- `agent.verify_session` (Codex 0.175's `/status`) -----------------
@@ -7431,19 +7491,20 @@ mod screen_queue_tests {
     /// Claude Code's records own its queue: a working terminal whose screen
     /// shows held rows (or anything drawn like them) adds nothing to an
     /// empty record queue. Before: the screen's rows were published as
-    /// `screen:{i}`. agy, with no record queue, still reads its screen.
+    /// `screen:{i}`. agy, with no record queue, still reads its screen,
+    /// whatever the terminal's status says. Before: only while the status
+    /// was `working` (Herdr's `done` over held rows emptied the queue).
     #[test]
     fn the_screen_fills_the_queue_only_where_no_record_owns_it() {
         let claude = agents::find("claude").unwrap();
         let screen = fixture("claude", "queued-two.ansi");
         assert!(!(claude.queue.unwrap())(&screen).is_empty(), "the fixture shows held rows");
-        assert!(screen_held(claude, &screen, true, &[]).is_empty());
+        assert!(screen_held(claude, &screen, &[]).is_empty());
         let agy = agents::find("agy").unwrap();
         let screen = fixture("agy", "queued.txt");
-        let held = screen_held(agy, &screen, true, &[]);
+        let held = screen_held(agy, &screen, &[]);
         assert_eq!(held.len(), 1, "{held:?}");
         assert_eq!(held[0].id, "screen:0");
-        assert!(screen_held(agy, &screen, false, &[]).is_empty(), "only while it works");
     }
 
     /// A held row agy shows cut is the prompt Yahui delivered there while
@@ -7462,12 +7523,12 @@ mod screen_queue_tests {
         let mut ds = vec![DeliveredAt { prompt: DeliveredPrompt { command_id: CommandId::from("c-tidy"), text: TIDY.into() }, after: Some(10) }];
         let_go_recorded(&p, &mut ds);
         assert_eq!(ds.len(), 1, "an earlier message with the same text is not it");
-        let held = screen_held(agy, &screen, true, &ds.iter().map(|d| d.prompt.clone()).collect::<Vec<_>>());
+        let held = screen_held(agy, &screen, &ds.iter().map(|d| d.prompt.clone()).collect::<Vec<_>>());
         assert_eq!((held[0].command_id.as_ref().map(|c| c.as_str()), held[0].text.text.as_deref(), held[0].text_cut), (Some("c-tidy"), Some(TIDY), false));
         p.upsert("u2", 20, None, user(&format!("Water the plants.\n{TIDY}")));
         let_go_recorded(&p, &mut ds);
         assert!(ds.is_empty());
-        let held = screen_held(agy, &screen, true, &[]);
+        let held = screen_held(agy, &screen, &[]);
         assert_eq!((held[0].command_id.as_ref(), held[0].text_cut), (None, true));
     }
 }

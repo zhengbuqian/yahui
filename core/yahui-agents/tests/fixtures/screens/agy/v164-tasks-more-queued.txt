@@ -1,0 +1,22 @@
+────────────────────────────────────────────────────────────
+> Run this shell command and wait for it to finish, then reply done: for n in $(seq 1 40); do echo $n; sleep 1; done
+
+  I'll start the loop and check on it until it ends.
+
+● Ran 1 command, checked 1 task (for n in $(seq 1 40); do echo $n; sleep 1; done · task-2)
+● Scheduled 1 timer (30s: Check whether the counting loop has finished. If it is still running, check aga...)
+● Checked 1 task (task-2) (ctrl+o to expand)
+⢿ Managing tasks...
+└ Tip: Start your message with ! to run a shell command.
+▸ Garden note: plant the tulips along the fence, water the young basil twice, then move the clay pots into the s...
+▸ Kitchen note: wipe the counters, sort the spice jars by colour, then put the kett... (alt+m to send immediately)
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● [10:15:04] 20s timer running
+  ● [10:15:01] 25s timer running
+  ● [10:14:57] 30s timer running
+  ● [10:14:51] 40s timer running
+  ↓ 2 more
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Press up to edit queued messages                                         provider/gpt-6-luna:low · 6 task(s) · /tasks

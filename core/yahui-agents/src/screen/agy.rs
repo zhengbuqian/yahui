@@ -51,9 +51,18 @@ fn live_from(s: &Screen) -> usize {
     composer::find(s, &BOX).map_or(0, |c| c.first() + 1)
 }
 
+/// A row of agy's background-task panel, drawn between further rules
+/// under the input box: a task (`● [time] … running`), or `↓ N more` when
+/// more tasks run than the panel shows (1.6.4: after four or fewer rows).
+fn task_panel_row(t: &str) -> bool {
+    let t = t.trim();
+    let more = t.strip_prefix("↓ ").and_then(|r| r.strip_suffix(" more")).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    t.starts_with("● [") || more
+}
+
 /// The input box's own footer and its right part, found from the box: the
 /// first row under the lower rule `lower` that is not blank, a rule or a
-/// background-task row (`● […] … running`). It is agy's footer only when
+/// background-task panel row ([`task_panel_row`]). It is agy's footer only when
 /// its right part ends at the pane's right edge (as wide as the rule) after
 /// a run of two or more spaces. A `statusLine` command's output is drawn
 /// from column 0, either instead of that row (custom only: the first row
@@ -63,7 +72,7 @@ fn box_footer(s: &Screen, lower: usize) -> Option<&str> {
     let width = rule_len(s.text(lower))?;
     let row = (lower + 1..s.rows.len()).find(|&i| {
         let t = s.text(i);
-        !s.rows[i].is_blank() && rule_len(t).is_none() && !t.trim_start().starts_with("● [")
+        !s.rows[i].is_blank() && rule_len(t).is_none() && !task_panel_row(t)
     })?;
     let t = s.text(row).trim_end();
     if t.width() != width {
@@ -148,7 +157,7 @@ pub fn read(s: &Screen) -> ScreenState {
         return ScreenState::Menu { menu: MenuKind::Picker, dismiss: Some(SURVEY_SKIP) };
     }
     // The input box ([`input_box`]). Background tasks add a panel under it
-    // between further rules ("● [time] cmd running").
+    // between further rules ([`task_panel_row`]).
     match composer::find(s, &BOX) {
         Some(c) => ScreenState::Input { input: composer::content(s, &c, BOX.placeholder) },
         None => ScreenState::Unknown { why: input_box(s).err().unwrap_or("no_input_box") },
@@ -245,6 +254,11 @@ const CUT_MARK: &str = "...";
 /// more than its row: a longer one, or one of several lines, is cut
 /// ([`CUT_MARK`]; `Queued::cut`). A group with neither mark is not agy's
 /// queue (nothing else on its screen is known to carry them).
+///
+/// agy holds a typed message only inside a turn: while the group is drawn
+/// a turn runs (its spinner row above the group, the footer's left part
+/// "Press up to edit queued messages"), also while a multiplexer reports
+/// the agent done (1.6.4, a background command with scheduled checks).
 pub fn queue(s: &Screen) -> Vec<Queued> {
     if keys(s).is_some() {
         return Vec::new();

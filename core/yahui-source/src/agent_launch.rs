@@ -1514,6 +1514,7 @@ mod tests {
                     status: None,
                     times: Default::default(),
                     shell_seen: None,
+                    screen_holds: false,
                 },
             );
         }

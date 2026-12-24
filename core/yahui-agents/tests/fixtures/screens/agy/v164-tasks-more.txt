@@ -1,0 +1,20 @@
+────────────────────────────────────────────────────────────
+> Run this shell command and wait for it to finish, then reply done: for n in $(seq 1 40); do echo $n; sleep 1; done
+
+  I'll start the loop and check on it until it ends.
+
+● Ran 1 command, checked 1 task (for n in $(seq 1 40); do echo $n; sleep 1; done · task-2)
+● Scheduled 1 timer (30s: Check whether the counting loop has finished. If it is still running, check aga...)
+● Checked 1 task (task-2) (ctrl+o to expand)
+⣯ Scheduling... 1s
+└ Tip: Start your message with ! to run a shell command.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● [10:15:01] 25s timer running
+  ● [10:14:57] 30s timer running
+  ● [10:14:51] 40s timer running
+  ● [10:14:47] 45s timer running
+  ↓ 1 more
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+esc to cancel                                                              provider/gpt-6-luna:low · 5 task(s) · /tasks

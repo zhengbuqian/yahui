@@ -1168,7 +1168,19 @@ impl AgentService {
         if inner.shown.len() >= 64 && !inner.shown.contains_key(native) {
             inner.shown.clear();
         }
+        // Whether this read shows messages the agent holds: one of the
+        // facts that correct the backend's word to working
+        // ([`super::Bind::works_by_screen`]); a change publishes the
+        // terminal again.
+        let changed = inner.bindings.get_mut(terminal).is_some_and(|b| {
+            let holds = b.agent.queue.filter(|_| !b.agent.queue_from_records).is_some_and(|f| !f(&screen).is_empty());
+            std::mem::replace(&mut b.screen_holds, holds) != holds
+        });
         inner.shown.insert(native.to_owned(), Arc::new(screen));
+        drop(inner);
+        if changed {
+            self.engine.republish();
+        }
         Ok((state, begun))
     }
 

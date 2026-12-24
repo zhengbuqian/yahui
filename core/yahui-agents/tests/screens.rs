@@ -1691,6 +1691,36 @@ fn agy_v164_held_rows_cut_with_dots() {
     }
 }
 
+/// agy 1.6.4 waiting on a background command and the checks it scheduled
+/// for it, inside its turn (spinner row above the box): with more tasks
+/// than its panel shows, the panel under the box ends with "↓ N more".
+/// The footer under the panel still gives the model, and the held rows
+/// above the box are the queue, cut ones flagged; with nothing held the
+/// footer's left part is "esc to cancel" and there is no queue (shapes
+/// observed at 119 columns; invented text). Before: the "↓ N more" row was
+/// taken for the footer, so no model was read.
+#[test]
+fn agy_v164_task_panel_with_more_rows() {
+    use yahui_protocol::agent::Delivery;
+    let model = vec![(SettingCategory::Model, "provider/gpt-6-luna:low".to_owned())];
+    let cut = |t: &str| Queued { text: format!("{t}..."), delivery: Delivery::Queued, cut: Some(t.to_owned()) };
+    let held = text("agy", "v164-tasks-more-queued");
+    assert_eq!(agy::status_line(&held, &Known::default()), model);
+    assert_eq!(
+        agy::queue(&held),
+        vec![
+            cut("Garden note: plant the tulips along the fence, water the young basil twice, then move the clay pots into the s"),
+            cut("Kitchen note: wipe the counters, sort the spice jars by colour, then put the kett"),
+        ]
+    );
+    let busy = text("agy", "v164-tasks-more");
+    assert_eq!(agy::status_line(&busy, &Known::default()), model);
+    assert!(agy::queue(&busy).is_empty());
+    for s in [&held, &busy] {
+        assert_eq!(agy::read(s).word(), "input_empty");
+    }
+}
+
 /// `live.queue` from agy's held rows and the prompts Yahui delivered that
 /// the record does not show yet: a cut row is the one delivered prompt
 /// whose first line begins with it (its command, its whole text); with two
