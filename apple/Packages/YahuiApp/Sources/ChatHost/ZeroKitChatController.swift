@@ -293,6 +293,10 @@ import simd
     public var inputIdiom: ZeroKitInputIdiom = .pointer
     /// On touch, the frame's hit regions until all are known (sized together at the end of `buildScene`).
     private var heldHitRegions: [HitRegion] = []
+    /// On touch, the last frame's hit regions at their drawn sizes, before they were sized for a finger; empty with a
+    /// pointer. The touch layout is its own (rows keep room for finger sized targets), so the drawn rects of a touch
+    /// frame are known only from it.
+    private(set) var touchHitRegionsAsDrawn: [HitRegion] = []
     /// On touch, the frame's links inside running text (`ZeroKitTouchTargets.sized`'s `inline`).
     private var heldInlineHitIDs: Set<String> = []
 
@@ -427,6 +431,8 @@ import simd
     private var rowAlphas: [Float] = []
     private var cachedPaletteEntry: (themeId: String, isLight: Bool, colors: ResolvedColors)?
     private var totalContentH: Float = 0
+    /// Where what follows the rows (failed sends, the sign-in card, requests drawn in the transcript) starts.
+    private var footerTopY: Float = 0
     private var lastLayoutWidth: Float = -1
     private var lastZoomPercent: Int = -1
     private var lastThemeID: String = ""
@@ -1408,11 +1414,12 @@ import simd
             drawHoverTip(ctx: ctx, vpRect: vpRect, palette: palette, zoom: zoom)
             metaHoverArea = hoverTipArea(vpRect)
         }
-        if !heldHitRegions.isEmpty {
-            for region in ZeroKitTouchTargets.sized(heldHitRegions, inline: heldInlineHitIDs) { ctx.registerHit(region) }
-            heldHitRegions.removeAll(keepingCapacity: true)
-            heldInlineHitIDs.removeAll(keepingCapacity: true)
+        swap(&heldHitRegions, &touchHitRegionsAsDrawn)
+        heldHitRegions.removeAll(keepingCapacity: true)
+        if !touchHitRegionsAsDrawn.isEmpty {
+            for region in ZeroKitTouchTargets.sized(touchHitRegionsAsDrawn, inline: heldInlineHitIDs) { ctx.registerHit(region) }
         }
+        heldInlineHitIDs.removeAll(keepingCapacity: true)
         // Content that moved under a resting pointer changes what is under it.
         updatePointer(at: lastPointerPt, hoveredID: lastPointerPt.flatMap { ctx.currentHitID(at: $0) })
         endMetaLineFrame()
@@ -3121,34 +3128,58 @@ import simd
         }
     }
 
+    /// The space between two entries. An entry ends where its content ends, or where the meta line it keeps under it
+    /// ends (`answerMetaLineBand`, the line under a user's bubble): that line is the space under it, and one gap of the
+    /// same size follows whatever the entries are; a new turn's message keeps a little more, so turns read as units.
+    /// A fold's steps sit close under it. Touch shows every line and keeps finger sized targets: its own gaps.
+    private func entryGap(after prev: ZeroKitChatTimeline.DisplayRow, before next: ZeroKitChatTimeline.DisplayRow) -> Float {
+        if next.indented { return 2 }
+        if case .userMessage = next.entry.kind {
+            if case .userMessage = prev.entry.kind { return entryGapInTurn }
+            return Float(inputIdiom == .touch ? DesignTokens.Spacing.entryTurnGapTouch : DesignTokens.Spacing.entryTurnGap)
+        }
+        return entryGapInTurn
+    }
+
+    private var entryGapInTurn: Float {
+        Float(inputIdiom == .touch ? DesignTokens.Spacing.entryGapTouch : DesignTokens.Spacing.entryGap)
+    }
+
+    /// Under the last entry, over the message box (or what lies over the view's bottom) or the live rows.
+    private var entryEndGap: Float {
+        Float(inputIdiom == .touch ? DesignTokens.Spacing.entryEndGapTouch : DesignTokens.Spacing.entryEndGap)
+    }
+
     private func layoutRowOffsets(viewportPt: CGSize) {
         let bannerSpace = bannerSpace
         let bannerDelta = bannerSpace - bannerSpaceAtLayout
         bannerSpaceAtLayout = bannerSpace
         var curY: Float = 16 + contentInsetTop + bannerSpace
-        let gap = Float(DesignTokens.Spacing.nodeGap)
         rowTopY = Array(repeating: 0, count: cachedRows.count)
         rowHeights = Array(repeating: 40, count: cachedRows.count)
         rowAlphas = Array(repeating: 1, count: cachedRows.count)
         for (i, row) in cachedRows.enumerated() {
+            if i > 0 { curY += entryGap(after: cachedRows[i - 1], before: row) }
             rowTopY[i] = curY
             let anim = rowAnimById[row.id]
             let h = max(0, anim?.animatedHeight ?? 40)
             rowHeights[i] = h
             rowAlphas[i] = anim?.alpha ?? 1.0
-            let nextIsFoldChild = (i + 1 < cachedRows.count) && cachedRows[i + 1].indented
-            curY += h + (nextIsFoldChild ? 2 : gap)
+            curY += h
         }
+        var footerH: Float = 0
         if !drawnOutbox.isEmpty {
-            curY += Float(drawnOutbox.count) * 48 + 8
+            footerH += Float(drawnOutbox.count) * 48 + 8
         }
-        curY += sessionFooterHeight(widthPt: lastLayoutWidth)
+        footerH += sessionFooterHeight(widthPt: lastLayoutWidth)
         if !showsRequestsInNativeDock && !timeline.header.requests.isEmpty {
-            curY += Float(timeline.header.requests.count) * 76 + 12
+            footerH += Float(timeline.header.requests.count) * 76 + 12
         }
+        footerTopY = curY + (footerH > 0 && !cachedRows.isEmpty ? entryGapInTurn : 0)
+        if footerH > 0 { curY = footerTopY + footerH }
         let liveSpace = liveDockSpace(widthPt: lastLayoutWidth)
         liveSpaceAtLayout = liveSpace
-        totalContentH = curY + 24 + contentInsetBottom + liveSpace
+        totalContentH = curY + entryEndGap + contentInsetBottom + liveSpace
         let viewportH = max(40, Float(viewportPt.height))
         let heightChanged = abs(viewportH - scroll.viewportExtent) > 0.5
         let held = scroll.offset
@@ -3469,10 +3500,10 @@ import simd
             // comes, so the tag's arrival moves nothing.
             let lines = underBubble(row, delivery: delivery, palette: palette).map { underBubbleLines($0, width: innerW, zoom: zoom, atlas: atlas) }
                 ?? (row.sent?.held == true || showMessageTimes && cachedEntryMeta(row.entry).timeLabel != nil ? 1 : 0)
-            return layout.bubbleHeight + Float(lines) * 18 * zoom
+            return layout.bubbleHeight + Float(lines) * Self.metaLineH(zoom)
 
         case .assistantMessage(let blocks, _, let streaming, let author, let ending):
-            var h: Float = 8
+            var h = Self.answerTopPad
             if author != nil {
                 h += 16
             }
@@ -3482,17 +3513,13 @@ import simd
                     if bIdx + 1 < blocks.count { h += 6 }
                 }
             }
-            if streaming {
-                h += blocks.isEmpty ? 20 : 16
-            }
             if Self.answerEnding(ending) != nil {
                 h += Self.answerEndingH * zoom
             }
-            let hasTime = showMessageTimes && !streaming && cachedEntryMeta(row.entry).timeLabel != nil
-            let hasCopy = showCopyFinal && !streaming && ending != "stopped"
-            let hasUsage = !streaming && row.usage?.words != nil
-            let footerH: Float = (hasTime || hasCopy || hasUsage) ? 22 * zoom : 0
-            return max(26, h + 6 + footerH)
+            if streaming || answerHasMetaLine(row, ending: ending, timeLabel: cachedEntryMeta(row.entry).timeLabel) {
+                h += answerMetaLineBand(zoom)
+            }
+            return max(Self.answerMinH, h)
 
         case .turnStatus(let line):
             guard line.details != nil else { return Self.turnStatusLineH(zoom) }
@@ -3997,13 +4024,7 @@ import simd
             }
         }
 
-        let lastRowEnd: Float
-        if let lastTop = rowTopY.last, let lastId = cachedRows.last?.id {
-            lastRowEnd = lastTop + (rowAnimById[lastId]?.animatedHeight ?? 40) + 10
-        } else {
-            lastRowEnd = 20
-        }
-        var footerY = Float(vpRect.minY) + lastRowEnd + (drop?.by ?? 0) - curScroll
+        var footerY = Float(vpRect.minY) + footerTopY + (drop?.by ?? 0) - curScroll
 
         for entry in drawnOutbox {
             let box = CGRect(x: colRect.minX, y: CGFloat(footerY), width: colRect.width, height: 40)
@@ -4166,7 +4187,7 @@ import simd
                                        label: author.map { [$0.title, $0.typeShown].compactMap { $0 }.joined(separator: " · ") } ?? "Assistant message",
                                        value: facts.isEmpty ? nil : facts.joined(separator: ", ")))
 
-            var y = Float(rect.minY) + 6
+            var y = Float(rect.minY) + Self.answerTopPad
             let textX = Float(rect.minX)
             let textW = Float(rect.width)
             if let author {
@@ -4245,11 +4266,11 @@ import simd
                 let hasTime = showMessageTimes && timeLabel != nil
                 let hasCopy = showCopyFinal && ending != "stopped"
                 let usage = row.usage?.words
-                if hasTime || hasCopy || usage != nil {
+                if answerHasMetaLine(row, ending: ending, timeLabel: timeLabel) {
                     var fx = textX
-                    let fy = max(Float(rect.minY) + 12, y + 3)
+                    let fy = y + Self.answerMetaLineGap
                     let footSz = CGFloat(11 * zoom)
-                    let metaRect = CGRect(x: CGFloat(textX), y: CGFloat(fy), width: CGFloat(textW), height: CGFloat(18 * zoom))
+                    let metaRect = CGRect(x: CGFloat(textX), y: CGFloat(fy), width: CGFloat(textW), height: CGFloat(Self.metaLineH(zoom)))
                     let shown = metaLineOpacity(row.id, frame: rect, line: metaRect, clip: clip,
                                                 held: hasCopy && (copiedButtonID == copyId && CACurrentMediaTime() < copiedButtonUntil
                                                                   || metaFocusedID == copyId))
@@ -5959,6 +5980,15 @@ import simd
 
     /// The height of an answer's ending line (at zoom 1).
     static let answerEndingH: Float = 22
+    /// Above an answer's text: its first line's own leading sets it off from the entry above.
+    static let answerTopPad: Float = 2
+    /// An answer with nothing to draw still takes a line's height.
+    static let answerMinH: Float = 20
+
+    /// An ended answer keeps a meta line under it: its time, its turn's usage or its copy button.
+    func answerHasMetaLine(_ row: ZeroKitChatTimeline.DisplayRow, ending: String?, timeLabel: String?) -> Bool {
+        showMessageTimes && timeLabel != nil || showCopyFinal && ending != "stopped" || row.usage?.words != nil
+    }
 
     /// The tag of a user message the agent took as it worked or held for later (`delivery`); another word has none.
     static func deliveryTag(_ delivery: String?) -> String? {

@@ -1264,13 +1264,14 @@ struct ZeroKitOutboxRowsTests {
 
     // MARK: - Content shorter than the view
 
-    /// A conversation shorter than the view (of the harness's answers only the first `kept`), at its start.
+    /// A conversation of the first `kept` one-line answers (the harness's eight, more added past eight), at its start.
     @MainActor
     private func shortHarness(kept: Int, touch: Bool = false) throws -> Harness {
         let h = try Harness()
         if touch { h.c.inputIdiom = .touch }
         h.scale = 1
-        h.c.applyPush(.apply(headerJSON: Self.header(working: false), upserts: [], removed: (kept..<8).map { "a\($0)" }))
+        let more = (8..<max(8, kept)).map { Self.assistantItem("a\($0)", ($0 + 1) * 100, "Answer \($0): the index was rebuilt and every shard checked.") }
+        h.c.applyPush(.apply(headerJSON: Self.header(working: false), upserts: more, removed: (min(kept, 8)..<8).map { "a\($0)" }))
         try h.draw()
         return h
     }
@@ -1327,14 +1328,15 @@ struct ZeroKitOutboxRowsTests {
         }
     }
 
-    /// Content shorter than the view before the send and taller after it: the rows above move up by the overflow only
+    /// Content shorter than the view before the send and taller after it (the fewest answers for which it is, so the
+    /// overflow is well short of what the send adds): the rows above move up by the overflow only
     /// (the offset goes from the content's start to the new end), the bubble comes up by the height it adds (across the
     /// empty space first): by the one curve, only up, never into the row above, at rest at the new end.
     @MainActor
     @Test(arguments: ["pointer", "touch"])
     func aSendThatMakesTheContentOverflowMovesTheRowsAboveByTheOverflowOnly(_ idiom: String) throws {
         let text = "Rebuild the index for every partition.\n\nThen check each shard's row count against the manifest.\n\nWrite the report when it is done."
-        for kept in (1...8).reversed() {
+        for kept in 1...16 {
             let h = try shortHarness(kept: kept, touch: idiom == "touch")
             let lastId = "a\(kept - 1)"
             guard h.c.scroll.maxOffset == 0, let before = h.c.rowDrawnForTesting(lastId) else { continue }

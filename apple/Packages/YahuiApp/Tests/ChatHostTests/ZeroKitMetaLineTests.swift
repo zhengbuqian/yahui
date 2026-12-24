@@ -239,13 +239,14 @@ struct ZeroKitMetaLineTests {
     /// always drawn.
     @Test func contentScrolledUnderARestingPointerMovesTheLine() throws {
         let f = try Fixture(items: Self.long, turns: (1...8).map { Self.turn("t\($0)", $0 * 100) }, viewport: CGSize(width: 720, height: 420))
-        let a1 = try f.line("a1")
+        let a1 = try f.line("a1"), a2 = try f.line("a2")
         let pt = CGPoint(x: a1.frame.midX, y: a1.frame.midY)
         f.hover(pt)
         try f.settle()
         #expect(try f.opacity("a1") == 1)
 
-        f.controller.handleVerticalScroll(deltaY: 150, isPrecise: true, began: true, ended: true, isMomentum: false,
+        // By as far as the next answer is below: it comes under the pointer.
+        f.controller.handleVerticalScroll(deltaY: Float(a2.frame.minY - a1.frame.minY), isPrecise: true, began: true, ended: true, isMomentum: false,
                                           isStatelessPrecise: false, viewportPt: f.viewport)
         for _ in 0..<60 { f.step() }
         try f.settle()

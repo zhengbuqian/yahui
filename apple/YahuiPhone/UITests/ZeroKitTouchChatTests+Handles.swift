@@ -93,10 +93,14 @@ extension ZeroKitTouchChatTests {
         XCTAssertTrue(late.isEmpty, "ends not drawn within 100 ms while the finger moved: \(late)")
         // The last frame before the lift drew the highlight to where the system's handle stood then (the system may
         // set another range as the finger lifts: the check after the lift covers that).
-        let lastFrame = try XCTUnwrap(notes.last { $0.kind == "f" }, "a frame drawn while the finger was down")
+        // A frame built in the same turn as the selection change reads the handles before the system has moved them
+        // to the new range; the next note (a move or the lift) for the same end reads where they stand for it.
+        let lastFrameIndex = try XCTUnwrap(notes.lastIndex { $0.kind == "f" }, "a frame drawn while the finger was down")
+        let lastFrame = notes[lastFrameIndex]
         let lastEnd = try XCTUnwrap(lastFrame.highlight, "the highlight in the last frame")
-        XCTAssertTrue(lastFrame.handles.contains { $0.insetBy(dx: -10, dy: -10).contains(lastEnd) },
-                      "the last frame drew the end at the system's handle: \(lastEnd) \(lastFrame.handles)")
+        let standing = notes[(lastFrameIndex + 1)...].first { $0.end == lastFrame.end }?.handles ?? lastFrame.handles
+        XCTAssertTrue(standing.contains { $0.insetBy(dx: -10, dy: -10).contains(lastEnd) },
+                      "the last frame drew the end at the system's handle: \(lastEnd) \(standing)")
 
         // Once the finger lifted (the chat saw the lift), the canvas draws the range the system has: its handles stand
         // at the ends of the highlight.

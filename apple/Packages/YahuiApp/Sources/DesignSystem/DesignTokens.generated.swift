@@ -21,6 +21,18 @@ public enum DesignTokens {
         public static let nodeGap: CGFloat = 10
         /// Gap inside pane headers and attachment chips.
         public static let inlineGap: CGFloat = 6
+        /// Native chat: from the end of an entry (its content, or the meta line kept under it) to the next entry of its turn.
+        public static let entryGap: CGFloat = 6
+        /// Native chat: `entry-gap` where the next entry is a new turn's message.
+        public static let entryTurnGap: CGFloat = 10
+        /// Native chat: under the last entry, over the message box's stack or the live rows.
+        public static let entryEndGap: CGFloat = 6
+        /// Native chat on touch, where every meta line shows and an answer's line keeps its copy button's finger sized target: `entry-gap`.
+        public static let entryGapTouch: CGFloat = 8
+        /// Native chat on touch: `entry-turn-gap`.
+        public static let entryTurnGapTouch: CGFloat = 10
+        /// Native chat on touch: `entry-end-gap`, over the message box floating on the conversation.
+        public static let entryEndGapTouch: CGFloat = 12
     }
 
     public enum Radius {

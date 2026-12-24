@@ -38,6 +38,20 @@ struct ZeroKitMetaLineFade: Equatable {
 /// button shows its check. The pointer leaving the chat, the window losing key status and a drag selection hide it.
 /// It fades in and out (`ZeroKitMetaLineFade`); frames run only while a fade does. On touch it always shows.
 extension ZeroKitChatController {
+    /// The line's height (a line of the words under a user's bubble too).
+    static func metaLineH(_ zoom: Float) -> Float { 18 * zoom }
+    /// The line's distance under an answer's text.
+    static let answerMetaLineGap: Float = 3
+    /// What an answer keeps under its text for its line, and keeps while it streams (its cursor is drawn there), so
+    /// the line taking the place when the text ends moves nothing. The entry ends there (`entryGap`). On touch the line
+    /// always shows and its copy button takes taps over a finger sized square (`ZeroKitTouchTargets`): the place keeps
+    /// the lower half of that square too, so no entry under it cuts the target.
+    func answerMetaLineBand(_ zoom: Float) -> Float {
+        let line = Self.metaLineH(zoom)
+        let target = inputIdiom == .touch ? max(0, (Float(ZeroKitTouchTargets.minimumSide) - line) / 2) : 0
+        return Self.answerMetaLineGap + line + target
+    }
+
     /// The message the pointer shows the meta line of: the last frame's row under it, inside the area rows are drawn in.
     var metaHoverTarget: String? {
         guard inputIdiom == .pointer, !metaHoverPaused, !(isSelectingText && textSelection.hasSelection),

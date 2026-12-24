@@ -395,7 +395,8 @@ final class ZeroKitChatScrollView: UIScrollView {
     }
 
     private func noteDrag(_ kind: String, finger: CGPoint?) {
-        guard let t0 = fingerDownAt, let tv = textView, dragLog.count < 160 else { return }
+        // Room for a slow drag of a few seconds whole (a move about every 16 ms, and the frames), so its last frame is noted.
+        guard let t0 = fingerDownAt, let tv = textView, dragLog.count < 480 else { return }
         let ms = Int((CACurrentMediaTime() - t0) * 1000)
         let hl = tv.highlightEnd.map { String(format: "%.0f,%.0f", $0.x, $0.y) } ?? "-"
         let hs = tv.handleFrames.map { String(format: "%u/%.0f,%.0f,%.0f,%.0f", $0.dir, $0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height) }.joined(separator: "/")

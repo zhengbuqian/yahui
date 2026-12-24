@@ -1143,10 +1143,12 @@ struct ZeroKitChatTests {
 
     @MainActor
     @Test func workFoldGroupsThinkingPreservesToolInputCopyAndScrollsLongToolOutput() throws {
+        _ = NSApplication.shared  // the scroll handler reads `NSApp.currentEvent`
         let controller = ZeroKitChatController(machineId: "m1", paneId: "p1", model: nil)
         let longOut = (1...60).map { "output line \($0) from shell tool" }.joined(separator: "\n")
         var upserts: [String] = []
-        for idx in 0..<12 {
+        // Enough messages above the work for the conversation to scroll well past the view once both calls are open.
+        for idx in 0..<18 {
             let pos = (idx + 1) * 20
             upserts.append(#"{"id":"pre\#(idx)","position":"\#(pos)","revision":"1","kind":"assistant_message","blocks":[{"type":"text","body":{"text":"Prior assistant message \#(idx) creating outer scroll height."}}]}"#)
         }

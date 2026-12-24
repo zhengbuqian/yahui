@@ -278,36 +278,43 @@ struct ZeroKitTouchHostTests {
 
     /// On touch every region that acts on a tap takes taps over at least 44 pt each way where it has room (the code
     /// block's 18 pt Copy button), holds its drawn rect, stays inside its clip and overlaps no other control; a tap
-    /// just above the drawn button is the button's. With a pointer (the Mac) the regions are the drawn ones.
+    /// just above the drawn button is the button's. With a pointer (the Mac) the regions are the drawn ones. The touch
+    /// layout is its own (an answer keeps room under its line for its copy button's target), so a touch frame's
+    /// regions are checked against that frame's drawn rects.
     @Test func onTouchControlsTakeTapsOverAFingersSizeAndWithAPointerTheirDrawnSize() throws {
         let (c, v, _) = try zonesPane()
         let touch = try v.captureHeadlessSnapshot(scaleOverride: 2.0).scene
+        let touchDrawn = c.touchHitRegionsAsDrawn
         c.inputIdiom = .pointer
         let pointer = try v.captureHeadlessSnapshot(scaleOverride: 2.0).scene
-        let drawn = try #require(pointer.hitRegions.first { $0.id.hasPrefix("copy-code:") })
-        #expect(abs(drawn.rectPt.height - 18) < 0.001, "the Mac's size: \(drawn.rectPt)")
+        #expect(c.touchHitRegionsAsDrawn.isEmpty, "a pointer frame registers its drawn regions as they are")
+        let pointerCopy = try #require(pointer.hitRegions.first { $0.id.hasPrefix("copy-code:") })
+        #expect(abs(pointerCopy.rectPt.height - 18) < 0.001, "the Mac's size: \(pointerCopy.rectPt)")
+        #expect(pointer.hitTest(pointPt: CGPoint(x: pointerCopy.rectPt.midX, y: pointerCopy.rectPt.minY - 10))?.id != pointerCopy.id)
+
+        let drawn = try #require(touchDrawn.first { $0.id == pointerCopy.id })
+        #expect(abs(drawn.rectPt.height - 18) < 0.001, "drawn at its own size on touch too: \(drawn.rectPt)")
         let sized = try #require(touch.hitRegions.first { $0.id == drawn.id })
         #expect(sized.rectPt.height >= 44 - 0.001 && sized.rectPt.width >= 44 - 0.001, "\(sized.rectPt)")
         #expect(sized.rectPt.contains(drawn.rectPt))
         let above = CGPoint(x: drawn.rectPt.midX, y: drawn.rectPt.minY - 10)
         #expect(touch.hitTest(pointPt: above)?.id == drawn.id)
-        #expect(pointer.hitTest(pointPt: above)?.id != drawn.id)
 
-        #expect(touch.hitRegions.map(\.id) == pointer.hitRegions.map(\.id), "the same regions in the same order")
+        #expect(touch.hitRegions.map(\.id) == touchDrawn.map(\.id), "the same regions in the same order")
         let acting = touch.hitRegions.filter { $0.isEnabled && $0.isInteractive && ZeroKitTouchTargets.acts($0.role) }
         #expect(acting.count >= 2, "\(acting.map(\.id))")
-        let drawnRects = Dictionary(pointer.hitRegions.map { ($0.id, $0.rectPt) }, uniquingKeysWith: { a, _ in a })
+        let drawnRects = Dictionary(touchDrawn.map { ($0.id, $0.rectPt) }, uniquingKeysWith: { a, _ in a })
         for (i, a) in acting.enumerated() {
-            let mac = try #require(drawnRects[a.id])
-            let shown = a.clipRectPt.map { mac.intersection($0) } ?? mac
+            let own = try #require(drawnRects[a.id])
+            let shown = a.clipRectPt.map { own.intersection($0) } ?? own
             if shown.isNull || shown.isEmpty {
-                #expect(a.rectPt == mac, "\(a.id) is not shown: its drawn rect")
+                #expect(a.rectPt == own, "\(a.id) is not shown: its drawn rect")
                 continue
             }
             #expect(a.rectPt.insetBy(dx: -0.5, dy: -0.5).contains(shown), "\(a.id) holds its shown rect")
             if let clip = a.clipRectPt { #expect(clip.insetBy(dx: -0.001, dy: -0.001).contains(a.rectPt), "\(a.id) in its clip") }
             // Controls drawn over each other (one on another) are not neighbours.
-            for b in acting[(i + 1)...] where !(drawnRects[b.id] ?? .null).intersects(mac) {
+            for b in acting[(i + 1)...] where !(drawnRects[b.id] ?? .null).intersects(own) {
                 let o = a.rectPt.intersection(b.rectPt)
                 #expect(o.isNull || o.width < 0.001 || o.height < 0.001, "\(a.id) and \(b.id) overlap")
             }

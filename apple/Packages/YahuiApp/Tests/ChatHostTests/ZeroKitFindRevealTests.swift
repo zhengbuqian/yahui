@@ -60,8 +60,9 @@ struct ZeroKitFindRevealTests {
     /// reader who had scrolled away from it.
     @Test func aBandChangeBringsTheMatchBackOnlyIfItWasShown() throws {
         var upserts: [String] = []
-        for i in 0..<24 {
-            upserts.append(Self.message("b\(i)", (i + 1) * 100, i == 12 ? "The row with needleKeep in its line." : "\(Self.filler) \(i)"))
+        // The match far enough down that the reader scrolling to the conversation's start takes it out of the view.
+        for i in 0..<36 {
+            upserts.append(Self.message("b\(i)", (i + 1) * 100, i == 24 ? "The row with needleKeep in its line." : "\(Self.filler) \(i)"))
         }
         let (controller, canvas) = try Self.chat(upserts, height: 600)
         func frame() throws { _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0) }
@@ -95,6 +96,8 @@ struct ZeroKitFindRevealTests {
         controller.searchReaderScrolled()
         try frame()
         let away = controller.scroll.offset
+        #expect(controller.drawnSearchMatchRect.map { $0.maxY < 100 || $0.minY > 540 } ?? true,
+                "scrolled away: the match is not between the bars: \(String(describing: controller.drawnSearchMatchRect))")
         controller.contentInsetBottom = 300
         try frame(); try frame()
         controller.searchBandSettled(animated: false)
