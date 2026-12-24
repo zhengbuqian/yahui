@@ -668,11 +668,15 @@ extension AppModel {
     /// machine's host name as herdr-core names it, the saved profile's label
     /// for a machine Herdr knows), else Yahui's label of the machine, never
     /// the " (2)" of `name`; then Herdr's own IDs with the workspace prefix
-    /// dropped (`machine-a:w1:t2:p3`; `herdr pane read w1:p3`). nil off Herdr
-    /// or without the machine. Workspace, tab and pane addresses share this
-    /// machine name.
+    /// dropped (`machine-a:w1:t2:p3`; `herdr pane read w1:p3`). On
+    /// herdr-core, which has only flat terminals, the same machine name, `/`
+    /// and the terminal's ID (`machine-a/t2w`; `hc read t2w`). nil for a pane
+    /// without a terminal there, or without the machine. Workspace, tab and
+    /// pane addresses share this machine name.
     public func herdrAddress(_ machineId: String, _ paneId: String) -> String? {
-        herdrAddress(machineId, local: catalog.catalog(machineId)?.pane(paneId)?.herdrAddress)
+        guard let local = catalog.catalog(machineId)?.pane(paneId)?.herdrAddress, !local.isEmpty,
+              let name = connection.machine(machineId)?.herdrAddressName, !name.isEmpty else { return nil }
+        return HerdrAddressRules.paneAddress(machine: name, local: local)
     }
 
     /// The workspace's Herdr address, `machine:workspace` (`machine-a:w1`;
@@ -710,7 +714,7 @@ extension AppModel {
         machineStore?.machine(hubKey: connection.machine(machineId)?.hubKey)?.isThisMac == true
     }
 
-    /// Copy Herdr Address: hidden where the pane has none (herdr-core).
+    /// Copy Herdr Address: hidden where the pane has none (a herdr-core pane without a terminal).
     public func canCopyHerdrAddress(_ machineId: String, _ paneId: String) -> Availability {
         herdrAddress(machineId, paneId) == nil ? .hidden : .enabled
     }

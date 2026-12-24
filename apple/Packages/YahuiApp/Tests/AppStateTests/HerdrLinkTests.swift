@@ -82,6 +82,86 @@ import Testing
                 "the label tells them apart")
     }
 
+    // MARK: The index
+
+    /// herdr-core panes carry their terminal's ID: m1 (machine-a / Studio) has `t2w` and `t5k`, m2 (devbox) `t2w`.
+    static let coreCatalogs = catalogs + [
+        CatalogSnapshot(machineId: "m1", panes: [pane("c1", "w9", "t9", "t2w"), pane("c2", "w9", "t9", "t5k")]),
+        CatalogSnapshot(machineId: "m2", panes: [pane("c3", "w8", "t8", "t2w")]),
+    ]
+
+    @Test func everyFormOfBothRuntimes() {
+        let index = HerdrAddressIndex(machines: Self.machines, catalogs: Self.coreCatalogs)
+        func m(_ s: String, from machine: String = "m1", workspace: String? = "a") -> HerdrAddressMatch {
+            index.match(s, machineId: machine, workspaceId: workspace)
+        }
+        #expect(m("machine-a:w1G:t1:p2", from: "m2") == Self.at("m1", "a", "ta", "p2"))
+        #expect(m("w2K:t1:p1") == Self.at("m1", "b", "tb", "p3"))
+        #expect(m("t1:p2", workspace: "a") == Self.at("m1", "a", "ta", "p2"))
+        #expect(m("machine-a/t2w", from: "m2") == Self.at("m1", "w9", "t9", "c1"), "herdr-core: machine/terminal")
+        #expect(m("Studio/t5k", from: "m2") == Self.at("m1", "w9", "t9", "c2"), "Yahui's label, letter case aside")
+        #expect(m("devbox/t2w") == Self.at("m2", "w8", "t8", "c3"))
+        #expect(m("t2w") == Self.at("m1", "w9", "t9", "c1"), "a bare ID: the message's machine")
+        #expect(m("t2w", from: "m2") == Self.at("m2", "w8", "t8", "c3"))
+        #expect(m("t5k", from: "m2") == .none, "an ID of another machine only")
+        #expect(m("machine-a/T2W") == .none, "IDs as written")
+        for bad in ["w1G", "machine-a/", "/t2w", "a/b/t2w", "machine-a:t2w", "machine-a/w1G:t1:p1"] {
+            #expect(m(bad) == .none, "not an address: \(bad)")
+        }
+        #expect(index.names("devbox/t2w", machineId: "m1", workspaceId: nil) && !index.names("t9z", machineId: "m1", workspaceId: nil))
+        let twin = HerdrAddressMachine(id: "m3", label: "devbox", herdrName: nil)
+        let twins = HerdrAddressIndex(machines: Self.machines + [twin],
+                                      catalogs: Self.coreCatalogs + [CatalogSnapshot(machineId: "m3", panes: [Self.pane("c4", "w7", "t7", "t2w")])])
+        #expect(twins.match("devbox/t2w", machineId: "m1", workspaceId: nil) == .several, "two machines with one name")
+        #expect(twins.names("devbox/t2w", machineId: "m1", workspaceId: nil), "still a pane's address")
+    }
+
+    /// The counter moves exactly when the set of addresses does: not for a title, a status or a stale mark.
+    @Test func theGenerationFollowsTheSetOfAddresses() {
+        var index = HerdrAddressIndex(machines: Self.machines, catalogs: [])
+        var g = index.generation
+        func moved(_ change: (inout HerdrAddressIndex) -> Void) -> Bool {
+            change(&index)
+            defer { g = index.generation }
+            return index.generation != g
+        }
+        var c1 = Self.catalogs[0]
+        #expect(moved { $0.setCatalog("m1", c1) }, "a machine's panes arrive")
+        #expect(!moved { $0.setCatalog("m1", c1) }, "the same catalog")
+        c1.panes[0].title = "renamed"
+        c1.terminals = [TerminalInfo(id: "x-p1", runtimeId: "r1", status: "working")]
+        c1.stale = true
+        #expect(!moved { $0.setCatalog("m1", c1) }, "a title, a status, stale: the same addresses")
+        c1.panes.append(Self.pane("p8", "a", "ta", nil))
+        #expect(!moved { $0.setCatalog("m1", c1) }, "a pane without an address")
+        c1.panes.append(Self.pane("p9", "a", "ta", "t2w"))
+        #expect(moved { $0.setCatalog("m1", c1) }, "a herdr-core pane opens")
+        c1.panes.removeLast()
+        #expect(moved { $0.setCatalog("m1", c1) }, "and closes")
+        #expect(!moved { $0.setMachines(Self.machines) })
+        #expect(moved { $0.setMachines([HerdrAddressMachine(id: "m1", label: "Studio", herdrName: "machine-b")]) }, "renamed")
+        #expect(index.match("machine-b:w1G:t1:p1", machineId: "m2", workspaceId: nil) == Self.at("m1", "a", "ta", "p1"))
+        #expect(!moved { $0.setCatalog("m2", CatalogSnapshot(machineId: "m2")) }, "a machine without addresses")
+        #expect(moved { $0.setCatalog("m1", nil) }, "a machine no longer known loses its addresses")
+        #expect(index.match("w1G:t1:p1", machineId: "m1", workspaceId: nil) == .none)
+    }
+
+    /// Building the index for 5,000 panes on 20 machines stays far inside a bound a quadratic build would miss.
+    @Test func buildingTheIndexIsCheap() {
+        let machines = (0..<20).map { HerdrAddressMachine(id: "m\($0)", label: "machine-\($0)", herdrName: $0 % 2 == 0 ? "h\($0)" : nil) }
+        let catalogs = (0..<20).map { m in
+            CatalogSnapshot(machineId: "m\(m)", panes: (0..<250).map { i in
+                Self.pane("p\(i)", "w\(i % 10)", "t\(i % 25)", i % 2 == 0 ? "w\(i % 10):t\(i % 25):p\(i)" : "t\(i)k")
+            })
+        }
+        let start = Date()
+        let index = HerdrAddressIndex(machines: machines, catalogs: catalogs)
+        let ms = Date().timeIntervalSince(start) * 1000
+        print("[cost] index of 5000 panes on 20 machines: \(String(format: "%.1f", ms)) ms")
+        #expect(index.match("machine-3:w2:t2:p2", machineId: "m0", workspaceId: nil) == Self.at("m3", "w2", "t2", "p2"))
+        #expect(ms < 1000, "\(ms) ms")
+    }
+
     // MARK: The jump
 
     /// The fixture machine `mac` (m1) with Herdr addresses: alpha (w1) is `w1:…`, beta (w2) is `w2:…`.

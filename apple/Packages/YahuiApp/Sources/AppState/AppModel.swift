@@ -360,6 +360,7 @@ import Observation
         connection.refresh(from: client)
         followLinks()
         machineStore?.hubListChanged(connection.hubLinks)
+        catalog.setHerdrMachines(connection.machines)
         let watchesChanged = catalog.setDisplayed(Set(connection.machines.map(\.id)))
         if watchesChanged || d.all || d.connection {
             catalog.refresh(catalog.watched, from: client)

@@ -315,9 +315,10 @@ public struct PaneInfo: Equatable, Hashable, Sendable, Identifiable {
     /// The terminal's write gate is held `cleaning` after an unresolved
     /// command: the header offers Check Again. nil: not reported.
     public var writeGateCleaning: Bool?
-    /// `workspace:tab:pane` in Herdr's own IDs (`w1:t2:p3`), the part of the
-    /// pane's Herdr address after the machine (`AppModel.herdrAddress`);
-    /// nil on a runtime that is not Herdr.
+    /// The part of the pane's address after the machine (`AppModel.herdrAddress`,
+    /// `HerdrAddressRules.paneAddress`): Herdr's `workspace:tab:pane` in its own
+    /// IDs (`w1:t2:p3`), or herdr-core's terminal ID (`t2w`, no `:`); nil for a
+    /// pane without a terminal on herdr-core.
     public var herdrAddress: String?
 
     public init(id: String, runtimeId: String, workspaceId: String, tabId: String, title: String? = nil,

@@ -5,8 +5,14 @@ import Foundation
 public enum ZeroKitMarkdown {
     public enum InlineTarget: Equatable, Sendable {
         case link(url: String)
+        /// Text shaped like a pane's address, as written: a link only while a pane has it.
         case herdr(address: String)
         case remoteImage(url: String, alt: String, host: String)
+
+        public var isHerdr: Bool {
+            if case .herdr = self { return true }
+            return false
+        }
     }
 
     public struct InlineStyle: Equatable, Sendable {
@@ -396,10 +402,11 @@ public enum ZeroKitMarkdown {
 
     // MARK: - Link & Herdr Helpers
 
-    /// `machine:workspace:tab:pane`, `workspace:tab:pane` or `tab:pane`. Herdr writes each number after `w`, `t`, `p`
-    /// in its own alphabet (digits and capital letters without I, L, O, U): `w11:tF:p2T`. No lower case, so words
-    /// such as `type:path` are never addresses.
-    private static let herdrPattern = #"(?:(?:[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:)?w[0-9A-HJKMNP-TV-Z]+:)?t[0-9A-HJKMNP-TV-Z]+:p[0-9A-HJKMNP-TV-Z]+"#
+    /// What may be a pane's address, by a loose shape: Herdr's two to four `:`-separated parts whose last two start
+    /// with `t` and `p` (`machine-a:w1:t2:p3`, `w1:t2:p3`, `t2:p3`); herdr-core's `machine/` and a terminal ID
+    /// (`machine-a/t2w`), or the ID alone (`t2w`: `t`, a digit, letters and digits). A candidate is a link only
+    /// while a pane has it (`ZeroKitChatController.herdrAddressNamesAPane`); the shape alone decides nothing else.
+    private static let herdrPattern = #"(?:(?:(?:[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:)?[A-Za-z0-9]+:)?t[A-Za-z0-9]+:p[A-Za-z0-9]+|(?:[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?/)?t[0-9][A-Za-z0-9]*)"#
     private static let herdrWholeRegex = try! NSRegularExpression(pattern: "^\(herdrPattern)$")
     private static let herdrInlineRegex = try! NSRegularExpression(
         pattern: #"(?<![A-Za-z0-9_.:/@\\~-])"# + herdrPattern + #"(?![A-Za-z0-9_:/@\\~-]|\.[A-Za-z0-9_])"#
@@ -433,6 +440,7 @@ public enum ZeroKitMarkdown {
         return .local(url: href, path: decoded)
     }
 
+    /// `s` is shaped like a pane's address (a candidate, not yet a link).
     public static func isHerdrAddress(_ s: String) -> Bool {
         let ns = s as NSString
         return herdrWholeRegex.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) != nil

@@ -318,6 +318,19 @@ struct AvailabilityTests {
                 "a machine Herdr has saved: its label there, offline too, without the suffix that tells two names apart")
     }
 
+    /// herdr-core has only flat terminals: a pane's address is the machine, `/` and its terminal's ID, the one
+    /// herdr-core's CLI takes (`machine-a/t2w`), and Copy Herdr Address is offered for it.
+    @Test func aHerdrCorePaneAddressIsTheMachineAndItsTerminalID() async {
+        let c = managedClient { cat in
+            cat.panes[1].herdrAddress = "t2w"
+        }
+        c.machineList = [MachineInfo(id: "m1", label: "studio", reachable: true, hubKey: "static:b-1", herdrName: "machine-a")]
+        let m = await startedModel(c)
+        #expect(m.herdrAddress("m1", "p2") == "machine-a/t2w")
+        #expect(m.canCopyHerdrAddress("m1", "p2") == .enabled, "offered where the pane has an address")
+        #expect(PaneMenuContent.copyHerdrAddress(m.herdrAddress("m1", "p2")) != nil, "the pane menu's item copies the same")
+    }
+
     /// Copy Herdr Address of a workspace (`machine:workspace`) and of a tab
     /// (`machine:workspace:tab`): the same machine name as a pane's; hidden
     /// where the catalog has no Herdr IDs (herdr-core).

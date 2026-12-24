@@ -247,10 +247,45 @@ fn non_terminal_panes_are_other_with_the_mod_name() {
         }
     );
     assert_eq!(pane_ids(tab(&n, "tb1")), ["p1", "p2", "p3"]);
+    assert!(
+        p2.extra.get("native_id").is_none() && p3.extra.get("native_id").is_none(),
+        "a panel or a mod has no terminal ID"
+    );
     // An unnamed workspace in the home folder is `~`.
     assert_eq!(
         n.workspaces[0].label, "proj",
         "named after its first terminal's folder"
+    );
+}
+
+/// A terminal pane's `native_id` is its terminal's own ID, the one
+/// herdr-core's CLI takes; the public IDs are derived and cannot give it back.
+#[test]
+fn terminal_panes_carry_the_terminal_id_as_native_id() {
+    let doc = json!({"spaces": [{"id": "s1", "name": "W", "folder": "/home/u", "tabs": [
+        {"id": "tb1", "root": {"id": "tb1", "type": "row", "children": [
+            block("p1", "t2w"), block("p2", "t1hg"),
+            {"id": "p3", "type": "block", "content": {"mod": "files"}}]}}]}]});
+    let (n, st) = mapped(&snap(doc, vec![term("t2w"), term("t1hg")]));
+    let native = |id: &str| {
+        n.panes
+            .iter()
+            .find(|p| p.id.as_str() == id)
+            .and_then(|p| p.extra.get("native_id"))
+            .and_then(Value::as_str)
+    };
+    assert_eq!(
+        (native("p1"), native("p2"), native("p3")),
+        (Some("t2w"), Some("t1hg"), None)
+    );
+    let published: BTreeSet<&str> = st
+        .panes()
+        .filter_map(|p| p.extra.get("native_id").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        published,
+        BTreeSet::from(["t1hg", "t2w"]),
+        "kept as written when the IDs are made public"
     );
 }
 

@@ -814,9 +814,13 @@ pub struct Pane {
     pub title: Option<String>,
     pub content: PaneContent,
     pub revision: String,
-    /// `workspace:tab:pane` in Herdr's own IDs, the part of a Herdr address
-    /// after the machine (`w1:t2:p3`; see [`herdr_pane_address`]). `None`
-    /// on a runtime that is not Herdr or an older source.
+    /// The part of the pane's address after the machine. Herdr:
+    /// `workspace:tab:pane` in Herdr's own IDs (`w1:t2:p3`, always three
+    /// `:`-separated parts; see [`herdr_pane_address`]), put after the
+    /// machine with `:`. herdr-core: the terminal's own ID (`t2w`, never a
+    /// `:`; see [`herdr_core_pane_address`]), put after the machine with
+    /// `/`. `None` for a pane that shows no terminal on herdr-core, or from
+    /// an older source.
     pub herdr_address: Option<String>,
 }
 
@@ -856,6 +860,16 @@ pub fn herdr_pane_address(
     pane: Option<&str>,
 ) -> Option<String> {
     herdr_address(workspace, &[tab, pane])
+}
+
+/// A herdr-core pane's address after the machine: its terminal's ID as the
+/// catalog's `extra.native_id` gives it (`t2w`; `machine-a/t2w` with the
+/// machine). herdr-core has only flat terminals, so no workspace or tab
+/// part; a pane without a terminal has none.
+pub fn herdr_core_pane_address(native: Option<&str>) -> Option<String> {
+    native
+        .filter(|id| !id.is_empty() && !id.contains([':', '/']))
+        .map(str::to_owned)
 }
 
 fn native_id(extra: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
@@ -1187,16 +1201,19 @@ impl Catalog {
                         },
                     },
                     revision: p.revision.to_string(),
-                    herdr_address: herdr_pane_address(
-                        workspaces
-                            .iter()
-                            .find(|w| w.id == p.workspace_id)
-                            .and_then(|w| native_id(&w.extra)),
-                        tabs.iter()
-                            .find(|t| t.id == p.tab_id)
-                            .and_then(|t| native_id(&t.extra)),
-                        native_id(&p.extra),
-                    ),
+                    herdr_address: match s.runtime(p.runtime_id.as_str()).map(|r| &r.backend) {
+                        Some(pc::Backend::HerdrCore) => herdr_core_pane_address(native_id(&p.extra)),
+                        _ => herdr_pane_address(
+                            workspaces
+                                .iter()
+                                .find(|w| w.id == p.workspace_id)
+                                .and_then(|w| native_id(&w.extra)),
+                            tabs.iter()
+                                .find(|t| t.id == p.tab_id)
+                                .and_then(|t| native_id(&t.extra)),
+                            native_id(&p.extra),
+                        ),
+                    },
                 })
                 .collect(),
             terminals: s
@@ -2211,6 +2228,49 @@ mod herdr_address_tests {
             )
         );
         assert_eq!(of("ws-b"), (None, None, None));
+    }
+
+    /// A herdr-core pane's address after the machine is its terminal's ID
+    /// alone (`t2w`), whatever the workspace and tab carry; a pane without
+    /// one (a panel) has none, and a Herdr runtime keeps its three parts.
+    #[test]
+    fn a_herdr_core_pane_address_is_its_terminal_id() {
+        let rt = |id: &str, backend: &str| {
+            json!({"id": id, "machine_id": "machine-a", "backend": backend, "session_name": "default",
+                "epoch": "e", "revision": "1", "freshness": "live", "observed_at": "x", "capabilities": []})
+        };
+        let pane = |id: &str, rt: &str, w: &str, t: &str, native: Option<&str>| {
+            let mut v = json!({"id": id, "runtime_id": rt, "workspace_id": w, "tab_id": t, "title": null,
+                "content": {"kind": "other", "type": "file"}, "revision": "1"});
+            if let Some(n) = native {
+                v["native_id"] = json!(n);
+            }
+            v
+        };
+        let snap = json!({"machine_id": "machine-a", "revision": "1",
+            "runtimes": [rt("rt-h", "herdr"), rt("rt-c", "herdr-core")],
+            "workspaces": [
+                {"id": "ws-h", "runtime_id": "rt-h", "label": "h", "order": 0, "revision": "1", "native_id": "w1"},
+                {"id": "ws-c", "runtime_id": "rt-c", "label": "c", "order": 0, "revision": "1", "native_id": "s1"}],
+            "tabs": [
+                {"id": "tab-h", "workspace_id": "ws-h", "label": "h", "order": 0, "pane_ids": ["pane-h"],
+                    "layout": {"kind": "pane", "pane_id": "pane-h"}, "revision": "1", "native_id": "w1:t2"},
+                {"id": "tab-c", "workspace_id": "ws-c", "label": "c", "order": 0, "pane_ids": ["pane-c", "pane-m"],
+                    "layout": {"kind": "split", "axis": "horizontal", "ratio": 0.5,
+                        "first": {"kind": "pane", "pane_id": "pane-c"}, "second": {"kind": "pane", "pane_id": "pane-m"}},
+                    "revision": "1", "native_id": "tb1"}],
+            "panes": [pane("pane-h", "rt-h", "ws-h", "tab-h", Some("w1:p3")),
+                pane("pane-c", "rt-c", "ws-c", "tab-c", Some("t2w")),
+                pane("pane-m", "rt-c", "ws-c", "tab-c", None)],
+            "terminals": []});
+        let st = pc::CatalogState::from_snapshot(serde_json::from_value(snap).unwrap()).unwrap();
+        let c = Catalog::of(&st, 0, false);
+        let of = |id: &str| c.panes.iter().find(|p| p.id == id).and_then(|p| p.herdr_address.clone());
+        assert_eq!(of("pane-c").as_deref(), Some("t2w"));
+        assert_eq!(of("pane-m"), None, "no terminal, no address");
+        assert_eq!(of("pane-h").as_deref(), Some("w1:t2:p3"));
+        assert_eq!(herdr_core_pane_address(Some("")), None);
+        assert_eq!(herdr_core_pane_address(Some("mac/t2")), None, "an address, not an ID");
     }
 
     #[test]

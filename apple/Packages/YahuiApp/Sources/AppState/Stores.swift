@@ -518,9 +518,25 @@ public typealias CatalogReader = @MainActor () -> CatalogUpdate
         indexes[machineId] = nil
         e.value = value
         e.derive()
+        updateHerdrAddresses { $0.setCatalog(machineId, value) }
         if (value != nil) != present.contains(machineId) {
             if value != nil { present.insert(machineId) } else { present.remove(machineId) }
         }
+    }
+
+    /// Every pane address of these catalogs, kept with them (not observed: read it when needed).
+    @ObservationIgnored public private(set) var herdrAddresses = HerdrAddressIndex()
+    /// `herdrAddresses.generation`, observed: it changes only when the set of addresses does.
+    public private(set) var herdrAddressGeneration = 0
+
+    private func updateHerdrAddresses(_ change: (inout HerdrAddressIndex) -> Void) {
+        change(&herdrAddresses)
+        if herdrAddresses.generation != herdrAddressGeneration { herdrAddressGeneration = herdrAddresses.generation }
+    }
+
+    /// The machines as Herdr addresses name them.
+    func setHerdrMachines(_ machines: [MachineInfo]) {
+        updateHerdrAddresses { $0.setMachines(machines.map { HerdrAddressMachine(id: $0.id, label: $0.label, herdrName: $0.herdrName) }) }
     }
 
     /// Watch exactly these machines (those the sidebar displays).

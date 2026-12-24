@@ -583,6 +583,15 @@ import simd
     private var resolvedDiffCache: [String: ZeroKitChatTimeline.DiffFileEntry] = [:]
     private var markdownBlocksCache: [String: [ZeroKitMarkdown.Block]] = [:]
     private var actionHerdr: [String: String] = [:]
+    /// Which written addresses a pane has, as decided for `HerdrAddressIndex.generation` from `herdrLinkPane`: kept
+    /// while neither changes (no lookup at all then); after a change each address is looked up again when a row
+    /// showing it is next drawn, so only the rows on screen are looked at, at once.
+    private var herdrLinkGeneration = -1
+    private var herdrLinkPane = ""
+    private var herdrLinkWorkspace: String?
+    private var herdrLinkNames: [String: Bool] = [:]
+    /// Lookups in the index (tests count them).
+    private(set) var herdrAddressLookups = 0
     private var copyCodeBodies: [String: String] = [:]
     private var codeCollapseToggleKeys: [String: String] = [:]
     private var mermaidToggleKeys: [String: String] = [:]
@@ -642,6 +651,7 @@ import simd
         self.model = model
         wireComposer()
         followLaunch()
+        followHerdrAddresses()
         // Message times say the date only for other days: the local date changing (the app left open overnight)
         // labels them again.
         dayChangeObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
@@ -1172,6 +1182,39 @@ import simd
             let raw = await s.commandsJSON()
             guard let self, self.session === s else { return }
             self.composer.setCatalog(ZeroKitCommandCatalog.parse(raw))
+        }
+    }
+
+    /// A written address (`ZeroKitMarkdown.InlineTarget.herdr`) is a link while a pane has it, read from this
+    /// controller's pane.
+    func herdrAddressNamesAPane(_ address: String) -> Bool {
+        guard let model else { return false }
+        let index = model.catalog.herdrAddresses
+        if index.generation != herdrLinkGeneration || paneId != herdrLinkPane {
+            herdrLinkGeneration = index.generation
+            herdrLinkPane = paneId
+            herdrLinkWorkspace = model.herdrAddressWorkspace(machineId: machineId, paneId: paneId)
+            herdrLinkNames.removeAll(keepingCapacity: true)
+        }
+        if let known = herdrLinkNames[address] { return known }
+        herdrAddressLookups += 1
+        let names = index.names(address, machineId: machineId, workspaceId: herdrLinkWorkspace)
+        herdrLinkNames[address] = names
+        return names
+    }
+
+    /// The set of pane addresses changed (a machine came or went, a pane opened or closed): the rows on screen are
+    /// drawn again now, and their addresses looked up again as they are.
+    private func followHerdrAddresses() {
+        guard let model else { return }
+        withObservationTracking {
+            _ = model.catalog.herdrAddressGeneration
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.requestRender(immediateWake: true)
+                self.followHerdrAddresses()
+            }
         }
     }
 
@@ -7523,10 +7566,12 @@ import simd
 
     private static func isLineSpace(_ ch: Character) -> Bool { ch == " " || ch == "\t" || ch == "\n" }
 
-    private func linkLeadingIcon(for target: ZeroKitMarkdown.InlineTarget) -> String {
+    /// A pane's address has no icon: whether it is a link changes while the row is shown, and its text keeps its
+    /// place either way.
+    private func linkLeadingIcon(for target: ZeroKitMarkdown.InlineTarget) -> String? {
         switch target {
         case .herdr:
-            return "rectangle.split.2x1"
+            return nil
         case .remoteImage:
             return "photo"
         case .link(let url):
@@ -7571,7 +7616,7 @@ import simd
         if style.isItalic {
             return (.italic, baseSize, 0)
         }
-        if style.target != nil {
+        if let target = style.target, !target.isHerdr {
             return (.medium, baseSize, 0)
         }
         return (.regular, baseSize, 0)
@@ -7725,7 +7770,8 @@ import simd
         }
         func addText(_ s: String, style: ZeroKitMarkdown.InlineStyle, icon: String?, node: Int) {
             let (role, sz, _) = fontMetrics(for: style, baseSize: sizePt)
-            let units = (style.isCode || style.target != nil) ? splitWrapUnits(s, isCode: true) : splitTextUnits(s)
+            // A pane's address wraps as the text it is written in: being a link or not never moves it.
+            let units = (style.isCode || style.target.map { !$0.isHerdr } == true) ? splitWrapUnits(s, isCode: true) : splitTextUnits(s)
             for (u, unit) in units.enumerated() {
                 let unitIcon = u == 0 ? icon : nil
                 let w = Float(atlas?.measureWidth(text: unit, role: role, sizePt: sz) ?? CGFloat(unit.count) * 7.2)
@@ -7913,7 +7959,11 @@ import simd
             switch seg {
             case .text(let str, let style, let totalW, let leadingIcon):
                 let (role, sz, inset) = fontMetrics(for: style, baseSize: sizePt)
-                let col: SIMD4<Float> = style.target != nil ? palette.link : (style.isStrikethrough ? palette.textSecondary : palette.textPrimary)
+                // A pane's address is a link only while a pane has it; otherwise it is the text around it. Only its
+                // colour and underline differ, so it appears and goes without moving anything.
+                var linkTarget = style.target
+                if case .herdr(let addr)? = linkTarget, !herdrAddressNamesAPane(addr) { linkTarget = nil }
+                let col: SIMD4<Float> = linkTarget != nil ? palette.link : (style.isStrikethrough ? palette.textSecondary : palette.textPrimary)
                 let chipRect = CGRect(x: CGFloat(cx), y: CGFloat(bandTop + 1), width: CGFloat(totalW), height: CGFloat(bandH - 3))
 
                 if style.isCode {
@@ -7924,7 +7974,7 @@ import simd
                                 opacity: alpha, clipPt: clip, layer: .cards)
                 }
 
-                if let target = style.target {
+                if let target = linkTarget {
                     let linkRect = CGRect(x: CGFloat(cx), y: CGFloat(bandTop), width: CGFloat(totalW), height: CGFloat(bandH))
                     let hitId: String
                     switch target {

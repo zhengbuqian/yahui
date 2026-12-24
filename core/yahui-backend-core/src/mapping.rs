@@ -6,7 +6,9 @@
 //! Native IDs: workspace = space id, tab = tab id, pane = layout block id of
 //! the `herdr-app` document (or the fixed ids hc-backend synthesizes for
 //! label adoption: `p-<address>`, `tb-<address>`), terminal = core address
-//! (`t7`).
+//! (`t7`). A terminal pane also carries that address as `extra.native_id`:
+//! the public IDs are derived one way, and a client forms the pane's
+//! address from it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -349,11 +351,15 @@ pub fn map_arrangement(a: &Arrangement, doc: &DocKind, statuses: &Statuses) -> N
                     continue;
                 }
                 let (content, pextra) = match &p.content {
+                    // `native_id`: the terminal's own ID (`t2w`), the one
+                    // herdr-core's CLI takes (`hc read t2w`) and the pane's
+                    // address (`machine-a/t2w` from another machine). Only a
+                    // terminal pane has one.
                     HcContent::Terminal { address } if a.terminals.contains_key(address) => (
                         PaneContent::Terminal {
                             terminal_id: address.clone().into(),
                         },
-                        Map::new(),
+                        Map::from_iter([("native_id".to_owned(), Value::String(address.clone()))]),
                     ),
                     HcContent::Terminal { address } => {
                         // Not reachable from arrange (a pane whose terminal
