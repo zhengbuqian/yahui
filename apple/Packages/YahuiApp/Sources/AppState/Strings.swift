@@ -1021,7 +1021,7 @@ public enum L10n {
         "settings.paneOpacity": "Opacity",
         "settings.renderer": "Renderer",
         "settings.renderer.web": "Web",
-        "settings.renderer.zerokit": "ZeroKit (Beta)",
+        "settings.renderer.zerokit": "ZeroKit",
         "settings.showFrameRate": "Show frame rate",
         "settings.sectionTheme": "Theme",
         "settings.sectionSidebar": "Sidebar",

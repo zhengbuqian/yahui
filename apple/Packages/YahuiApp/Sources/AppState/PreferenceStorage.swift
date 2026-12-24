@@ -81,12 +81,18 @@ public enum MessageWidth: String, Codable, CaseIterable, Identifiable, Sendable 
     public var name: String { L10n.t("settings.messageWidth.\(rawValue)") }
 }
 
-/// Settings › Appearance › Renderer (the Mac): what draws chat panes and the file viewer, the
-/// web page or ZeroKit's Metal canvas. Web by default. A pane or the viewer can switch for the
-/// running session (`ChatStore.renderers`, `FilePanelStore.viewerRenderer`); a change of the
-/// setting drops those choices.
+/// Settings › Appearance › Renderer (the Mac; the iPhone's chat pane): what draws chat panes and the file
+/// viewer, the web page or ZeroKit's Metal canvas. A pane or the viewer can switch for the running session
+/// (`ChatStore.renderers`, `FilePanelStore.viewerRenderer`); a change of the setting drops those choices.
 public enum RenderingEngine: String, Codable, CaseIterable, Identifiable, Sendable {
     case web, zerokit
+    /// The renderer without a saved choice (a saved value this build does not know included): ZeroKit
+    /// on the Mac, the web page on the iPhone and the iPad, whose ZeroKit chat is not complete yet.
+    #if os(macOS)
+    public static let standard: RenderingEngine = .zerokit
+    #else
+    public static let standard: RenderingEngine = .web
+    #endif
     public var id: String { rawValue }
     public var name: String { L10n.t("settings.renderer.\(rawValue)") }
     public var chatRenderer: ChatRenderer { self == .zerokit ? .zerokit : .web }
@@ -282,7 +288,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         chatZoomPercent = clamped
         storage.save(clamped, forKey: PreferenceKey.chatZoom)
     }
-    /// Settings › Appearance › Renderer (Web by default), kept under its own key. A change reaches
+    /// Settings › Appearance › Renderer (`RenderingEngine.standard` by default), kept under its own key. A change reaches
     /// AppModel (`onRenderingEngine`): every pane and the viewer take it, their own choices dropped.
     public var renderingEngine: RenderingEngine {
         didSet {
@@ -324,7 +330,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         self.storage = storage
         let zoom = storage.load(Int.self, forKey: PreferenceKey.chatZoom) ?? 100
         chatZoomPercent = Self.chatZoomRange.contains(zoom) ? zoom : 100
-        renderingEngine = storage.load(RenderingEngine.self, forKey: PreferenceKey.renderingEngine) ?? .web
+        renderingEngine = storage.load(RenderingEngine.self, forKey: PreferenceKey.renderingEngine) ?? .standard
         showFrameRate = storage.load(Bool.self, forKey: PreferenceKey.showFrameRate) ?? false
         let s = storage.load(Saved.self, forKey: PreferenceKey.appearance) ?? Saved()
         showMachineResources = s.showMachineResources

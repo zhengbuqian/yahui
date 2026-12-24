@@ -155,7 +155,7 @@ public struct FileViewerSnapshot: Codable, Equatable, Sendable {
     /// Which GUI renderer draws the File/Diff viewer: Settings › Appearance › Renderer (AppModel sets it
     /// at launch and at each change of the setting); the viewer's own switch changes it for the running
     /// session, never saved.
-    public var viewerRenderer: ViewerRenderer = .web
+    public var viewerRenderer: ViewerRenderer = RenderingEngine.standard.viewerRenderer
 
     public func toggleViewerRenderer() {
         viewerRenderer = (viewerRenderer == .zerokit) ? .web : .zerokit

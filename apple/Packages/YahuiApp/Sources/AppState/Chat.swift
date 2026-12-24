@@ -1097,7 +1097,7 @@ public enum ChatPush: Equatable, Sendable {
     /// A pane's own renderer for the running session (machine/pane), never saved; absent: `defaultRenderer`.
     public private(set) var renderers: [String: ChatRenderer] = [:]
     /// The renderer of a pane without its own: Settings › Appearance › Renderer (`useRenderer`).
-    public private(set) var defaultRenderer: ChatRenderer = .web
+    public private(set) var defaultRenderer: ChatRenderer = RenderingEngine.standard.chatRenderer
     @ObservationIgnored private let storage: PreferenceStorage
     @ObservationIgnored private var drafts: [String: String]
     /// What the pending requests of each watched conversation (machine/conversation) ask for.

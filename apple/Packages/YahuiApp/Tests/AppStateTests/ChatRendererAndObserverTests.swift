@@ -7,6 +7,8 @@ import Testing
 struct ChatRendererAndObserverTests {
     @Test func perPaneRendererTogglesIndependently() {
         let store = ChatStore(storage: MemoryStorage())
+        // The panes start from the web page (the setting's Web), whatever the default.
+        store.useRenderer(.web)
         #expect(store.renderer(machineId: "m1", paneId: "p1") == .web)
         #expect(store.renderer(machineId: "m1", paneId: "p2") == .web)
 
