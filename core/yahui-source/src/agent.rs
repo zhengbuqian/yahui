@@ -618,6 +618,9 @@ struct Inner {
     /// The turn whose lapsed questions the user dismissed, by conversation,
     /// kept over a restart (the file's content, [`screen::Dismissed`]).
     dismissed: HashMap<ConversationId, TurnId>,
+    /// What the screen showed of Codex's queued questions, by terminal
+    /// ([`screen::QueueSeen`]: which of the record's pending ones went).
+    queues: HashMap<TerminalId, screen::QueueSeen>,
     /// Where each terminal's agent process stands towards its agent's
     /// background server (`agent_server.rs`), by terminal: the process, what
     /// discovery found (`None`: its environment was not readable), when.
@@ -861,6 +864,7 @@ impl AgentService {
                 checked: HashMap::new(),
                 unheld,
                 dismissed: dismissed.into_iter().map(|d| (d.conversation_id, d.turn_id)).collect(),
+                queues: HashMap::new(),
                 links: HashMap::new(),
                 titles: HashMap::new(),
                 server_seen: HashMap::new(),
@@ -2109,8 +2113,13 @@ impl AgentService {
             // with the record read now (the terminal's own conversation,
             // as a read checks it: not a sub-agent's).
             let own = inner.convs.get(id).is_some_and(|c| c.parent.is_none());
+            // Codex's queued questions known to have left its queue.
+            let gone: Vec<QuestionId> = match (header.terminal_id.as_ref().and_then(|t| inner.queues.get(t)), r.follower.as_ref()) {
+                (Some(s), Some(f)) => s.gone(f.projection()).to_vec(),
+                _ => Vec::new(),
+            };
             if let Some(o) = header.terminal_id.as_ref().filter(|_| own).and_then(|t| inner.screens.get_mut(t)) {
-                screen::recheck(&mut o.state, r.follower.as_ref().map(|f| f.projection()));
+                screen::recheck(&mut o.state, r.follower.as_ref().map(|f| f.projection()), &gone);
                 screen::renew_request(o, header.binding.as_ref());
             }
             // A dismissal of lapsed questions is forgotten once a later turn
@@ -2178,7 +2187,7 @@ impl AgentService {
             // dismissed them; answered by a message, so `request.answer` is
             // offered with them.
             let lapsed = match (&header.binding, r.follower.as_ref()) {
-                (Some(token), Some(f)) if own && bound_here => screen::lapsed_offered(token.as_str(), f.projection(), inner.dismissed.get(id)),
+                (Some(token), Some(f)) if own && bound_here => screen::lapsed_offered(token.as_str(), f.projection(), inner.dismissed.get(id), &gone),
                 _ => None,
             };
             match inner.convs.get(id) {

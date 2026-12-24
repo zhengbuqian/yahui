@@ -176,19 +176,19 @@ impl ScreenObs {
 /// The id of the request a dialog is: the same while the same dialog is
 /// shown to the same binding.
 pub(super) fn request_id(token: &str, d: &Dialog) -> RequestId {
-    // Codex's queued questions are answered from the front: named by the
-    // last one, the request keeps its id while the ones before it go
-    // (a stop after some answers gives the rest back on the same card).
-    match d.subject.last().or(d.question.as_ref()).filter(|_| queue_card(d)) {
-        Some(last) => queue_id(token, last),
+    // Codex's queued questions of one turn are one request, named by the
+    // turn: the same while questions are answered, added or skipped, and
+    // after the turn ended ([`lapsed_queue`]).
+    match queue_turn(d) {
+        Some(turn) => queue_id(token, turn),
         None => hashed_id(&format!("{token}\u{1f}{}", d.fingerprint())),
     }
 }
 
-/// The id of the request of Codex's queued questions whose last one asks
-/// `last` ([`request_id`], [`lapsed_queue`]).
-fn queue_id(token: &str, last: &str) -> RequestId {
-    hashed_id(&format!("{token}\u{1f}queue\u{1f}{}", squash_ws(last)))
+/// The id of the request of Codex's queued questions of turn `turn`
+/// ([`request_id`], [`lapsed_queue`]).
+fn queue_id(token: &str, turn: &str) -> RequestId {
+    hashed_id(&format!("{token}\u{1f}queue\u{1f}{turn}"))
 }
 
 fn hashed_id(fp: &str) -> RequestId {
@@ -466,34 +466,51 @@ fn unanswered_async(p: &yahui_agents::Projection) -> Vec<(ItemId, Question)> {
     out
 }
 
-/// Codex's queue panel filled from the record ([`fill_collapsed`]: the
-/// first question it holds in `question`, the ones after it in `subject`),
-/// one question or several: one card, answered one question after the
-/// other ([`scr::codex::QueueWalk`]).
-fn queue_card(d: &Dialog) -> bool {
-    d.kind == DialogKind::Question && d.opens_with.is_some() && d.question.is_some() && d.progress.as_deref().is_some_and(|p| p.ends_with(" question") || p.ends_with(" questions"))
+/// The first `subject` line of Codex's queue panel filled from the record
+/// ([`fill_collapsed`]), before the turn's id; the lines after it are the
+/// card's ids of the questions Codex holds ([`queue_key`]), in order (none
+/// while that is not known).
+const QUEUE_TURN: &str = "turn ";
+
+/// The turn of Codex's queue panel filled from the record
+/// ([`fill_collapsed`]): one card, one question or several, answered one
+/// question after the other ([`scr::codex::QueueWalk`]), or read-only while
+/// the record does not say which questions Codex holds.
+fn queue_turn(d: &Dialog) -> Option<&str> {
+    let counts = d.progress.as_deref().is_some_and(|p| p.ends_with(" question") || p.ends_with(" questions"));
+    (d.kind == DialogKind::Question && d.opens_with.is_some() && counts).then(|| d.subject.first()?.strip_prefix(QUEUE_TURN)).flatten()
 }
 
-fn squash_ws(t: &str) -> String {
-    t.split_whitespace().collect::<Vec<_>>().join(" ")
+fn queue_card(d: &Dialog) -> bool {
+    queue_turn(d).is_some()
 }
 
 /// The questions of the queue card ([`queue_card`]): the record's
-/// pending ones the panel counts (the last ones), each with an id made of
+/// pending ones Codex holds ([`fill_collapsed`]), each with an id made of
 /// its call's and its own and option ids made of it, so they stay the same
-/// while the ones before it are answered; a typed answer where Yahui
+/// while others are answered or skipped; a typed answer where Yahui
 /// answers them ("Other", or the text alone on a question without
 /// options: [`scr::codex::QueueWalk`]).
 pub(super) fn queued(d: &Dialog, record: Option<&yahui_agents::Projection>) -> Vec<Question> {
-    let all = record.map(pending_async).unwrap_or_default();
-    let skip = all.len().saturating_sub(d.subject.len() + 1);
+    let held = d.subject.get(1..).unwrap_or_default();
     let answers = d.answerable();
-    all.into_iter().skip(skip).map(|(call, q)| queue_question(&call, q, answers)).collect()
+    record
+        .map(pending_async)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(call, q)| held.iter().any(|h| *h == queue_key(call, q).as_str()))
+        .map(|(call, q)| queue_question(&call, q, answers))
+        .collect()
+}
+
+/// A queued question's id on the card: its call's and its own.
+fn queue_key(call: &ItemId, q: &Question) -> QuestionId {
+    QuestionId::from(format!("{call}/{}", q.id))
 }
 
 /// A queued question as the queue card carries it ([`queued`]).
 fn queue_question(call: &ItemId, mut q: Question, answers: bool) -> Question {
-    q.id = QuestionId::from(format!("{call}/{}", q.id));
+    q.id = queue_key(call, &q);
     for (j, o) in q.options.iter_mut().enumerate() {
         o.id = OptionId::from(format!("{}.o{}", q.id, j + 1));
     }
@@ -516,16 +533,17 @@ fn queue_question(call: &ItemId, mut q: Question, answers: bool) -> Question {
 /// None while the current turn runs (the panel's card, [`queue_card`]), or
 /// for no such question. Offered to whichever process holds the
 /// conversation now, one that resumed it after the turn ended too (Codex
-/// does not ask them again).
-pub(super) fn lapsed_queue(token: &str, record: &yahui_agents::Projection) -> Option<Request> {
-    if record.current_turn().is_none_or(|t| matches!(t.state, yahui_protocol::agent::TurnState::Running)) {
-        return None;
-    }
-    let all = unanswered_async(record);
-    let ((call, _), (_, last)) = (all.first()?, all.last()?);
+/// does not ask them again). The questions are the ones the record shows
+/// neither answered nor `gone` (seen leaving Codex's queue unanswered:
+/// skipped in the terminal, [`QueueSeen`]); one skipped while Yahui did not
+/// see it go is offered again.
+pub(super) fn lapsed_queue(token: &str, record: &yahui_agents::Projection, gone: &[QuestionId]) -> Option<Request> {
+    let turn = record.current_turn().filter(|t| !matches!(t.state, yahui_protocol::agent::TurnState::Running))?;
+    let all = without(unanswered_async(record), gone);
+    let (call, _) = all.first()?;
     let option = |id: &str, label: &str, kind: OptionKind| RequestOption { id: OptionId::from(id), label: label.into(), kind, description: None, takes_text: None, scope: None, rule: None, in_terminal: None };
     Some(Request {
-        id: queue_id(token, &last.text),
+        id: queue_id(token, turn.id.as_str()),
         kind: RequestKind::Question,
         title: Some("Question".into()),
         message: None,
@@ -549,11 +567,136 @@ pub(super) fn lapsed_queue(token: &str, record: &yahui_agents::Projection) -> Op
 /// [`lapsed_queue`] unless it was put away: `dismissed` is the turn whose
 /// lapsed questions the user dismissed in this conversation ([`Dismissed`]),
 /// which hides them while it is the current turn.
-pub(super) fn lapsed_offered(token: &str, record: &yahui_agents::Projection, dismissed: Option<&TurnId>) -> Option<Request> {
+pub(super) fn lapsed_offered(token: &str, record: &yahui_agents::Projection, dismissed: Option<&TurnId>, gone: &[QuestionId]) -> Option<Request> {
     if dismissed.is_some_and(|t| record.current_turn_id() == Some(t)) {
         return None;
     }
-    lapsed_queue(token, record)
+    lapsed_queue(token, record, gone)
+}
+
+/// `qs` (a call's item, a question) without the ones whose card ids are `gone`.
+fn without(qs: Vec<(ItemId, Question)>, gone: &[QuestionId]) -> Vec<(ItemId, Question)> {
+    qs.into_iter().filter(|(c, q)| !gone.contains(&queue_key(c, q))).collect()
+}
+
+/// What the screen showed of Codex's queued questions in the current turn
+/// of one terminal, to tell which of the record's pending questions Codex
+/// still holds. A skip in the question editor (⌃]) writes nothing to the
+/// record, and the collapsed panel shows only a count; the open editor
+/// shows one page, "k of N" (no such row when one is left) and its
+/// question. Pages seen while the count stays the same fix positions of the
+/// held questions among the record's pending ones; where they leave no
+/// choice the questions between them, before the first page or after the
+/// last are known to have left the queue (skipped, or answered in the
+/// terminal before the record shows it). Only reads Yahui makes anyway
+/// (the user's own editor, and Yahui's walk) teach it; nothing is pressed
+/// to look. A panel that counts more than the pending questions not known
+/// gone forgets what was learned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct QueueSeen {
+    turn: Option<TurnId>,
+    /// The count the last read showed and the pending questions then (card ids).
+    count: usize,
+    pending: Vec<QuestionId>,
+    /// The question seen at each page (from 1) while the count was `count`.
+    at: std::collections::BTreeMap<usize, QuestionId>,
+    gone: Vec<QuestionId>,
+}
+
+impl QueueSeen {
+    /// The questions known to have left Codex's queue in the record's current turn.
+    pub(super) fn gone(&self, record: &yahui_agents::Projection) -> &[QuestionId] {
+        match (&self.turn, record.current_turn_id()) {
+            (Some(t), Some(now)) if t == now => &self.gone,
+            _ => &[],
+        }
+    }
+
+    /// Learns from one read: Codex's collapsed panel, or a page of its open
+    /// question editor ([`editor_page`]), in a running turn.
+    pub(super) fn saw(&mut self, d: &Dialog, record: &yahui_agents::Projection) {
+        let page = editor_page(d);
+        let n = match page {
+            Some((_, n)) => n,
+            None if is_collapsed(d) => count(d),
+            None => return,
+        };
+        let pending = pending_async(record);
+        let Some(turn) = record.current_turn_id().filter(|_| !pending.is_empty()) else { return };
+        if self.turn.as_ref() != Some(turn) {
+            *self = QueueSeen { turn: Some(turn.clone()), ..Default::default() };
+        }
+        let ids: Vec<QuestionId> = pending.iter().map(|(c, q)| queue_key(c, q)).collect();
+        if n != self.count || ids != self.pending {
+            self.at.clear();
+            self.count = n;
+            self.pending = ids;
+        }
+        let held = without(pending, &self.gone);
+        if held.len() < n && self.pending.len() >= n {
+            self.gone.clear();
+            self.at.clear();
+            return;
+        }
+        let Some((k, _)) = page.filter(|(k, n)| *k >= 1 && k <= n) else { return };
+        let text = scr::squash(d.question.as_deref().unwrap_or_default());
+        let hits: Vec<usize> = held.iter().enumerate().filter(|(_, (_, q))| scr::squash(&q.text) == text).map(|(i, _)| i).collect();
+        let [i] = hits[..] else { return };
+        let id = queue_key(&held[i].0, &held[i].1);
+        self.at.retain(|p, q| *p != k && *q != id);
+        self.at.insert(k, id.clone());
+        let place = |at: &std::collections::BTreeMap<usize, QuestionId>| -> Option<Vec<(usize, usize)>> {
+            let marks: Vec<(usize, usize)> = at.iter().map(|(p, q)| held.iter().position(|(c, x)| queue_key(c, x) == *q).map(|i| (*p, i))).collect::<Option<_>>()?;
+            let fits = marks.windows(2).all(|w| w[1].1 > w[0].1 && w[1].1 - w[0].1 >= w[1].0 - w[0].0)
+                && marks.first().is_some_and(|(p, i)| *i + 1 >= *p)
+                && marks.last().is_some_and(|(p, i)| held.len() - i >= n - p + 1);
+            fits.then_some(marks)
+        };
+        let marks = match place(&self.at) {
+            Some(m) => m,
+            None => {
+                self.at = [(k, id)].into();
+                match place(&self.at) {
+                    Some(m) => m,
+                    None => return,
+                }
+            }
+        };
+        let mut left = Vec::new();
+        if let Some(&(1, i)) = marks.first() {
+            left.extend(0..i);
+        }
+        for w in marks.windows(2) {
+            if w[1].0 == w[0].0 + 1 {
+                left.extend(w[0].1 + 1..w[1].1);
+            }
+        }
+        if let Some(&(_, i)) = marks.last().filter(|(p, _)| *p == n) {
+            left.extend(i + 1..held.len());
+        }
+        self.gone.extend(left.into_iter().map(|i| queue_key(&held[i].0, &held[i].1)));
+    }
+}
+
+/// A page of Codex's open question editor ([`scr::codex`]'s
+/// `question_editor`): (its place, the questions it holds), "k of N", or
+/// one alone without such a row.
+pub(super) fn editor_page(d: &Dialog) -> Option<(usize, usize)> {
+    if d.kind != DialogKind::Question || d.opens_with.is_some() || d.form.is_some() || d.pages.is_some() || d.esc != EscMeaning::Back || d.question.is_none() {
+        return None;
+    }
+    match d.progress.as_deref() {
+        None => Some((1, 1)),
+        Some(p) => {
+            let (k, n) = p.split_once(" of ")?;
+            Some((k.parse().ok()?, n.parse().ok()?))
+        }
+    }
+}
+
+/// The count of Codex's collapsed panel ("2 questions"), 0 when unreadable.
+fn count(d: &Dialog) -> usize {
+    d.progress.as_deref().and_then(|p| p.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
 /// A conversation's lapsed questions the user put away (the `dismiss`
@@ -586,12 +729,12 @@ pub(super) fn dismissal_stale(turn: &TurnId, record: &yahui_agents::Projection) 
 /// is left out; refused before anything is typed (`option_gone`): another
 /// option, an unknown question or one answered twice, an option that is not
 /// the question's, an option and text together, no answer at all.
-pub(super) fn lapsed_reply(record: &yahui_agents::Projection, ans: &RequestAnswer) -> Result<String, ApiError> {
+pub(super) fn lapsed_reply(record: &yahui_agents::Projection, ans: &RequestAnswer, gone: &[QuestionId]) -> Result<String, ApiError> {
     if ans.option_id.as_str() != SUBMIT_OPTION {
         return Err(not_sent(NotSentReason::OptionGone, None, "these questions are answered together, with the submit option"));
     }
     // (the call, the question as the card has it, its id in the record)
-    let all: Vec<(ItemId, Question, QuestionId)> = unanswered_async(record)
+    let all: Vec<(ItemId, Question, QuestionId)> = without(unanswered_async(record), gone)
         .into_iter()
         .map(|(call, q)| {
             let own = q.id.clone();
@@ -627,31 +770,37 @@ pub(super) fn lapsed_reply(record: &yahui_agents::Projection, ans: &RequestAnswe
     yahui_agents::codex::async_reply_message(&list).ok_or_else(|| not_sent(NotSentReason::AnswerInTerminal, None, "the record's questions cannot be named in a message"))
 }
 
-/// Fills a collapsed question from the record: the first pending
-/// question's text and options (numbered as Codex shows them when opened,
-/// with Codex's "Other" last, which takes a typed answer, or the one text
-/// field of a question without options), the other pending questions'
-/// texts as its subject (so the request changes when they do).
+/// Fills a collapsed question from the record: the queue card of the
+/// running turn ([`queue_turn`]: the turn and the held questions' ids as
+/// its subject), the first held question's text and options (numbered as
+/// Codex shows them when opened, with Codex's "Other" last, which takes a
+/// typed answer, or the one text field of a question without options).
 ///
-/// The screen counts the questions Codex still holds. The record can hold
-/// more: a question skipped in the terminal (⌃], nothing recorded) or an
-/// answer queued behind the running turn (recorded once it is sent) leaves
-/// Codex's queue first; Codex keeps the rest in their order, so the last
-/// ones the screen counts are taken. Answering checks each page the editor
-/// shows against the record's question before any key on it
+/// The screen counts the questions Codex still holds; they are the
+/// record's pending ones but those known to have left its queue (`gone`,
+/// [`QueueSeen`]). The record can hold more: a question skipped in the
+/// terminal (⌃], nothing recorded; any one, not only the first) or an
+/// answer queued behind the running turn (recorded once it is sent). Then
+/// which ones Codex holds is not known: the card lists none and is answered
+/// in the terminal (`question_not_in_record`) until the open editor shows
+/// which went or the record catches up ([`recheck`], the next screen
+/// read). The record can hold fewer (the screen can be read before the
+/// record line is): the same. Answering checks each page the editor shows
+/// against the record's question before any key on it
 /// ([`scr::codex::QueueWalk`]).
-/// The record can hold fewer (the screen can be read before the record
-/// line is): nothing is filled, `question_not_in_record`, and the record's
-/// next read fills it ([`recheck`]), as does the next screen read.
-pub(super) fn fill_collapsed(d: &mut Dialog, record: Option<&yahui_agents::Projection>) {
-    let n: usize = d.progress.as_deref().and_then(|p| p.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+pub(super) fn fill_collapsed(d: &mut Dialog, record: Option<&yahui_agents::Projection>, gone: &[QuestionId]) {
+    let n = count(d);
     let pending = record.map(pending_async).unwrap_or_default();
-    if n == 0 || pending.len() < n {
+    // Named by the turn once the record holds a question of it (before
+    // that, the current turn can be the one before).
+    let turn = record.and_then(|p| p.current_turn_id()).filter(|_| !pending.is_empty());
+    d.subject = turn.map(|t| vec![format!("{QUEUE_TURN}{t}")]).unwrap_or_default();
+    let held = without(pending, gone);
+    if n == 0 || held.len() != n {
         d.answer_in_terminal.get_or_insert("question_not_in_record");
         return;
     }
-    let pending = &pending[pending.len() - n..];
-    let (_, first) = &pending[0];
+    let (_, first) = &held[0];
     d.question = Some(first.text.clone());
     d.options = first
         .options
@@ -679,7 +828,7 @@ pub(super) fn fill_collapsed(d: &mut Dialog, record: Option<&yahui_agents::Proje
         let k = d.options.len() as u32 + 1;
         d.options.push(scr::ShownOption { label: "Other".into(), digit: Some(k), key: None, description: None, takes_text: true, ends_agent: false, ..Default::default() });
     }
-    d.subject = pending[1..].iter().map(|(_, q)| q.text.clone()).collect();
+    d.subject.extend(held.iter().map(|(c, q)| queue_key(c, q).to_string()));
 }
 
 /// Checks a question form ([`scr::pages`]: on any of its questions or its
@@ -705,14 +854,14 @@ pub(super) fn check_pages(d: &mut Dialog, record: Option<&yahui_agents::Projecti
 /// against the record as it is now, each time the record is brought up to
 /// date: a form ([`check_pages`], `scr::ask::check`), a collapsed question
 /// filled ([`fill_collapsed`]); any other state as it is.
-pub(super) fn recheck(state: &mut ScreenState, record: Option<&yahui_agents::Projection>) {
+pub(super) fn recheck(state: &mut ScreenState, record: Option<&yahui_agents::Projection>, gone: &[QuestionId]) {
     let ScreenState::Dialog { dialog } = state else { return };
     if dialog.answer_in_terminal != Some("question_not_in_record") || record.is_none() {
         return;
     }
     if is_collapsed(dialog) {
         dialog.answer_in_terminal = None;
-        fill_collapsed(dialog, record);
+        fill_collapsed(dialog, record, gone);
     } else if scr::pages::answered_together(dialog) {
         dialog.answer_in_terminal = None;
         check_pages(dialog, record);
@@ -946,8 +1095,20 @@ impl AgentService {
         let screen = if text.ansi { scr::Screen::from_ansi(&text.text) } else { scr::Screen::from_text(&text.text) };
         let mut state = reader(&screen);
         if let ScreenState::Dialog { dialog } = &mut state {
-            if is_collapsed(dialog) {
-                self.with_record(terminal, |p| fill_collapsed(dialog, p));
+            // Codex's queued questions: what this read shows of them
+            // ([`QueueSeen`]) before the panel is filled.
+            if is_collapsed(dialog) || editor_page(dialog).is_some() {
+                self.with_record(terminal, |p| {
+                    let gone = p.map(|p| {
+                        let mut inner = self.inner.lock().unwrap();
+                        let seen = inner.queues.entry(terminal.clone()).or_default();
+                        seen.saw(dialog, p);
+                        seen.gone(p).to_vec()
+                    });
+                    if is_collapsed(dialog) {
+                        fill_collapsed(dialog, p, gone.as_deref().unwrap_or_default());
+                    }
+                });
             } else if scr::pages::answered_together(dialog) {
                 self.with_record(terminal, |p| check_pages(dialog, p));
                 // Typed answers go as a paste of their own: only where the
@@ -1687,7 +1848,13 @@ impl AgentService {
     /// turn ended as request `id`, not put away ([`lapsed_offered`]).
     fn lapsed_is(&self, adm: &Admitted, id: &RequestId) -> bool {
         let dismissed = self.inner.lock().unwrap().dismissed.get(&adm.conversation).cloned();
-        self.with_record(&adm.terminal, |p| p.and_then(|p| lapsed_offered(adm.token.as_str(), p, dismissed.as_ref())).is_some_and(|r| r.id == *id))
+        self.with_record(&adm.terminal, |p| p.and_then(|p| lapsed_offered(adm.token.as_str(), p, dismissed.as_ref(), &self.queue_gone(&adm.terminal, p))).is_some_and(|r| r.id == *id))
+    }
+
+    /// The questions known to have left Codex's queue in the current turn
+    /// of `terminal`'s conversation ([`QueueSeen`]).
+    fn queue_gone(&self, terminal: &TerminalId, record: &yahui_agents::Projection) -> Vec<QuestionId> {
+        self.inner.lock().unwrap().queues.get(terminal).map(|s| s.gone(record).to_vec()).unwrap_or_default()
     }
 
     /// Puts away Codex's queued questions whose turn ended (the `dismiss`
@@ -1738,7 +1905,7 @@ impl AgentService {
         let input = adm.def.input.expect("admitted with input");
         let reader = adm.reader.expect("admitted with a screen reader");
         let text = self
-            .with_record(&adm.terminal, |p| p.map(|p| lapsed_reply(p, ans)))
+            .with_record(&adm.terminal, |p| p.map(|p| lapsed_reply(p, ans, &self.queue_gone(&adm.terminal, p))))
             .ok_or_else(|| not_sent(NotSentReason::RequestGone, None, "the agent's record is not read"))??;
         let text = yahui_agents::input::prepare_prompt(input, &text)
             .map_err(|r| refusal(ApiErrorCode::Unknown("invalid_input".into()), &r.word(), "the answers cannot be typed as a message"))?;
@@ -2221,7 +2388,7 @@ mod tests {
         let mut d = collapsed(1);
         assert!(is_collapsed(&d));
         let before = d.fingerprint();
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
         assert_eq!(d.question.as_deref(), Some("Which color?"));
         // Codex's "Other" last, as the opened editor shows it: a typed answer.
         assert_eq!(d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Red", "Green", "Other"]);
@@ -2248,18 +2415,18 @@ mod tests {
         // queued or several: "Other", or the field of one without options.
         let (_d, f) = async_record(false);
         let mut d = collapsed(1);
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
         let req = request_of(RequestId::from("rq_1"), "now", &d, Some(f.projection()));
         assert_eq!((req.types_text, req.questions[0].allows_text), (Some(true), Some(true)));
         let (_d2, f2) = async_record(true);
         let mut two = collapsed(2);
-        fill_collapsed(&mut two, Some(f2.projection()));
+        fill_collapsed(&mut two, Some(f2.projection()), &[]);
         let req = request_of(RequestId::from("rq_2"), "now", &two, Some(f2.projection()));
         assert_eq!((req.types_text, req.questions.iter().map(|q| q.allows_text).collect::<Vec<_>>()), (Some(true), vec![Some(true), Some(true)]));
         // A question without options queued alone: typed in the terminal.
         let (_d3, f3) = async_calls(&[("call_1", r#"[{"title":"Any title?"}]"#)], &[]);
         let mut lone = collapsed(1);
-        fill_collapsed(&mut lone, Some(f3.projection()));
+        fill_collapsed(&mut lone, Some(f3.projection()), &[]);
         let req = request_of(RequestId::from("rq_3"), "now", &lone, Some(f3.projection()));
         assert_eq!((lone.question.as_deref(), lone.answer_in_terminal), (Some("Any title?"), Some("no_options")));
         assert_eq!((req.unavailable, req.unavailable_detail.as_deref(), req.answer_by, req.types_text), (Some(UnavailableReason::AnswerInTerminal), Some("no_options"), None, None));
@@ -2297,39 +2464,168 @@ mod tests {
         (dir, f)
     }
 
+    /// The panel counts fewer than the record's pending questions (one
+    /// skipped in the terminal, any one, or an answer not recorded yet):
+    /// which ones Codex holds is not known, so the card lists none and is
+    /// answered in the terminal, under the turn's id. Before: the last ones
+    /// the panel counts were listed (the skipped one in place of a held one).
     #[test]
-    fn a_collapsed_question_is_the_last_the_record_holds() {
+    fn a_collapsed_panel_counting_fewer_than_the_record_is_read_only() {
         let first = r#"[{"title":"Which color?","options":["Red","Green"]}]"#;
         let second = r#"[{"title":"Which size?","options":["Small","Large"]}]"#;
-        // The first one skipped in the terminal (nothing recorded) or its
-        // answer still queued: Codex holds one, the record two pending.
         let (_d, f) = async_calls(&[("call_1", first), ("call_2", second)], &[]);
         assert_eq!(pending_async(f.projection()).len(), 2);
+        let mut both = collapsed(2);
+        fill_collapsed(&mut both, Some(f.projection()), &[]);
         let mut d = collapsed(1);
-        fill_collapsed(&mut d, Some(f.projection()));
-        assert_eq!(d.question.as_deref(), Some("Which size?"));
-        assert!(d.answerable());
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
+        assert_eq!((d.question.as_deref(), d.answer_in_terminal), (None, Some("question_not_in_record")));
+        let req = request_of(request_id("tok", &d), "now", &d, Some(f.projection()));
+        assert_eq!((req.unavailable, req.unavailable_detail.as_deref(), req.questions.len(), req.answer_by), (Some(UnavailableReason::AnswerInTerminal), Some("question_not_in_record"), 0, None));
+        assert_eq!(req.id, request_id("tok", &both));
         // Answered earlier in the turn: not pending, the next one is shown.
         let (_d, f) = async_calls(&[("call_1", first), ("call_2", second)], &[("call_1", 0, "Which color?", "Red")]);
         assert_eq!(pending_async(f.projection()).len(), 1);
         let mut d = collapsed(1);
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
         assert_eq!((d.question.as_deref(), d.answer_in_terminal), (Some("Which size?"), None));
         // The same question asked twice: two questions, two pending.
         let (_d, f) = async_calls(&[("call_1", first), ("call_2", first)], &[]);
         let mut d = collapsed(2);
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
         assert_eq!((d.question.as_deref(), d.answer_in_terminal), (Some("Which color?"), None));
         let req = request_of(RequestId::from("rq_3"), "now", &d, Some(f.projection()));
         assert_eq!(req.questions.len(), 2);
         // The same question in two calls: two questions, two ids.
         assert_ne!(req.questions[0].id, req.questions[1].id);
-        // Three pending in the record, two on the screen: the last two.
+        // Three pending in the record, two on the screen: none listed; the
+        // one known gone left out: the two left.
         let (_d, f) = async_calls(&[("call_1", first), ("call_2", second), ("call_3", first)], &[]);
         let mut d = collapsed(2);
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
+        assert!(request_of(RequestId::from("rq_4"), "now", &d, Some(f.projection())).questions.is_empty());
+        let mut d = collapsed(2);
+        fill_collapsed(&mut d, Some(f.projection()), &[QuestionId::from("t:call_2/q0")]);
         let req = request_of(RequestId::from("rq_4"), "now", &d, Some(f.projection()));
-        assert_eq!(req.questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["Which size?", "Which color?"]);
+        assert_eq!(req.questions.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), ["t:call_1/q0", "t:call_3/q0"]);
+    }
+
+    /// A screen of the test session `v177-skip-*` (Codex 0.177.3: three
+    /// queued questions in one call; the second, then the last skipped in
+    /// the terminal).
+    fn skip_screen(name: &str) -> Dialog {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yahui-agents/tests/fixtures/screens/codex").join(format!("v177-skip-{name}.txt"));
+        match scr::codex::read(&scr::Screen::from_text(&std::fs::read_to_string(p).unwrap())) {
+            ScreenState::Dialog { dialog } => dialog,
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    const SKIP_QS: &str = r#"[{"title":"Which colour for the test badge?","options":["Red","Blue"]},{"title":"Which shape for the test badge?","options":["Circle","Square"]},{"title":"Which size for the test badge?","options":["Small","Large"]}]"#;
+
+    /// A skip in the terminal (⌃], nothing recorded) seen from the editor's
+    /// pages Yahui read meanwhile: "2 of 2" (size) and "1 of 2" (colour)
+    /// leave shape out; then the last one skipped, colour alone leaves size
+    /// out. The panel's card lists exactly the questions Codex holds, under
+    /// one id, read-only while the pages seen do not tell; after the turn
+    /// ended the skipped ones stay off the lapsed card. Before: the card
+    /// listed shape and size, then size, and the lapsed card all three.
+    #[test]
+    fn queued_questions_skipped_in_the_terminal_leave_the_card() {
+        use serde_json::json;
+        let (dir, f) = async_calls(&[("call_c", SKIP_QS)], &[]);
+        let p = f.projection();
+        let texts = |d: &Dialog, p: &yahui_agents::Projection| request_of(request_id("tok", d), "now", d, Some(p)).questions.iter().map(|q| q.text.clone()).collect::<Vec<_>>();
+        let mut seen = QueueSeen::default();
+        let mut three = skip_screen("collapsed2");
+        three.progress = Some("3 questions".into());
+        seen.saw(&three, p);
+        fill_collapsed(&mut three, Some(p), seen.gone(p));
+        let id = request_id("tok", &three);
+        assert_eq!(texts(&three, p).len(), 3);
+        // The user opens the editor, goes to the second page and skips it.
+        for page in ["1of3", "2of3", "2of2"] {
+            let d = skip_screen(page);
+            assert!(editor_page(&d).is_some(), "{page}");
+            seen.saw(&d, p);
+        }
+        assert!(seen.gone(p).is_empty(), "size at 2 of 2 alone does not say which of the two before it went");
+        let mut card = skip_screen("collapsed2");
+        fill_collapsed(&mut card, Some(p), seen.gone(p));
+        let req = request_of(request_id("tok", &card), "now", &card, Some(p));
+        assert_eq!((req.id.clone(), req.unavailable, req.unavailable_detail.as_deref(), req.questions.len()), (id.clone(), Some(UnavailableReason::AnswerInTerminal), Some("question_not_in_record"), 0));
+        // Back to 1 of 2 (colour): shape went.
+        seen.saw(&skip_screen("1of2"), p);
+        assert_eq!(seen.gone(p), [QuestionId::from("t:call_c/q1")]);
+        let mut card = skip_screen("collapsed2");
+        seen.saw(&card, p);
+        fill_collapsed(&mut card, Some(p), seen.gone(p));
+        assert_eq!((request_id("tok", &card), texts(&card, p)), (id.clone(), vec!["Which colour for the test badge?".to_owned(), "Which size for the test badge?".to_owned()]));
+        assert!(card.answerable());
+        // The last one (size at 2 of 2) skipped: colour alone.
+        seen.saw(&skip_screen("last-alone"), p);
+        let mut card = skip_screen("collapsed1");
+        seen.saw(&card, p);
+        fill_collapsed(&mut card, Some(p), seen.gone(p));
+        assert_eq!((request_id("tok", &card), texts(&card, p)), (id.clone(), vec!["Which colour for the test badge?".to_owned()]));
+        // The turn ends: the lapsed card holds colour alone, under the same
+        // id; what was not seen going is offered again.
+        let path = dir.path().join("rollout-2026-01-01T00-00-00-0199a0a0-0000-7000-8000-000000000004.jsonl");
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, format!("{}\n", json!({"timestamp": "2026-01-01T00:00:09.000Z", "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t1"}})).as_bytes()).unwrap();
+        let ended = yahui_agents::read_all(&path, yahui_agents::codex::factory).unwrap();
+        let e = ended.projection();
+        let lapsed = lapsed_queue("tok", e, seen.gone(e)).expect("colour stays");
+        assert_eq!((lapsed.id.clone(), lapsed.questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>()), (id.clone(), vec!["Which colour for the test badge?"]));
+        assert_eq!(lapsed_queue("tok", e, &[]).map(|r| r.questions.len()), Some(3));
+        // An answer naming a skipped question is refused.
+        let shape = RequestAnswer { request_id: id, option_id: OptionId::from("submit"), text: None, answers: vec![AnswerItem { question_id: QuestionId::from("t:call_c/q1"), option_ids: vec![OptionId::from("t:call_c/q1.o1")], text: None }] };
+        assert!(lapsed_reply(e, &shape, seen.gone(e)).is_err());
+        assert!(lapsed_reply(e, &shape, &[]).is_ok());
+    }
+
+    /// What was learned is forgotten where the panel then counts more than
+    /// it leaves (a question taken for gone is held), and in another turn.
+    #[test]
+    fn queued_questions_seen_gone_are_forgotten_when_the_panel_counts_them() {
+        let (_d, f) = async_calls(&[("call_c", SKIP_QS)], &[]);
+        let p = f.projection();
+        let mut seen = QueueSeen::default();
+        seen.saw(&skip_screen("2of2"), p);
+        seen.saw(&skip_screen("1of2"), p);
+        assert_eq!(seen.gone(p).len(), 1);
+        let mut three = skip_screen("collapsed2");
+        three.progress = Some("3 questions".into());
+        seen.saw(&three, p);
+        assert!(seen.gone(p).is_empty());
+    }
+
+    /// One request per turn's queue: its id stays while a question is added
+    /// (a second call while the card is up, seen live with 0.177.3),
+    /// answered or skipped, and after the turn ended; another turn's queue
+    /// is another request. Before: the id was named by the last question,
+    /// so a second call changed it (`request_changed` for the first card).
+    #[test]
+    fn queued_questions_of_one_turn_keep_one_request_id() {
+        let first = r#"[{"title":"Which colour?","options":["Teal","Amber"]}]"#;
+        let second = r#"[{"title":"Which shape?","options":["Circle","Square"]}]"#;
+        let id = |calls: &[(&str, &str)], answered: &[(&str, usize, &str, &str)], n: u32| {
+            let (_d, f) = async_calls(calls, answered);
+            let mut d = collapsed(n);
+            fill_collapsed(&mut d, Some(f.projection()), &[]);
+            assert!(queue_card(&d), "{d:?}");
+            request_id("tok", &d)
+        };
+        let one = id(&[("call_1", first)], &[], 1);
+        assert_eq!(id(&[("call_1", first), ("call_2", second)], &[], 2), one, "a question added");
+        assert_eq!(id(&[("call_1", first), ("call_2", second)], &[("call_1", 0, "Which colour?", "Amber")], 1), one, "one answered");
+        assert_eq!(id(&[("call_1", first), ("call_2", second)], &[], 1), one, "one skipped (not known which)");
+        assert_ne!(request_id("other", &{
+            let (_d, f) = async_calls(&[("call_1", first)], &[]);
+            let mut d = collapsed(1);
+            fill_collapsed(&mut d, Some(f.projection()), &[]);
+            d
+        }), one, "another binding");
     }
 
     /// Seen live with Codex 0.172: a call whose arguments did not parse asked nothing,
@@ -2366,7 +2662,7 @@ mod tests {
         lines.push(r("response_item", json!({"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"sleep 90\"}","call_id":"call_3"})));
         let (_d, f) = read(&lines);
         let mut d = collapsed(1);
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
         let req = request_of(RequestId::from("rq_5"), "now", &d, Some(f.projection()));
         assert_eq!(req.tool_call.as_ref().map(|i| i.as_str()), Some("t:call_2"));
         // The turn ends with the question unanswered: nothing pending any more.
@@ -2374,7 +2670,7 @@ mod tests {
         let (_d, f) = read(&lines);
         assert!(pending_async(f.projection()).is_empty());
         let mut d = collapsed(1);
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
         assert_eq!((d.question.as_deref(), d.answer_in_terminal), (None, Some("question_not_in_record")));
     }
 
@@ -2382,7 +2678,7 @@ mod tests {
     fn a_collapsed_question_is_filled_once_the_record_catches_up() {
         // Read before the record line is written: not filled, still a card.
         let mut d = collapsed(1);
-        fill_collapsed(&mut d, None);
+        fill_collapsed(&mut d, None, &[]);
         assert_eq!(d.answer_in_terminal, Some("question_not_in_record"));
         // A dialog shown keeps the terminal read every DIALOG_EVERY (whatever
         // the status): the next read fills it.
@@ -2390,7 +2686,7 @@ mod tests {
         let mut d = collapsed(1);
         assert!(due(Some(&obs(ScreenState::Dialog { dialog: d.clone() }, "working", DIALOG_EVERY)), Some("working"), 1, false, false));
         let (_d, f) = async_record(false);
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
         assert!(d.answerable());
     }
 
@@ -2399,19 +2695,19 @@ mod tests {
         // The screen counts two, the record has one.
         let (_d, f) = async_record(false);
         let mut d = collapsed(2);
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
         assert_eq!(d.question, None);
         assert!(!d.answerable());
         // No record at all.
         let mut d = collapsed(1);
-        fill_collapsed(&mut d, None);
+        fill_collapsed(&mut d, None, &[]);
         assert_eq!(d.answer_in_terminal, Some("question_not_in_record"));
         let req = request_of(RequestId::from("rq_1"), "now", &d, None);
         assert_eq!(req.unavailable, Some(UnavailableReason::AnswerInTerminal));
         // Two in both: a card with both questions, answered from it.
         let (_d, f) = async_record(true);
         let mut d = collapsed(2);
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
         let req = request_of(RequestId::from("rq_2"), "now", &d, Some(f.projection()));
         assert_eq!(req.questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["Which color?", "Any title?"]);
         assert_eq!((req.unavailable, req.answer_by), (None, Some(AnswerBy::Questions)));
@@ -2422,7 +2718,7 @@ mod tests {
         let qs = r#"[{"title":"Colour — Which colour?","options":["Red","Blue"]},{"title":"Shape — Which shape?","options":["Circle","Square"]},{"title":"Name — What name?"},{"title":"Size — Which size?","options":["Small","Large"]}]"#;
         let (_d, f) = async_calls(&[("call_q", qs)], &[]);
         let mut d = collapsed(4);
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
         assert!(d.answerable(), "{d:?}");
         let req = request_of(request_id("tok", &d), "now", &d, Some(f.projection()));
         assert_eq!((req.unavailable.clone(), req.answer_by.clone(), req.types_text), (None, Some(AnswerBy::Questions), Some(true)));
@@ -2432,7 +2728,7 @@ mod tests {
         // Two answered (the panel counts two): the same request, the same ids for the two left.
         let (_d2, f2) = async_calls(&[("call_q", qs)], &[("call_q", 0, "Colour — Which colour?", "Red"), ("call_q", 1, "Shape — Which shape?", "Square")]);
         let mut left = collapsed(2);
-        fill_collapsed(&mut left, Some(f2.projection()));
+        fill_collapsed(&mut left, Some(f2.projection()), &[]);
         let rest = request_of(request_id("tok", &left), "now", &left, Some(f2.projection()));
         assert_eq!(request_id("tok", &left), request_id("tok", &d));
         let ids = |r: &Request| r.questions.iter().map(|q| q.id.to_string()).collect::<Vec<_>>();
@@ -2444,7 +2740,7 @@ mod tests {
             &[("call_q", 0, "Colour — Which colour?", "Red"), ("call_q", 1, "Shape — Which shape?", "Square"), ("call_q", 2, "Name — What name?", "violet")],
         );
         let mut one = collapsed(1);
-        fill_collapsed(&mut one, Some(f3.projection()));
+        fill_collapsed(&mut one, Some(f3.projection()), &[]);
         let last = request_of(request_id("tok", &one), "now", &one, Some(f3.projection()));
         assert_eq!(request_id("tok", &one), request_id("tok", &d));
         assert_eq!((ids(&last), last.answer_by, last.unavailable), (ids(&req)[3..].to_vec(), Some(AnswerBy::Questions), None));
@@ -2467,10 +2763,10 @@ mod tests {
         let qs = r#"[{"title":"Colour — Which colour?","options":["Red","Blue"]},{"title":"Shape — Which shape?","options":["Circle","Square"]},{"title":"Name — What name?"},{"title":"Size — Which size?","options":["Small","Large"]}]"#;
         let (dir, f) = async_calls(&[("call_q", qs)], &[("call_q", 0, "Colour — Which colour?", "Red")]);
         let mut d = collapsed(3);
-        fill_collapsed(&mut d, Some(f.projection()));
+        fill_collapsed(&mut d, Some(f.projection()), &[]);
         let card = request_of(request_id("tok", &d), "now", &d, Some(f.projection()));
         // While the turn runs: the panel's card alone.
-        assert_eq!(lapsed_queue("tok", f.projection()), None);
+        assert_eq!(lapsed_queue("tok", f.projection(), &[]), None);
         let path = dir.path().join("rollout-2026-01-01T00-00-00-0199a0a0-0000-7000-8000-000000000004.jsonl");
         let more = |path: &std::path::Path, p: serde_json::Value| {
             let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
@@ -2478,7 +2774,7 @@ mod tests {
             yahui_agents::read_all(path, yahui_agents::codex::factory).unwrap()
         };
         let f = more(&path, json!({"type": "task_complete", "turn_id": "t1", "last_agent_message": "Sent."}));
-        let req = lapsed_queue("tok", f.projection()).expect("the card stays");
+        let req = lapsed_queue("tok", f.projection(), &[]).expect("the card stays");
         assert_eq!((&req.id, &req.questions, &req.tool_call), (&card.id, &card.questions, &card.tool_call));
         let kinds = |r: &Request| r.options.iter().map(|o| (o.id.to_string(), o.label.clone(), o.kind.clone())).collect::<Vec<_>>();
         assert_eq!((card.lapsed.clone(), kinds(&card)), (None, vec![("submit".into(), "Submit".into(), OptionKind::Submit)]));
@@ -2494,10 +2790,10 @@ mod tests {
         let answer = |option: &str, answers: Vec<AnswerItem>| RequestAnswer { request_id: req.id.clone(), option_id: OptionId::from(option), text: None, answers };
         let call = ItemId::from("t:call_q");
         let want = yahui_agents::codex::async_reply_message(&[(&call, &QuestionId::from("q1"), "Shape — Which shape?", "Square"), (&call, &QuestionId::from("q2"), "Name — What name?", "Ann")]);
-        let got = lapsed_reply(f.projection(), &answer("submit", vec![item(1, None, Some("Ann")), item(0, Some(1), None), item(2, None, None)]));
+        let got = lapsed_reply(f.projection(), &answer("submit", vec![item(1, None, Some("Ann")), item(0, Some(1), None), item(2, None, None)]), &[]);
         assert_eq!(got.ok(), want);
         // Refused before anything is typed.
-        let refused = |a: RequestAnswer| lapsed_reply(f.projection(), &a).err().and_then(|e| e.details.and_then(|d| d.get(REFUSAL_REASON).and_then(|v| v.as_str().map(str::to_owned))));
+        let refused = |a: RequestAnswer| lapsed_reply(f.projection(), &a, &[]).err().and_then(|e| e.details.and_then(|d| d.get(REFUSAL_REASON).and_then(|v| v.as_str().map(str::to_owned))));
         let mut unknown = item(0, None, Some("x"));
         unknown.question_id = QuestionId::from("t:call_q/q0");
         for (why, a) in [
@@ -2512,26 +2808,26 @@ mod tests {
         }
         // The next turn begins: gone.
         let f = more(&path, json!({"type": "task_started", "turn_id": "t2"}));
-        assert_eq!(lapsed_queue("tok", f.projection()), None);
+        assert_eq!(lapsed_queue("tok", f.projection(), &[]), None);
         // Every question answered before the turn ended: nothing lapsed.
         let all = [("call_q", 0, "Colour — Which colour?", "Red"), ("call_q", 1, "Shape — Which shape?", "Circle"), ("call_q", 2, "Name — What name?", "Ann"), ("call_q", 3, "Size — Which size?", "Small")];
         let (dir2, _) = async_calls(&[("call_q", qs)], &all);
         let p2 = dir2.path().join("rollout-2026-01-01T00-00-00-0199a0a0-0000-7000-8000-000000000004.jsonl");
-        assert_eq!(lapsed_queue("tok", more(&p2, json!({"type": "task_complete", "turn_id": "t1"})).projection()), None);
+        assert_eq!(lapsed_queue("tok", more(&p2, json!({"type": "task_complete", "turn_id": "t1"})).projection(), &[]), None);
         // A lone question without options: in the terminal while the turn
         // runs, answerable by its text once it ended.
         let (dir3, f3) = async_calls(&[("call_1", r#"[{"title":"Any title?"}]"#)], &[]);
         let mut lone = collapsed(1);
-        fill_collapsed(&mut lone, Some(f3.projection()));
+        fill_collapsed(&mut lone, Some(f3.projection()), &[]);
         let running = request_of(request_id("tok", &lone), "now", &lone, Some(f3.projection()));
         assert_eq!((running.unavailable, running.unavailable_detail.as_deref()), (Some(UnavailableReason::AnswerInTerminal), Some("no_options")));
         let p3 = dir3.path().join("rollout-2026-01-01T00-00-00-0199a0a0-0000-7000-8000-000000000004.jsonl");
         let f3 = more(&p3, json!({"type": "task_complete", "turn_id": "t1"}));
-        let ended = lapsed_queue("tok", f3.projection()).expect("the card stays");
+        let ended = lapsed_queue("tok", f3.projection(), &[]).expect("the card stays");
         assert_eq!((&ended.id, ended.unavailable, ended.types_text, ended.questions[0].allows_text), (&running.id, None, Some(true), Some(true)));
         let typed = RequestAnswer { request_id: ended.id.clone(), option_id: OptionId::from("submit"), text: None, answers: vec![AnswerItem { question_id: ended.questions[0].id.clone(), option_ids: vec![], text: Some("Plain".into()) }] };
         let call1 = ItemId::from("t:call_1");
-        assert_eq!(lapsed_reply(f3.projection(), &typed).ok(), yahui_agents::codex::async_reply_message(&[(&call1, &QuestionId::from("q0"), "Any title?", "Plain")]));
+        assert_eq!(lapsed_reply(f3.projection(), &typed, &[]).ok(), yahui_agents::codex::async_reply_message(&[(&call1, &QuestionId::from("q0"), "Any title?", "Plain")]));
     }
 
     /// Lapsed questions the user dismissed stay away while their turn is the
@@ -2552,12 +2848,20 @@ mod tests {
             yahui_agents::read_all(&path, yahui_agents::codex::factory).unwrap()
         };
         let t1 = f.projection().current_turn_id().cloned().expect("the asking turn");
+        // The panel's card while the turn runs: the id the lapsed card keeps.
+        let mut live = collapsed(1);
+        fill_collapsed(&mut live, Some(f.projection()), &[]);
+        let live = request_id("tok", &live);
+        // Pages seen in this turn say nothing of a later one.
+        let mut seen = QueueSeen::default();
+        seen.saw(&collapsed(1), f.projection());
         // Running: no lapsed card; nothing to forget (the mark's turn is current).
-        assert_eq!(lapsed_offered("tok", f.projection(), Some(&t1)), None);
+        assert_eq!(lapsed_offered("tok", f.projection(), Some(&t1), &[]), None);
         assert!(!dismissal_stale(&t1, f.projection()));
         let ended = more(&[json!({"t": "event_msg", "p": {"type": "task_complete", "turn_id": "t1"}})]);
-        let card = lapsed_offered("tok", ended.projection(), None).expect("offered");
-        assert_eq!(lapsed_offered("tok", ended.projection(), Some(&t1)), None, "dismissed");
+        let card = lapsed_offered("tok", ended.projection(), None, &[]).expect("offered");
+        assert_eq!(card.id, live, "the lapsed card keeps the panel's id");
+        assert_eq!(lapsed_offered("tok", ended.projection(), Some(&t1), &[]), None, "dismissed");
         assert!(!dismissal_stale(&t1, ended.projection()));
         // A record read only as far as an earlier turn keeps the mark.
         let head: Vec<String> = std::fs::read_to_string(&path).unwrap().lines().take(1).map(str::to_owned).collect();
@@ -2575,8 +2879,9 @@ mod tests {
             json!({"t": "response_item", "p": {"type": "function_call_output", "call_id": "call_r", "output": "{\"accepted\":true}"}}),
             json!({"t": "event_msg", "p": {"type": "task_complete", "turn_id": "t2"}}),
         ]);
-        let again = lapsed_offered("tok", later.projection(), None).expect("the later turn's questions");
-        assert_ne!(again.id, card.id);
+        let again = lapsed_offered("tok", later.projection(), None, &[]).expect("the later turn's questions");
+        assert_ne!(again.id, card.id, "two turns, two requests");
+        assert!(seen.gone(later.projection()).is_empty());
         assert_eq!((again.lapsed, again.questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>()), (Some(LapseReason::TurnEnded), vec!["Shape — Which shape?"]));
     }
 
@@ -2743,10 +3048,10 @@ mod tests {
         assert_eq!(d.answer_in_terminal, Some("question_not_in_record"));
         let mut state = ScreenState::Dialog { dialog: d };
         // The record still without the call: still in the terminal.
-        recheck(&mut state, Some(early.projection()));
-        recheck(&mut state, None);
+        recheck(&mut state, Some(early.projection()), &[]);
+        recheck(&mut state, None, &[]);
         assert_eq!(state.dialog().unwrap().answer_in_terminal, Some("question_not_in_record"));
-        recheck(&mut state, Some(f.projection()));
+        recheck(&mut state, Some(f.projection()), &[]);
         let d = state.dialog().unwrap();
         assert_eq!(d.answer_in_terminal, None);
         let req = request_of(RequestId::from("rq_1"), "now", d, Some(f.projection()));
@@ -2755,7 +3060,7 @@ mod tests {
         let mut d = long_form_screen();
         d.answer_in_terminal = Some("selection_unreadable");
         let mut state = ScreenState::Dialog { dialog: d };
-        recheck(&mut state, Some(f.projection()));
+        recheck(&mut state, Some(f.projection()), &[]);
         assert_eq!(state.dialog().unwrap().answer_in_terminal, Some("selection_unreadable"));
     }
 
@@ -2804,15 +3109,15 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert!(is_collapsed(&d));
-        fill_collapsed(&mut d, Some(early.projection()));
+        fill_collapsed(&mut d, Some(early.projection()), &[]);
         assert_eq!(d.answer_in_terminal, Some("question_not_in_record"));
         let unread = d.fingerprint();
         let mut state = ScreenState::Dialog { dialog: d };
         // The record still without the call: still in the terminal.
-        recheck(&mut state, Some(early.projection()));
-        recheck(&mut state, None);
+        recheck(&mut state, Some(early.projection()), &[]);
+        recheck(&mut state, None, &[]);
         assert_eq!(state.dialog().unwrap().answer_in_terminal, Some("question_not_in_record"));
-        recheck(&mut state, Some(f.projection()));
+        recheck(&mut state, Some(f.projection()), &[]);
         let d = state.dialog().unwrap();
         assert_eq!((d.answer_in_terminal, d.question.as_deref()), (None, Some("Which color for the fence?")));
         assert_eq!(d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Red", "Green", "Blue", "Other"]);
@@ -2827,7 +3132,7 @@ mod tests {
         assert_eq!(req.tool_call.as_ref().map(|i| i.as_str()), Some("t:call_fence"));
         // Filled once, it stays as it is.
         let before = state.clone();
-        recheck(&mut state, Some(f.projection()));
+        recheck(&mut state, Some(f.projection()), &[]);
         assert_eq!(state, before);
     }
 
@@ -3201,7 +3506,7 @@ mod tests {
         assert_eq!(d.answer_in_terminal, Some("question_not_in_record"));
         let first = request_id(token.as_str(), &d);
         let mut o = ScreenObs { state: ScreenState::Dialog { dialog: d }, status: Some("blocked".into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: Some((first.clone(), "then".into())), answered: None };
-        recheck(&mut o.state, Some(f.projection()));
+        recheck(&mut o.state, Some(f.projection()), &[]);
         renew_request(&mut o, Some(&token));
         let d = o.state.dialog().unwrap();
         assert_eq!(d.answer_in_terminal, None);

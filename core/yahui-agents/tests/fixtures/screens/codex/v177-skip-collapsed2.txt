@@ -1,0 +1,41 @@
+› > Which shape should the test card use? Square
+• I received Amber for the colour and Square for the shape.
+
+
+› New task, do exactly this: 1) Call request_user_input_async once with three questions: "Which colour for the test
+  badge?" options Red and Blue; "Which shape for the test badge?" options Circle and Square; "Which size for the test
+  badge?" options Small and Large. 2) Without waiting, run the shell command: sleep 240 and wait for it to finish. 3)
+  Then list every answer you received and end your turn.
+
+
+• I’ll ask all three questions in one call, then start the requested sleep and wait until it finishes.
+
+? Which colour for the test badge?
+
+  • Red
+  • Blue
+
+? Which shape for the test badge?
+
+  • Circle
+  • Square
+
+? Which size for the test badge?
+
+  • Small
+  • Large
+
+    ▸ Running sleep 240
+
+• Working (51s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+
+• Queued follow-up inputs
+  ? 2 questions
+    ⇧← to answer
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  gpt-6-luna low · ~/work/w-codex · Choose test badge
+  ← for agents · ? for shortcuts
+

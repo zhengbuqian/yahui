@@ -1467,9 +1467,20 @@ const PARTLY: &str = "Codex took some of the answers; the questions left stay on
 /// that move between pages are not used: they were seen only on pages with
 /// nothing typed, and the one back from the first page leaves the editor,
 /// so no check of every page goes before the first Enter.
+///
+/// A refusal after the walk's own keys, on the editor's first page, first
+/// takes the editor back to the panel with that key (the footer's "⇧→ main
+/// prompt" beside the panel's "⇧← to answer"; observed 0.177.3) and reads
+/// the panel again: the terminal is left as the walk found it. A screen
+/// that does not go back is refused all the same, saying the editor may be
+/// open.
 #[derive(Debug, Clone)]
 pub struct QueueWalk {
     open: &'static str,
+    /// The editor's key back to the main prompt on its first page.
+    close: Option<&'static str>,
+    /// The refusal reported once the editor is closed ([`QueueAt::Closing`]).
+    refused: Option<(NotSentReason, &'static str)>,
     questions: Vec<Question>,
     wants: Vec<ask::Want>,
     /// Answers sent (each Enter but the last).
@@ -1488,6 +1499,29 @@ enum QueueAt {
     Moving(usize),
     /// The text was pasted into this row.
     Typed(usize),
+    /// A refusal: the key back to the panel went.
+    Closing,
+}
+
+/// Why a walk refused, left Codex's question editor open and could not
+/// close it.
+const LEFT_OPEN: &str = "nothing was sent, and the question editor Yahui opened may still be open: finish in the terminal";
+
+/// The question editor's key back to the main prompt on its first page:
+/// the arrow the other way with the panel's key's modifier (observed with
+/// ⇧← and ⇧→; the others inferred, checked by the read after it).
+fn back_key(open: &'static str) -> Option<&'static str> {
+    Some(match open {
+        "shift+left" => "shift+right",
+        "alt+left" => "alt+right",
+        "ctrl+left" => "ctrl+right",
+        _ => return None,
+    })
+}
+
+/// `d` is the question editor's first page: "1 of N", or one question alone.
+fn first_page(d: &Dialog) -> bool {
+    d.kind == DialogKind::Question && d.opens_with.is_none() && d.form.is_none() && d.esc == EscMeaning::Back && d.progress.as_deref().is_none_or(|p| p.starts_with("1 of "))
 }
 
 impl QueueWalk {
@@ -1504,7 +1538,7 @@ impl QueueWalk {
             return Err((NotSentReason::AnswerInTerminal, "the panel does not show these questions; answer in the terminal"));
         };
         let wants = ask::wants(questions, answers, true)?;
-        Ok(QueueWalk { open, questions: questions.to_vec(), wants, taken: 0, at: QueueAt::Panel, before: None })
+        Ok(QueueWalk { open, close: back_key(open), refused: None, questions: questions.to_vec(), wants, taken: 0, at: QueueAt::Panel, before: None })
     }
 
     /// The answers Codex took so far.
@@ -1532,10 +1566,20 @@ impl QueueWalk {
             && rows
     }
 
-    /// Stops: `partly_answered` once an answer went, else `why`.
-    fn stop(&self, why: (NotSentReason, &'static str)) -> Move {
+    /// Stops: `partly_answered` once an answer went, else `why`; on the
+    /// editor's first page `d`, which the walk's keys opened, after the key
+    /// back to the panel ([`QueueAt::Closing`]).
+    fn stop(&mut self, d: Option<&Dialog>, why: (NotSentReason, &'static str)) -> Move {
         let (r, m) = if self.taken > 0 { (NotSentReason::PartlyAnswered, PARTLY) } else { why };
-        Move::Stop(r, m)
+        match (self.close, d) {
+            (Some(k), Some(d)) if self.at != QueueAt::Panel && first_page(d) => {
+                self.refused = Some((r, m));
+                self.before = Some(d.clone());
+                self.at = QueueAt::Closing;
+                Move::Keys(vec![k])
+            }
+            _ => Move::Stop(r, m),
+        }
     }
 
     /// Enter on the page `d`: one answer sent, or the last one.
@@ -1556,7 +1600,7 @@ impl QueueWalk {
         let target = match (w.choices.as_slice(), &w.text) {
             ([i], None) => *i,
             ([], Some(_)) => d.options.len() - 1,
-            _ => return self.stop((NotSentReason::OptionGone, "a question takes one of its options or text")),
+            _ => return self.stop(Some(d), (NotSentReason::OptionGone, "a question takes one of its options or text")),
         };
         let held = d.options[target].description.as_deref().filter(|_| d.options[target].takes_text);
         if let QueueAt::Typed(row) = self.at {
@@ -1564,16 +1608,16 @@ impl QueueWalk {
             return match held {
                 Some(h) if row == target && d.selected == Some(row) && ask::bare(h) == ask::bare(t) => self.enter(d),
                 None => Move::Again,
-                Some(_) => self.stop((NotSentReason::AnswerInTerminal, "the answer's row does not show the text Yahui typed; nothing was sent: finish in the terminal")),
+                Some(_) => self.stop(Some(d), (NotSentReason::AnswerInTerminal, "the answer's row does not show the text Yahui typed; nothing was sent: finish in the terminal")),
             };
         }
         if let QueueAt::Moving(row) = self.at {
             if d.selected != Some(row) {
-                return if self.before.as_ref() == Some(d) { Move::Again } else { self.stop(MOVED) };
+                return if self.before.as_ref() == Some(d) { Move::Again } else { self.stop(Some(d), MOVED) };
             }
         }
         if held.is_some() {
-            return self.stop((NotSentReason::AnswerInTerminal, "the question holds text typed in the terminal; finish in the terminal"));
+            return self.stop(Some(d), (NotSentReason::AnswerInTerminal, "the question holds text typed in the terminal; finish in the terminal"));
         }
         match d.selected {
             Some(c) if c == target => match w.text {
@@ -1589,7 +1633,7 @@ impl QueueWalk {
                 self.before = Some(d.clone());
                 Move::Keys(arrows_for(d, c, target))
             }
-            None => self.stop((NotSentReason::SelectionNotConfirmed, "the selection is not readable")),
+            None => self.stop(Some(d), (NotSentReason::SelectionNotConfirmed, "the selection is not readable")),
         }
     }
 }
@@ -1606,14 +1650,23 @@ impl Walk for QueueWalk {
                 None => Move::Stop(NotSentReason::RequestGone, "the questions went away"),
             };
         }
+        if self.at == QueueAt::Closing {
+            let (r, m) = self.refused.clone().expect("a refusal before the key back");
+            return match s.dialog() {
+                Some(d) if self.before.as_ref() == Some(d) => Move::Again,
+                // The panel again, or no queue left: as the walk found it.
+                Some(d) if d.opens_with != Some(self.open) => Move::Stop(r, if self.taken > 0 { PARTLY } else { LEFT_OPEN }),
+                _ => Move::Stop(r, m),
+            };
+        }
         let Some(d) = s.dialog() else {
-            return self.stop((NotSentReason::RequestGone, "the questions went away"));
+            return self.stop(None, (NotSentReason::RequestGone, "the questions went away"));
         };
         if !self.shows(d) {
             if self.before.as_ref() == Some(d) {
                 return Move::Again;
             }
-            return self.stop((NotSentReason::AnswerInTerminal, "the question shown is not the one the record asks next; nothing was sent: finish in the terminal"));
+            return self.stop(Some(d), (NotSentReason::AnswerInTerminal, "the question shown is not the one the record asks next; nothing was sent: finish in the terminal"));
         }
         self.on_page(d)
     }
@@ -1626,6 +1679,7 @@ impl Walk for QueueWalk {
             QueueAt::Panel | QueueAt::Arriving => (NotSentReason::AnswerInTerminal, "the question editor did not open as Yahui expected; nothing was sent: finish in the terminal"),
             QueueAt::Moving(_) => (NotSentReason::SelectionNotConfirmed, "the selection did not land on the answer; nothing was sent"),
             QueueAt::Typed(_) => (NotSentReason::AnswerInTerminal, "the typed text did not show; nothing was sent: finish in the terminal"),
+            QueueAt::Closing => (self.refused.clone().map_or(NotSentReason::AnswerInTerminal, |(r, _)| r), LEFT_OPEN),
         }
     }
 }

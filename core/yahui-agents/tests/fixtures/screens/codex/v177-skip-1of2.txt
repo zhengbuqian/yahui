@@ -1,0 +1,40 @@
+
+› New task, do exactly this: 1) Call request_user_input_async once with three questions: "Which colour for the test
+  badge?" options Red and Blue; "Which shape for the test badge?" options Circle and Square; "Which size for the test
+  badge?" options Small and Large. 2) Without waiting, run the shell command: sleep 240 and wait for it to finish. 3)
+  Then list every answer you received and end your turn.
+
+
+• I’ll ask all three questions in one call, then start the requested sleep and wait until it finishes.
+
+? Which colour for the test badge?
+
+  • Red
+  • Blue
+
+? Which shape for the test badge?
+
+  • Circle
+  • Square
+
+? Which size for the test badge?
+
+  • Small
+  • Large
+
+    ▸ Running sleep 240
+
+• Working (49s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+
+• Queued follow-up inputs
+
+
+  1 of 2
+  Which colour for the test badge?
+
+  › 1. Red
+    2. Blue
+    3. Other
+
+  enter submit   ⌃] skip   ⇧→ main prompt   ⇧← next question
+

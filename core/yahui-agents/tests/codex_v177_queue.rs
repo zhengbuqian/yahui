@@ -8,7 +8,7 @@
 //! "Shape" alone), and the cursor moved onto another option.
 
 use std::path::Path;
-use yahui_agents::screen::{codex, Dialog, Move, Screen, ScreenState, Walk};
+use yahui_agents::screen::{codex, Dialog, EscMeaning, Move, Screen, ScreenState, Walk};
 use yahui_protocol::agent::*;
 
 fn raw(name: &str) -> String {
@@ -127,7 +127,9 @@ fn codex_queue_walk_sends_nothing_before_a_page_that_differs() {
     qs.swap(0, 3);
     let mut w = codex::QueueWalk::answer(&panel, &qs, &answers()).unwrap();
     assert_eq!(w.next(&st("v177-async4-queued")), Move::Keys(vec!["shift+left"]));
-    assert!(matches!(w.next(&st("v177-async4-1of4")), Move::Stop(NotSentReason::AnswerInTerminal, _)));
+    // The editor it opened goes back to the panel first.
+    assert_eq!(w.next(&st("v177-async4-1of4")), Move::Keys(vec!["shift+right"]));
+    assert!(matches!(w.next(&st("v177-async4-queued")), Move::Stop(NotSentReason::AnswerInTerminal, _)));
     assert_eq!(w.taken(), 0);
     // The panel counts other questions than the record asks: refused before any key.
     assert!(codex::QueueWalk::answer(&panel, &questions()[..3], &answers()[..3]).is_err());
@@ -135,4 +137,69 @@ fn codex_queue_walk_sends_nothing_before_a_page_that_differs() {
     let mut bad = answers();
     bad[2].text = Some("a\nb".into());
     assert_eq!(codex::QueueWalk::answer(&panel, &questions(), &bad).err().map(|e| e.0), Some(NotSentReason::TextUnsupported));
+}
+
+/// Three questions queued in one call, the second skipped in the terminal
+/// (`v177-skip-*`, a test session with invented questions, 0.177.3): Codex
+/// holds colour and size. A card that lists shape and size (what the
+/// source made of the count before) is refused on the first page; the
+/// walk's key back ("⇧→ main prompt" on that page) closes the editor it
+/// opened, and the refusal comes once the panel is read again. Before: the
+/// refusal left the editor open on "1 of 2".
+#[test]
+fn codex_queue_walk_closes_the_editor_it_opened_before_refusing() {
+    let panel = dialog(st("v177-skip-collapsed2"));
+    assert_eq!(panel.progress.as_deref(), Some("2 questions"));
+    let wrong = vec![q("shape", "Which shape for the test badge?", &["Circle", "Square"]), q("size", "Which size for the test badge?", &["Small", "Large"])];
+    let ans = vec![a("shape", Some("shape.o2"), None), a("size", Some("size.o2"), None)];
+    let mut w = codex::QueueWalk::answer(&panel, &wrong, &ans).unwrap();
+    assert_eq!(w.next(&st("v177-skip-collapsed2")), Move::Keys(vec!["shift+left"]));
+    let page = dialog(st("v177-skip-1of2"));
+    assert_eq!((page.progress.as_deref(), page.question.as_deref()), (Some("1 of 2"), Some("Which colour for the test badge?")));
+    assert_eq!(w.next(&st("v177-skip-1of2")), Move::Keys(vec!["shift+right"]));
+    // Not redrawn yet: read again; the panel: refused as before, nothing sent.
+    assert_eq!(w.next(&st("v177-skip-1of2")), Move::Again);
+    match w.next(&st("v177-skip-collapsed2")) {
+        Move::Stop(NotSentReason::AnswerInTerminal, m) => assert!(m.contains("not the one the record asks next"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(w.taken(), 0);
+    // The key back that does not close it (another page drawn): refused,
+    // saying the editor may be open; a key back whose effect never shows: the same.
+    let mut w = codex::QueueWalk::answer(&panel, &wrong, &ans).unwrap();
+    w.next(&st("v177-skip-collapsed2"));
+    assert_eq!(w.next(&st("v177-skip-1of2")), Move::Keys(vec!["shift+right"]));
+    match w.next(&st("v177-skip-2of2")) {
+        Move::Stop(NotSentReason::AnswerInTerminal, m) => assert!(m.contains("may still be open"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    let (r, m) = w.stalled();
+    assert_eq!(r, NotSentReason::AnswerInTerminal);
+    assert!(m.contains("may still be open"), "{m}");
+    // The last one skipped too: colour alone (no "k of N" row) is a first page as well.
+    let lone = dialog(st("v177-skip-last-alone"));
+    assert_eq!((lone.progress.as_deref(), lone.question.as_deref()), (None, Some("Which colour for the test badge?")));
+    let one = dialog(st("v177-skip-collapsed1"));
+    let size = vec![q("size", "Which size for the test badge?", &["Small", "Large"])];
+    let mut w = codex::QueueWalk::answer(&one, &size, &ans[1..]).unwrap();
+    assert_eq!(w.next(&st("v177-skip-collapsed1")), Move::Keys(vec!["shift+left"]));
+    assert_eq!(w.next(&st("v177-skip-last-alone")), Move::Keys(vec!["shift+right"]));
+    assert!(matches!(w.next(&st("v177-skip-collapsed1")), Move::Stop(NotSentReason::AnswerInTerminal, _)));
+}
+
+/// The editor's pages while the user skips in the terminal (0.177.3):
+/// "k of N" and the question, the footer's keys aside.
+#[test]
+fn codex_question_editor_pages_while_skipping() {
+    for (name, progress, question) in [
+        ("1of3", Some("1 of 3"), "Which colour for the test badge?"),
+        ("2of3", Some("2 of 3"), "Which shape for the test badge?"),
+        ("2of2", Some("2 of 2"), "Which size for the test badge?"),
+        ("1of2", Some("1 of 2"), "Which colour for the test badge?"),
+        ("last-alone", None, "Which colour for the test badge?"),
+    ] {
+        let d = dialog(st(&format!("v177-skip-{name}")));
+        assert_eq!((d.progress.as_deref(), d.question.as_deref(), d.opens_with, d.esc), (progress, Some(question), None, EscMeaning::Back), "{name}");
+        assert_eq!(d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().len(), 3, "{name}");
+    }
 }

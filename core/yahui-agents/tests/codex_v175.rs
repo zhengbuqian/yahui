@@ -108,6 +108,9 @@ fn one_queued_question_walk_moves_types_checks_and_sends_once() {
     assert_eq!((w.taken(), w.stalled().0), (0, NotSentReason::AnswerInTerminal));
 }
 
+/// A refusal on the editor the walk opened presses only the key back its
+/// footer shows ("⇧→ main prompt"), then reports once the panel reads again;
+/// nothing else is pressed, and with no editor left nothing at all.
 #[test]
 fn one_queued_question_walk_presses_nothing_more_on_what_it_does_not_expect() {
     let panel = dialog(codex::read(&ansi("v175-async-collapsed")));
@@ -117,21 +120,29 @@ fn one_queued_question_walk_presses_nothing_more_on_what_it_does_not_expect() {
         assert_eq!(w.next(&st("v175-async-collapsed")), Move::Keys(vec!["shift+left"]));
         w
     };
+    let closes = |w: &mut codex::QueueWalk, page: &ScreenState| {
+        assert_eq!(w.next(page), Move::Keys(vec!["shift+right"]));
+        match w.next(&st("v175-async-collapsed")) {
+            Move::Stop(NotSentReason::AnswerInTerminal, _) => {}
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(w.taken(), 0);
+    };
     // Other text than Yahui's in the row after the paste.
     let mut w = opened("harbor café #7");
     assert_eq!(w.next(&st("v175-async-other")), Move::Type("harbor café #7".into()));
-    assert!(matches!(w.next(&st("v175-async-typed")), Move::Stop(NotSentReason::AnswerInTerminal, _)));
-    // The turn ended after the paste: the text is a draft now; no Enter.
+    closes(&mut w, &st("v175-async-typed"));
+    // The turn ended after the paste: the text is a draft now; no Enter, no key back.
     let mut w = opened("aux");
     assert_eq!(w.next(&st("v175-async-other")), Move::Type("aux".into()));
     assert!(matches!(w.next(&st("v175-async-turn-ended")), Move::Stop(NotSentReason::RequestGone, _)));
     // "Other" already holds text typed in the terminal: a paste would add to it.
     let mut w = opened("aux");
-    assert!(matches!(w.next(&st("v175-async-retained")), Move::Stop(NotSentReason::AnswerInTerminal, _)));
+    closes(&mut w, &st("v175-async-retained"));
     // Another question in the editor.
     let mut w = opened("aux");
     let other = raw("v175-async-other", "ansi").replace("Which test harbor?", "Which test river?");
-    assert!(matches!(w.next(&codex::read(&Screen::from_ansi(&other))), Move::Stop(NotSentReason::AnswerInTerminal, _)));
+    closes(&mut w, &codex::read(&Screen::from_ansi(&other)));
     // Refused before any key: text over two lines or with a tab; a record
     // that asks two questions where the panel counts one.
     for t in ["a\nb", "a\tb"] {
