@@ -640,6 +640,8 @@ import simd
     /// keyboard focus, and the pointer's part paused by the window losing key status until the pointer moves again.
     var metaHoverRowID: String?
     var drawnMetaLines: [ZeroKitDrawnMetaLine] = []
+    /// The lines folded work groups drew under their headers in the last frame for their running calls.
+    private(set) var drawnFoldLiveLines: [(rowId: String, rect: CGRect)] = []
     var metaLineFades: [String: ZeroKitMetaLineFade] = [:]
     var metaHoverArea: CGRect = .zero
     var metaFocusedID: String?
@@ -1439,6 +1441,7 @@ import simd
         nestedVerticalZones.removeAll(keepingCapacity: true)
         if let pointerPt { lastPointerPt = pointerPt }
         beginMetaLineFrame(focusedID: focusedID)
+        drawnFoldLiveLines.removeAll(keepingCapacity: true)
 
         ctx.withoutStyleTransform {
             ctx.setBackdropAlpha(0.0)
@@ -3651,12 +3654,13 @@ import simd
             return 24 * max(1, zoom) + Float(n) * Self.turnFailureDetailLineH(zoom) + 10
 
         case .workRun:
-            var h: Float = 28
+            var h = Self.foldHeaderH
             if foldWait(row) != nil {
                 h += readWaitLineH + 4
-            } else if !row.isExpanded, let ws = row.workStatus {
-                if ws.singleLiveStep != nil { h += 24 }
-                if ws.moreLiveCount > 0 { h += 20 }
+            } else {
+                let lines = foldLiveLines(row)
+                if lines.step != nil { h += Self.foldStepLineH }
+                if lines.more > 0 { h += Self.foldMoreLineH }
             }
             return h
 
@@ -4521,9 +4525,10 @@ import simd
                 drawReadWaitLine(wait, what: "the steps", retryId: "fold-retry:\(entry.id)",
                                  xPt: Float(headerRect.minX) + 22, yPt: Float(headerRect.maxY), alpha: alpha, ctx: ctx, clip: clip,
                                  palette: palette, hoveredID: hoveredID)
-            } else if !row.isExpanded, let ws, let liveStep = ws.singleLiveStep {
-                let slotRect = CGRect(x: rect.minX + 16, y: rect.minY + 27, width: max(40, rect.width - 16), height: 22)
+            } else if foldWait(row) == nil, let liveStep = foldLiveLines(row).step {
+                let slotRect = CGRect(x: rect.minX + 16, y: rect.minY + CGFloat(Self.foldHeaderH) - 1, width: max(40, rect.width - 16), height: 22)
                 let slotClip = slotRect.intersection(clip)
+                drawnFoldLiveLines.append((row.id, slotRect))
                 if liveStep.askingLabel != nil {
                     _ = ctx.drawSymbol("questionmark.circle.fill", centerXPt: Float(slotRect.minX) + 8, centerYPt: Float(slotRect.midY),
                                        pointSize: 10.5, role: .semibold, color: palette.synNumber, opacity: alpha, clipPt: slotClip, layer: .cards)
@@ -4543,9 +4548,11 @@ import simd
                 }
                 drawLiveCarouselStep(tr.current, in: rollRect, yOffset: (1.0 - ease) * 18.0, opacity: alpha * ease,
                                      ctx: ctx, clip: rollClip, palette: palette, zoom: zoom)
-            } else if !row.isExpanded, let ws, ws.moreLiveCount > 0 {
-                let moreY = Float(rect.maxY) - 18
-                ctx.drawText("+\(ws.moreLiveCount) more running", xPt: Float(rect.minX) + 34, yPt: moreY,
+            } else if foldWait(row) == nil, case let more = foldLiveLines(row).more, more > 0 {
+                let moreRect = CGRect(x: rect.minX + 34, y: rect.minY + CGFloat(Self.foldHeaderH), width: max(40, rect.width - 34),
+                                      height: CGFloat(Self.foldMoreLineH))
+                drawnFoldLiveLines.append((row.id, moreRect))
+                ctx.drawText("+\(more) more running", xPt: Float(moreRect.minX), yPt: Float(moreRect.minY) + 2,
                              role: .regular, sizePt: CGFloat(11.5 * zoom), color: palette.textSecondary, opacity: alpha,
                              clipPt: clip, layer: .cards)
             }
@@ -6110,6 +6117,19 @@ import simd
     var readWaitLineH: Float { inputIdiom == .touch ? Float(ZeroKitTouchTargets.minimumSide) : 24 }
     var diffMoreBarH: Float { inputIdiom == .touch ? Float(ZeroKitTouchTargets.minimumSide) : 26 }
 
+    /// A work group's header, the running step's line under it when folded, and the line counting the calls past three.
+    static let foldHeaderH: Float = 28
+    static let foldStepLineH: Float = 24
+    static let foldMoreLineH: Float = 20
+
+    /// What a folded work group draws under its header for its calls still running: the step under way (the one running
+    /// call, or the thinking after the last call) and how many running calls go past three. Measuring, drawing and the
+    /// row's measure key all read this one answer.
+    func foldLiveLines(_ row: ZeroKitChatTimeline.DisplayRow) -> (step: ZeroKitChatTimeline.WorkFoldLiveStep?, more: Int) {
+        guard !row.isExpanded, let ws = row.workStatus else { return (nil, 0) }
+        return (ws.singleLiveStep, ws.moreLiveCount)
+    }
+
     /// The height of an answer's ending line (at zoom 1).
     static let answerEndingH: Float = 22
     /// Above an answer's text: its first line's own leading sets it off from the entry above.
@@ -6246,7 +6266,9 @@ import simd
             let gap = ev.gap == nil ? "" : gapRetries[row.entry.id].map { "\($0)" } ?? "-"
             return run + "|" + bodies + "|" + gap
         case .workRun:
-            return Self.waitTag(foldWait(row))
+            // What it draws under its header changes with the tasks its calls started, not with its entries.
+            let lines = foldLiveLines(row)
+            return Self.waitTag(foldWait(row)) + (lines.step == nil ? "" : "s") + (lines.more > 0 ? "m" : "")
         case .assistantMessage(let blocks, _, _, _, _):
             // The turn's usage under its answer adds the footer line; its bodies held by reference grow as they are read.
             return (row.usage?.words ?? "") + "|" + timeline.contentStateTag(ZeroKitChatTimeline.referencedBodies(blocks))
