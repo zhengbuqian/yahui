@@ -1,0 +1,15 @@
+────────────────────────────────────────────────────────────
+> Sleep 25 seconds in the shell, six times, one after another.
+
+○ Running (sleep 25) (ctrl+o to expand)
+⣷ Running command... 12s
+└ Tip: Press ctrl+o to expand or collapse tool details.
+▸ Tidy the drawer: pens on the left, pencils in the middle, erasers ...
+▸ 把绿色的杯子 green cup 放在桌子左边，把黄色的碗 yellow bowl 放在右...
+▸ note one: the kettle is cold... (alt+m to send immediately)
+───────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────
+  ● [10:00:00] sleep 25 running
+───────────────────────────────────────────────────────────────────────
+  Press up to edit queued messages        provider/codex/gpt-6-luna:low

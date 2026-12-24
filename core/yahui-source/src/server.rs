@@ -2615,8 +2615,15 @@ impl Source {
             } else if adm.message {
                 // The screen checked just before the write, then the text
                 // (after any image pastes) and the submit key, under the
-                // gate (a failure after a write: outcome unknown).
-                this.agent.deliver_prompt(&adm).await.map(|()| json!({}))
+                // gate (a failure after a write: outcome unknown). Kept as
+                // delivered for an agent whose held messages only its
+                // screen shows (a held one shown cut may be it).
+                let anchor = this.agent.record_anchor(&adm);
+                let r = this.agent.deliver_prompt(&adm).await.map(|()| json!({}));
+                if let (Ok(_), Ok(after)) = (&r, anchor) {
+                    this.agent.delivered_prompt(&adm, &id2, after);
+                }
+                r
             } else {
                 let first = this.engine.backend().agent_input(&adm.session, &adm.native, adm.input.clone()).await;
                 // A stop key pressed twice (opencode: the first Esc only arms

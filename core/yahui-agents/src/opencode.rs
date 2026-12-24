@@ -818,7 +818,7 @@ impl Opencode {
                     _ => continue,
                 };
                 let text = p.body_text(rec, &format!("/inbox/{i}/payload/text"), Render::Text, text, None);
-                queue.push(QueueEntry { id: id.to_owned(), text, delivery: Some(delivery), command_id: None });
+                queue.push(QueueEntry { id: id.to_owned(), text, delivery: Some(delivery), command_id: None, text_cut: false });
             }
             p.set_facts(|f| f.queue = queue);
         }

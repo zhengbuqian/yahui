@@ -229,24 +229,30 @@ const QUEUED_HINT: &str = "(alt+m to send immediately)";
 /// The row agy shows under a message after alt+m, until the turn takes it.
 const SENDING: &str = "⎿  Sending to agent...";
 
-/// The messages agy holds while it works (observed 1.5.18): right
-/// above the input box (blank rows between), one `▸ ` row each, the rows
-/// of one group next to each other. A queued one goes after the turn; the
-/// group's last row ends with "(alt+m to send immediately)". After alt+m
-/// the hint is gone and "⎿  Sending to agent..." follows the last row:
-/// every held message goes, as one user message with their texts on
-/// separate lines, at the turn's next opening. Rows indented by two spaces
-/// under a `▸ ` row of the group continue its text (a long message
-/// wrapped; inferred, not seen). A group with neither mark is not agy's
+/// The mark agy ends a held message's row with when it shows only its
+/// start (1.6.4): the row cut to the pane's width (by cells; with the hint
+/// after it on the group's last row), and after a message's first line
+/// when it has more.
+const CUT_MARK: &str = "...";
+
+/// The messages agy holds while it works (observed 1.5.18, 1.6.4): right
+/// above the input box (blank rows between, none from 1.6.4), one `▸ ` row
+/// each, the rows of one group next to each other. A queued one goes after
+/// the turn; the group's last row ends with "(alt+m to send immediately)".
+/// After alt+m the hint is gone and "⎿  Sending to agent..." follows the
+/// last row: every held message goes, as one user message with their texts
+/// on separate lines, at the turn's next opening. A message never takes
+/// more than its row: a longer one, or one of several lines, is cut
+/// ([`CUT_MARK`]; `Queued::cut`). A group with neither mark is not agy's
 /// queue (nothing else on its screen is known to carry them).
 pub fn queue(s: &Screen) -> Vec<Queued> {
     if keys(s).is_some() {
         return Vec::new();
     }
     let Ok((upper, _)) = input_box(s) else { return Vec::new() };
-    // Up from the box over blank rows, then the group: `▸` rows, their
-    // continuations and the "Sending" row, next to each other. A blank row
-    // or anything else (the spinner, the transcript) ends it.
+    // Up from the box over blank rows, then the group: `▸` rows and the
+    // "Sending" row, next to each other. A blank row or anything else (the
+    // spinner, a tip, the transcript) ends it.
     let mut last = upper;
     while last > 0 && s.text(last - 1).trim().is_empty() {
         last -= 1;
@@ -254,15 +260,11 @@ pub fn queue(s: &Screen) -> Vec<Queued> {
     let mut first = last;
     while first > 0 {
         let t = s.text(first - 1);
-        if !t.trim().is_empty() && (t.starts_with("▸ ") || t.starts_with("  ")) {
+        if t.starts_with("▸ ") || (t.trim() == SENDING && first == last) {
             first -= 1;
         } else {
             break;
         }
-    }
-    // Continuations before the group's first `▸` row are not the group's.
-    while first < last && !s.text(first).starts_with("▸ ") {
-        first += 1;
     }
     let mut out: Vec<Queued> = Vec::new();
     // The group's mark: the hint on its last message row, or "Sending".
@@ -274,16 +276,11 @@ pub fn queue(s: &Screen) -> Vec<Queued> {
             let rest = rest.trim_end();
             hinted = rest.ends_with(QUEUED_HINT);
             let text = rest.strip_suffix(QUEUED_HINT).unwrap_or(rest).trim().to_owned();
-            out.push(Queued { text, delivery: Delivery::Queued });
+            let cut = text.strip_suffix(CUT_MARK).map(|s| s.trim_end().to_owned());
+            out.push(Queued { text, delivery: Delivery::Queued, cut });
         } else if t.trim() == SENDING {
             sending = true;
             break;
-        } else if let Some(q) = out.last_mut() {
-            // A wrapped message: its hint is on its last row.
-            let rest = t.trim();
-            hinted = rest.ends_with(QUEUED_HINT);
-            q.text.push(' ');
-            q.text.push_str(rest.strip_suffix(QUEUED_HINT).unwrap_or(rest).trim_end());
         }
     }
     if sending {

@@ -414,11 +414,14 @@ public struct ZeroKitQueuedMessage: Equatable, Sendable, Identifiable {
     public let text: String
     public let delivery: String
     public let commandId: String?
+    /// The agent shows only the start of the message (`text_cut`): `text` is not the message, so no Edit.
+    public var textCut = false
 
     static func parse(_ q: [String: Any], index: Int) -> ZeroKitQueuedMessage? {
         guard let delivery = q["delivery"] as? String, delivery == "queued" || delivery == "steer" else { return nil }
         let text = ((q["text"] as? [String: Any])?["text"] as? String) ?? (q["text"] as? String) ?? ""
-        return ZeroKitQueuedMessage(id: q["id"] as? String ?? "q\(index)", text: text, delivery: delivery, commandId: q["command_id"] as? String)
+        return ZeroKitQueuedMessage(id: q["id"] as? String ?? "q\(index)", text: text, delivery: delivery, commandId: q["command_id"] as? String,
+                                    textCut: q["text_cut"] as? Bool ?? false)
     }
 
     /// The held messages not drawn by an outbox row of Yahui's own sends. A held message that names its command pairs

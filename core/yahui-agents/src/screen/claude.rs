@@ -1273,7 +1273,7 @@ pub fn queue(s: &Screen) -> Vec<Queued> {
     for i in first..h {
         let t = s.text(i);
         if let Some(rest) = prompt_row(t) {
-            out.push(Queued { text: rest.trim().to_owned(), delivery: Delivery::Queued });
+            out.push(Queued { text: rest.trim().to_owned(), delivery: Delivery::Queued, cut: None });
             open = true;
         } else if t.trim().is_empty() {
             open = false;

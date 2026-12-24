@@ -81,6 +81,7 @@ mod attach;
 mod server_bind;
 use screen::{OwnWrite, ScreenObs};
 use yahui_agents::screen::ScreenState;
+use yahui_agents::screen::DeliveredPrompt;
 
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
@@ -385,14 +386,86 @@ fn admit_key_by_status(state: Option<&str>, is_answer: bool) -> Result<(), ApiEr
 /// works: only for an agent whose records do not own its queue (agy). For
 /// Claude Code the screen's held rows are only the proof its gestures need
 /// (03.03 §7): its record queue, empty included, is the answer.
-fn screen_held(def: &AgentDef, screen: &yahui_agents::screen::Screen, working: bool) -> Vec<QueueEntry> {
+/// A row it shows cut is tied to one of the prompts Yahui `delivered` there
+/// that the record does not show yet, when only one can be it
+/// ([`yahui_agents::screen::queue_entries`]).
+fn screen_held(def: &AgentDef, screen: &yahui_agents::screen::Screen, working: bool, delivered: &[DeliveredPrompt]) -> Vec<QueueEntry> {
     match def.queue {
-        Some(f) if working && !def.queue_from_records => f(screen)
-            .into_iter()
-            .enumerate()
-            .map(|(i, q)| QueueEntry { id: format!("screen:{i}"), text: Body::inline(q.text), delivery: Some(q.delivery), command_id: None })
-            .collect(),
+        Some(f) if working && !def.queue_from_records => yahui_agents::screen::queue_entries(f(screen), delivered),
         _ => Vec::new(),
+    }
+}
+
+/// A prompt Yahui delivered into a terminal whose agent shows its held
+/// messages only on its screen, and where the record stood then (the last
+/// item's position): the record shows it once a user message after that
+/// holds its text.
+#[derive(Debug, Clone)]
+struct DeliveredAt {
+    prompt: DeliveredPrompt,
+    after: Option<u64>,
+}
+
+/// How many delivered prompts are kept per terminal (the oldest go first).
+const DELIVERED_KEEP: usize = 16;
+
+/// Lets go of the delivered prompts `ds` the record shows: a user message
+/// after the prompt's delivery holds its text (white space run together;
+/// agy sends held messages on as one message, a line each).
+fn let_go_recorded(p: &yahui_agents::projection::Projection, ds: &mut Vec<DeliveredAt>) {
+    if ds.is_empty() {
+        return;
+    }
+    let messages: Vec<(Option<u64>, String)> = p
+        .items_in_order()
+        .into_iter()
+        .filter_map(|it| {
+            let ItemBody::UserMessage(m) = &it.body else { return None };
+            let text: Vec<&str> = m
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Text { body } | Block::Paste { body } => body.text.as_deref(),
+                    _ => None,
+                })
+                .collect();
+            Some((p.position_of(&it.id), yahui_agents::screen::squash(&text.join("\n"))))
+        })
+        .collect();
+    ds.retain(|d| {
+        let want = yahui_agents::screen::squash(&d.prompt.text);
+        !messages.iter().any(|(pos, text)| d.after.is_none_or(|a| pos.is_some_and(|pos| pos > a)) && !want.is_empty() && text.contains(&want))
+    });
+}
+
+impl AgentService {
+    /// Where the record of the conversation an admitted prompt goes to
+    /// stands before it is typed (its last item's position), for an agent
+    /// whose held messages only its screen shows; `Err` for any other.
+    pub fn record_anchor(&self, adm: &Admitted) -> Result<Option<u64>, ()> {
+        if adm.def.queue.is_none() || adm.def.queue_from_records || adm.setting.is_some() || !matches!(adm.input, AgentInput::Prompt { .. }) {
+            return Err(());
+        }
+        let reader = self.inner.lock().unwrap().convs.get(&adm.conversation).and_then(|c| c.reader.clone());
+        Ok(reader.and_then(|r| {
+            let r = r.lock().unwrap();
+            let p = r.follower.as_ref()?.projection();
+            p.items_in_order().last().and_then(|i| p.position_of(&i.id))
+        }))
+    }
+
+    /// A prompt delivered (typed and submitted) under `command`, with where
+    /// the record stood before ([`Self::record_anchor`]): kept until the
+    /// record shows it, so a held message the screen shows cut can be tied
+    /// to it (`live.queue`).
+    pub fn delivered_prompt(&self, adm: &Admitted, command: &CommandId, after: Option<u64>) {
+        let AgentInput::Prompt { text, .. } = &adm.input else { return };
+        let mut inner = self.inner.lock().unwrap();
+        let ds = inner.delivered.entry(adm.terminal.clone()).or_default();
+        ds.push(DeliveredAt { prompt: DeliveredPrompt { command_id: command.clone(), text: text.clone() }, after });
+        if ds.len() > DELIVERED_KEEP {
+            ds.remove(0);
+        }
     }
 }
 
@@ -621,6 +694,10 @@ struct Inner {
     /// What the screen showed of Codex's queued questions, by terminal
     /// ([`screen::QueueSeen`]: which of the record's pending ones went).
     queues: HashMap<TerminalId, screen::QueueSeen>,
+    /// The prompts Yahui delivered into each terminal whose agent shows its
+    /// held messages only on its screen, oldest first ([`Delivered`]):
+    /// what a held message it shows cut may be (`live.queue`).
+    delivered: HashMap<TerminalId, Vec<DeliveredAt>>,
     /// Where each terminal's agent process stands towards its agent's
     /// background server (`agent_server.rs`), by terminal: the process, what
     /// discovery found (`None`: its environment was not readable), when.
@@ -865,6 +942,7 @@ impl AgentService {
                 unheld,
                 dismissed: dismissed.into_iter().map(|d| (d.conversation_id, d.turn_id)).collect(),
                 queues: HashMap::new(),
+                delivered: HashMap::new(),
                 links: HashMap::new(),
                 titles: HashMap::new(),
                 server_seen: HashMap::new(),
@@ -2113,6 +2191,15 @@ impl AgentService {
         let state = terminal.as_ref().and_then(|t| t.status.as_ref()).map(|s| s.state.clone());
         let (caps, obs, shown, held, asked, lapsed, forgot) = {
             let mut inner = self.inner.lock().unwrap();
+            // The prompts Yahui delivered there that the record does not
+            // show yet (those it shows are let go).
+            let delivered: Vec<DeliveredPrompt> = match (header.terminal_id.as_ref().and_then(|t| inner.delivered.get_mut(t)), r.follower.as_ref()) {
+                (Some(ds), Some(f)) => {
+                    let_go_recorded(f.projection(), ds);
+                    ds.iter().map(|d| d.prompt.clone()).collect()
+                }
+                _ => Vec::new(),
+            };
             // A form read before the record had its call is checked again
             // with the record read now (the terminal's own conversation,
             // as a read checks it: not a sub-agent's).
@@ -2154,7 +2241,7 @@ impl AgentService {
             };
             let working = terminal.as_ref().and_then(|t| t.status.as_ref()).is_some_and(|s| s.state == "working");
             let held = match (inner.convs.get(id), native.as_ref().and_then(|n| inner.shown.get(n))) {
-                (Some(c), Some(screen)) => screen_held(c.agent, screen, working),
+                (Some(c), Some(screen)) => screen_held(c.agent, screen, working, &delivered),
                 _ => Vec::new(),
             };
             // The question only the record shows (03.03 §6): the terminal
@@ -7350,13 +7437,38 @@ mod screen_queue_tests {
         let claude = agents::find("claude").unwrap();
         let screen = fixture("claude", "queued-two.ansi");
         assert!(!(claude.queue.unwrap())(&screen).is_empty(), "the fixture shows held rows");
-        assert!(screen_held(claude, &screen, true).is_empty());
+        assert!(screen_held(claude, &screen, true, &[]).is_empty());
         let agy = agents::find("agy").unwrap();
         let screen = fixture("agy", "queued.txt");
-        let held = screen_held(agy, &screen, true);
+        let held = screen_held(agy, &screen, true, &[]);
         assert_eq!(held.len(), 1, "{held:?}");
         assert_eq!(held[0].id, "screen:0");
-        assert!(screen_held(agy, &screen, false).is_empty(), "only while it works");
+        assert!(screen_held(agy, &screen, false, &[]).is_empty(), "only while it works");
+    }
+
+    /// A held row agy shows cut is the prompt Yahui delivered there while
+    /// the record does not show it: its command and whole text. Once a user
+    /// message after its delivery holds it (alone, or as a line of the
+    /// message agy sends held ones on as), it is let go, and the same cut
+    /// row is only a cut start. Before: every row was its screen text.
+    #[test]
+    fn a_cut_row_is_the_delivered_prompt_the_record_does_not_show() {
+        const TIDY: &str = "Tidy the drawer: pens on the left, pencils in the middle, erasers on the right, and the clips in the small tin box.";
+        let agy = agents::find("agy").unwrap();
+        let screen = fixture("agy", "v164-queued-cut-71.txt");
+        let user = |t: &str| ItemBody::UserMessage(UserMessage { blocks: vec![Block::Text { body: Body::inline(t.to_owned()) }], delivery: None, command_id: None });
+        let mut p = yahui_agents::Projection::new("g");
+        p.upsert("u1", 10, None, user(TIDY));
+        let mut ds = vec![DeliveredAt { prompt: DeliveredPrompt { command_id: CommandId::from("c-tidy"), text: TIDY.into() }, after: Some(10) }];
+        let_go_recorded(&p, &mut ds);
+        assert_eq!(ds.len(), 1, "an earlier message with the same text is not it");
+        let held = screen_held(agy, &screen, true, &ds.iter().map(|d| d.prompt.clone()).collect::<Vec<_>>());
+        assert_eq!((held[0].command_id.as_ref().map(|c| c.as_str()), held[0].text.text.as_deref(), held[0].text_cut), (Some("c-tidy"), Some(TIDY), false));
+        p.upsert("u2", 20, None, user(&format!("Water the plants.\n{TIDY}")));
+        let_go_recorded(&p, &mut ds);
+        assert!(ds.is_empty());
+        let held = screen_held(agy, &screen, true, &[]);
+        assert_eq!((held[0].command_id.as_ref(), held[0].text_cut), (None, true));
     }
 }
 

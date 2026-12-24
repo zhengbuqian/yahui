@@ -137,6 +137,7 @@
     "QueueEntry.text": {"use": "shown", "note": "Held message text; without a command_id, paired by exact text (white space run together) with one send at most (heldpairs.test.mjs)."},
     "QueueEntry.delivery": {"use": "shown", "note": "queued: At agent, steer: Steering; Edit and Send now only for queued; any other word is not drawn and marks no send as held (heldpairs.test.mjs)."},
     "QueueEntry.command_id": {"use": "control", "note": "Ties a held message to Yahui's own send: present, it pairs with that send only (heldpairs.test.mjs)."},
+    "QueueEntry.text_cut": {"use": "control", "note": "The text is only the start the agent shows (cut, with its mark): drawn as shown, never offered for Edit (heldpairs.test.mjs; ZeroKitOutboxRowsTests)."},
     "Plan.kind": {"use": "shown", "note": "Plan vs Tasks."},
     "Plan.entries": {"use": "shown", "note": "Step list."},
     "Plan.explanation": {"use": "shown", "note": "The agent's note on its plan, above the steps in the dock's plan card (render.js planNote)."},

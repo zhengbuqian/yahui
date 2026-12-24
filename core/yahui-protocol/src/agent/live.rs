@@ -65,6 +65,12 @@ pub struct QueueEntry {
     /// The Yahui command that put it there, when the source can prove it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_id: Option<CommandId>,
+    /// `text` is only the start of the message, as the agent shows it cut
+    /// (with its cut mark): never the message's whole text, so it is not
+    /// taken back for editing. Never set together with `command_id` (the
+    /// source gives that send's whole text instead).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_cut: bool,
 }
 
 open_enum! {

@@ -128,6 +128,30 @@ struct ZeroKitOutboxRowsTests {
         #expect(b.allSatisfy(\.held) && b.map(\.mark) == [.queued, .queued])
     }
 
+    /// A long message sent while the agent works, which the agent shows cut: the source ties its held message to the
+    /// send (`command_id`, the send's whole text), so it is one bubble, the whole text, "Queued" with Send now and
+    /// Edit. A held message shown cut that no send is known for (`text_cut`) is drawn as shown, with Send now only:
+    /// its text is not the message's.
+    @Test func aHeldMessageTiedToItsSendIsOneBubbleAndACutOneOffersNoEdit() {
+        let whole = "Tidy the drawer: pens on the left, pencils in the middle, erasers on the right, and the clips in the box."
+        let caps = ZeroKitChatTimeline.CapabilitiesState(available: ["agent.steer", "agent.edit_queued"])
+        let outbox = [entry("c1", receipt: "delivered", text: whole, queue: "queued")]
+        let tied = [ZeroKitQueuedMessage(id: "screen:0", text: whole, delivery: "queued", commandId: "c1")]
+        var sends = ZeroKitSends()
+        sends.outbox(outbox, working: true, last: nil, now: Date(), at: Self.at)
+        let one = drawn(&sends).bubbles + ZeroKitOutboxRows.queued(tied, outbox: outbox)
+        #expect(one.map(\.id) == ["sent:c1"] && one[0].text == whole)
+        #expect(one[0].word(agentName: "Example") == "Queued" && one[0].actions(caps, boxEmpty: true).map(\.label) == ["Send now", "Edit"])
+        var cut = ZeroKitQueuedMessage(id: "screen:1", text: "Water the plants on the sill and th...", delivery: "queued", commandId: nil)
+        cut.textCut = true
+        let parsed = ZeroKitQueuedMessage.parse(["id": "screen:1", "delivery": "queued", "text": ["text": cut.text], "text_cut": true], index: 1)
+        #expect(parsed == cut)
+        let other = ZeroKitOutboxRows.queued([cut], outbox: outbox)
+        #expect(other.map(\.text) == [cut.text] && other[0].actions(caps, boxEmpty: true).map(\.label) == ["Send now"])
+        cut.textCut = false
+        #expect(ZeroKitOutboxRows.queued([cut], outbox: outbox)[0].actions(caps, boxEmpty: true).map(\.label) == ["Send now", "Edit"])
+    }
+
     /// The record shows a send by the first user message with its text recorded after it was sent.
     @Test func theRecordShowsASendByAUserMessageWithItsTextAfterItWasSent() {
         let messages = record([("u1", 100, "Rebuild the index", nil), ("u2", 300, "  Rebuild   the\\nindex ", nil)])

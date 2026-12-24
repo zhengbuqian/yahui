@@ -1616,11 +1616,11 @@ fn agy_v1532_placeholder_is_an_empty_box() {
 fn agy_queued_messages() {
     use yahui_protocol::agent::Delivery;
     let q = |name: &str| agy::queue(&text("agy", name));
-    assert_eq!(q("queued"), vec![Queued { text: "Please also list the largest file.".into(), delivery: Delivery::Queued }]);
-    assert_eq!(q("queued-sending"), vec![Queued { text: "Please also list the largest file.".into(), delivery: Delivery::Steer }]);
-    assert_eq!(q("queued-tasks"), vec![Queued { text: "Then summarise the result in one line.".into(), delivery: Delivery::Queued }]);
+    assert_eq!(q("queued"), vec![Queued { text: "Please also list the largest file.".into(), delivery: Delivery::Queued, cut: None }]);
+    assert_eq!(q("queued-sending"), vec![Queued { text: "Please also list the largest file.".into(), delivery: Delivery::Steer, cut: None }]);
+    assert_eq!(q("queued-tasks"), vec![Queued { text: "Then summarise the result in one line.".into(), delivery: Delivery::Queued, cut: None }]);
     // Two held: the hint is on the last only, and alt+m sends them all (one message).
-    let two = |d: Delivery| vec![Queued { text: "First: check the tests.".into(), delivery: d.clone() }, Queued { text: "Second: then the docs.".into(), delivery: d }];
+    let two = |d: Delivery| vec![Queued { text: "First: check the tests.".into(), delivery: d.clone(), cut: None }, Queued { text: "Second: then the docs.".into(), delivery: d, cut: None }];
     assert_eq!(q("queued-two"), two(Delivery::Queued));
     assert_eq!(q("queued-two-sending"), two(Delivery::Steer));
     // The box and its status line read as before.
@@ -1657,16 +1657,102 @@ fn agy_rows_drawn_like_held_messages_are_not_held() {
     assert!(with("▸ Invented: one line.\n  and an indented one under it.").is_empty());
     // Another group above a blank row, and indented rows before the
     // group's first `▸`: only the marked group, its own rows.
-    let only = vec![Queued { text: "Please also list the largest file.".into(), delivery: Delivery::Queued }];
+    let only = vec![Queued { text: "Please also list the largest file.".into(), delivery: Delivery::Queued, cut: None }];
     assert_eq!(with(&format!("▸ Invented: not held.\n  Invented: its second row.\n\n{held}")), only);
     assert_eq!(with(&format!("  Invented: an indented transcript row.\n{held}")), only);
+}
+
+/// agy 1.6.4 never wraps a held message: its row is cut with "..." to the
+/// pane's width by cells (the hint after it on the group's last row; a
+/// double-width character that does not fit is left out), and a message of
+/// several lines shows its first line and "..." (shapes observed at 71 and
+/// 122 columns; invented text). No blank row between the group and the box.
+#[test]
+fn agy_v164_held_rows_cut_with_dots() {
+    use yahui_protocol::agent::Delivery;
+    let q = |name: &str| agy::queue(&text("agy", name));
+    let held = |t: &str, cut: Option<&str>| Queued { text: t.into(), delivery: Delivery::Queued, cut: cut.map(Into::into) };
+    assert_eq!(
+        q("v164-queued-cut-71"),
+        vec![
+            held("Tidy the drawer: pens on the left, pencils in the middle, erasers ...", Some("Tidy the drawer: pens on the left, pencils in the middle, erasers")),
+            held("把绿色的杯子 green cup 放在桌子左边，把黄色的碗 yellow bowl 放在右...", Some("把绿色的杯子 green cup 放在桌子左边，把黄色的碗 yellow bowl 放在右")),
+            held("note one: the kettle is cold...", Some("note one: the kettle is cold")),
+        ]
+    );
+    // The hint takes the last row's room: the same message shows less there.
+    assert_eq!(q("v164-queued-cut-last-71"), vec![held("Water the plants.", None), held("把绿色的杯子 green cup 放在桌子左边，...", Some("把绿色的杯子 green cup 放在桌子左边，"))]);
+    // Wider: the mixed one fits whole; only the long one is cut.
+    let wide = q("v164-queued-cut-122");
+    assert_eq!(wide[..2], [held("Water the plants.", None), held("把绿色的杯子 green cup 放在桌子左边，把黄色的碗 yellow bowl 放在右边的架子上 please", None)]);
+    assert!(wide[2].cut.as_deref().is_some_and(|c| c.ends_with("erasers on the right, and the c")), "{wide:?}");
+    for name in ["v164-queued-cut-71", "v164-queued-cut-last-71", "v164-queued-cut-122"] {
+        assert_eq!(agy::read(&text("agy", name)).word(), "input_empty", "{name}");
+    }
+}
+
+/// `live.queue` from agy's held rows and the prompts Yahui delivered that
+/// the record does not show yet: a cut row is the one delivered prompt
+/// whose first line begins with it (its command, its whole text); with two
+/// such prompts, or none (typed in the terminal), it stays the cut start,
+/// `text_cut`, no command. A row shown whole stays as shown.
+#[test]
+fn agy_cut_held_rows_tied_to_delivered_prompts() {
+    use yahui_protocol::agent::{Body, Delivery, QueueEntry};
+    use yahui_protocol::CommandId;
+    const TIDY: &str = "Tidy the drawer: pens on the left, pencils in the middle, erasers on the right, and the clips in the small tin box.";
+    const CUPS: &str = "把绿色的杯子 green cup 放在桌子左边，把黄色的碗 yellow bowl 放在右边的架子上 please";
+    const NOTES: &str = "note one: the kettle is cold\nnote two: the window is open";
+    let sent = |id: &str, t: &str| DeliveredPrompt { command_id: CommandId::from(id), text: t.into() };
+    let entry = |i: usize, t: &str, cmd: Option<&str>, cut: bool| QueueEntry {
+        id: format!("screen:{i}"),
+        text: Body::inline(t.to_owned()),
+        delivery: Some(Delivery::Queued),
+        command_id: cmd.map(CommandId::from),
+        text_cut: cut,
+    };
+    let narrow = || agy::queue(&text("agy", "v164-queued-cut-71"));
+    // Each cut row with the one prompt it can be: that send, whole.
+    assert_eq!(
+        queue_entries(narrow(), &[sent("c-notes", NOTES), sent("c-tidy", TIDY), sent("c-cups", CUPS)]),
+        vec![entry(0, TIDY, Some("c-tidy"), false), entry(1, CUPS, Some("c-cups"), false), entry(2, NOTES, Some("c-notes"), false)]
+    );
+    // White space run together on both sides.
+    let spaced = TIDY.replace("pens on", "pens  on");
+    assert_eq!(queue_entries(narrow(), &[sent("c-tidy", &spaced)])[0], entry(0, &spaced, Some("c-tidy"), false));
+    // Two delivered prompts share the row's start: neither, the start cut.
+    let longer = format!("{TIDY} Then dust the shelf.");
+    let both = queue_entries(narrow(), &[sent("c-tidy", TIDY), sent("c-tidy2", &longer)]);
+    assert_eq!(both[0], entry(0, "Tidy the drawer: pens on the left, pencils in the middle, erasers ...", None, true));
+    // Typed in the terminal (no delivered prompt): cut, no command.
+    assert_eq!(
+        queue_entries(narrow(), &[]),
+        vec![
+            entry(0, "Tidy the drawer: pens on the left, pencils in the middle, erasers ...", None, true),
+            entry(1, "把绿色的杯子 green cup 放在桌子左边，把黄色的碗 yellow bowl 放在右...", None, true),
+            entry(2, "note one: the kettle is cold...", None, true),
+        ]
+    );
+    // Only a prompt whose first line begins with the start: the second line's text is not it.
+    assert_eq!(queue_entries(narrow(), &[sent("c-x", "note two: the window is open\nnote one: the kettle is cold")])[2], entry(2, "note one: the kettle is cold...", None, true));
+    // A row shown whole is unchanged (a client pairs it by its text), and the prompt it shows is no candidate for a cut row.
+    let last = agy::queue(&text("agy", "v164-queued-cut-last-71"));
+    assert_eq!(
+        queue_entries(last.clone(), &[sent("c-water", "Water the plants."), sent("c-cups", CUPS)]),
+        vec![entry(0, "Water the plants.", None, false), entry(1, CUPS, Some("c-cups"), false)]
+    );
+    let whole = vec![Queued { text: "Water the plants and the herbs.".into(), delivery: Delivery::Queued, cut: None }, Queued { text: "Water the plants...".into(), delivery: Delivery::Queued, cut: Some("Water the plants".into()) }];
+    assert_eq!(queue_entries(whole, &[sent("c-w", "Water the plants and the herbs.")])[1], entry(1, "Water the plants...", None, true));
+    // The wide pane: the long one is tied, the whole ones stay.
+    let wide = queue_entries(agy::queue(&text("agy", "v164-queued-cut-122")), &[sent("c-long", &format!("{TIDY} {TIDY}")), sent("c-cups", CUPS)]);
+    assert_eq!(wide, vec![entry(0, "Water the plants.", None, false), entry(1, CUPS, None, false), entry(2, &format!("{TIDY} {TIDY}"), Some("c-long"), false)]);
 }
 
 #[test]
 fn claude_queued_messages() {
     use yahui_protocol::agent::Delivery;
     let q = |s: &Screen| claude::queue(s);
-    let held = |t: &str| Queued { text: t.into(), delivery: Delivery::Queued };
+    let held = |t: &str| Queued { text: t.into(), delivery: Delivery::Queued, cut: None };
     let (a, b) = ("Please also run the linter.", "Then list the changed files.");
     // Styled: both held messages (gray, a blank row between), not the
     // turn's own prompt (white text).

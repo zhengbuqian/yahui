@@ -1483,10 +1483,11 @@
     for (const [i, r] of d.requests.entries()) h += requestHtml(r, i, d.requests.length);
     // Held messages Yahui sent are shown by their outbox rows (Queued / Steering), or by the composer
     // while its own send's receipt is on its way; the rest here.
-    // Only `queued` and `steer` are held messages; another delivery word is not drawn.
+    // Only `queued` and `steer` are held messages; another delivery word is not drawn. One whose text the agent
+    // shows cut (`text_cut`) is drawn as shown, without Edit: its text is not the message's.
     const taken = heldPairs().taken;
     const held = d.queue.filter(q => HELD.has(q.delivery) && !taken.has(q.id));
-    if (held.length) h += `<div class="yx-queue"><div class="yx-queue-head">At ${e(meta.agentName)} · ${held.length}</div>` + held.map(q => `<div class="yx-qi"><span class="state">${q.delivery === 'steer' ? 'Steering' : 'At agent'}</span><span class="tx">${e(q.text && q.text.text || '')}</span>${q.delivery !== 'steer' ? editButton(null, q.text && q.text.text) : ''}${q.delivery !== 'steer' && canSteer() ? `<button type="button" class="yx-steer" data-act="steer" title="${e(steerTitle())}">Send now</button>` : ''}</div>`).join('') + `</div>`;
+    if (held.length) h += `<div class="yx-queue"><div class="yx-queue-head">At ${e(meta.agentName)} · ${held.length}</div>` + held.map(q => `<div class="yx-qi"><span class="state">${q.delivery === 'steer' ? 'Steering' : 'At agent'}</span><span class="tx">${e(q.text && q.text.text || '')}</span>${q.delivery !== 'steer' && !q.text_cut ? editButton(null, q.text && q.text.text) : ''}${q.delivery !== 'steer' && canSteer() ? `<button type="button" class="yx-steer" data-act="steer" title="${e(steerTitle())}">Send now</button>` : ''}</div>`).join('') + `</div>`;
     if (d.auth) h += authHtml(d.auth);
     return h;
   }

@@ -104,4 +104,30 @@ for (const engine of ['chromium', 'webkit']) {
       assert.deepEqual(t.errors, []);
     } finally { await t.browser.close(); }
   });
+
+  // A long message the agent shows cut: the source ties its held message to the send (`command_id`, the send's
+  // whole text): one entry, the whole text, Queued with Edit and Send now. One shown cut that no send is known
+  // for (`text_cut`): in the dock as shown, Send now without Edit (its text is not the message's).
+  test(`${engine}: a held message tied to its send is one entry; a cut one offers no Edit`, opts, async () => {
+    const t = await setUp(engine);
+    try {
+      const whole = 'Tidy the drawer: pens on the left, pencils in the middle, erasers on the right, and the clips in the box.';
+      await t.page.evaluate(() => yahuiChat.apply({header: {capabilities: {available: ['prompt.submit', 'agent.interrupt', 'agent.steer', 'agent.edit_queued'], unavailable: {}}}}));
+      await t.set([entry({text: whole})]);
+      await t.agentQueue([{id: 'screen:0', text: {text: whole}, delivery: 'queued', command_id: 'c1'}]);
+      assert.match(await t.tray(), new RegExp(`^Queued ${whole.replace(/[.]/g, '\\.')}`));
+      const acts = sel => t.page.$$eval(sel, es => es.map(e => e.dataset.act));
+      assert.deepEqual(await acts('#tray .yx-qi [data-act]'), ['edit-queued', 'steer']);
+      assert.deepEqual(await t.dock(), []);
+      assert.deepEqual(await t.sent(), []);
+      const cut = 'Water the plants on the sill and th...';
+      await t.agentQueue([{id: 'screen:0', text: {text: whole}, delivery: 'queued', command_id: 'c1'}, {id: 'screen:1', text: {text: cut}, delivery: 'queued', text_cut: true}]);
+      assert.deepEqual(await t.dock(), [`At agent ${cut}`]);
+      assert.deepEqual(await acts('#dock-activity .yx-qi [data-act]'), ['steer']);
+      // The same row not cut: Edit too.
+      await t.agentQueue([{id: 'screen:1', text: {text: cut}, delivery: 'queued'}]);
+      assert.deepEqual(await acts('#dock-activity .yx-qi [data-act]'), ['edit-queued', 'steer']);
+      assert.deepEqual(t.errors, []);
+    } finally { await t.browser.close(); }
+  });
 }

@@ -2983,6 +2983,7 @@ impl Claude {
                         text: body,
                         delivery: Some(Delivery::Queued),
                         command_id: None,
+                        text_cut: false,
                     })
                 });
             }

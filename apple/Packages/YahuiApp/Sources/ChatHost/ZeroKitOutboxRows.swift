@@ -66,7 +66,7 @@ public struct ZeroKitSentBubble: Equatable, Sendable {
         case .queued:
             var out: [(String, String)] = []
             if caps.canSteer { out.append(("steer", "Send now")) }
-            if caps.canEditQueued && !text.isEmpty { out.append(("edit", "Edit")) }
+            if caps.canEditQueued && !text.isEmpty && queued?.textCut != true { out.append(("edit", "Edit")) }
             return out
         case .unseen: return [("dismiss", "Dismiss")]
         case .unconfirmed: return [("retry", "Retry"), ("dismiss", "Dismiss")]

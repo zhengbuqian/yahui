@@ -1016,14 +1016,58 @@ pub type StatusLine = fn(&Screen, &Known) -> Vec<(SettingCategory, String)>;
 /// the turn's next opening (after the agent's own steer gesture).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Queued {
+    /// As shown; a cut one with its cut mark.
     pub text: String,
     pub delivery: yahui_protocol::agent::Delivery,
+    /// The agent shows only the start of the message: `cut` is that start
+    /// without the mark (`Some`), the message's first line begins with it.
+    pub cut: Option<String>,
 }
 
 /// Reads the messages an agent's screen shows as held (oldest first).
 /// Empty when none is shown, or when the screen is not one this reader
 /// knows.
 pub type QueueReader = fn(&Screen) -> Vec<Queued>;
+
+/// A prompt the source typed into the agent and saw submitted, that the
+/// record does not show yet: what a held message the screen shows cut may
+/// be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveredPrompt {
+    pub command_id: yahui_protocol::CommandId,
+    pub text: String,
+}
+
+/// The held messages for `live.queue` (`screen:{i}` ids, oldest first). A
+/// row shown whole stays as shown (a client pairs it by its text). A cut
+/// one is the delivered prompt whose first line begins with the row's
+/// start (white space run together) when exactly one such prompt is left
+/// (one a row shown whole has, or one an earlier row took, is not): that
+/// prompt's command and whole text. Otherwise it is the start as shown,
+/// `text_cut`, with no command.
+pub fn queue_entries(held: Vec<Queued>, delivered: &[DeliveredPrompt]) -> Vec<yahui_protocol::agent::QueueEntry> {
+    use yahui_protocol::agent::{Body, QueueEntry};
+    let mut used: Vec<bool> = delivered.iter().map(|d| held.iter().any(|q| q.cut.is_none() && squash(&q.text) == squash(&d.text))).collect();
+    held.into_iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let id = format!("screen:{i}");
+            let Some(start) = q.cut.as_deref().map(squash).filter(|s| !s.is_empty()) else {
+                return QueueEntry { id, text_cut: q.cut.is_some(), text: Body::inline(q.text), delivery: Some(q.delivery), command_id: None };
+            };
+            let first_line = |t: &str| squash(t.lines().find(|l| !l.trim().is_empty()).unwrap_or(""));
+            let mut found = (0..delivered.len()).filter(|&j| !used[j] && first_line(&delivered[j].text).starts_with(&start));
+            match (found.next(), found.next()) {
+                (Some(j), None) => {
+                    used[j] = true;
+                    let d = &delivered[j];
+                    QueueEntry { id, text: Body::inline(d.text.clone()), delivery: Some(q.delivery), command_id: Some(d.command_id.clone()), text_cut: false }
+                }
+                _ => QueueEntry { id, text: Body::inline(q.text), delivery: Some(q.delivery), command_id: None, text_cut: true },
+            }
+        })
+        .collect()
+}
 
 /// What the source knows that tells a status line's parts apart: the names
 /// a model can be shown under (the agent's model choices, values and
