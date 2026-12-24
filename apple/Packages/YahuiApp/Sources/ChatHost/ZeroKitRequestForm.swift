@@ -122,6 +122,31 @@ public enum ZeroKitRequestForm {
         return (words ?? generalInTerminal).replacingOccurrences(of: "{agent}", with: agentName)
     }
 
+    /// Why the agent no longer holds `r` (`lapsed`), in one sentence above its questions; nil: it holds it. A code
+    /// without words of its own gets a general sentence, never the code.
+    public static func lapse(_ r: Request, agentName: String) -> String? {
+        guard let code = r.lapsed else { return nil }
+        let what = r.questions.count > 1 ? "these questions" : "this question"
+        let words = switch code {
+        case "turn_ended": "{agent} dropped \(what) when its turn ended."
+        default: "{agent} no longer holds \(what)."
+        }
+        return words.replacingOccurrences(of: "{agent}", with: agentName) + " An answer is sent as a message."
+    }
+
+    /// The options that put the card away (`kind: dismiss`): nothing reaches the agent.
+    public static func dismissOptions(_ r: Request) -> [Option] { r.options.filter { $0.kind == "dismiss" } }
+
+    /// Touch: the whole form wants a sheet (several questions, or more choices than the dock shows); the dock
+    /// draws what it asks and the button that opens it.
+    public static func wantsSheet(_ r: Request, _ mode: Mode) -> Bool {
+        switch mode {
+        case .questions: r.questions.count > 1 || r.questions.contains { $0.options.count > 4 }
+        case .question: choices(r).count > 4
+        case .options, .read: false
+        }
+    }
+
     /// Where a card draws its answer on its way: in place of the option button pressed, or of Submit (on a card
     /// of buttons, the Send of an open entry) when the form sent it.
     public enum Sender: Equatable, Sendable { case option(String), submit }
@@ -138,7 +163,8 @@ public enum ZeroKitRequestForm {
     public static func kicker(_ r: Request, agentName: String) -> String {
         switch r.kind {
         case "permission": "Needs permission"
-        case "question": "\(agentName) is asking"
+        // The agent no longer asks a question it dropped (`lapsed`).
+        case "question": r.lapsed != nil ? "\(agentName) asked" : "\(agentName) is asking"
         case "plan_approval": "Plan approval"
         case "mode_exit": "Mode change"
         case "form": "Needs input"
@@ -237,9 +263,15 @@ public enum ZeroKitRequestForm {
         return QuestionAnswerValue(questionId: q.id, optionIds: ids, text: text)
     }
 
+    /// The answers can be sent: every question has one; on a request the agent dropped (`lapsed`), any one does (the
+    /// source sends the answered questions as one message and leaves the others out).
     public static func isComplete(_ r: Request, _ d: Draft) -> Bool {
-        !r.questions.isEmpty && r.questions.allSatisfy { answer(r, $0, d) != nil }
+        let answered = r.questions.filter { answer(r, $0, d) != nil }.count
+        return answered > 0 && (r.lapsed != nil || answered == r.questions.count)
     }
+
+    /// Why Submit is off on a form of questions answered together.
+    public static func incompleteTip(_ r: Request) -> String { r.lapsed != nil ? "Answer a question" : "Answer every question" }
 
     /// Choice `id` of question `q` pressed: ticked or unticked on a question of several choices, else the answer.
     public static func toggle(_ q: Question, _ id: String, _ d: inout Draft) {

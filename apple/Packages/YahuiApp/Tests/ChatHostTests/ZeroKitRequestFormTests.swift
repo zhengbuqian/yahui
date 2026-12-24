@@ -107,6 +107,76 @@ struct ZeroKitRequestFormTests {
         #expect(Form.press(r, r.options[1], &d) == .send(Form.Answer(requestId: "r3", optionId: "decline")))
     }
 
+    /// Questions the agent dropped when its turn ended (`lapsed`), still offered, with the option that puts the card
+    /// away; `n` questions.
+    static func lapsed(_ n: Int, code: String? = "turn_ended") -> String {
+        let qs = [#"{"id":"call_1/q1","header":"Colour","text":"Pick a colour","options":[{"id":"o1","label":"Red"},{"id":"o2","label":"Blue"}],"allows_text":true}"#,
+                  #"{"id":"call_1/q2","header":"Note","text":"Anything to add?","allows_text":true}"#,
+                  #"{"id":"call_1/q3","header":"Shape","text":"Pick a shape","options":[{"id":"o1","label":"Circle"},{"id":"o2","label":"Square"}]}"#,
+                  #"{"id":"call_1/q4","header":"Border","text":"Pick a border","options":[{"id":"o1","label":"Thin"},{"id":"o2","label":"Wide"}]}"#]
+        let lapse = code.map { #""lapsed":"\#($0)","# } ?? ""
+        let dismiss = code == nil ? "" : #",{"id":"dismiss","label":"Dismiss","kind":"dismiss"}"#
+        return #"{"id":"rq_1","kind":"question","answer_by":"questions","types_text":true,"blocking":false,"# + lapse
+            + #""options":[{"id":"submit","label":"Submit","kind":"submit"}"# + dismiss + #"],"questions":["# + qs.prefix(n).joined(separator: ",") + "]}"
+    }
+
+    /// A lapsed request says why in one sentence (the agent's name, "these questions" for several, a general
+    /// sentence for a code without words of its own); one the agent holds says nothing.
+    @Test func aLapsedRequestSaysWhy() throws {
+        let one = try Self.request(Self.chat([Self.lapsed(1)]), "rq_1"), two = try Self.request(Self.chat([Self.lapsed(2)]), "rq_1")
+        #expect(one.lapsed == "turn_ended")
+        #expect(Form.lapse(one, agentName: "Codex") == "Codex dropped this question when its turn ended. An answer is sent as a message.")
+        #expect(Form.lapse(two, agentName: "Codex") == "Codex dropped these questions when its turn ended. An answer is sent as a message.")
+        let other = try Self.request(Self.chat([Self.lapsed(1, code: "brand_new_reason")]), "rq_1")
+        #expect(Form.lapse(other, agentName: "Codex") == "Codex no longer holds this question. An answer is sent as a message.")
+        let held = try Self.request(Self.chat([Self.lapsed(2, code: nil)]), "rq_1")
+        #expect(held.lapsed == nil && Form.lapse(held, agentName: "Codex") == nil)
+        #expect(Form.dismissOptions(held).isEmpty && Form.foot(held, .questions).isEmpty)
+        // The agent no longer asks: the kicker says it asked.
+        #expect(Form.kicker(two, agentName: "Codex") == "Codex asked")
+        #expect(Form.kicker(held, agentName: "Codex") == "Codex is asking")
+    }
+
+    /// Dismiss sits beside Submit (the form's other options), quiet, pressed with nothing chosen: `request.answer`
+    /// with its option alone. Submit, on a lapsed request, is on once any question has an answer.
+    @Test func dismissSendsItsOptionAlone() throws {
+        let r = try Self.request(Self.chat([Self.lapsed(2)]), "rq_1")
+        #expect(Form.mode(r, capabilities: Self.chat([Self.lapsed(2)]).requests.capabilities, agentName: "Codex") == .questions)
+        let dismiss = try #require(Form.dismissOptions(r).first)
+        #expect(Form.foot(r, .questions).map(\.id) == ["dismiss"])
+        #expect(Form.tone(r, dismiss) == .plain)
+        #expect(Form.sender(r, .questions, Form.Draft(), optionId: "dismiss") == .option("dismiss"))
+        var d = Form.Draft()
+        #expect(!Form.canSubmit(r, .questions, d), "nothing chosen: Submit is off")
+        #expect(Form.press(r, dismiss, &d) == .send(Form.Answer(requestId: "rq_1", optionId: "dismiss")))
+        Form.toggle(r.questions[0], "o2", &d)
+        Form.setOther(r.questions[1], "Soon", &d)
+        #expect(Form.submit(r, .questions, &d) == .send(Form.Answer(requestId: "rq_1", optionId: "submit", answers: [
+            QuestionAnswerValue(questionId: "call_1/q1", optionIds: ["o2"]),
+            QuestionAnswerValue(questionId: "call_1/q2", optionIds: [], text: "Soon"),
+        ])))
+    }
+
+    /// A lapsed form of four questions is sent with the ones answered (the source sends them as one message): Submit
+    /// is on with two answered and the answer holds exactly those two; with none it is off. The same form the agent
+    /// still holds waits for every question.
+    @Test func aLapsedFormIsSentWithTheQuestionsAnswered() throws {
+        let r = try Self.request(Self.chat([Self.lapsed(4)]), "rq_1")
+        var d = Form.Draft()
+        #expect(!Form.canSubmit(r, .questions, d), "none answered: Submit is off")
+        #expect(Form.incompleteTip(r) == "Answer a question")
+        Form.toggle(r.questions[0], "o2", &d)
+        Form.setOther(r.questions[1], "Round corners", &d)
+        #expect(Form.canSubmit(r, .questions, d), "two of four answered")
+        #expect(Form.submit(r, .questions, &d) == .send(Form.Answer(requestId: "rq_1", optionId: "submit", answers: [
+            QuestionAnswerValue(questionId: "call_1/q1", optionIds: ["o2"]),
+            QuestionAnswerValue(questionId: "call_1/q2", optionIds: [], text: "Round corners"),
+        ])))
+        let held = try Self.request(Self.chat([Self.lapsed(4, code: nil)]), "rq_1")
+        #expect(!Form.canSubmit(held, .questions, d), "held by the agent: two of four is not enough")
+        #expect(Form.incompleteTip(held) == "Answer every question")
+    }
+
     @Test func keysSendWhatAClickSends() throws {
         let c = Self.chat([Self.permission, Self.text, Self.questions])
         let p = try Self.request(c, "r1"), t = try Self.request(c, "r2"), qs = try Self.request(c, "r3")

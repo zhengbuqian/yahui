@@ -179,10 +179,19 @@ pub(super) fn request_id(token: &str, d: &Dialog) -> RequestId {
     // Codex's queued questions are answered from the front: named by the
     // last one, the request keeps its id while the ones before it go
     // (a stop after some answers gives the rest back on the same card).
-    let fp = match d.subject.last().or(d.question.as_ref()).filter(|_| queue_card(d)) {
-        Some(last) => format!("{token}\u{1f}queue\u{1f}{}", squash_ws(last)),
-        None => format!("{token}\u{1f}{}", d.fingerprint()),
-    };
+    match d.subject.last().or(d.question.as_ref()).filter(|_| queue_card(d)) {
+        Some(last) => queue_id(token, last),
+        None => hashed_id(&format!("{token}\u{1f}{}", d.fingerprint())),
+    }
+}
+
+/// The id of the request of Codex's queued questions whose last one asks
+/// `last` ([`request_id`], [`lapsed_queue`]).
+fn queue_id(token: &str, last: &str) -> RequestId {
+    hashed_id(&format!("{token}\u{1f}queue\u{1f}{}", squash_ws(last)))
+}
+
+fn hashed_id(fp: &str) -> RequestId {
     RequestId::from(format!("rq_{}", yahui_agents::follower::short_hash(fp.as_bytes()).trim_start_matches('g')))
 }
 
@@ -378,6 +387,7 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
         blocking: Some(d.opens_with.is_none()),
         unavailable,
         unavailable_detail: detail,
+        lapsed: None,
         // The form's write-in rows take the text Yahui types (where the
         // runtime can paste: `read_screen`).
         // Codex's queued questions too: "Other", or the field of one without
@@ -419,15 +429,20 @@ pub(super) fn is_collapsed(d: &Dialog) -> bool {
 
 /// The asynchronous questions of the current turn that the record has no
 /// answer for, in order: (their call's item, the question). Codex drops
-/// unanswered ones when the turn ends.
+/// unanswered ones when the turn ends ([`lapsed_queue`]).
 pub(super) fn pending_async(p: &yahui_agents::Projection) -> Vec<(ItemId, Question)> {
-    // Only a running turn's: Codex drops a turn's queued questions when it ends (measured with 0.172),
-    // and while a new turn's first record line is not read yet the current turn is the ended one,
-    // whose unanswered question would otherwise fill the new panel (seen live: the previous turn's
-    // options on the card for a few seconds).
+    // Only a running turn's: Codex drops a turn's queued questions when it ends (measured with 0.172
+    // and 0.177.3), and while a new turn's first record line is not read yet the current turn is the
+    // ended one, whose unanswered question would otherwise fill the new panel (seen live: the
+    // previous turn's options on the card for a few seconds).
     if !matches!(p.current_turn().map(|t| &t.state), Some(yahui_protocol::agent::TurnState::Running)) {
         return Vec::new();
     }
+    unanswered_async(p)
+}
+
+/// [`pending_async`] whether the current turn runs or has ended.
+fn unanswered_async(p: &yahui_agents::Projection) -> Vec<(ItemId, Question)> {
     let turn = p.current_turn_id().cloned();
     let (items, _, _) = p.page(None, 80);
     let mut out = Vec::new();
@@ -473,17 +488,143 @@ pub(super) fn queued(d: &Dialog, record: Option<&yahui_agents::Projection>) -> V
     let all = record.map(pending_async).unwrap_or_default();
     let skip = all.len().saturating_sub(d.subject.len() + 1);
     let answers = d.answerable();
-    all.into_iter()
-        .skip(skip)
-        .map(|(call, mut q)| {
-            q.id = QuestionId::from(format!("{call}/{}", q.id));
-            for (j, o) in q.options.iter_mut().enumerate() {
-                o.id = OptionId::from(format!("{}.o{}", q.id, j + 1));
-            }
-            q.allows_text = answers.then_some(true);
-            q
+    all.into_iter().skip(skip).map(|(call, q)| queue_question(&call, q, answers)).collect()
+}
+
+/// A queued question as the queue card carries it ([`queued`]).
+fn queue_question(call: &ItemId, mut q: Question, answers: bool) -> Question {
+    q.id = QuestionId::from(format!("{call}/{}", q.id));
+    for (j, o) in q.options.iter_mut().enumerate() {
+        o.id = OptionId::from(format!("{}.o{}", q.id, j + 1));
+    }
+    q.allows_text = answers.then_some(true);
+    q
+}
+
+/// Codex's queued questions after the turn that asked them ended (03.03
+/// §9): Codex drops them then (observed 0.177.3: its panel goes with the
+/// turn, its key opens nothing on the idle screen, and the next turn does
+/// not bring them back), and a model often ends its turn right after
+/// asking. The queue card's request stays the same question form: the same
+/// id and question ids ([`queue_id`], [`queue_question`]), the submit
+/// option, a typed answer for each question (a lone one without options
+/// too: no page is needed), answered by one message that carries the
+/// answers ([`lapsed_reply`], [`AgentService::answer`]), until the next
+/// turn begins or the record holds their answers. It says so (`lapsed:
+/// turn_ended`) and offers `dismiss` beside `submit`, which puts it away
+/// with nothing sent ([`AgentService::dismiss`], [`lapsed_offered`]).
+/// None while the current turn runs (the panel's card, [`queue_card`]), or
+/// for no such question. Offered to whichever process holds the
+/// conversation now, one that resumed it after the turn ended too (Codex
+/// does not ask them again).
+pub(super) fn lapsed_queue(token: &str, record: &yahui_agents::Projection) -> Option<Request> {
+    if record.current_turn().is_none_or(|t| matches!(t.state, yahui_protocol::agent::TurnState::Running)) {
+        return None;
+    }
+    let all = unanswered_async(record);
+    let ((call, _), (_, last)) = (all.first()?, all.last()?);
+    let option = |id: &str, label: &str, kind: OptionKind| RequestOption { id: OptionId::from(id), label: label.into(), kind, description: None, takes_text: None, scope: None, rule: None, in_terminal: None };
+    Some(Request {
+        id: queue_id(token, &last.text),
+        kind: RequestKind::Question,
+        title: Some("Question".into()),
+        message: None,
+        created_at: record.item(call).and_then(|it| it.created_at.clone()),
+        tool_call: Some(call.clone()),
+        subject: None,
+        options: vec![option(SUBMIT_OPTION, "Submit", OptionKind::Submit), option(DISMISS_OPTION, "Dismiss", OptionKind::Dismiss)],
+        questions: all.into_iter().map(|(call, q)| queue_question(&call, q, true)).collect(),
+        requester: None,
+        deadline: None,
+        default_option: None,
+        blocking: Some(false),
+        unavailable: None,
+        unavailable_detail: None,
+        types_text: Some(true),
+        answer_by: Some(AnswerBy::Questions),
+        lapsed: Some(LapseReason::TurnEnded),
+    })
+}
+
+/// [`lapsed_queue`] unless it was put away: `dismissed` is the turn whose
+/// lapsed questions the user dismissed in this conversation ([`Dismissed`]),
+/// which hides them while it is the current turn.
+pub(super) fn lapsed_offered(token: &str, record: &yahui_agents::Projection, dismissed: Option<&TurnId>) -> Option<Request> {
+    if dismissed.is_some_and(|t| record.current_turn_id() == Some(t)) {
+        return None;
+    }
+    lapsed_queue(token, record)
+}
+
+/// A conversation's lapsed questions the user put away (the `dismiss`
+/// option of [`lapsed_queue`]'s request): the turn that asked them. Kept in
+/// the source's state directory ([`DISMISSED_FILE`]) so a restarted source,
+/// or a process that resumed the conversation, does not offer them again;
+/// forgotten once a later turn is current ([`dismissal_stale`]), when they
+/// would no longer be offered anyway.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Dismissed {
+    pub conversation_id: ConversationId,
+    pub turn_id: TurnId,
+}
+
+/// The dismissed lapsed requests' file in the source's state directory.
+pub const DISMISSED_FILE: &str = "dismissed-requests.json";
+
+/// Whether the mark of turn `turn` is forgotten: the record has read that
+/// turn and another one is current (the next turn began). A record still
+/// being read, which has not reached the turn, keeps it.
+pub(super) fn dismissal_stale(turn: &TurnId, record: &yahui_agents::Projection) -> bool {
+    record.turn(turn.as_str()).is_some() && record.current_turn_id().is_some_and(|t| t != turn)
+}
+
+/// The message that answers [`lapsed_queue`]'s request `ans` (the submit
+/// option): one block per answered question, in the questions' order, in
+/// the form Codex sends an answer to the model
+/// ([`yahui_agents::codex::async_reply_message`]): an option's label, or
+/// the typed text (checked as a prompt's is). A question without an answer
+/// is left out; refused before anything is typed (`option_gone`): another
+/// option, an unknown question or one answered twice, an option that is not
+/// the question's, an option and text together, no answer at all.
+pub(super) fn lapsed_reply(record: &yahui_agents::Projection, ans: &RequestAnswer) -> Result<String, ApiError> {
+    if ans.option_id.as_str() != SUBMIT_OPTION {
+        return Err(not_sent(NotSentReason::OptionGone, None, "these questions are answered together, with the submit option"));
+    }
+    // (the call, the question as the card has it, its id in the record)
+    let all: Vec<(ItemId, Question, QuestionId)> = unanswered_async(record)
+        .into_iter()
+        .map(|(call, q)| {
+            let own = q.id.clone();
+            (call.clone(), queue_question(&call, q, true), own)
         })
-        .collect()
+        .collect();
+    let mut seen = Vec::new();
+    for a in &ans.answers {
+        if seen.contains(&&a.question_id) || !all.iter().any(|(_, q, _)| q.id == a.question_id) {
+            return Err(not_sent(NotSentReason::OptionGone, None, "the answers are not one for each question"));
+        }
+        seen.push(&a.question_id);
+    }
+    let mut replies: Vec<(ItemId, QuestionId, String, String)> = Vec::new();
+    for (call, q, own) in &all {
+        let Some(a) = ans.answers.iter().find(|a| a.question_id == q.id) else { continue };
+        let text = a.text.as_deref().filter(|t| !t.trim().is_empty());
+        let answer = match (a.option_ids.as_slice(), text) {
+            ([], None) => continue,
+            ([o], None) => match q.options.iter().find(|x| &x.id == o) {
+                Some(x) => x.label.clone(),
+                None => return Err(not_sent(NotSentReason::OptionGone, None, "no such option on the question")),
+            },
+            ([], Some(t)) => scr::answer_text(t).map_err(|r| refusal(ApiErrorCode::Unknown("invalid_input".into()), &r.word(), "the answer's text cannot be typed"))?,
+            _ => return Err(not_sent(NotSentReason::OptionGone, None, "a question takes one of its options or text")),
+        };
+        replies.push((call.clone(), own.clone(), q.text.clone(), answer));
+    }
+    let list: Vec<(&ItemId, &QuestionId, &str, &str)> = replies.iter().map(|(c, q, t, a)| (c, q, t.as_str(), a.as_str())).collect();
+    if list.is_empty() {
+        return Err(not_sent(NotSentReason::OptionGone, None, "no question has an answer"));
+    }
+    yahui_agents::codex::async_reply_message(&list).ok_or_else(|| not_sent(NotSentReason::AnswerInTerminal, None, "the record's questions cannot be named in a message"))
 }
 
 /// Fills a collapsed question from the record: the first pending
@@ -678,6 +819,7 @@ pub(super) fn record_question(token: &str, record: &yahui_agents::Projection, sc
         blocking: Some(true),
         unavailable: (!by_number).then_some(UnavailableReason::AnswerInTerminal),
         unavailable_detail: (!by_number).then(|| "unknown_dialog".to_owned()),
+        lapsed: None,
         types_text: None,
         answer_by: None,
     })
@@ -706,6 +848,10 @@ const RECORD_WAIT: Duration = Duration::from_secs(5);
 /// The option of a paged dialog's request (`answer_by: questions`): it
 /// sends the answers given for every question.
 const SUBMIT_OPTION: &str = "submit";
+
+/// The option of a lapsed request ([`lapsed_queue`]) that puts it away:
+/// nothing reaches the agent ([`AgentService::dismiss`]).
+const DISMISS_OPTION: &str = "dismiss";
 
 /// Whether a background read of this terminal is due. `checking`: a
 /// session check that tells held sessions apart stands (it lasts only while
@@ -1522,9 +1668,114 @@ impl AgentService {
     /// confirming key means nothing was answered; a lost confirming key is
     /// `outcome_unknown`. No read of the terminal is recorded from the
     /// first read to the end, whatever its keys show meanwhile; the read
-    /// after it is ([`Self::own_keys`]).
-    pub async fn answer(&self, adm: &Admitted) -> Result<AnswerResult, ApiError> {
+    /// after it is ([`Self::own_keys`]). Codex's queued questions whose turn
+    /// ended, as the record says ([`lapsed_queue`]), are answered by a
+    /// message instead ([`Self::answer_by_message`]), or put away
+    /// ([`Self::dismiss`]).
+    pub async fn answer(self: &Arc<Self>, adm: &Admitted) -> Result<AnswerResult, ApiError> {
+        let ans = adm.answer.as_ref().expect("an answer");
+        if self.lapsed_is(adm, &ans.request_id) {
+            if ans.option_id.as_str() == DISMISS_OPTION {
+                return self.dismiss(adm);
+            }
+            return self.answer_by_message(adm).await;
+        }
         self.own_keys(adm, self.answer_keys(adm), |r| matches!(r, Ok(a) if a.outcome == AnswerOutcome::Sent)).await
+    }
+
+    /// The record of `adm`'s terminal gives Codex's queued questions whose
+    /// turn ended as request `id`, not put away ([`lapsed_offered`]).
+    fn lapsed_is(&self, adm: &Admitted, id: &RequestId) -> bool {
+        let dismissed = self.inner.lock().unwrap().dismissed.get(&adm.conversation).cloned();
+        self.with_record(&adm.terminal, |p| p.and_then(|p| lapsed_offered(adm.token.as_str(), p, dismissed.as_ref())).is_some_and(|r| r.id == *id))
+    }
+
+    /// Puts away Codex's queued questions whose turn ended (the `dismiss`
+    /// option of [`lapsed_queue`]'s request, alone, with no answers): nothing
+    /// is typed or pressed; the conversation's current turn is marked
+    /// ([`Dismissed`], written to the state directory) and the request is no
+    /// longer offered, to any device, until a later turn ([`lapsed_offered`]).
+    /// Nothing is added to the conversation's items.
+    fn dismiss(&self, adm: &Admitted) -> Result<AnswerResult, ApiError> {
+        let ans = adm.answer.as_ref().expect("an answer");
+        if !ans.answers.is_empty() || ans.text.is_some() {
+            return Err(not_sent(NotSentReason::OptionGone, None, "this option takes no answers"));
+        }
+        let turn = self
+            .with_record(&adm.terminal, |p| p.and_then(|p| p.current_turn_id().cloned()))
+            .ok_or_else(|| not_sent(NotSentReason::RequestGone, None, "the agent's record is not read"))?;
+        info!(terminal = %adm.terminal, conversation = %adm.conversation, request = %ans.request_id, turn = %turn, "lapsed questions dismissed");
+        self.inner.lock().unwrap().dismissed.insert(adm.conversation.clone(), turn);
+        self.save_dismissed();
+        Ok(sent(true))
+    }
+
+    /// Writes the dismissed lapsed requests ([`Dismissed`]; atomically; a
+    /// failed write is logged, they stay in memory).
+    pub(super) fn save_dismissed(&self) {
+        let Some(file) = self.cfg.dismissed_file.as_ref() else { return };
+        let mut list: Vec<Dismissed> = self.inner.lock().unwrap().dismissed.iter().map(|(c, t)| Dismissed { conversation_id: c.clone(), turn_id: t.clone() }).collect();
+        list.sort_by(|a, b| a.conversation_id.as_str().cmp(b.conversation_id.as_str()));
+        if let Err(e) = crate::store::write_atomic(file, &serde_json::to_vec(&list).unwrap_or_default()) {
+            warn!(error = %e, "the dismissed requests were not written");
+        }
+    }
+
+    /// Answers Codex's queued questions whose turn ended ([`lapsed_queue`]:
+    /// Codex dropped them, so no key answers them) with one ordinary message
+    /// that carries the answers ([`lapsed_reply`], checked before anything
+    /// is typed), sent the way a prompt is ([`AgentService::deliver_prompt`]:
+    /// the screen checked, the text, the check before the submit key; its
+    /// refusals as they are: a draft, a dialog, a menu, a screen not
+    /// recognised). Codex's panel still on the screen while the record says
+    /// the turn ended is a screen that does not match the record: refused
+    /// `answer_in_terminal` (as the walk refuses a panel that does not show
+    /// the record's questions), nothing typed. Confirmed when the record
+    /// shows the message (the request has left: the next turn began) within
+    /// [`RECORD_WAIT`].
+    async fn answer_by_message(self: &Arc<Self>, adm: &Admitted) -> Result<AnswerResult, ApiError> {
+        let ans = adm.answer.as_ref().expect("an answer");
+        let input = adm.def.input.expect("admitted with input");
+        let reader = adm.reader.expect("admitted with a screen reader");
+        let text = self
+            .with_record(&adm.terminal, |p| p.map(|p| lapsed_reply(p, ans)))
+            .ok_or_else(|| not_sent(NotSentReason::RequestGone, None, "the agent's record is not read"))??;
+        let text = yahui_agents::input::prepare_prompt(input, &text)
+            .map_err(|r| refusal(ApiErrorCode::Unknown("invalid_input".into()), &r.word(), "the answers cannot be typed as a message"))?;
+        if let Ok((ScreenState::Dialog { dialog }, _)) = self.read_screen(&adm.terminal, &adm.session, &adm.native, reader).await {
+            if dialog.opens_with.is_some() {
+                return Err(not_sent(NotSentReason::AnswerInTerminal, None, "the screen shows the questions' panel while the record says their turn ended; nothing was typed"));
+            }
+        }
+        let message = Admitted {
+            runtime_epoch: adm.runtime_epoch.clone(),
+            process: adm.process.clone(),
+            terminal: adm.terminal.clone(),
+            session: adm.session.clone(),
+            native: adm.native.clone(),
+            input: AgentInput::Prompt { text, submit_key: input.submit_key },
+            images: Vec::new(),
+            answer: None,
+            reader: adm.reader,
+            token: adm.token.clone(),
+            setting: None,
+            conversation: adm.conversation.clone(),
+            def: adm.def,
+            message: true,
+            steer: false,
+            edit: None,
+            force: false,
+            verify: false,
+        };
+        self.deliver_prompt(&message).await?;
+        let deadline = Instant::now() + RECORD_WAIT;
+        while Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if !self.lapsed_is(adm, &ans.request_id) {
+                return Ok(sent(true));
+            }
+        }
+        Ok(sent(false))
     }
 
     /// The answer's reads and keys ([`Self::answer`]).
@@ -2198,6 +2449,135 @@ mod tests {
         assert_eq!(request_id("tok", &one), request_id("tok", &d));
         assert_eq!((ids(&last), last.answer_by, last.unavailable), (ids(&req)[3..].to_vec(), Some(AnswerBy::Questions), None));
         assert_eq!(last.questions[0].options, req.questions[3].options);
+    }
+
+    /// Codex drops its queued questions when the turn that asked them ends
+    /// (0.177.3): the queue card's request stays the same question form, as
+    /// the record says (the panel's id, question ids, submit option and
+    /// typed answers), until the next turn; its answer is one message with a
+    /// block per answered question, a question without an answer left out.
+    /// A lone question without options: answered in the terminal while the
+    /// turn runs (`no_options`), answerable once it ended. The card says it
+    /// lapsed (`turn_ended`) and offers `dismiss` beside `submit`; the
+    /// panel's card, which Codex still holds, has neither. Before: read-only
+    /// (`turn_ended`), no options; then no `lapsed` and no `dismiss`.
+    #[test]
+    fn queued_questions_whose_turn_ended_stay_one_card_answered_by_a_message() {
+        use serde_json::json;
+        let qs = r#"[{"title":"Colour — Which colour?","options":["Red","Blue"]},{"title":"Shape — Which shape?","options":["Circle","Square"]},{"title":"Name — What name?"},{"title":"Size — Which size?","options":["Small","Large"]}]"#;
+        let (dir, f) = async_calls(&[("call_q", qs)], &[("call_q", 0, "Colour — Which colour?", "Red")]);
+        let mut d = collapsed(3);
+        fill_collapsed(&mut d, Some(f.projection()));
+        let card = request_of(request_id("tok", &d), "now", &d, Some(f.projection()));
+        // While the turn runs: the panel's card alone.
+        assert_eq!(lapsed_queue("tok", f.projection()), None);
+        let path = dir.path().join("rollout-2026-01-01T00-00-00-0199a0a0-0000-7000-8000-000000000004.jsonl");
+        let more = |path: &std::path::Path, p: serde_json::Value| {
+            let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+            std::io::Write::write_all(&mut file, format!("{}\n", json!({"timestamp": "2026-01-01T00:00:05.000Z", "type": "event_msg", "payload": p})).as_bytes()).unwrap();
+            yahui_agents::read_all(path, yahui_agents::codex::factory).unwrap()
+        };
+        let f = more(&path, json!({"type": "task_complete", "turn_id": "t1", "last_agent_message": "Sent."}));
+        let req = lapsed_queue("tok", f.projection()).expect("the card stays");
+        assert_eq!((&req.id, &req.questions, &req.tool_call), (&card.id, &card.questions, &card.tool_call));
+        let kinds = |r: &Request| r.options.iter().map(|o| (o.id.to_string(), o.label.clone(), o.kind.clone())).collect::<Vec<_>>();
+        assert_eq!((card.lapsed.clone(), kinds(&card)), (None, vec![("submit".into(), "Submit".into(), OptionKind::Submit)]));
+        assert_eq!(
+            (req.lapsed.clone(), kinds(&req)),
+            (Some(LapseReason::TurnEnded), vec![("submit".into(), "Submit".into(), OptionKind::Submit), ("dismiss".into(), "Dismiss".into(), OptionKind::Dismiss)])
+        );
+        assert_eq!((req.unavailable, req.answer_by.clone(), req.types_text, req.blocking), (None, Some(AnswerBy::Questions), Some(true), Some(false)));
+        assert!(req.questions.iter().all(|q| q.allows_text == Some(true)), "{req:?}");
+        // The answer: Shape's option and Name's text; Size left out.
+        let q = &req.questions;
+        let item = |i: usize, o: Option<usize>, t: Option<&str>| AnswerItem { question_id: q[i].id.clone(), option_ids: o.map(|o| q[i].options[o].id.clone()).into_iter().collect(), text: t.map(str::to_owned) };
+        let answer = |option: &str, answers: Vec<AnswerItem>| RequestAnswer { request_id: req.id.clone(), option_id: OptionId::from(option), text: None, answers };
+        let call = ItemId::from("t:call_q");
+        let want = yahui_agents::codex::async_reply_message(&[(&call, &QuestionId::from("q1"), "Shape — Which shape?", "Square"), (&call, &QuestionId::from("q2"), "Name — What name?", "Ann")]);
+        let got = lapsed_reply(f.projection(), &answer("submit", vec![item(1, None, Some("Ann")), item(0, Some(1), None), item(2, None, None)]));
+        assert_eq!(got.ok(), want);
+        // Refused before anything is typed.
+        let refused = |a: RequestAnswer| lapsed_reply(f.projection(), &a).err().and_then(|e| e.details.and_then(|d| d.get(REFUSAL_REASON).and_then(|v| v.as_str().map(str::to_owned))));
+        let mut unknown = item(0, None, Some("x"));
+        unknown.question_id = QuestionId::from("t:call_q/q0");
+        for (why, a) in [
+            ("nothing answered", answer("submit", vec![item(0, None, None)])),
+            ("another option", answer("o1", vec![item(0, Some(0), None)])),
+            ("a question answered before", answer("submit", vec![unknown])),
+            ("twice", answer("submit", vec![item(0, Some(0), None), item(0, Some(1), None)])),
+            ("option and text", answer("submit", vec![item(0, Some(0), Some("x"))])),
+            ("dismiss, which is no message", answer("dismiss", vec![])),
+        ] {
+            assert_eq!(refused(a).as_deref(), Some("option_gone"), "{why}");
+        }
+        // The next turn begins: gone.
+        let f = more(&path, json!({"type": "task_started", "turn_id": "t2"}));
+        assert_eq!(lapsed_queue("tok", f.projection()), None);
+        // Every question answered before the turn ended: nothing lapsed.
+        let all = [("call_q", 0, "Colour — Which colour?", "Red"), ("call_q", 1, "Shape — Which shape?", "Circle"), ("call_q", 2, "Name — What name?", "Ann"), ("call_q", 3, "Size — Which size?", "Small")];
+        let (dir2, _) = async_calls(&[("call_q", qs)], &all);
+        let p2 = dir2.path().join("rollout-2026-01-01T00-00-00-0199a0a0-0000-7000-8000-000000000004.jsonl");
+        assert_eq!(lapsed_queue("tok", more(&p2, json!({"type": "task_complete", "turn_id": "t1"})).projection()), None);
+        // A lone question without options: in the terminal while the turn
+        // runs, answerable by its text once it ended.
+        let (dir3, f3) = async_calls(&[("call_1", r#"[{"title":"Any title?"}]"#)], &[]);
+        let mut lone = collapsed(1);
+        fill_collapsed(&mut lone, Some(f3.projection()));
+        let running = request_of(request_id("tok", &lone), "now", &lone, Some(f3.projection()));
+        assert_eq!((running.unavailable, running.unavailable_detail.as_deref()), (Some(UnavailableReason::AnswerInTerminal), Some("no_options")));
+        let p3 = dir3.path().join("rollout-2026-01-01T00-00-00-0199a0a0-0000-7000-8000-000000000004.jsonl");
+        let f3 = more(&p3, json!({"type": "task_complete", "turn_id": "t1"}));
+        let ended = lapsed_queue("tok", f3.projection()).expect("the card stays");
+        assert_eq!((&ended.id, ended.unavailable, ended.types_text, ended.questions[0].allows_text), (&running.id, None, Some(true), Some(true)));
+        let typed = RequestAnswer { request_id: ended.id.clone(), option_id: OptionId::from("submit"), text: None, answers: vec![AnswerItem { question_id: ended.questions[0].id.clone(), option_ids: vec![], text: Some("Plain".into()) }] };
+        let call1 = ItemId::from("t:call_1");
+        assert_eq!(lapsed_reply(f3.projection(), &typed).ok(), yahui_agents::codex::async_reply_message(&[(&call1, &QuestionId::from("q0"), "Any title?", "Plain")]));
+    }
+
+    /// Lapsed questions the user dismissed stay away while their turn is the
+    /// current one, whether the record is read again or not; the mark is
+    /// kept while a record read only up to an earlier point has not reached
+    /// the turn, and is forgotten once a later turn began, whose own
+    /// lapsed questions are offered. Before: there was no dismissal.
+    #[test]
+    fn dismissed_lapsed_questions_stay_away_until_a_later_turn() {
+        use serde_json::json;
+        let (dir, f) = async_calls(&[("call_q", r#"[{"title":"Colour — Which colour?","options":["Red","Blue"]}]"#)], &[]);
+        let path = dir.path().join("rollout-2026-01-01T00-00-00-0199a0a0-0000-7000-8000-000000000004.jsonl");
+        let more = |lines: &[serde_json::Value]| {
+            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            for p in lines {
+                std::io::Write::write_all(&mut file, format!("{}\n", json!({"timestamp": "2026-01-01T00:00:05.000Z", "type": p["t"], "payload": p["p"]})).as_bytes()).unwrap();
+            }
+            yahui_agents::read_all(&path, yahui_agents::codex::factory).unwrap()
+        };
+        let t1 = f.projection().current_turn_id().cloned().expect("the asking turn");
+        // Running: no lapsed card; nothing to forget (the mark's turn is current).
+        assert_eq!(lapsed_offered("tok", f.projection(), Some(&t1)), None);
+        assert!(!dismissal_stale(&t1, f.projection()));
+        let ended = more(&[json!({"t": "event_msg", "p": {"type": "task_complete", "turn_id": "t1"}})]);
+        let card = lapsed_offered("tok", ended.projection(), None).expect("offered");
+        assert_eq!(lapsed_offered("tok", ended.projection(), Some(&t1)), None, "dismissed");
+        assert!(!dismissal_stale(&t1, ended.projection()));
+        // A record read only as far as an earlier turn keeps the mark.
+        let head: Vec<String> = std::fs::read_to_string(&path).unwrap().lines().take(1).map(str::to_owned).collect();
+        let early = dir.path().join("rollout-2026-01-01T00-00-00-0199a0a0-0000-7000-8000-000000000005.jsonl");
+        std::fs::write(&early, format!("{}\n{}\n", head[0], json!({"timestamp": "2026-01-01T00:00:00.000Z", "type": "event_msg", "payload": {"type": "task_started", "turn_id": "t0"}}))).unwrap();
+        let before = yahui_agents::read_all(&early, yahui_agents::codex::factory).unwrap();
+        assert!(before.projection().current_turn_id().is_some_and(|t| *t != t1));
+        assert!(!dismissal_stale(&t1, before.projection()));
+        // The next turn begins: the mark goes; that turn ends with questions of its own: offered.
+        let next = more(&[json!({"t": "event_msg", "p": {"type": "task_started", "turn_id": "t2"}})]);
+        assert!(dismissal_stale(&t1, next.projection()));
+        let asks = json!({"questions": [{"title": "Shape — Which shape?", "options": ["Circle", "Square"]}]}).to_string();
+        let later = more(&[
+            json!({"t": "response_item", "p": {"type": "function_call", "name": "request_user_input_async", "arguments": asks, "call_id": "call_r"}}),
+            json!({"t": "response_item", "p": {"type": "function_call_output", "call_id": "call_r", "output": "{\"accepted\":true}"}}),
+            json!({"t": "event_msg", "p": {"type": "task_complete", "turn_id": "t2"}}),
+        ]);
+        let again = lapsed_offered("tok", later.projection(), None).expect("the later turn's questions");
+        assert_ne!(again.id, card.id);
+        assert_eq!((again.lapsed, again.questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>()), (Some(LapseReason::TurnEnded), vec!["Shape — Which shape?"]));
     }
 
     /// A Claude Code record whose last call asks two questions (Test Run's

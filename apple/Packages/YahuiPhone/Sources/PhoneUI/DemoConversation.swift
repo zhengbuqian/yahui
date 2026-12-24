@@ -77,7 +77,9 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
 
     /// With `YAHUI_UITEST_DEMO_REQUESTS` (the ZeroKit touch chat's request tests): the requests of the kinds it names
     /// (comma separated: `permission`, `text`, `questions`, `plan`, `url`; `planref`, a plan read by reference that
-    /// never arrives, `planfail`, one whose read fails; `sticky`, a sub-agent's permission that stays after its answer)
+    /// never arrives, `planfail`, one whose read fails; `sticky`, a sub-agent's permission that stays after its answer;
+    /// `lapsed`, a question the agent dropped when its turn ended, and `lapsedform`, four of them, the last without
+    /// choices: each answered with Submit or put away with Dismiss)
     /// wait on the user. An answer is written to `answer.out` in `YAHUI_CTL` and its request leaves (`sticky` stays);
     /// an answer naming the option `refuse` is refused.
     static let requestKinds = (ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_REQUESTS"] ?? "")
@@ -99,6 +101,10 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
             let ref = kind == "planref" ? "plan-slow" : "plan-gone"
             return #"{"id":""# + kind + #"","kind":"plan_approval","title":"Ready to code?","subject":{"plan":{"content":{"id":""# + ref
                 + #"","version":"1","size":2048}}},"options":[{"id":"p1","label":"Yes, start","kind":"allow_once"},{"id":"p2","label":"Keep planning","kind":"reject_once"}]}"#
+        case "lapsed":
+            return #"{"id":"lapsed","kind":"question","answer_by":"questions","types_text":true,"blocking":false,"lapsed":"turn_ended","options":[{"id":"submit","label":"Submit","kind":"submit"},{"id":"dismiss","label":"Dismiss","kind":"dismiss"}],"questions":[{"id":"call_1/q1","header":"Colour","text":"Which colour should the banner use?","allows_text":true,"options":[{"id":"o1","label":"Red"},{"id":"o2","label":"Blue"},{"id":"o3","label":"Green"}]}]}"#
+        case "lapsedform":
+            return #"{"id":"lapsedform","kind":"question","answer_by":"questions","types_text":true,"blocking":false,"lapsed":"turn_ended","options":[{"id":"submit","label":"Submit","kind":"submit"},{"id":"dismiss","label":"Dismiss","kind":"dismiss"}],"questions":[{"id":"call_2/q1","header":"Colour","text":"Which colour should the banner use?","allows_text":true,"options":[{"id":"o1","label":"Red"},{"id":"o2","label":"Blue"}]},{"id":"call_2/q2","header":"Shape","text":"Which shape should the badge have?","allows_text":true,"options":[{"id":"o1","label":"Circle"},{"id":"o2","label":"Square"}]},{"id":"call_2/q3","header":"Border","text":"How wide should the border be?","allows_text":true,"options":[{"id":"o1","label":"Thin"},{"id":"o2","label":"Wide"}]},{"id":"call_2/q4","header":"Note","text":"Anything to add?","allows_text":true}]}"#
         case "sticky":
             return #"{"id":"sticky","kind":"permission","title":"Run a command","requester":{"name":"reviewer"},"subject":{"command":"cargo bench"},"options":[{"id":"o1","label":"Yes","kind":"allow_once"},{"id":"o2","label":"Always","kind":"allow_always"},{"id":"o3","label":"No","kind":"reject_once"}]}"#
         case "url":

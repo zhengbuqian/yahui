@@ -703,6 +703,58 @@ fn codex_async_question_and_its_answer() {
     assert_eq!((r.title.as_deref(), r.decision.label.as_deref()), (Some("Which color?"), Some("Green")));
 }
 
+/// Codex's queued questions whose turn ended, answered by one ordinary
+/// message (Codex dropped them): one reply envelope per answer, each as
+/// Codex writes the one it sends from its editor, separated by an empty
+/// line. The message begins the next turn and is read as the answers to
+/// the questions, not as text the user typed. Before: no such message was
+/// made, and a message of two envelopes was read as typed text.
+#[test]
+fn codex_answers_sent_as_a_message_after_the_turn_ended() {
+    let (call, q0, q1) = (ItemId::from("t:call_9"), QuestionId::from("q0"), QuestionId::from("q1"));
+    // One answer: byte for byte what Codex sends.
+    assert_eq!(
+        codex::async_reply_message(&[(&call, &q0, "Which color?", "Green")]).as_deref(),
+        Some("<send_user_message_question_reply>\n[{\"answer\":\"Green\",\"question\":\"Which color?\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_9\\\",0]\"}]\n</send_user_message_question_reply>")
+    );
+    assert_eq!(codex::async_reply_message(&[(&ItemId::from("u:x"), &q0, "Which color?", "Green")]), None);
+    let text = codex::async_reply_message(&[(&call, &q0, "Which color?", "Green"), (&call, &q1, "Any title?", "Plain one")]).unwrap();
+    assert_eq!(text.matches("\n\n<send_user_message_question_reply>\n").count(), 1, "{text}");
+    let ts = "2026-01-01T00:00:00.000Z";
+    let r = |t: &str, p: Value| json!({"timestamp": ts, "type": t, "payload": p});
+    let done = |turn: &str, item: Value| r("event_msg", json!({"type":"item_completed","thread_id":"th","turn_id":turn,"item":item}));
+    let recs = vec![
+        r(
+            "session_meta",
+            json!({"id":"0199a0a0-0000-7000-8000-000000000003","timestamp":ts,"cwd":"/w","originator":"codex-tui","cli_version":"0.177.3","source":"cli","model_provider":"provider"}),
+        ),
+        r("event_msg", json!({"type":"task_started","turn_id":"t1"})),
+        done("t1", json!({"type":"UserMessage","id":"u1","client_id":"c1","content":[{"type":"text","text":"ask me","text_elements":[]}]})),
+        r(
+            "response_item",
+            json!({"type":"function_call","name":"request_user_input_async","arguments":"{\"questions\":[{\"title\":\"Which color?\",\"options\":[\"Red\",\"Green\"]},{\"title\":\"Any title?\"}]}","call_id":"call_9"}),
+        ),
+        r("response_item", json!({"type":"function_call_output","call_id":"call_9","output":"{\"accepted\":true}"})),
+        r("event_msg", json!({"type":"task_complete","turn_id":"t1","last_agent_message":"Sent."})),
+        r("event_msg", json!({"type":"task_started","turn_id":"t2"})),
+        done("t2", json!({"type":"UserMessage","id":"u2","client_id":"c2","content":[{"type":"text","text":text,"text_elements":[]}]})),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout-2026-01-01T00-00-00-0199a0a0-0000-7000-8000-000000000003.jsonl");
+    std::fs::write(&path, lines(&recs)).unwrap();
+    let f = read_all(&path, codex::factory).unwrap();
+    let s = f.stats();
+    assert!(s.balanced() && s.unsupported.is_empty() && s.malformed == 0, "{s:?}");
+    let Some(ToolDisplay::Question { answers, .. }) = &tool(&f, "t:call_9").display else { panic!() };
+    let got: Vec<_> = answers.iter().map(|a| (a.question_id.as_ref().map(|q| q.as_str().to_owned()), a.answers.clone())).collect();
+    assert_eq!(got, [(Some("q0".to_owned()), vec!["Green".to_owned()]), (Some("q1".to_owned()), vec!["Plain one".to_owned()])]);
+    for (id, title, label) in [("u:u2", "Which color?", "Green"), ("u:u2#1", "Any title?", "Plain one")] {
+        let ItemBody::RequestRecord(r) = &item(&f, id).body else { panic!("{id}: {:?}", item(&f, id).body) };
+        assert_eq!((r.title.as_deref(), r.decision.label.as_deref()), (Some(title), Some(label)));
+    }
+    assert_eq!(f.projection().turns_in_order().len(), 2);
+}
+
 // ---------------------------------------------------------------------
 // pi / omp (constructed)
 

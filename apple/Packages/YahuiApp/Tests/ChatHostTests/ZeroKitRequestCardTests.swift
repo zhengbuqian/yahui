@@ -59,6 +59,63 @@ struct ZeroKitRequestCardTests {
         }
     }
 
+    // MARK: C. A request the agent dropped
+
+    /// The card's height in the Mac dock (640 wide) and in the touch dock (390 wide, a form that wants a sheet drawn
+    /// as the dock draws it).
+    static func dockHeights(_ c: ZeroKitChatController) throws -> (mac: CGFloat, touch: CGFloat) {
+        let theme = Theme.system(for: .light)
+        let dock = ZeroKitRequestDockView(requests: c.requests, theme: theme, preferences: AppPreferences(storage: MemoryStorage()),
+                                          autoFocus: false, onLeave: {}).padding(16)
+        return (try ZeroKitRequestCardPictureTests.shot(dock, width: 640, .light, nil),
+                try ZeroKitRequestCardPictureTests.shot(ZeroKitRequestCardPictureTests.touchCard(c, theme: theme, compact: true), width: 390, .light, nil))
+    }
+
+    /// A lapsed request's card draws its sentence (the card grows by its lines, on the Mac and on the touch dock);
+    /// Dismiss sits in Submit's row on the Mac (no row of its own), and on the touch dock's card of several questions
+    /// (whose form opens in a sheet) it is pressed from the dock: a row of buttons under the question. A request the
+    /// agent holds draws neither.
+    @Test func aLapsedCardSaysWhyAndOffersDismiss() throws {
+        let dropDismiss = { (j: String) in j.replacingOccurrences(of: #",{"id":"dismiss","label":"Dismiss","kind":"dismiss"}"#, with: "") }
+        for n in [1, 2] {
+            let lapsed = ZeroKitRequestFormTests.chat([ZeroKitRequestFormTests.lapsed(n)])
+            let held = ZeroKitRequestFormTests.chat([ZeroKitRequestFormTests.lapsed(n, code: nil)])
+            let noButton = ZeroKitRequestFormTests.chat([dropDismiss(ZeroKitRequestFormTests.lapsed(n))])
+            #expect(ZeroKitRequestSubject.shows(try ZeroKitRequestFormTests.request(lapsed, "rq_1"), lapsed.requests, plan: true))
+            #expect(!ZeroKitRequestSubject.shows(try ZeroKitRequestFormTests.request(held, "rq_1"), held.requests, plan: true))
+            let l = try Self.dockHeights(lapsed), h = try Self.dockHeights(held), b = try Self.dockHeights(noButton)
+            #expect(l.mac - h.mac > 12 && l.mac - h.mac < 40, "\(n), Mac: the sentence's line, Dismiss beside Submit (\(h.mac) → \(l.mac))")
+            #expect(l.mac == b.mac, "\(n), Mac: Dismiss takes no row of its own")
+            #expect(l.touch - h.touch > 12, "\(n), touch: the sentence (\(h.touch) → \(l.touch))")
+            if n > 1 { #expect(l.touch - b.touch > 30, "touch dock: Dismiss under the question, beside Answer (\(b.touch) → \(l.touch))") }
+            let r = try ZeroKitRequestFormTests.request(lapsed, "rq_1")
+            #expect(Form.foot(r, lapsed.requests.mode(r)).map(\.id) == ["dismiss"], "the buttons beside Submit")
+            #expect(Form.wantsSheet(r, lapsed.requests.mode(r)) == (n > 1))
+        }
+    }
+
+    /// Dismiss, with nothing chosen, sends its option alone; on its way the card shows it as any answer: in place of
+    /// the control pressed, the form held.
+    @Test func dismissSendsItsOptionAloneAndIsOnItsWayInPlace() async throws {
+        let c = ZeroKitRequestFormTests.chat([ZeroKitRequestFormTests.lapsed(2)])
+        let held = Held()
+        var sent: [Form.Answer] = []
+        c.requests.send = { a in sent.append(a); return await withCheckedContinuation { held.reply = $0 } }
+        let r = try ZeroKitRequestFormTests.request(c, "rq_1")
+        let before = try Self.heights(c, "rq_1")
+        c.requests.press(r, try #require(Form.dismissOptions(r).first))
+        await ZeroKitRequestFormTests.until { held.reply != nil }
+        #expect(sent == [Form.Answer(requestId: "rq_1", optionId: "dismiss")])
+        #expect(sent.first?.answers.isEmpty == true && sent.first?.text == nil)
+        #expect(c.requests.sending(r) == .option("dismiss") && c.requests.busy)
+        #expect(c.requests.status(r) == .answering("Answering · Dismiss…"))
+        #expect(try Self.heights(c, "rq_1") == before, "the card keeps its height")
+        held.reply?.resume(returning: ("delivered", nil, nil, "cmd-1"))
+        await ZeroKitRequestFormTests.until { c.requests.inflight?.delivered == true }
+        c.applyPush(.apply(headerJSON: #"{"live":{"requests":[]}}"#, upserts: [], removed: []))
+        #expect(c.requests.inflight == nil && c.requests.pending.isEmpty, "put away, the card leaves")
+    }
+
     // MARK: D. An answer changes the card once
 
     /// Holds an answer's receipt until the test gives it.
@@ -497,7 +554,9 @@ struct ZeroKitRequestCardPictureTests {
                                                                      with: #""unavailable":"answer_in_terminal","unavailable_detail":"multiple_questions","#)
 
     /// The touch card's stack, as the touch dock draws it at iPhone width (Mac text sizes), at most `maxHeight` tall.
-    static func touchCard(_ c: ZeroKitChatController, theme: Theme, maxHeight: CGFloat = .infinity) -> some View {
+    /// `compact`: a form that wants a sheet is drawn as the dock draws it (what it asks and the button to the sheet);
+    /// else its whole form.
+    static func touchCard(_ c: ZeroKitChatController, theme: Theme, maxHeight: CGFloat = .infinity, compact: Bool = false) -> some View {
         let m = ZeroKitRequestMetrics(touch: true)
         let r = c.requests.pending[0]
         return VStack(alignment: .leading, spacing: 10) {
@@ -507,7 +566,11 @@ struct ZeroKitRequestCardPictureTests {
                     if ZeroKitRequestSubject.shows(r, c.requests, plan: true) {
                         ZeroKitRequestSubject(request: r, requests: c.requests, theme: theme, metrics: m, messageLines: 3, onOpenPlan: {})
                     }
-                    ZeroKitRequestControls(request: r, requests: c.requests, theme: theme, metrics: m)
+                    if compact && Form.wantsSheet(r, c.requests.mode(r)) {
+                        ZeroKitRequestSummary(request: r, requests: c.requests, theme: theme)
+                    } else {
+                        ZeroKitRequestControls(request: r, requests: c.requests, theme: theme, metrics: m)
+                    }
                 }
             }
         }
@@ -552,6 +615,29 @@ struct ZeroKitRequestCardPictureTests {
                     c.requests.edit("r5") { d in d.chosen["q1"] = ["b"]; d.chosen["q2"] = ["u", "i"] }
                 })
             }
+        }
+    }
+
+    /// A request the agent dropped: one question and four, on the Mac dock and the touch dock (the four as the dock
+    /// draws them, and their sheet's form), light and dark; Dismiss on its way.
+    @Test func lapsedPictures() async throws {
+        let four = Self.fourQuestions.replacingOccurrences(of: #""answer_by":"questions","#, with: #""answer_by":"questions","lapsed":"turn_ended","#)
+            .replacingOccurrences(of: #"{"id":"decline","label":"Chat about this","kind":"decline"}"#, with: #"{"id":"dismiss","label":"Dismiss","kind":"dismiss"}"#)
+        for a in [ColorScheme.light, .dark] {
+            let s = a == .light ? "light" : "dark"
+            let theme = Theme.system(for: a)
+            for (json, kind) in [(ZeroKitRequestFormTests.lapsed(1), "one"), (four, "four")] {
+                let c = ZeroKitRequestFormTests.chat([json]) { $0.applyPush(.apply(headerJSON: #"{"conversation":{"agent":{"name":"Codex"}}}"#, upserts: [], removed: [])) }
+                try Self.shot(Self.touchCard(c, theme: theme, compact: true).padding(.vertical, 12), width: 390, a, "touch-lapsed-\(kind)-\(s)")
+                try Self.shot(Self.touchCard(c, theme: theme).padding(.vertical, 12), width: 390, a, "touch-lapsed-\(kind)-form-\(s)")
+                try await ZeroKitRequestPictureTests.dock([json], a, "mac-lapsed-\(kind)-\(s)")
+            }
+            try await ZeroKitRequestPictureTests.dock([ZeroKitRequestFormTests.lapsed(2)], a, "mac-lapsed-dismissing-\(s)", after: { c in
+                await Self.answering(c) { c, r in c.requests.press(r, Form.dismissOptions(r)[0]) }
+            })
+            let d = ZeroKitRequestFormTests.chat([four])
+            await Self.answering(d) { c, r in c.requests.press(r, Form.dismissOptions(r)[0]) }
+            try Self.shot(Self.touchCard(d, theme: theme, compact: true).padding(.vertical, 12), width: 390, a, "touch-lapsed-dismissing-\(s)")
         }
     }
 

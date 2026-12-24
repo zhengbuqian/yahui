@@ -587,3 +587,57 @@ test('send anyway: the refusal names the agent version when given, the question 
   assert.equal(l({reason: 'launch_timeout', overridable: true}).anyway, true);
   assert.equal(l({reason: 'first_run_setup'}).anyway, false);
 });
+
+// A request the agent no longer holds (`lapsed`), still offered: one sentence above its questions, and the
+// option that puts the card away (`kind: dismiss`) beside Submit.
+const lapsed = (code, n = 2) => ({
+  id: 'rq_lapsed', kind: 'question', answer_by: 'questions', types_text: true, blocking: false, lapsed: code,
+  options: [{id: 'submit', label: 'Submit', kind: 'submit'}, ...(code ? [{id: 'dismiss', label: 'Dismiss', kind: 'dismiss'}] : [])],
+  questions: [{id: 'call_1/q1', header: 'Colour', text: 'Pick a colour', allows_text: true, options: [{id: 'o1', label: 'Red'}, {id: 'o2', label: 'Blue'}]},
+    {id: 'call_1/q2', header: 'Note', text: 'Anything to add?', allows_text: true},
+    {id: 'call_1/q3', header: 'Shape', text: 'Pick a shape', options: [{id: 'o1', label: 'Circle'}, {id: 'o2', label: 'Square'}]},
+    {id: 'call_1/q4', header: 'Border', text: 'Pick a border', options: [{id: 'o1', label: 'Thin'}, {id: 'o2', label: 'Wide'}]}].slice(0, n),
+});
+
+test('a lapsed request says why: the agent, its turn ended, and how an answer goes; one the agent holds says nothing', () => {
+  assert.equal(Q.card(lapsed('turn_ended'), env({agentName: 'Codex'})).lapsed, 'Codex dropped these questions when its turn ended. An answer is sent as a message.');
+  assert.equal(Q.card(lapsed('turn_ended', 1), env({agentName: 'Codex'})).lapsed, 'Codex dropped this question when its turn ended. An answer is sent as a message.');
+  const held = Q.card(lapsed(undefined), env({agentName: 'Codex'}));
+  assert.equal(held.lapsed, null);
+  assert.deepEqual(held.options.map(o => o.id), ['submit']);
+  // The agent no longer asks: the kicker says it asked.
+  assert.equal(Q.card(lapsed('turn_ended'), env({agentName: 'Codex'})).kicker, 'Codex asked');
+  assert.equal(held.kicker, 'Codex is asking');
+});
+
+test('a lapsed form of four goes with the questions answered; none answered, or held by the agent, Submit waits', () => {
+  const two = {chosen: {'call_1/q1': {ids: ['o2']}, 'call_1/q2': {text: 'Round corners', other: true}}};
+  assert.deepEqual([Q.card(lapsed('turn_ended', 4), env()).submit.disabled, Q.card(lapsed('turn_ended', 4), env()).submit.why], [true, 'Answer a question']);
+  const c = Q.card(lapsed('turn_ended', 4), env(two));
+  assert.equal(c.submit.disabled, false);
+  assert.deepEqual(c.submit.answers, [{question_id: 'call_1/q1', option_ids: ['o2']}, {question_id: 'call_1/q2', option_ids: [], text: 'Round corners'}]);
+  assert.equal(c.submit.summary, 'Blue · Round corners');
+  const held = Q.card(lapsed(undefined, 4), env(two));
+  assert.deepEqual([held.submit.disabled, held.submit.why, held.submit.answers], [true, 'Answer every question', null]);
+});
+
+test('a lapse code without words of its own gets the general sentence, never the code', () => {
+  assert.equal(Q.card(lapsed('brand_new_reason', 1), env({agentName: 'Codex'})).lapsed, 'Codex no longer holds this question. An answer is sent as a message.');
+  assert.equal(Q.card(lapsed('brand_new_reason'), env()).lapsed, 'Agent no longer holds these questions. An answer is sent as a message.');
+});
+
+test('Dismiss is quiet and enabled with nothing chosen; Submit keeps its rule; on its way the card is held', () => {
+  let c = Q.card(lapsed('turn_ended'), env());
+  const d = c.options.find(o => o.id === 'dismiss');
+  assert.deepEqual([d.tone, d.disabled, d.terminal, d.entry], ['quiet', false, false, false]);
+  assert.equal(c.options.find(o => o.id === 'submit').tone, 'primary');
+  assert.deepEqual([c.submit.option, c.submit.disabled], ['submit', true]);
+  c = Q.card(lapsed('turn_ended'), env({chosen: {'call_1/q1': {ids: ['o2']}, 'call_1/q2': {text: 'Soon', other: true}}}));
+  assert.equal(c.submit.disabled, false);
+  assert.deepEqual(c.submit.answers, [{question_id: 'call_1/q1', option_ids: ['o2']}, {question_id: 'call_1/q2', option_ids: [], text: 'Soon'}]);
+  const s = Q.reduce({}, {type: 'send', requestId: 'rq_lapsed', optionId: 'dismiss', label: 'Dismiss', now: 0});
+  c = Q.card(lapsed('turn_ended'), env({answer: s, now: 10}));
+  const busy = c.options.find(o => o.id === 'dismiss');
+  assert.ok(busy.busy && busy.disabled && c.submit.disabled);
+  assert.equal(c.status.text, 'Answering · Dismiss…');
+});

@@ -279,6 +279,27 @@ fn intents_build_and_parse() {
     assert!(AgentIntent::parse("workspace.create", &json!({})).is_none());
 }
 
+/// A request the agent no longer holds (Codex's queued questions after
+/// their turn ended): `lapsed` says why, and its `dismiss` option puts the
+/// card away, answered alone with no answers. Absent on a request the
+/// agent holds; an unknown code survives.
+#[test]
+fn a_lapsed_request_carries_its_code_and_the_dismiss_option() {
+    let f = fixture("agent/intents.json");
+    let r: Request = exact(&f["lapsed_request"]);
+    assert_eq!(r.lapsed, Some(LapseReason::TurnEnded));
+    assert_eq!(
+        r.options.iter().map(|o| (o.id.as_str(), o.kind.clone())).collect::<Vec<_>>(),
+        [("submit", OptionKind::Submit), ("dismiss", OptionKind::Dismiss)]
+    );
+    let d: RequestAnswer = exact(&f["answer_dismiss"]);
+    assert_eq!((d.request_id.as_str(), d.option_id.as_str(), d.answers.len(), d.text.as_deref()), (r.id.as_str(), "dismiss", 0, None));
+    assert_eq!(exact::<Request>(&f["questions_request"]).lapsed, None);
+    let mut later = f["lapsed_request"].clone();
+    later["lapsed"] = json!("agent_restarted");
+    assert_eq!(exact::<Request>(&later).lapsed, Some(LapseReason::Unknown("agent_restarted".into())));
+}
+
 #[test]
 fn answer_results_cover_the_three_mismatches() {
     let f = fixture("agent/intents.json");

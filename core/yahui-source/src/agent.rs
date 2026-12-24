@@ -102,8 +102,12 @@ pub struct AgentConfig {
     /// The unheld bindings kept over a restart (`<state-dir>/`
     /// [`UNHELD_FILE`]); `None` keeps them in memory only (tests).
     pub unheld_file: Option<PathBuf>,
+    /// The dismissed lapsed requests kept over a restart (`<state-dir>/`
+    /// [`DISMISSED_FILE`]); `None` keeps them in memory only (tests).
+    pub dismissed_file: Option<PathBuf>,
 }
 
+pub use screen::DISMISSED_FILE;
 pub use verify::UNHELD_FILE;
 
 impl Default for AgentConfig {
@@ -120,6 +124,7 @@ impl Default for AgentConfig {
             attachments: crate::attachment::AttachmentConfig::default(),
             launch_ready_hold: crate::launch::track::READY_HOLD,
             unheld_file: None,
+            dismissed_file: None,
         }
     }
 }
@@ -328,6 +333,10 @@ struct LiveInputs {
     /// bound process's turn has one open question call. It takes the place
     /// of `dialog`'s request (a dialog of unknown kind).
     asked: Option<Request>,
+    /// Codex's queued questions whose turn ended ([`screen::lapsed_queue`]):
+    /// a request while neither `dialog` nor `asked` gives one, answered by a
+    /// message.
+    lapsed: Option<Request>,
     /// The settings its status line shows.
     shown: Vec<Setting>,
     /// The messages its screen shows held ([`screen_held`]).
@@ -343,8 +352,8 @@ impl LiveInputs {
     /// process's times (compared on their own, once per poll: they also
     /// decide which sub-agents' records are read).
     fn same_besides_work(&self, o: &LiveInputs) -> bool {
-        let LiveInputs { status, dialog, asked, shown, held, children: _, process: _ } = self;
-        *status == o.status && *dialog == o.dialog && *asked == o.asked && *shown == o.shown && *held == o.held
+        let LiveInputs { status, dialog, asked, lapsed, shown, held, children: _, process: _ } = self;
+        *status == o.status && *dialog == o.dialog && *asked == o.asked && *lapsed == o.lapsed && *shown == o.shown && *held == o.held
     }
 }
 
@@ -606,6 +615,9 @@ struct Inner {
     /// The bindings to sessions their process does not hold, kept over a
     /// restart, by terminal (the file's content, `agent_verify.rs`).
     unheld: HashMap<TerminalId, verify::Unheld>,
+    /// The turn whose lapsed questions the user dismissed, by conversation,
+    /// kept over a restart (the file's content, [`screen::Dismissed`]).
+    dismissed: HashMap<ConversationId, TurnId>,
     /// Where each terminal's agent process stands towards its agent's
     /// background server (`agent_server.rs`), by terminal: the process, what
     /// discovery found (`None`: its environment was not readable), when.
@@ -825,6 +837,7 @@ impl AgentService {
             }
         };
         let unheld = verify::load_unheld(cfg.unheld_file.as_deref());
+        let dismissed: Vec<screen::Dismissed> = cfg.dismissed_file.as_deref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let svc = Arc::new(AgentService {
             attachments,
             sent: Mutex::new(HashMap::new()),
@@ -847,6 +860,7 @@ impl AgentService {
                 launches: HashMap::new(),
                 checked: HashMap::new(),
                 unheld,
+                dismissed: dismissed.into_iter().map(|d| (d.conversation_id, d.turn_id)).collect(),
                 links: HashMap::new(),
                 titles: HashMap::new(),
                 server_seen: HashMap::new(),
@@ -1546,11 +1560,22 @@ impl AgentService {
     fn live_of(r: &Reader, i: &LiveInputs, turn_runs: bool) -> Option<LiveState> {
         let status = i.status.as_ref()?;
         // A request exists while the screen shows its dialog; while it
-        // shows none the reader knows, the question only the record shows.
-        let requests: Vec<Request> = match &i.asked {
+        // shows none the reader knows, the question only the record shows;
+        // with neither, Codex's queued questions whose turn ended.
+        let mut requests: Vec<Request> = match &i.asked {
             Some(q) => vec![q.clone()],
             None => i.dialog.iter().map(|(d, id, since)| screen::request_of(id.clone(), since, d, r.follower.as_ref().map(|f| f.projection()))).collect(),
         };
+        if let Some(l) = &i.lapsed {
+            // The record read after the turn ended, the screen not yet: the
+            // panel's request is the lapsed one.
+            for q in requests.iter_mut().filter(|q| q.id == l.id) {
+                *q = l.clone();
+            }
+            if requests.is_empty() {
+                requests.push(l.clone());
+            }
+        }
         let none = yahui_agents::projection::Facts::default();
         let facts = r.follower.as_ref().map_or(&none, |f| f.projection().facts());
         // The main session's state; its tasks never make it working.
@@ -1690,7 +1715,8 @@ impl AgentService {
         let screen = obs.filter(|o| o.status == status || o.status.is_none()).map(|o| &o.state);
         let dialog = screen.and_then(ScreenState::dialog);
         // `request.answer` is listed while a request is pending: a dialog's,
-        // or the question only the record shows (answered in the terminal).
+        // the question only the record shows, or Codex's queued questions
+        // whose turn ended (`asked`: whether that one is answered here).
         let answer = c.agent.screen.is_some() && (dialog.is_some() || asked.is_some());
         let intents: &[&str] = if answer { &[PROMPT_SUBMIT, AGENT_INTERRUPT, REQUEST_ANSWER] } else { &[PROMPT_SUBMIT, AGENT_INTERRUPT] };
         let all = |r: UnavailableReason, caps: &mut Capabilities| {
@@ -2077,7 +2103,7 @@ impl AgentService {
         let recorded = r.follower.as_ref().and_then(|f| f.projection().info().setting(&SettingCategory::Model).map(|s| s.value.clone()));
         let known = if agent.status_line.is_some() { self.known_for(agent, recorded) } else { Default::default() };
         let state = terminal.as_ref().and_then(|t| t.status.as_ref()).map(|s| s.state.clone());
-        let (caps, obs, shown, held, asked) = {
+        let (caps, obs, shown, held, asked, lapsed, forgot) = {
             let mut inner = self.inner.lock().unwrap();
             // A form read before the record had its call is checked again
             // with the record read now (the terminal's own conversation,
@@ -2086,6 +2112,15 @@ impl AgentService {
             if let Some(o) = header.terminal_id.as_ref().filter(|_| own).and_then(|t| inner.screens.get_mut(t)) {
                 screen::recheck(&mut o.state, r.follower.as_ref().map(|f| f.projection()));
                 screen::renew_request(o, header.binding.as_ref());
+            }
+            // A dismissal of lapsed questions is forgotten once a later turn
+            // is current.
+            let forgot = match (inner.dismissed.get(id), r.follower.as_ref()) {
+                (Some(turn), Some(f)) => screen::dismissal_stale(turn, f.projection()),
+                _ => false,
+            };
+            if forgot {
+                inner.dismissed.remove(id);
             }
             let gate = header.terminal_id.as_ref().and_then(|t| inner.gates.get(t));
             let obs = header.terminal_id.as_ref().and_then(|t| inner.screens.get(t)).cloned();
@@ -2138,17 +2173,30 @@ impl AgentService {
                 (Some(token), Some(f)) if own && bound_here && turn_runs && waits && unread => screen::record_question(token.as_str(), f.projection(), shown_screen.as_deref()),
                 _ => None,
             };
+            // Codex's queued questions whose turn ended: by the record alone,
+            // for the process that holds this conversation, unless the user
+            // dismissed them; answered by a message, so `request.answer` is
+            // offered with them.
+            let lapsed = match (&header.binding, r.follower.as_ref()) {
+                (Some(token), Some(f)) if own && bound_here => screen::lapsed_offered(token.as_str(), f.projection(), inner.dismissed.get(id)),
+                _ => None,
+            };
             match inner.convs.get(id) {
                 Some(c) => (
-                    Self::capabilities_of(c, terminal.as_ref(), rt.as_ref(), gate, obs.as_ref(), moved, unverified, c.signed_out, asked.as_ref().map(|q| q.unavailable.is_none())),
+                    Self::capabilities_of(c, terminal.as_ref(), rt.as_ref(), gate, obs.as_ref(), moved, unverified, c.signed_out, asked.as_ref().or(lapsed.as_ref()).map(|q| q.unavailable.is_none())),
                     obs,
                     shown,
                     held,
                     asked,
+                    lapsed,
+                    forgot,
                 ),
                 None => return out,
             }
         };
+        if forgot {
+            self.save_dismissed();
+        }
         // One line when the question only the record shows comes or goes
         // (the screen read and the status behind it, no screen text).
         if asked.as_ref().map(|q| &q.id) != r.built.as_ref().and_then(|b| b.asked.as_ref()).map(|q| &q.id) {
@@ -2188,6 +2236,7 @@ impl AgentService {
                 .and_then(|o| Some((o.state.dialog()?.clone(), o.request?)))
                 .map(|(d, (id, since))| (d, id, since)),
             asked,
+            lapsed,
             shown,
             held,
             children,
@@ -5043,7 +5092,7 @@ mod delivery_tests {
         let cfg = if kind == "claude" {
             AgentConfig::default()
         } else {
-            AgentConfig { env: Some(Env::from_home(dir.path())), unheld_file: Some(dir.path().join(UNHELD_FILE)), ..AgentConfig::default() }
+            AgentConfig { env: Some(Env::from_home(dir.path())), unheld_file: Some(dir.path().join(UNHELD_FILE)), dismissed_file: Some(dir.path().join(DISMISSED_FILE)), ..AgentConfig::default() }
         };
         let svc = AgentService::new(engine.clone(), cfg);
         let id = engine
@@ -6844,6 +6893,246 @@ mod delivery_tests {
                 assert_eq!(r.inputs(), ["shift+left", "enter", "down", "enter", "paste:violet test", "enter", "down", "enter"]);
             }
         }
+    }
+
+    /// Codex 0.177.3 asks one queued question and its turn ends a moment
+    /// later (observed in a test session: the panel `v177-async1-queued.txt`
+    /// while the turn runs, `v177-async1-ended.txt` once it ended; the
+    /// record's lines as Codex wrote them, the texts made up). Codex drops
+    /// the question with its turn (the panel goes, its key opens nothing),
+    /// so the card stays the same question form: the same request id and
+    /// question ids, the submit option, a typed answer; the record read
+    /// before the screen (seen live) gives it at once. Its answer is one
+    /// message, an answer as Codex gives it to the model, sent as a prompt
+    /// is: refused with nothing typed while the panel is still drawn (the
+    /// screen does not match the record) or the box holds a draft; the text
+    /// and Enter into the empty box (a styled read of it: 0.174's), confirmed
+    /// when the record shows the message, and the card leaves as the next
+    /// turn begins. A lone question without options: answered in the
+    /// terminal while the turn runs, by its text once it ended. Before:
+    /// read-only (`turn_ended`), an answer refused `request_gone`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn codexs_queued_question_is_answered_by_a_message_once_its_turn_ended() {
+        // (the question, its answer: an option or text, the answer Codex is given)
+        let cases = [
+            (json!({"title": "Fruit — Pick a fruit", "options": ["Apple", "Pear"]}), Some(1), None, "Pear"),
+            (json!({"title": "Name — Type a name"}), None, Some("Plain"), "Plain"),
+        ];
+        for (question, choice, text, given) in cases {
+            let r = rig_for("codex", "blocked", true).await;
+            let sid = "0199a0a0-0000-7000-8000-00000000000a";
+            let rec = |t: &str, p: Value| json!({"timestamp": "2026-01-01T00:00:00Z", "type": t, "payload": p});
+            let asks = json!({"questions": [question.clone()]});
+            let path = r._dir.path().join(format!("rollout-2026-01-01T00-00-00-{sid}.jsonl"));
+            r.svc.inner.lock().unwrap().convs.get_mut(&ConversationId::from("c_1")).unwrap().path = Some(path.clone());
+            super::sub_agent_tests::append(&path, &[
+                rec("session_meta", json!({"id": sid, "source": "cli", "cwd": "/w", "cli_version": "0.177.3", "originator": "codex_cli_rs", "timestamp": "2026-01-01T00:00:00Z"})),
+                rec("event_msg", json!({"type": "task_started", "turn_id": "t1"})),
+                rec("event_msg", json!({"type": "item_completed", "turn_id": "t1", "item": {"type": "UserMessage", "id": "u1", "content": [{"type": "text", "text": "give me a questionnaire"}]}})),
+                rec("response_item", json!({"type": "function_call", "name": "request_user_input_async", "arguments": asks.to_string(), "call_id": "call_f"})),
+                rec("event_msg", json!({"type": "item_completed", "turn_id": "t1", "item": {"type": "AgentMessage", "id": "call_f", "content": [{"type": "Text", "text": "the question"}], "phase": "final_answer", "delivery": "async", "questions": asks["questions"]}})),
+                rec("response_item", json!({"type": "function_call_output", "call_id": "call_f", "output": "{\"accepted\":true}"})),
+            ]);
+            r.set_screen(json!({"text": codex_fixture("v177-async1-queued.txt")}));
+            let (_w, _q) = r.watch().await;
+            let asked = r.the_request().await;
+            if choice.is_some() {
+                assert_eq!((asked.unavailable, asked.answer_by.clone()), (None, Some(AnswerBy::Questions)), "{asked:?}");
+            } else {
+                assert_eq!((asked.unavailable, asked.unavailable_detail.as_deref()), (Some(UnavailableReason::AnswerInTerminal), Some("no_options")), "{asked:?}");
+            }
+            let rows = |q: &Request| q.questions.iter().map(|q| (q.id.clone(), q.text.clone(), q.options.clone())).collect::<Vec<_>>();
+            // Codex still holds it: no `lapsed`, no `dismiss`; a dismiss is
+            // refused as an option the request does not have, nothing pressed.
+            assert_eq!((asked.lapsed.clone(), asked.option("dismiss")), (None, None), "{asked:?}");
+            if choice.is_some() {
+                let e = r.answer_with(asked.id.clone(), "dismiss").await.expect_err("no such option");
+                assert_eq!(reason(&e).as_deref(), Some("option_gone"), "{e:?}");
+                assert!(r.typed().is_empty(), "{:?}", r.typed());
+            }
+
+            // The turn ends: its last lines, then the idle screen and the status.
+            super::sub_agent_tests::append(
+                &path,
+                &[
+                    rec("event_msg", json!({"type": "item_completed", "turn_id": "t1", "item": {"type": "AgentMessage", "id": "m1", "content": [{"type": "Text", "text": "Question sent."}], "phase": "final_answer"}})),
+                    rec("response_item", json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Question sent."}], "phase": "final_answer"})),
+                    rec("event_msg", json!({"type": "task_complete", "turn_id": "t1", "last_agent_message": "Question sent."})),
+                ],
+            );
+            let check = |lapsed: &Request| {
+                assert_eq!((&lapsed.id, rows(lapsed), &lapsed.tool_call), (&asked.id, rows(&asked), &asked.tool_call), "{lapsed:?}");
+                assert_eq!(
+                    (lapsed.unavailable, lapsed.answer_by.clone(), lapsed.types_text, lapsed.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>()),
+                    (None, Some(AnswerBy::Questions), Some(true), vec!["submit", "dismiss"])
+                );
+                assert_eq!((lapsed.lapsed.clone(), lapsed.option("dismiss").map(|o| o.kind.clone())), (Some(LapseReason::TurnEnded), Some(OptionKind::Dismiss)));
+                assert!(lapsed.questions.iter().all(|q| q.allows_text == Some(true)), "{lapsed:?}");
+            };
+            // The record read first (seen live): the panel's last read still
+            // stands, and its request is already the one after the turn.
+            let (live, _) = r.poll();
+            let [held] = live.requests.as_slice() else { panic!("one request: {live:?}") };
+            check(held);
+            let q = held.questions[0].clone();
+            let answer = || r.answering_all(asked.id.clone(), vec![answer_item(&q, choice, text)]);
+            // The panel still drawn: refused, nothing typed.
+            let e = r.svc.answer(&answer()).await.expect_err("the screen does not match the record");
+            assert_eq!(reason(&e).as_deref(), Some("answer_in_terminal"), "{e:?}");
+            assert!(r.typed().is_empty(), "{:?}", r.typed());
+            r.set_screen(json!({"text": codex_fixture("v177-async1-ended.txt")}));
+            r.fb.control("fake.set_terminal", &json!({"session": "main", "terminal_id": "term-1", "status": "done"})).unwrap().unwrap();
+            r.engine.reread("main").await;
+            check(&r.the_request().await);
+            assert!(r.poll().1.allows(REQUEST_ANSWER));
+            // A draft in the box: refused as a prompt is, nothing typed, the card stays.
+            r.set_screen(json!({"text": codex_fixture("v174-draft-120.ansi")}));
+            let e = r.svc.answer(&answer()).await.expect_err("a draft");
+            assert_eq!(reason(&e).as_deref(), Some("draft_present"), "{e:?}");
+            assert!(r.typed().is_empty(), "{:?}", r.typed());
+            check(&r.the_request().await);
+
+            // The empty box: the message and Enter; the record shows it as the next turn's.
+            r.set_screen(json!({"text": codex_fixture("v174-idle-120.ansi")}));
+            let title = question["title"].as_str().unwrap();
+            let message = format!("<send_user_message_question_reply>\n[{{\"answer\":\"{given}\",\"question\":\"{title}\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_f\\\",0]\"}}]\n</send_user_message_question_reply>");
+            let (svc, adm) = (r.svc.clone(), answer());
+            let task = tokio::spawn(async move { svc.answer(&adm).await });
+            let mut written = false;
+            while !task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if !written && !r.typed().is_empty() {
+                    super::sub_agent_tests::append(
+                        &path,
+                        &[
+                            rec("event_msg", json!({"type": "task_started", "turn_id": "t2"})),
+                            rec("event_msg", json!({"type": "item_completed", "turn_id": "t2", "item": {"type": "UserMessage", "id": "u2", "content": [{"type": "text", "text": message.clone()}]}})),
+                        ],
+                    );
+                    written = true;
+                }
+                r.poll();
+            }
+            let out = task.await.unwrap().unwrap();
+            assert_eq!((out.outcome, out.reason, out.confirmed), (AnswerOutcome::Sent, None, Some(true)));
+            assert_eq!(r.typed(), [("prompt".to_owned(), message.clone(), "enter".to_owned())]);
+            Rig::screen_rpc(r.svc.clone(), r.id.clone()).await;
+            assert!(r.poll().0.requests.is_empty(), "{:?}", r.poll().0.requests);
+        }
+    }
+
+    /// The record of [`queued_record`] whose turn ended (the questions
+    /// unanswered), the screen idle and the status `done`: Codex dropped
+    /// them. The record's path.
+    async fn lapsed_record(r: &Rig, questions: &str) -> std::path::PathBuf {
+        queued_record(r, questions);
+        let path = r._dir.path().join("rollout-2026-01-01T00-00-00-0199a0a0-0000-7000-8000-000000000009.jsonl");
+        super::sub_agent_tests::append(&path, &[json!({"timestamp": "2026-01-01T00:00:05Z", "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t1"}})]);
+        r.set_screen(json!({"text": codex_fixture("v177-async1-ended.txt")}));
+        r.fb.control("fake.set_terminal", &json!({"session": "main", "terminal_id": "term-1", "status": "done"})).unwrap().unwrap();
+        r.engine.reread("main").await;
+        path
+    }
+
+    impl Rig {
+        /// The source restarted over the same state directory: a new
+        /// service with the same configuration, the terminal bound again
+        /// as the binder bound it, the conversation's record where it was.
+        fn restarted(self) -> Rig {
+            let c1 = ConversationId::from("c_1");
+            let (bind, path) = {
+                let inner = self.svc.inner.lock().unwrap();
+                (inner.bindings[&self.id].clone(), inner.convs[&c1].path.clone())
+            };
+            let svc = AgentService::new(self.engine.clone(), self.svc.cfg.clone());
+            {
+                let mut inner = svc.inner.lock().unwrap();
+                inner.convs.insert(c1, Conv { agent: bind.agent, session_id: "s1".into(), path, parent: None, terminal: Some(self.id.clone()), binding: bind.token.clone(), reader: None, turn_runs: false, signed_out: false });
+                inner.bindings.insert(self.id.clone(), bind);
+            }
+            self.engine.republish();
+            Rig { svc, ..self }
+        }
+    }
+
+    /// Codex's queued question whose turn ended, put away with its
+    /// `dismiss` option: nothing is typed or pressed, the answer is taken
+    /// (`sent`, confirmed) and the request leaves; it stays away over a
+    /// restart of the source (the mark in the state directory), and an
+    /// answer to it after that is refused with nothing typed. The next turn
+    /// begins: the mark is forgotten, and that turn's own dropped question
+    /// is offered again. Before: `dismiss` was no option (answered as a
+    /// message: refused `option_gone`).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dismissed_lapsed_question_leaves_and_stays_away_until_the_next_turn() {
+        let r = rig_for("codex", "done", true).await;
+        let path = lapsed_record(&r, r#"[{"title": "Fruit — Pick a fruit", "options": ["Apple", "Pear"]}]"#).await;
+        let (_w, _q) = r.watch().await;
+        let req = r.the_request().await;
+        assert_eq!((req.lapsed.clone(), req.option("dismiss").map(|o| o.kind.clone())), (Some(LapseReason::TurnEnded), Some(OptionKind::Dismiss)), "{req:?}");
+        // With answers: refused, nothing typed, the card stays.
+        let mut with = r.answering(req.id.clone(), "dismiss");
+        with.answer.as_mut().unwrap().answers = vec![answer_item(&req.questions[0], Some(0), None)];
+        assert_eq!(r.svc.answer(&with).await.err().as_ref().and_then(reason).as_deref(), Some("option_gone"));
+        assert_eq!(r.poll().0.requests.iter().map(|q| q.id.clone()).collect::<Vec<_>>(), [req.id.clone()]);
+        // Alone: taken, nothing reaches the agent, the request leaves.
+        let out = r.answer_with(req.id.clone(), "dismiss").await.unwrap();
+        assert_eq!((out.outcome, out.reason, out.confirmed), (AnswerOutcome::Sent, None, Some(true)));
+        assert!(r.typed().is_empty(), "{:?}", r.typed());
+        assert!(r.poll().0.requests.is_empty(), "{:?}", r.poll().0.requests);
+        let file = r.svc.cfg.dismissed_file.clone().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"[{"conversation_id":"c_1","turn_id":"turn:t1"}]"#);
+
+        // The source restarts: still away; an answer to it is refused, nothing typed.
+        let r = r.restarted();
+        let (_w, _q) = r.watch().await;
+        Rig::screen_rpc(r.svc.clone(), r.id.clone()).await;
+        assert!(r.poll().0.requests.is_empty(), "{:?}", r.poll().0.requests);
+        let q = req.questions[0].clone();
+        let e = r.svc.answer(&r.answering_all(req.id.clone(), vec![answer_item(&q, Some(1), None)])).await.expect_err("no longer offered");
+        assert_eq!(reason(&e).as_deref(), Some("request_gone"), "{e:?}");
+        assert!(r.typed().is_empty(), "{:?}", r.typed());
+
+        // The next turn begins (typed in the terminal): the mark goes. It
+        // asks a question of its own and ends: offered.
+        let rec = |t: &str, p: Value| json!({"timestamp": "2026-01-01T00:01:00Z", "type": t, "payload": p});
+        super::sub_agent_tests::append(&path, &[
+            rec("event_msg", json!({"type": "task_started", "turn_id": "t2"})),
+            rec("event_msg", json!({"type": "item_completed", "turn_id": "t2", "item": {"type": "UserMessage", "id": "u2", "content": [{"type": "text", "text": "ask again"}]}})),
+        ]);
+        r.poll();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]");
+        let asks = json!({"questions": [{"title": "Shape — Pick a shape", "options": ["Circle", "Square"]}]});
+        super::sub_agent_tests::append(&path, &[
+            rec("response_item", json!({"type": "function_call", "name": "request_user_input_async", "arguments": asks.to_string(), "call_id": "call_s"})),
+            rec("response_item", json!({"type": "function_call_output", "call_id": "call_s", "output": "{\"accepted\":true}"})),
+            rec("event_msg", json!({"type": "task_complete", "turn_id": "t2"})),
+        ]);
+        let again = r.the_request().await;
+        assert_eq!((again.lapsed, again.questions.iter().map(|q| q.text.as_str()).collect::<Vec<_>>()), (Some(LapseReason::TurnEnded), vec!["Shape — Pick a shape"]));
+        assert_ne!(again.id, req.id);
+    }
+
+    /// `codex resume`: a new process holds a conversation whose last turn
+    /// ended with queued questions unanswered (the turn began before the
+    /// process started). The card is offered to it as to the process that
+    /// asked, with `lapsed` and `dismiss`, answerable: Codex does not ask
+    /// them again, and the card says they lapsed and can be put away.
+    /// Before: no `lapsed`, no `dismiss`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resumed_codex_is_offered_the_questions_its_last_turn_dropped() {
+        let r = rig_for("codex", "done", true).await;
+        let start = agents::unix_ms_from_rfc3339("2026-06-01T00:00:00Z");
+        r.svc.inner.lock().unwrap().bindings.get_mut(&r.id).unwrap().times.started_at = start;
+        lapsed_record(&r, r#"[{"title": "Fruit — Pick a fruit", "options": ["Apple", "Pear"]}, {"title": "Name — Type a name"}]"#).await;
+        let (_w, _q) = r.watch().await;
+        let req = r.the_request().await;
+        let reader = r.svc.inner.lock().unwrap().convs[&ConversationId::from("c_1")].reader.clone().unwrap();
+        let began = reader.lock().unwrap().follower.as_ref().unwrap().projection().current_turn().and_then(|t| t.started_at.clone());
+        assert!(began_before(began.as_deref(), start), "the turn began before the process: {began:?}");
+        assert_eq!((req.lapsed.clone(), req.unavailable, req.questions.len()), (Some(LapseReason::TurnEnded), None, 2), "{req:?}");
+        assert_eq!(req.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["submit", "dismiss"]);
+        assert!(r.poll().1.allows(REQUEST_ANSWER));
     }
 
     /// A read that overlaps an answer is not recorded even when it is

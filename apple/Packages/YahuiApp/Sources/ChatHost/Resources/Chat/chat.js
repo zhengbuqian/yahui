@@ -1810,7 +1810,8 @@
   }
   /** A pending request: the real card, its options exactly as the source gives them (requests.js decides what is enabled).
    *  `ln`: a launch's ask, or a conversation's request before its first message, drawn in the middle of the pane:
-   *  the agent's mark and name before the kicker, its title on a line of its own, no "live" mark. */
+   *  the agent's mark and name before the kicker, its title on a line of its own, no "live" mark. A request the
+   *  agent dropped (`lapsed`) has no "live" mark either: the agent no longer holds it. */
   function requestHtml(r, i, n, ln) {
     const e = R.esc;
     const c = Q.card(r, cardEnv(r));
@@ -1823,7 +1824,7 @@
     // A request the agent does not wait on (`blocking: false`): the quiet dot.
     const kicker = ln
       ? `<div class="yx-kicker"><span class="lc-mk" aria-hidden="true">${meta.markHtml || ''}</span>${e(meta.agentName)} · ${e(c.kicker)}${due}</div>${c.title ? `<p class="yx-title">${e(c.title)}</p>` : ''}`
-      : `<div class="yx-kicker"><span class="yx-dot${c.blocking ? '' : ' idle'}"></span>${e(c.kicker)}${c.title ? ' · ' + e(c.title) : ''}${who}${c.flat ? '' : ' ' + live}${due} ${pg}</div>`;
+      : `<div class="yx-kicker"><span class="yx-dot${c.blocking ? '' : ' idle'}"></span>${e(c.kicker)}${c.title ? ' · ' + e(c.title) : ''}${who}${c.flat || c.lapsed ? '' : ' ' + live}${due} ${pg}</div>`;
     const body = requestBody(r, c);
     const label = (ln ? meta.agentName + ' · ' : '') + c.kicker + (c.title ? ': ' + c.title : '');
     const termBtn = '<button class="yx-btn" data-act="open-terminal" data-fk="term">Open terminal</button>';
@@ -1906,6 +1907,8 @@
           `<div class="bd assistant-markdown">${R.mdBlocks(text, mdCache).map(b => b.html).join('')}</div></div>`;
       } else if (body) h += `<div class="plan"><div class="hd"><span class="ki k-plan"></span><b>Plan</b><span class="sp"></span><span class="yx-spin" style="width:10px;height:10px"></span></div></div>`;
     }
+    // The agent no longer holds the request (`lapsed`): said above its questions.
+    if (c.lapsed) h += `<p class="why rq-lapsed">${e(c.lapsed)}</p>`;
     if (c.read) {
       // Not answerable here: every question to read, its header over its text and its choices as a plain list,
       // nothing that looks like a control. Past half the pane's height they scroll inside the card.

@@ -38,18 +38,9 @@ public struct ZeroKitTouchRequestDock: View {
         .onChange(of: requests.pending.isEmpty) { _, empty in if empty { editing = false } }
     }
 
-    /// The whole form wants a sheet: several questions, or more choices than the dock shows.
-    static func wantsSheet(_ r: Form.Request, _ mode: Form.Mode) -> Bool {
-        switch mode {
-        case .questions: r.questions.count > 1 || r.questions.contains { $0.options.count > 4 }
-        case .question: Form.choices(r).count > 4
-        case .options, .read: false
-        }
-    }
-
     private func open(_ r: Form.Request) -> some View {
         let mode = requests.mode(r)
-        let sheet = Self.wantsSheet(r, mode)
+        let sheet = Form.wantsSheet(r, mode)
         return VStack(alignment: .leading, spacing: 10) {
             VStack(spacing: 6) {
                 Capsule().fill(theme.color(.secondary).opacity(0.35)).frame(width: 36, height: 5)
@@ -82,7 +73,7 @@ public struct ZeroKitTouchRequestDock: View {
                                               onOpenPlan: { requests.sheet = r.id })
                     }
                     if sheet {
-                        summary(r)
+                        ZeroKitRequestSummary(request: r, requests: requests, theme: theme)
                     } else {
                         ZeroKitRequestControls(request: r, requests: requests, theme: theme, metrics: metrics, editing: $editing)
                     }
@@ -101,34 +92,6 @@ public struct ZeroKitTouchRequestDock: View {
         .padding(.horizontal, 10)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("request.dock")
-    }
-
-    /// Several questions (or a long list) in the dock: how far the answers are, and the button to the form.
-    private func summary(_ r: Form.Request) -> some View {
-        let d = requests.draft(r.id)
-        let answered = r.questions.filter { Form.answer(r, $0, d) != nil }.count
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(r.questions.first?.text ?? r.title).font(.body.weight(.medium)).foregroundStyle(theme.color(.text)).lineLimit(2)
-                    if r.questions.count > 1 {
-                        Text("\(answered) of \(r.questions.count) answered").font(.footnote).foregroundStyle(theme.color(.secondary))
-                    }
-                }
-                Spacer(minLength: 6)
-                let open = Button { requests.sheet = r.id } label: { Text(answered > 0 ? "Continue" : "Answer").frame(minWidth: 72) }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-                    .accessibilityIdentifier("request.open")
-                // Its answer on its way: the mark in the button's place, the summary as it was.
-                if requests.sending(r) != nil, let status = requests.status(r) {
-                    open.opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-                        .overlay(alignment: .trailing) { ZeroKitRequestPendingMark(words: true, label: status.text, theme: theme, metrics: metrics) }
-                } else {
-                    open
-                }
-            }
-            if let status = requests.status(r), !status.inFlight { ZeroKitRequestStatusLine(status: status, theme: theme, metrics: metrics) }
-        }
     }
 
     private func folded(_ r: Form.Request) -> some View {

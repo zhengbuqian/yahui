@@ -298,6 +298,7 @@ impl LaunchAsk {
             blocking: None,
             unavailable: None,
             unavailable_detail: None,
+            lapsed: None,
         }
     }
 }

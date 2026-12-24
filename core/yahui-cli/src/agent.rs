@@ -645,7 +645,7 @@ pub async fn run_cmd(client: &Client, m: &MachineId, cmd: AgentCmd, timeout: Dur
                               "question": r.questions.first().map(|q| q.text.clone()),
                               "questions": r.questions, "answer_by": r.answer_by, "types_text": r.types_text,
                               "options": r.options.iter().map(|o| json!({"id": o.id, "label": o.label, "kind": o.kind, "description": o.description})).collect::<Vec<_>>(),
-                              "tool_call": r.tool_call, "unavailable": r.unavailable, "unavailable_detail": r.unavailable_detail}));
+                              "tool_call": r.tool_call, "unavailable": r.unavailable, "unavailable_detail": r.unavailable_detail, "lapsed": r.lapsed}));
             }
             print(&json!({"type": "summary", "requests": reqs.len(), "answer": caps.reason(REQUEST_ANSWER).map(|r| r.word()).unwrap_or_else(|| "available".into()),
                           "prompt": caps.reason(PROMPT_SUBMIT).map(|r| r.word()).unwrap_or_else(|| "available".into()),

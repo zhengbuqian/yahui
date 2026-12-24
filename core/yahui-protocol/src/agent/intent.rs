@@ -346,7 +346,11 @@ pub struct AnswerItem {
 /// else in `answers` (a question missing, twice or unknown, an option that
 /// is not that question's, several options for a question that takes one,
 /// an entry with neither options nor text) is refused `option_gone` before
-/// any key.
+/// any key. Where the source answers by a message instead of keys (Codex's
+/// queued questions after their turn ended, 03.03 §9), a question missing or
+/// without options and text is left out, and an answer that leaves out
+/// every question is refused `option_gone`. Such a request's `dismiss`
+/// option (`Request.lapsed`) puts it away; nothing reaches the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestAnswer {
     pub request_id: RequestId,

@@ -167,32 +167,61 @@ fn split_agent_message(text: &str) -> (Option<String>, Option<String>, String) {
 }
 
 /// Codex 0.172's answer to an asynchronous question, as the user message
-/// it sends (observed; `async_question_reply.rs` at
+/// it sends (observed 0.172 and 0.177.3; `async_question_reply.rs` at
 /// `rust-v0.172.0`): `<send_user_message_question_reply>` + JSON
 /// `[{"answer", "question", "questionItemId"}]` + the closing tag,
 /// optionally after the IDE context prefix; the item id is the JSON text
-/// `["request_user_input_async","<call id>",<index>]`. Returns (call id,
-/// index, question, answer) per reply.
+/// `["request_user_input_async","<call id>",<index>]`. One envelope per
+/// message from Codex (observed 0.177.3: one answer each); several,
+/// separated by white space, from Yahui ([`async_reply_message`]). Returns
+/// (call id, index, question, answer) per reply.
 fn async_replies(text: &str) -> Option<Vec<(String, usize, String, String)>> {
     let mut t = text.trim();
     if t.starts_with("# Context from my IDE setup:\n") {
         t = t.rsplit_once("\n## My request for Codex:\n")?.1.trim();
     }
-    let json = t.strip_prefix("<send_user_message_question_reply>")?.strip_suffix("</send_user_message_question_reply>")?;
-    let v: Value = serde_json::from_str(json).ok()?;
-    let list = match v {
-        Value::Array(a) => a,
-        o @ Value::Object(_) => vec![o],
-        _ => return None,
-    };
     let mut out = Vec::new();
-    for r in list {
-        let id: Value = serde_json::from_str(r.get("questionItemId")?.as_str()?).ok()?;
-        let call = id.get(1)?.as_str()?.to_owned();
-        let index = id.get(2)?.as_u64()? as usize;
-        out.push((call, index, r.get("question")?.as_str()?.to_owned(), r.get("answer")?.as_str()?.to_owned()));
+    while !t.is_empty() {
+        let (json, rest) = t.strip_prefix(REPLY_OPEN)?.split_once(REPLY_CLOSE)?;
+        t = rest.trim_start();
+        let v: Value = serde_json::from_str(json).ok()?;
+        let list = match v {
+            Value::Array(a) => a,
+            o @ Value::Object(_) => vec![o],
+            _ => return None,
+        };
+        for r in list {
+            let id: Value = serde_json::from_str(r.get("questionItemId")?.as_str()?).ok()?;
+            let call = id.get(1)?.as_str()?.to_owned();
+            let index = id.get(2)?.as_u64()? as usize;
+            out.push((call, index, r.get("question")?.as_str()?.to_owned(), r.get("answer")?.as_str()?.to_owned()));
+        }
     }
     (!out.is_empty()).then_some(out)
+}
+
+const REPLY_OPEN: &str = "<send_user_message_question_reply>";
+const REPLY_CLOSE: &str = "</send_user_message_question_reply>";
+
+/// The answers to asynchronous questions as one ordinary message, for
+/// questions Codex no longer holds (it drops a turn's queued questions when
+/// the turn ends): one envelope per answer, each as Codex writes the one it
+/// sends for an answer given in its editor (observed 0.177.3:
+/// `<send_user_message_question_reply>`, a line with
+/// `[{"answer","question","questionItemId"}]`, the closing tag), separated
+/// by an empty line. `replies`: (the question call's item, the question's
+/// id, its text, the answer), as this reader gives them
+/// (`ToolDisplay::Question`). None for an id this reader did not make.
+pub fn async_reply_message(replies: &[(&ItemId, &QuestionId, &str, &str)]) -> Option<String> {
+    let mut blocks = Vec::new();
+    for (call, qid, question, answer) in replies {
+        let call = call.as_str().strip_prefix("t:")?;
+        let index: u64 = qid.as_str().strip_prefix('q')?.parse().ok()?;
+        let item = serde_json::json!(["request_user_input_async", call, index]).to_string();
+        let body = serde_json::json!([{"answer": answer, "question": question, "questionItemId": item}]);
+        blocks.push(format!("{REPLY_OPEN}\n{body}\n{REPLY_CLOSE}"));
+    }
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
 }
 
 /// A goal's status word as Codex writes it: lower-case single words

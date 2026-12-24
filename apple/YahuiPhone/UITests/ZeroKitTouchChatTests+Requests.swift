@@ -206,6 +206,137 @@ extension ZeroKitTouchChatTests {
         }
     }
 
+    // MARK: A request the agent dropped (`lapsed`): its sentence, Submit and Dismiss
+
+    /// The sentence a lapsed card draws, as the element carrying it.
+    func lapseSentence(in container: XCUIElement? = nil) -> XCUIElement {
+        let all = app.descendants(matching: .any).matching(identifier: "request.lapsed").allElementsBoundByIndex
+        guard let c = container?.frame else { return all.first ?? el("request.lapsed") }
+        return all.first { c.contains($0.frame) } ?? el("request.lapsed")
+    }
+
+    /// `e` lies whole inside `box` (not cut by its edge or the screen's).
+    func assertWhole(_ e: XCUIElement, in box: CGRect, _ what: String) {
+        let f = e.frame
+        XCTAssertTrue(box.insetBy(dx: -0.5, dy: -0.5).contains(f), "\(what) whole in its card: \(f) in \(box)")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(f), "\(what) on the screen: \(f)")
+    }
+
+    func testRequestLapsedQuestionSubmittedFromTheDock() {
+        openRequests("lapsed")
+        let dock = el("request.dock").frame
+        let sentence = wait(lapseSentence(), 5, "the lapsed sentence")
+        XCTAssertTrue(sentence.label.hasSuffix("dropped this question when its turn ended. An answer is sent as a message."), sentence.label)
+        XCTAssertTrue(app.staticTexts["Claude asked"].exists, "the kicker: the agent asked, it no longer asks")
+        XCTAssertFalse(app.staticTexts["Claude is asking"].exists, "not \"is asking\"")
+        assertWhole(sentence, in: dock, "the sentence")
+        // Two lines at a phone's width: drawn whole, not cut to one with an ellipsis.
+        XCTAssertGreaterThan(sentence.frame.height, 30, "the sentence wraps, not cut short")
+        let dismiss = el("request.option.dismiss"), submit = el("request.submit")
+        for (b, what) in [(dismiss, "Dismiss"), (submit, "Submit")] {
+            XCTAssertTrue(b.isHittable, what)
+            XCTAssertGreaterThanOrEqual(b.frame.height, 44, "\(what) finger sized")
+            assertWhole(b, in: dock, what)
+        }
+        XCTAssertFalse(submit.isEnabled, "Submit waits for a choice")
+        XCTAssertTrue(dismiss.isEnabled, "Dismiss is always there")
+        XCTAssertLessThanOrEqual(dock.maxY, el("composer.box").frame.minY + 1, "the dock over the message box")
+        shot("request-lapsed-dock-light")
+        el("request.q.call_1/q1.o2").tap()
+        XCTAssertTrue(waitFor(2) { submit.isEnabled }, "a choice enables Submit")
+        shot("request-lapsed-chosen-light")
+        submit.tap()
+        let a = sentAnswer()
+        XCTAssertEqual(a?["request"] as? String, "lapsed")
+        XCTAssertEqual(a?["option"] as? String, "submit")
+        let answers = a?["answers"] as? [[String: Any]] ?? []
+        XCTAssertEqual(answers.map { $0["question"] as? String }, ["call_1/q1"])
+        XCTAssertEqual(answers.first?["options"] as? [String], ["o2"])
+        XCTAssertTrue(waitFor(5) { !self.el("request.dock").exists }, "the request left")
+    }
+
+    func testRequestLapsedQuestionDismissedFromTheDock() {
+        openRequests("lapsed")
+        el("request.option.dismiss").tap()
+        let a = sentAnswer()
+        XCTAssertEqual(a?["request"] as? String, "lapsed")
+        XCTAssertEqual(a?["option"] as? String, "dismiss")
+        XCTAssertEqual((a?["answers"] as? [Any])?.count, 0, "nothing answered")
+        XCTAssertTrue(a?["text"] is NSNull, "no text")
+        XCTAssertTrue(waitFor(5) { !self.el("request.dock").exists }, "the request left")
+    }
+
+    /// Four questions: the dock shows the sentence, the first question, Dismiss and Answer; the sheet shows the
+    /// sentence; two of four answered (a choice, a typed note with the keyboard up) and sent: a lapsed form goes with
+    /// the questions answered.
+    func testRequestLapsedFormPartlyAnsweredInTheSheet() {
+        openRequests("lapsedform")
+        let dock = el("request.dock").frame
+        let sentence = wait(lapseSentence(), 5, "the lapsed sentence")
+        XCTAssertTrue(sentence.label.hasSuffix("dropped these questions when its turn ended. An answer is sent as a message."), sentence.label)
+        assertWhole(sentence, in: dock, "the sentence")
+        XCTAssertTrue(app.staticTexts["Which colour should the banner use?"].exists, "the first question")
+        let dismiss = el("request.option.dismiss"), open = el("request.open")
+        for (b, what) in [(dismiss, "Dismiss"), (open, "Answer")] {
+            XCTAssertTrue(b.isHittable, what)
+            XCTAssertGreaterThanOrEqual(b.frame.height, 44, "\(what) finger sized")
+            assertWhole(b, in: dock, what)
+        }
+        XCTAssertEqual(open.label, "Answer")
+        XCTAssertLessThanOrEqual(dock.maxY, el("composer.box").frame.minY + 1, "the dock over the message box")
+        shot("request-lapsedform-dock-light")
+        open.tap()
+        let sheet = wait(el("request.sheet"), 5, "the sheet")
+        Thread.sleep(forTimeInterval: 0.6)
+        let inSheet = lapseSentence(in: sheet)
+        XCTAssertTrue(sheet.frame.contains(inSheet.frame) && inSheet.isHittable, "the sentence in the sheet: \(inSheet.frame) in \(sheet.frame)")
+        shot("request-lapsedform-sheet-light")
+        el("request.q.call_2/q1.o2").tap()
+        let note = wait(el("request.other.call_2/q4"), 5, "the note's entry")
+        if !note.isHittable { sheet.swipeUp(velocity: .slow) }
+        note.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the keyboard comes up for it")
+        note.typeText("round corners")
+        shot("request-lapsedform-sheet-keyboard-light")
+        let submit = el("request.sheet.submit")
+        XCTAssertTrue(submit.isHittable, "Submit in the bar with the keyboard up")
+        // A lapsed form is sent with the questions answered: two of four.
+        submit.tap()
+        let a = sentAnswer()
+        XCTAssertEqual(a?["request"] as? String, "lapsedform")
+        XCTAssertEqual(a?["option"] as? String, "submit")
+        let answers = a?["answers"] as? [[String: Any]] ?? []
+        XCTAssertEqual(answers.map { $0["question"] as? String }, ["call_2/q1", "call_2/q4"])
+        XCTAssertEqual(answers.first?["options"] as? [String], ["o2"])
+        XCTAssertEqual(answers.last?["options"] as? [String], [])
+        XCTAssertEqual(answers.last?["text"] as? String, "round corners")
+        XCTAssertTrue(waitFor(5) { !self.el("request.sheet").exists && !self.el("request.dock").exists }, "the sheet and the dock leave")
+    }
+
+    func testRequestLapsedFormDismissedFromTheDock() {
+        openRequests("lapsedform")
+        el("request.option.dismiss").tap()
+        let a = sentAnswer()
+        XCTAssertEqual(a?["request"] as? String, "lapsedform")
+        XCTAssertEqual(a?["option"] as? String, "dismiss")
+        XCTAssertEqual((a?["answers"] as? [Any])?.count, 0, "nothing answered")
+        XCTAssertFalse(el("request.sheet").exists, "no sheet on the way")
+        XCTAssertTrue(waitFor(5) { !self.el("request.dock").exists }, "the request left")
+    }
+
+    /// The lapsed cards in dark: the question in the dock, the form in the dock and in its sheet.
+    func testRequestLapsedPicturesDark() {
+        openRequests("lapsed", theme: "dark")
+        shot("request-lapsed-dock-dark")
+        app.terminate()
+        openRequests("lapsedform", theme: "dark")
+        shot("request-lapsedform-dock-dark")
+        el("request.open").tap()
+        wait(el("request.sheet"), 5, "the sheet")
+        Thread.sleep(forTimeInterval: 0.6)
+        shot("request-lapsedform-sheet-dark")
+    }
+
     /// Each kind in dark: the dock, the plan sheet, the questions sheet, the entry with the keyboard up, the address.
     func testRequestPicturesDark() {
         openRequests("plan,url", theme: "dark")

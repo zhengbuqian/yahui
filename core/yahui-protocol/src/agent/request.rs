@@ -61,7 +61,21 @@ open_enum! {
         Skip => "skip",
         Decline => "decline",
         Cancel => "cancel",
+        /// Puts away a request the agent no longer holds (`Request.lapsed`):
+        /// answered alone, with no answers; nothing reaches the agent, and
+        /// the source no longer offers the request.
+        Dismiss => "dismiss",
         Other => "other",
+    }
+}
+
+open_enum! {
+    /// Why the source still offers a request the agent itself no longer
+    /// holds (`Request.lapsed`).
+    pub enum LapseReason {
+        /// The agent dropped the question when its turn ended (Codex's
+        /// queued questions); an answer is sent as an ordinary message.
+        TurnEnded => "turn_ended",
     }
 }
 
@@ -78,8 +92,8 @@ open_enum! {
         /// where the question is `multi_select`; and `text` where the
         /// question `allows_text` and the request `types_text`), and
         /// `option_id` is the request's `submit` option. Another option of
-        /// the request (kind `decline`: Claude Code's "Chat about this")
-        /// is answered alone, with no `answers`.
+        /// the request (kind `decline`: Claude Code's "Chat about this";
+        /// `dismiss`) is answered alone, with no `answers`.
         Questions => "questions",
     }
 }
@@ -249,6 +263,12 @@ pub struct Request {
     /// `unknown_dialog`, `selection_unreadable`, `no_options`, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_detail: Option<String>,
+    /// Present when the agent no longer holds this request while the source
+    /// still offers it: why (`turn_ended`). Such a request also offers a
+    /// `dismiss` option beside its own. Absent on every request the agent
+    /// holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lapsed: Option<LapseReason>,
 }
 
 impl Request {

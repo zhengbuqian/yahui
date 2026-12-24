@@ -39,6 +39,16 @@
     "answers": [{"question_id": "q0", "option_ids": ["q0o0", "q0o1"], "text": "and a log file"}, {"question_id": "q1", "text": "Only with --debug"}]
   },
   "answer_decline": {"request_id": "rq_3", "option_id": "o4"},
+  "lapsed_request": {
+    "id": "rq_1a2b3c4d", "kind": "question", "title": "Question", "tool_call": "t:call_1",
+    "options": [{"id": "submit", "label": "Submit", "kind": "submit"}, {"id": "dismiss", "label": "Dismiss", "kind": "dismiss"}],
+    "questions": [
+      {"id": "call_1/q1", "text": "Colour — Pick a colour", "options": [{"id": "call_1/q1.o1", "label": "Red"}, {"id": "call_1/q1.o2", "label": "Blue"}], "allows_text": true},
+      {"id": "call_1/q2", "text": "Note — Anything to add?", "allows_text": true}
+    ],
+    "types_text": true, "answer_by": "questions", "blocking": false, "lapsed": "turn_ended"
+  },
+  "answer_dismiss": {"request_id": "rq_1a2b3c4d", "option_id": "dismiss"},
   "answer_sent": {
     "id": "cmd-answer-1", "kind": "request.answer", "state": "submitted",
     "created_at": "2026-11-26T10:00:02Z", "dispatch_deadline": "2026-11-26T10:00:07Z", "updated_at": "2026-11-26T10:00:02Z",

@@ -86,6 +86,18 @@
     input_unreadable: "Answer in the terminal: Yahui can't tell whether {agent}'s input box is empty",
   };
 
+  /** `lapsed`: why the agent no longer holds a request the source still offers, said above its questions
+   *  (`{what}`: "this question", or "these questions" for several). An unknown code gets the generic sentence. */
+  const LAPSED = {
+    turn_ended: '{agent} dropped {what} when its turn ended. An answer is sent as a message.',
+  };
+  const LAPSED_GENERIC = '{agent} no longer holds {what}. An answer is sent as a message.';
+  function lapse(r, agent) {
+    if (!r.lapsed) return null;
+    const what = (r.questions || []).length > 1 ? 'these questions' : 'this question';
+    return (LAPSED[r.lapsed] || LAPSED_GENERIC).replace(/\{agent\}/g, agent || 'The agent').replace(/\{what\}/g, what);
+  }
+
   function words(code, agent, fallback) {
     const w = REASONS[code];
     return (w || fallback || code || '').replace(/\{agent\}/g, agent || 'The agent');
@@ -106,15 +118,15 @@
     trust: 'Trust', yolo_confirm: 'YOLO mode', update: 'Update',
   };
 
-  /** How an option reads: primary (the first allow/submit), danger (deny, reject), quiet (cancel, skip), plain.
+  /** How an option reads: primary (the first allow/submit), danger (deny, reject), quiet (cancel, skip, dismiss), plain.
    *  On a question (request kind `question`), declining is no danger: it ends the agent's questions without
    *  answers and lets the user talk ("Chat about this"), so it reads quiet, as Cancel and Skip do. An option
    *  chosen only in the terminal (`in_terminal`) answers nothing from here: never primary. */
   function tone(o, i, options, requestKind) {
     if (/^decline/.test(o.kind || '') && requestKind === 'question') return 'quiet';
     if (/^reject|^decline/.test(o.kind || '')) return 'danger';
-    if (o.kind === 'cancel' || o.kind === 'skip') return 'quiet';
-    const first = options.findIndex(x => x.in_terminal !== true && !/^reject|^decline|^cancel$|^skip$/.test(x.kind || ''));
+    if (o.kind === 'cancel' || o.kind === 'skip' || o.kind === 'dismiss') return 'quiet';
+    const first = options.findIndex(x => x.in_terminal !== true && !/^reject|^decline|^cancel$|^skip$|^dismiss$/.test(x.kind || ''));
     return i === first ? 'primary' : '';
   }
 
@@ -192,13 +204,16 @@
                hidden: q.secret_unknown === true };
     });
     const sub = (r.options || []).find(o => o.kind === 'submit') || (r.options || [])[0] || null;
-    const complete = questions.length > 0 && questions.every(q => q.answered);
+    // A request the agent dropped (`lapsed`) goes with the questions answered, once there is one (the source sends
+    // them as one message and leaves the others out); one it holds waits for every question.
+    const answered = questions.filter(q => q.answered);
+    const complete = answered.length > 0 && (!!r.lapsed || answered.length === questions.length);
     const words = q => [...q.options.filter(o => o.on).map(o => o.label), ...(q.said != null ? [typedWords(q.said, q.hidden)] : [])].join(', ');
     const submit = {
-      disabled: off || !complete || !sub, why: complete ? '' : 'Answer every question',
+      disabled: off || !complete || !sub, why: complete ? '' : r.lapsed ? 'Answer a question' : 'Answer every question',
       option: sub ? sub.id : null, label: sub ? sub.label : 'Submit',
-      answers: complete ? questions.map(q => Object.assign({ question_id: q.id, option_ids: q.chosen.slice() }, q.said != null ? { text: q.said } : {})) : null,
-      summary: complete ? questions.map(words).join(' · ') : null,
+      answers: complete ? answered.map(q => Object.assign({ question_id: q.id, option_ids: q.chosen.slice() }, q.said != null ? { text: q.said } : {})) : null,
+      summary: complete ? answered.map(words).join(' · ') : null,
     };
     return { questions, submit };
   }
@@ -267,13 +282,16 @@
     const needsText = typed != null && !typed.trim();
     return {
       id: r.id, kind: r.kind,
-      kicker: (KICKER[r.kind] || r.kind).replace(/\{agent\}/g, env.agentName || 'The agent'),
+      // The agent no longer asks a question it dropped (`lapsed`): it asked.
+      kicker: (r.lapsed && KICKER[r.kind] === '{agent} is asking' ? '{agent} asked' : KICKER[r.kind] || r.kind).replace(/\{agent\}/g, env.agentName || 'The agent'),
       title: r.title || null,
       // Only when the source gives one (03.03 §6): the time left, on the option it then chooses, else on the card.
       deadline: r.deadline || null,
       // `blocking: false`: the agent keeps working while it waits (an asynchronous question).
       blocking: r.blocking !== false,
       requester: r.requester && r.requester.name || null,
+      // `lapsed`: the agent no longer holds the request; one sentence above its questions.
+      lapsed: lapse(r, env.agentName),
       flat: !!a.flat, why: a.ok ? null : a.why, terminal: !a.ok && a.terminal !== false,
       // The reason's code when it has no words of its own (shown small, so it can be reported).
       code: a.ok ? null : a.code || null,
@@ -408,7 +426,7 @@
     return { view: 'start', holds: true, ready, final: false, text: ready ? agent || 'The agent' : `Starting ${agent || 'the agent'}…` };
   }
 
-  const api = { card, reduce, words, inTerminal, composerHint, helpsInTerminal, asking, answerability, firstLine, launchView, refusalWords, anywayWords, shortVersion, REASONS, IN_TERMINAL, TERMINAL_HELPS, SETTLE_LINGER, CONFIRM_WAIT };
+  const api = { card, reduce, words, inTerminal, lapse, composerHint, helpsInTerminal, asking, answerability, firstLine, launchView, refusalWords, anywayWords, shortVersion, REASONS, IN_TERMINAL, LAPSED, TERMINAL_HELPS, SETTLE_LINGER, CONFIRM_WAIT };
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.YahuiChatRequests = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

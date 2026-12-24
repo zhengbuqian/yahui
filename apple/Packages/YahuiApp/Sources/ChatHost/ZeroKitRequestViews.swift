@@ -109,13 +109,21 @@ struct ZeroKitRequestSubject: View {
     /// The subject has something to show (`plan`: its plan row is drawn); a card leaves its place out otherwise, so
     /// no empty band stands above the form (a question's own text is in its form).
     static func shows(_ r: ZeroKitRequestForm.Request, _ requests: ZeroKitRequests, plan: Bool) -> Bool {
-        !(r.command ?? "").isEmpty || !r.paths.isEmpty || r.url != nil
+        r.lapsed != nil || !(r.command ?? "").isEmpty || !r.paths.isEmpty || r.url != nil
             || (!(r.messageText ?? "").isEmpty && r.kind != "question") || !r.diffLines.isEmpty
             || (plan && requests.planState(r) != .none)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: metrics.gap) {
+            // The agent no longer holds the request: said first, whole, as the card's other sentences are.
+            if let lapse = ZeroKitRequestForm.lapse(request, agentName: requests.agentName) {
+                Text(lapse)
+                    .font(metrics.small)
+                    .foregroundStyle(theme.color(.secondary))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("request.lapsed")
+            }
             if let cmd = request.command, !cmd.isEmpty {
                 code {
                     Text(cmd).font(.system(size: metrics.touch ? 14 : 12, design: .monospaced)).foregroundStyle(theme.color(.text))
@@ -372,7 +380,7 @@ struct ZeroKitRequestControls: View {
                 inPlace(Button { requests.submit(request) } label: { Text(sub.label).frame(minWidth: metrics.touch ? 88 : 0) }
                     .buttonStyle(.borderedProminent).controlSize(metrics.control)
                     .disabled(busy || !Form.isComplete(request, draft))
-                    .help(Form.isComplete(request, draft) ? "Submit (↩)" : "Answer every question")
+                    .help(Form.isComplete(request, draft) ? "Submit (↩)" : Form.incompleteTip(request))
                     .accessibilityIdentifier("request.submit"))
             }
         }
@@ -467,7 +475,7 @@ struct ZeroKitRequestControls: View {
     // MARK: A card of buttons
 
     @ViewBuilder private var optionsBody: some View {
-        footRow(request.options, numbered: !metrics.touch) { EmptyView() }
+        footRow(request.options, numbered: !metrics.touch, stretch: true) { EmptyView() }
         if let t = draft.typing, let o = request.options.first(where: { $0.id == t }) {
             HStack(spacing: 8) {
                 entryField(o.description ?? "Type your answer…", text: optionText(o), key: "o:\(o.id)", id: "request.text.\(o.id)") {
@@ -489,24 +497,29 @@ struct ZeroKitRequestControls: View {
     }
 
     /// The buttons (the source's order; they go under each other where one line is too narrow), then `trailing`.
-    private func footRow<T: View>(_ options: [Form.Option], numbered: Bool = false, @ViewBuilder trailing: () -> T) -> some View {
+    /// `stretch`: under a finger the buttons share the row (a card of buttons); beside Submit they keep their size,
+    /// so none looks louder than Submit.
+    private func footRow<T: View>(_ options: [Form.Option], numbered: Bool = false, stretch: Bool = false,
+                                  @ViewBuilder trailing: () -> T) -> some View {
         let t = trailing()
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                ForEach(Array(options.enumerated()), id: \.element.id) { i, o in optionButton(o, number: numbered ? i + 1 : nil) }
+                ForEach(Array(options.enumerated()), id: \.element.id) { i, o in
+                    optionButton(o, number: numbered ? i + 1 : nil, stretch: stretch)
+                }
                 Spacer(minLength: 0)
                 t
             }
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(options.enumerated()), id: \.element.id) { i, o in
-                    optionButton(o, number: numbered ? i + 1 : nil).frame(maxWidth: .infinity, alignment: .leading)
+                    optionButton(o, number: numbered ? i + 1 : nil, stretch: stretch).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 HStack { Spacer(minLength: 0); t }
             }
         }
     }
 
-    private func optionButton(_ o: Form.Option, number: Int?) -> some View {
+    private func optionButton(_ o: Form.Option, number: Int?, stretch: Bool) -> some View {
         let tone = Form.tone(request, o)
         let terminal = Form.opensTerminal(request, o)
         // Pressed, its answer on its way: a spinner in place of its label, in the same size.
@@ -521,7 +534,7 @@ struct ZeroKitRequestControls: View {
         }
         .opacity(sends ? 0 : 1)
         .overlay { if sends { ProgressView().controlSize(metrics.touch ? .small : .mini) } }
-        .frame(maxWidth: metrics.touch ? .infinity : nil)
+        .frame(minWidth: metrics.touch && !stretch ? 88 : nil, maxWidth: metrics.touch && stretch ? .infinity : nil)
         return Group {
             switch tone {
             case .primary: Button { requests.press(request, o) } label: { label }.buttonStyle(.borderedProminent)
@@ -655,6 +668,64 @@ struct ZeroKitRequestControls: View {
             .onSubmit(onReturn)
             .disabled(busy)
             .accessibilityIdentifier(id)
+    }
+}
+
+/// Touch: a form that wants a sheet, drawn in the dock as what it asks, how far the answers are and the button that
+/// opens the sheet; an option that puts the card away (`dismiss`) is a quiet button beside it, pressed from here.
+struct ZeroKitRequestSummary: View {
+    typealias Form = ZeroKitRequestForm
+    let request: Form.Request
+    let requests: ZeroKitRequests
+    let theme: Theme
+
+    var body: some View {
+        let r = request
+        let d = requests.draft(r.id)
+        let answered = r.questions.filter { Form.answer(r, $0, d) != nil }.count
+        let what = VStack(alignment: .leading, spacing: 2) {
+            Text(r.questions.first?.text ?? r.title).font(.body.weight(.medium)).foregroundStyle(theme.color(.text)).lineLimit(2)
+            if r.questions.count > 1 {
+                Text("\(answered) of \(r.questions.count) answered").font(.footnote).foregroundStyle(theme.color(.secondary))
+            }
+        }
+        let dismiss = Form.dismissOptions(r)
+        VStack(alignment: .leading, spacing: 6) {
+            if dismiss.isEmpty {
+                HStack(spacing: 10) { what; Spacer(minLength: 6); open(answered) }
+            } else {
+                // Two buttons do not fit beside the question at a phone's width: they go under it.
+                what
+                HStack(spacing: 10) {
+                    ForEach(dismiss) { o in
+                        Button { requests.press(r, o) } label: { Text(o.label).frame(minWidth: 72) }
+                            .buttonStyle(.bordered).controlSize(.large)
+                            .disabled(requests.busy)
+                            .accessibilityIdentifier("request.option.\(o.id)")
+                    }
+                    Spacer(minLength: 6)
+                    open(answered)
+                }
+            }
+            if let status = requests.status(r), !status.inFlight {
+                ZeroKitRequestStatusLine(status: status, theme: theme, metrics: ZeroKitRequestMetrics(touch: true))
+            }
+        }
+    }
+
+    /// The button to the sheet; with its answer on its way, the mark in its place.
+    @ViewBuilder private func open(_ answered: Int) -> some View {
+        let open = Button { requests.sheet = request.id } label: { Text(answered > 0 ? "Continue" : "Answer").frame(minWidth: 72) }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            .accessibilityIdentifier("request.open")
+        if requests.sending(request) != nil, let status = requests.status(request) {
+            open.opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                .overlay(alignment: .trailing) {
+                    ZeroKitRequestPendingMark(words: true, label: status.text, theme: theme, metrics: ZeroKitRequestMetrics(touch: true))
+                }
+        } else {
+            open
+        }
     }
 }
 

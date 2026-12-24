@@ -12,7 +12,8 @@
 // button (Enter on a choice chooses it and goes on). Choices survive the
 // card being drawn again. Sending: the pending state of a question card; a
 // refusal: its reason in words. 320 px and the phone. View only: the
-// questions as text. Constructed protocol data. Chromium and WebKit.
+// questions as text. A request the agent dropped (`lapsed`): its sentence
+// and a quiet Dismiss. Constructed protocol data. Chromium and WebKit.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -564,6 +565,44 @@ for (const engine of ['chromium', 'webkit']) {
         assert.deepEqual(t.errors, []);
       } finally { await t.browser.close(); }
     }
+  });
+
+  test(`${engine}: a request the agent dropped says so above its first question, asked and not live; Dismiss is quiet beside Submit and sends its option alone`, opts, async () => {
+    const lapsed = together({lapsed: 'turn_ended', options: [{id: 'submit', label: 'Submit answers', kind: 'submit'}, {id: 'dismiss', label: 'Dismiss', kind: 'dismiss'}]});
+    for (const phone of [false, true]) {
+      const t = await setUp(engine, {phone, request: lapsed});
+      try {
+        const line = t.card.locator('.rq-lapsed');
+        assert.equal(await line.count(), 1);
+        assert.equal((await line.innerText()).trim(), 'Claude Code dropped these questions when its turn ended. An answer is sent as a message.');
+        const [lb, qb] = await Promise.all([line.boundingBox(), t.card.locator('.yx-q').first().boundingBox()]);
+        assert.ok(lb.y + lb.height <= qb.y, 'above the first question');
+        // The agent no longer holds it: it asked, and the card is not marked live.
+        assert.match(await t.card.locator('.yx-kicker').innerText(), /Claude Code asked/);
+        assert.equal(await t.card.locator('.yx-kicker .yx-steps').count(), 0, 'no "live" mark');
+        const d = t.card.locator('[data-act="answer"][data-opt="dismiss"]');
+        assert.equal(await d.count(), 1);
+        assert.equal((await d.innerText()).trim(), 'Dismiss');
+        assert.ok(/\bquiet\b/.test(await d.getAttribute('class')), 'quiet, not the primary');
+        assert.ok(/\bprimary\b/.test(await t.submit.getAttribute('class')));
+        const [db, sb] = await Promise.all([d.boundingBox(), t.submit.boundingBox()]);
+        assert.ok(Math.abs((db.y + db.height / 2) - (sb.y + sb.height / 2)) < 2 && db.x < sb.x, 'beside Submit, before it');
+        if (phone) assert.ok(db.height >= 44 && db.width >= 44, `a finger's size: ${db.width}x${db.height}`);
+        assert.equal(await t.submit.isDisabled(), true, 'Submit keeps its rule');
+        assert.equal(await d.isDisabled(), false, 'nothing needs choosing first');
+        if (process.env.YAHUI_REQUEST_SHOTS_DIR) await t.card.screenshot({path: `${process.env.YAHUI_REQUEST_SHOTS_DIR}/page-lapsed-${engine}${phone ? '-phone' : ''}.png`});
+        await d.click(); await t.frame();
+        assert.deepEqual(answers(t), [{type: 'answer', requestId: 'rq_all', optionId: 'dismiss'}]);
+        assert.ok(await d.isDisabled() && await t.submit.isDisabled(), 'on its way: the card is held');
+        assert.deepEqual(t.errors, []);
+      } finally { await t.browser.close(); }
+    }
+    const t = await setUp(engine);
+    try {
+      assert.equal(await t.card.locator('.rq-lapsed').count(), 0, 'a request the agent holds says nothing');
+      assert.equal(await t.card.locator('.yx-kicker .yx-steps').count(), 1, 'one the agent holds is marked live');
+      assert.equal(await t.card.locator('[data-act="answer"]').count(), 0);
+    } finally { await t.browser.close(); }
   });
 
   test(`${engine}: while it is sent the entries, checkboxes and the decline are held; view only: no entry or checkbox, the choices as text`, opts, async () => {

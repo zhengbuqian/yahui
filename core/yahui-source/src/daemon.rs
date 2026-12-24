@@ -166,6 +166,10 @@ pub async fn run(cfg: DaemonConfig) -> Result<(), DaemonError> {
     if source_cfg.agent.unheld_file.is_none() {
         source_cfg.agent.unheld_file = Some(store.unheld_file());
     }
+    // And the lapsed requests the user dismissed.
+    if source_cfg.agent.dismissed_file.is_none() {
+        source_cfg.agent.dismissed_file = Some(store.dismissed_file());
+    }
     // Workspace Groups live in the state store, never in the cache.
     if source_cfg.groups_file.is_none() {
         source_cfg.groups_file = Some(store.groups_file());

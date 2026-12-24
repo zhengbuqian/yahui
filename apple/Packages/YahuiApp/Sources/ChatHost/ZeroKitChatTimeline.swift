@@ -742,6 +742,9 @@ public final class ZeroKitChatTimeline {
         public let defaultOption: String?
         public let unavailable: String?
         public let unavailableDetail: String?
+        /// `lapsed`: the agent no longer holds this request while the source still offers it (an open code; the card
+        /// says so in one sentence).
+        public let lapsed: String?
         public let typesText: Bool
         public let answerBy: String?
         public let blocking: Bool
@@ -766,6 +769,7 @@ public final class ZeroKitChatTimeline {
             defaultOption: String? = nil,
             unavailable: String? = nil,
             unavailableDetail: String? = nil,
+            lapsed: String? = nil,
             typesText: Bool = false,
             answerBy: String? = nil,
             blocking: Bool = true,
@@ -789,6 +793,7 @@ public final class ZeroKitChatTimeline {
             self.defaultOption = defaultOption
             self.unavailable = unavailable
             self.unavailableDetail = unavailableDetail
+            self.lapsed = lapsed
             self.typesText = typesText
             self.answerBy = answerBy
             self.blocking = blocking
@@ -2250,6 +2255,7 @@ public final class ZeroKitChatTimeline {
             defaultOption: r["default_option"] as? String,
             unavailable: r["unavailable"] as? String,
             unavailableDetail: r["unavailable_detail"] as? String,
+            lapsed: (r["lapsed"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             typesText: r["types_text"] as? Bool ?? false,
             answerBy: r["answer_by"] as? String,
             blocking: r["blocking"] as? Bool ?? true,

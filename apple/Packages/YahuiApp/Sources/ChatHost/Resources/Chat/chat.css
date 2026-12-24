@@ -237,6 +237,8 @@ body:not(.sa-beside) #child .sa-panel:not([data-input="touch"] .kf-pane *) { bac
 .yx-card.req { margin-bottom: 8px; }
 .yx-card.req .yx-actions { margin-top: 10px; }
 .yx-card.req .rq-msg { white-space: pre-line; }
+/* A request the agent dropped: its sentence stands apart from the first question under it. */
+.yx-card.req .rq-lapsed { margin-bottom: 10px; }
 .yx-card.req .yx-btn { height: auto; min-height: 28px; padding: 4px 12px; text-align: left; }
 /* A long label wraps inside the card (a narrow pane): the button is never wider than the card's row. */
 .yx-card.req .yx-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
