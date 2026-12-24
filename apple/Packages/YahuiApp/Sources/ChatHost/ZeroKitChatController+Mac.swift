@@ -189,6 +189,8 @@ extension ZeroKitChatController {
             }
         }
 
+        // Every press on the text starts a new selection (or ends the one there was).
+        textSelectionDidChange()
         guard let atlas = lastAtlas else {
             textSelection.clear()
             return false
@@ -239,6 +241,7 @@ extension ZeroKitChatController {
         }
         if isSelectingText, let atlas = lastAtlas, let target = textSelection.nearestTextPoint(to: pointPt) {
             textSelection.updateDrag(at: target, atlas: atlas)
+            textSelectionDidChange()
             requestRender()
         }
     }
@@ -554,14 +557,15 @@ extension ZeroKitChatController {
     public func contextMenu(at pointPt: CGPoint, hit: HitRegion?, defaultMenu: NSMenu?) -> NSMenu? {
         hideHoverTip()
         let menu = NSMenu(title: "Chat")
-        let useMarkdown = model?.preferences.copyMarkdown ?? true
+        let useMarkdown = copiesMarkdown
         if let hit, let raw = actionLinks[hit.id] {
             for item in linkMenuItems(raw, in: menu) { menu.addItem(item) }
             menu.addItem(.separator())
         }
         if textSelection.hasSelection {
-            let copySel = NSMenuItem(title: "Copy", action: #selector(ZeroKitCanvasView.copy(_:)), keyEquivalent: "")
-            copySel.target = canvasView
+            // The menu's Copy copies in the setting's format; only the shortcut alternates (`copyReadOnlySelection`).
+            let copySel = NSMenuItem(title: "Copy", action: #selector(ZeroKitChatMenuTarget.copySelection(_:)), keyEquivalent: "")
+            copySel.target = menuTarget
             menu.addItem(copySel)
 
             if useMarkdown {
@@ -634,6 +638,11 @@ extension ZeroKitChatController {
 @MainActor final class ZeroKitChatMenuTarget: NSObject {
     weak var controller: ZeroKitChatController?
     init(controller: ZeroKitChatController) { self.controller = controller }
+
+    @objc func copySelection(_ sender: NSMenuItem) {
+        guard let controller else { return }
+        _ = controller.copySelection(markdown: controller.copiesMarkdown)
+    }
 
     @objc func copyPlainSelection(_ sender: NSMenuItem) {
         _ = controller?.copySelectionAsPlainText()

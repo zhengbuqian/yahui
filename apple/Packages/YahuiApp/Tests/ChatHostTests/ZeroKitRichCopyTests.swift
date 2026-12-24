@@ -63,8 +63,9 @@ struct ZeroKitRichCopyTests {
         #expect(html.contains(#"<a href="https://example.com/docs">the docs</a>"#), "\(html)")
         #expect(html == ZeroKitRichCopy.html(fromMarkdown: text), "the HTML holds what the text holds")
 
-        // Copy with Markdown off: the text is plain, the HTML the same.
+        // Copy of a new selection with Markdown off: the text is plain, the HTML the same.
         f.model.preferences.copyMarkdown = false
+        f.controller.textSelectionDidChange()
         let plainPref = copied { #expect(f.controller.copyReadOnlySelection()) }
         #expect(plainPref.text?.contains("## ") == false && plainPref.text?.contains("Steps") == true)
         #expect(plainPref.html == html)

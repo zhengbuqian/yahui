@@ -243,6 +243,7 @@ extension ZeroKitChatController {
         if next != touchSelection {
             touchSelection = next
             touchSelectionGeneration &+= 1
+            textSelectionDidChange()
         }
         touchSelectionCheckedRows = rowsGeneration
         resolveTouchSelection()
@@ -254,6 +255,7 @@ extension ZeroKitChatController {
         guard touchSelection != nil || textSelection.hasSelection else { return }
         dropTouchSelection()
         textSelection.clear()
+        textSelectionDidChange()
         requestRender(immediateWake: true)
     }
 
@@ -262,6 +264,7 @@ extension ZeroKitChatController {
         guard touchSelection != nil else { return }
         touchSelection = nil
         touchSelectionGeneration &+= 1
+        textSelectionDidChange()
     }
 
     /// Puts the touch selection on the rows as they are now, by their ids: rows added or removed elsewhere, rows

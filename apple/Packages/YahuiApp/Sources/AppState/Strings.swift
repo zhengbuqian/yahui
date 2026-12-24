@@ -693,6 +693,8 @@ public enum L10n {
         "resources.cores": "(%@ logical cores)",
         "chat.check.hint": "Click the chat button to identify this terminal’s session; clear any draft or dialog first. A new session has to get its first message in the terminal before it can be identified.",
         "chat.check.failed": "The session could not be identified. Clear any draft or dialog in the terminal and try again.",
+        "chat.copied.markdown": "Copied as Markdown",
+        "chat.copied.plain": "Copied as Plain Text",
         "chat.unbound.theAgent": "The agent",
         "chat.unbound.unsupported": "No chat for %@ yet: Yahui does not read its conversations. Use the terminal.",
         "chat.unbound.awaiting": "%@ has not written its conversation yet, so Yahui cannot tell which one it is.",

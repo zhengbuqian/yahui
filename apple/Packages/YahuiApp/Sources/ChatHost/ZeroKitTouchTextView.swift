@@ -223,11 +223,17 @@ final class ZeroKitTouchTextView: UIView, UITextInput, UITextInteractionDelegate
         addCopyItems(to: builder)
     }
 
-    /// Copies as the Mac copies the same range (`copyReadOnlySelection`).
+    /// Copies as the Mac copies the same range. ⌘C on a hardware keyboard arrives with its key command as the
+    /// sender and is the copy shortcut, which alternates the format on the same selection (`copyReadOnlySelection`);
+    /// the edit menu's Copy copies in the setting's format.
     override func copy(_ sender: Any?) {
         guard let chat else { return }
         chat.resolveTouchSelection()
-        _ = chat.copyReadOnlySelection()
+        if sender is UIKeyCommand {
+            _ = chat.copyReadOnlySelection()
+        } else {
+            _ = chat.copySelection(markdown: chat.copiesMarkdown)
+        }
         #if DEBUG
         lastCopied = UIPasteboard.general.string
         #endif

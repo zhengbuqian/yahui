@@ -604,6 +604,11 @@ import simd
     var interactiveHitIds: Set<String> = []
     var lastHoverID: String?
     private var copiedButtonID: String?
+    /// The copy shortcut's presses on the selection and the pill they show (`ZeroKitCopyCycle`, `ZeroKitCopyPill`).
+    var copyCycle = ZeroKitCopyCycle()
+    var copyPill: ZeroKitCopyPill?
+    var drawnCopyPill: (text: String, rectPt: CGRect, opacity: Float)?
+    var copyPillWake: DispatchWorkItem?
     private var copiedButtonUntil: CFTimeInterval = 0
     /// The meta lines under messages (`ZeroKitChatController+MetaLine`): the message whose line the pointer shows in
     /// this frame, the lines drawn in the last frame, each line's fade, the area rows are drawn in, the region with
@@ -703,6 +708,7 @@ import simd
             horizontalMaxOffsets.removeAll()
             textSelection.clear()
             dropTouchSelection()
+            textSelectionDidChange()
             anchoredRowID = nil
             anchoredRowScreenY = 0
             if let s = newSession {
@@ -776,6 +782,7 @@ import simd
             horizontalOffsets.removeAll()
             textSelection.clear()
             dropTouchSelection()
+            textSelectionDidChange()
             isAutoFollow = true
             taskDoneSeen.removeAll()
         } else if wasNearBottom {
@@ -1306,6 +1313,7 @@ import simd
             }
         }
         if metaLinesFading { active = true }
+        if copyPillFading { active = true }
 
         if wasScrollingInMotion && !isScrollingInMotion {
             let s = max(1.0, lastRenderScale)
@@ -1410,6 +1418,7 @@ import simd
 
             if showFrameRate { drawTopStatusBadge(ctx: ctx, vpRect: vpRect, palette: palette) }
             drawLatestPillIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette, hoveredID: hoveredID)
+            drawCopyPill(ctx: ctx, vpRect: vpRect, palette: palette)
             drawScrollbarIfNeeded(ctx: ctx, vpRect: vpRect, palette: palette)
             drawHoverTip(ctx: ctx, vpRect: vpRect, palette: palette, zoom: zoom)
             metaHoverArea = hoverTipArea(vpRect)
@@ -2258,14 +2267,27 @@ import simd
         return true
     }
 
-    /// Copy: the selection as Markdown (Settings › Chat › copy as Markdown) or as plain text, with its Markdown as
-    /// HTML beside it for editors that keep formatting (`ZeroKitRichCopy`).
+    /// Settings › Chat › copy as Markdown: what Copy puts first.
+    var copiesMarkdown: Bool { model?.preferences.copyMarkdown ?? true }
+
+    /// The copy shortcut: the selection in the format the selection's presses so far give (`ZeroKitCopyCycle`), and
+    /// from the second press the pill that says which.
     @discardableResult
     public func copyReadOnlySelection() -> Bool {
+        guard textSelection.hasSelection else { return false }
+        let press = copyCycle.press(preferMarkdown: copiesMarkdown)
+        guard copySelection(markdown: press.markdown) else { return false }
+        if press.announce { announceCopy(markdown: press.markdown) }
+        return true
+    }
+
+    /// Copy: the selection as Markdown or as plain text, with its Markdown as HTML beside it for editors that keep
+    /// formatting (`ZeroKitRichCopy`).
+    @discardableResult
+    func copySelection(markdown useMarkdown: Bool) -> Bool {
         guard textSelection.hasSelection,
               let a = textSelection.anchor,
               let h = textSelection.head else { return false }
-        let useMarkdown = model?.preferences.copyMarkdown ?? true
         let lo = min(a, h)
         let hi = max(a, h)
         var pieces: [String] = []
@@ -8138,12 +8160,16 @@ import simd
     /// Whether the Latest pill is drawn: the conversation is read away from its end.
     var showsLatestPill: Bool { !isDocument && !isAutoFollow && (scroll.maxOffset - scroll.offset) > 24 }
 
+    /// The top of the Latest pill: 28 tall, 10 above the bottom inset and the live rows.
+    func latestPillMinY(_ vpRect: CGRect) -> CGFloat {
+        vpRect.maxY - CGFloat(contentInsetBottom + liveSpaceAtLayout) - 28 - 10
+    }
+
     private func drawLatestPillIfNeeded(ctx: RenderContext, vpRect: CGRect, palette: ResolvedColors, hoveredID: String?) {
         guard showsLatestPill else { return }
         let label = "↓ Latest"
         let w = Float(ctx.atlas.measureWidth(text: label, role: .semibold, sizePt: 12)) + 24
-        let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: vpRect.maxY - CGFloat(contentInsetBottom + liveSpaceAtLayout) - 28 - 10,
-                          width: CGFloat(w), height: 28)
+        let pill = CGRect(x: vpRect.midX - CGFloat(w * 0.5), y: latestPillMinY(vpRect), width: CGFloat(w), height: 28)
         let isHover = hoveredID == "latest-pill"
         ctx.addSoftShadow(pill, radiusPt: 14, sigmaPt: 6, offsetYPt: 2,
                           color: SIMD4<Float>(0, 0, 0, palette.isLight ? 0.12 : 0.30),
