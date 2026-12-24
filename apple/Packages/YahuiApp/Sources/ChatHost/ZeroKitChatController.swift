@@ -4563,19 +4563,19 @@ import simd
                 rightEdge -= 8
             }
 
-            switch tc.state {
-            case "succeeded":
+            switch tc.endMark {
+            case .tick:
                 _ = ctx.drawSymbol("checkmark", centerXPt: rightEdge - 6, centerYPt: Float(headerRect.midY),
                                    pointSize: 10, role: .semibold, color: palette.success, opacity: alpha, clipPt: rowClip, layer: .cards)
                 rightEdge -= 16
-            case "failed", "rejected":
-                let failWord = tc.state == "rejected" ? "Rejected" : (tc.exitCode.map { "Failed · exit \($0)" } ?? "Failed")
-                let fw = Float(ctx.atlas.measureWidth(text: failWord, role: .medium, sizePt: 11))
+            case .word(let word, let danger):
+                let role: FontRole = danger ? .medium : .regular
+                let fw = Float(ctx.atlas.measureWidth(text: word, role: role, sizePt: 11))
                 rightEdge -= fw
-                ctx.drawText(failWord, xPt: rightEdge, lineTopPt: Float(headerRect.midY) - 7,
-                             role: .medium, sizePt: 11, color: palette.danger, opacity: alpha, clipPt: rowClip, layer: .cards)
+                ctx.drawText(word, xPt: rightEdge, lineTopPt: Float(headerRect.midY) - 7, role: role, sizePt: 11,
+                             color: danger ? palette.danger : palette.textSecondary, opacity: alpha, clipPt: rowClip, layer: .cards)
                 rightEdge -= 8
-            default:
+            case nil:
                 break
             }
 

@@ -87,7 +87,7 @@ import SwiftUI
             if on { typing = r.id } else if typing == r.id { typing = nil }
         })
         return VStack(alignment: .leading, spacing: 8) {
-            ZeroKitRequestKicker(request: r, agentName: requests.agentName, index: index, total: requests.pending.count,
+            ZeroKitRequestKicker(request: r, mode: requests.mode(r), agentName: requests.agentName, index: index, total: requests.pending.count,
                                  theme: theme, metrics: metrics)
             if ZeroKitRequestSubject.shows(r, requests, plan: true) {
                 ZeroKitRequestSubject(request: r, requests: requests, theme: theme, metrics: metrics,

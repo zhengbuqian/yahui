@@ -299,6 +299,7 @@ mod tests {
             input_below: None,
             pages: None,
             form: None,
+            ends: None,
         };
         LaunchScreen::Ask(LaunchAsk {
             kind: RequestKind::Trust,

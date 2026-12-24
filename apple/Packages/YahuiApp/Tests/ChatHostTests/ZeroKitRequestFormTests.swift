@@ -42,8 +42,8 @@ struct ZeroKitRequestFormTests {
         #expect(r.plan?.text == "# Plan\n\n1. First step\n2. Second step\n")
         #expect(r.deadline == ISO8601DateFormatter().date(from: "2026-12-01T10:05:00Z"))
         #expect(r.defaultOption == "p2")
-        #expect(Form.deadlineOption(r) == "p2")
-        #expect(Form.deadlineOption(p) == nil)
+        #expect(Form.deadlineOption(r, .options) == Form.DeadlineOption(question: nil, option: "p2"))
+        #expect(Form.deadlineOption(p, .options) == nil)
         #expect(Form.planSteps(r.plan!.text!) == 2)
     }
 
@@ -203,6 +203,42 @@ struct ZeroKitRequestFormTests {
         Form.toggle(qs.questions[0], "b", &click)
         Form.toggle(qs.questions[1], "now", &click)
         #expect(Form.key(.confirm, qs, .questions, &d) == Form.submit(qs, .questions, &click))
+    }
+
+    /// A form answered whole that counts down to a choice of its question (`default_option` names a question's option;
+    /// its only option is Submit).
+    static func counting(deadline: Bool = true, choices: Int = 3) -> String {
+        let labels = ["Circle", "Square (recommended)", "Triangle", "Hexagon", "Star", "Diamond"]
+        let opts = (1...choices).map { #"{"id":"q1.o\#($0)","label":"\#(labels[$0 - 1])"}"# }.joined(separator: ",")
+        return #"{"id":"r6","kind":"question","answer_by":"questions","types_text":true,"#
+            + (deadline ? #""deadline":"2026-12-01T10:05:00Z","# : "")
+            + #""default_option":"q1.o2","options":[{"id":"submit","label":"Submit","kind":"submit"}],"questions":[{"id":"q1","header":"Shape","text":"Which shape should the badge have?","options":["# + opts + "]}]}"
+    }
+
+    /// The countdown stands on the question's choice taken at the deadline, and the kicker then has none; where the
+    /// card draws no choices (read only, a summary) the kicker counts down. A default without a deadline draws
+    /// nothing. Before: the question's choice was never the countdown's option, so the kicker always carried it.
+    @Test func aQuestionsDefaultCountsDownOnItsChoice() throws {
+        let c = Self.chat([Self.counting()])
+        let r = try Self.request(c, "r6")
+        #expect(r.defaultOption == "q1.o2")
+        let mode = c.requests.mode(r)
+        #expect(mode == .questions)
+        #expect(Form.deadlineOption(r, mode) == Form.DeadlineOption(question: "q1", option: "q1.o2"))
+        #expect(!Form.kickerCounts(r, mode, optionsDrawn: true), "no second countdown in the kicker")
+        #expect(Form.kickerCounts(r, mode, optionsDrawn: false), "a summary of the form: the kicker counts down")
+        #expect(Form.deadlineTip(r)?.hasPrefix("Square (recommended) at ") == true)
+
+        let flat = Self.chat([Self.counting()], answerable: false)
+        let ro = try Self.request(flat, "r6")
+        let roMode = flat.requests.mode(ro)
+        #expect(Form.deadlineOption(ro, roMode) == nil, "a card read only draws no choice to carry it")
+        #expect(Form.kickerCounts(ro, roMode, optionsDrawn: true))
+
+        let none = try Self.request(Self.chat([Self.counting(deadline: false)]), "r6")
+        #expect(Form.deadlineOption(none, .questions) == nil)
+        #expect(!Form.kickerCounts(none, .questions, optionsDrawn: true) && !Form.kickerCounts(none, .questions, optionsDrawn: false))
+        #expect(Form.deadlineTip(none) == nil)
     }
 
     @Test func countdownCountsToTheDeadline() {
@@ -397,6 +433,17 @@ struct ZeroKitRequestPictureTests {
             try await Self.dock([byRef], a, "mac-dock-plan-failed-\(s)", prepare: { c in
                 c.requests.readText = { _ in throw ChatSendError(code: "busy", message: "") }
             }, after: { c in await ZeroKitRequestFormTests.until { c.requests.planState(c.requests.pending[0]) == .failed } })
+        }
+    }
+
+    /// A form that counts down to a choice of its question, light and dark; the same read only.
+    @Test func countingFormPictures() async throws {
+        let form = ZeroKitRequestFormTests.counting().replacingOccurrences(of: "2026-12-01T10:05:00Z", with: Self.due)
+        for a in [ColorScheme.light, .dark] {
+            let s = a == .light ? "light" : "dark"
+            try await Self.dock([form], a, "mac-dock-counting-form-\(s)")
+            try await Self.dock([form.replacingOccurrences(of: #""types_text":true,"#, with: #""types_text":true,"unavailable":"answer_in_terminal","#)],
+                                a, "mac-dock-counting-form-read-\(s)")
         }
     }
 

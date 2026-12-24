@@ -1260,3 +1260,26 @@ fn a_corrected_line_is_recovered_by_reading_again() {
     // The old gap is gone from this generation.
     assert_eq!(f.reread(&ItemId::from(gap_id)).unwrap(), yahui_agents::Reread::GapGone);
 }
+
+/// omp 19.8.12 with `ask.timeout`: the form not answered in time is
+/// submitted with its current values, and the result says so (as observed;
+/// CONSTRUCTED: the same structure, placeholder values). Before: an
+/// ordinary answer.
+#[test]
+fn omp_ask_auto_selected_after_its_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("2026-01-01T00-00-00-000Z_tmo.jsonl");
+    let usage = json!({"input":1,"output":1,"totalTokens":2});
+    let recs = vec![
+        json!({"type":"session","version":3,"id":"tmo","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/w"}),
+        pi_entry("message", "u1", None, json!({"message":{"role":"user","content":[{"type":"text","text":"ask me"}],"timestamp":1}})),
+        pi_entry("message", "a1", Some("u1"), json!({"message":{"role":"assistant","content":[
+            {"type":"toolCall","id":"c1","name":"ask","arguments":{"html":"<form><fieldset><legend>Pick a shape</legend><label><input type=\"radio\" name=\"shape\" value=\"Circle\"> Circle</label><label><input type=\"radio\" name=\"shape\" value=\"Square\" checked> Square (recommended)</label></fieldset></form>"}}],
+            "provider":"p","model":"m","usage":usage,"stopReason":"toolUse","timestamp":2}})),
+        pi_entry("message", "r1", Some("a1"), json!({"message":{"role":"toolResult","toolCallId":"c1","toolName":"ask","content":[{"type":"text","text":"No answer before the timeout; submitted the form's current values: {shape: Square}"}],"details":{"answers":[{"name":"shape","question":"Pick a shape","answer":"Square (recommended)"}]},"isError":false,"timestamp":3}})),
+    ];
+    std::fs::write(&path, lines(&recs)).unwrap();
+    let f = read_all(&path, pi::factory).unwrap();
+    let ask = tool(&f, "t:c1");
+    assert_eq!(ask.decision, Some(yahui_protocol::agent::Decision { outcome: yahui_protocol::agent::RequestOutcome::AutoSelected, label: Some("Square (recommended)".into()), text: None }));
+}

@@ -559,6 +559,18 @@
     return `<b>${esc(m[2])}</b>${esc(m[3])}`;
   }
 
+  /** A request's ending (`decision.outcome`) in words. */
+  const OUTCOME_WORDS = { allowed: 'Allowed', denied: 'Denied', answered: 'Answered', skipped: 'Skipped', declined: 'Declined', cancelled: 'Cancelled', replaced: 'Replaced', timed_out: 'Timed out', auto_selected: 'Chosen automatically', answered_with_message: 'Answered with a message', completed: 'Completed', expired: 'Expired' };
+  /**
+   * How a question call ended where no answer says it (`decision`: timed out, chosen at the timeout, skipped,
+   * cancelled), in a request's ending words; `withLabel`: with what was taken at the timeout. Null otherwise.
+   */
+  function questionEnding(decision, withLabel = true) {
+    const o = decision && decision.outcome;
+    if (!['timed_out', 'auto_selected', 'skipped', 'cancelled'].includes(o)) return null;
+    return o === 'auto_selected' && withLabel && decision.label ? `${OUTCOME_WORDS[o]} · ${decision.label}` : OUTCOME_WORDS[o];
+  }
+
   /** The row's argument (most useful one) and the result facts. */
   function toolFacts(t, ctx) {
     const d = t.display || {};
@@ -614,7 +626,12 @@
         const qa = questionAnswers(d);
         arg = t.summary || (qa[0] && qa[0].q) || '';
         const answered = qa.filter(x => x.a);
-        if (answered.length) end = qa.length === 1 ? `<span class="qa-end" title="${esc(answerWords(answered[0].a))}">${esc(answerWords(answered[0].a))}</span>` : `${answered.length} of ${qa.length} answered`;
+        // How the call ended, where the record tells it: in the place of its answer; one that got no answer (all
+        // but chosen at the timeout) quiet, as nothing came from the user.
+        const ending = questionEnding(t.decision);
+        const none = ending && t.decision.outcome !== 'auto_selected' ? ' none' : '';
+        if (ending) end = `<span class="qa-end${none}" title="${esc(ending)}">${esc(ending)}</span>`;
+        else if (answered.length) end = qa.length === 1 ? `<span class="qa-end" title="${esc(answerWords(answered[0].a))}">${esc(answerWords(answered[0].a))}</span>` : `${answered.length} of ${qa.length} answered`;
         break;
       }
       default: arg = t.summary || t.title || '';
@@ -648,11 +665,15 @@
   /** A question tool opened: each question and, under it, what was chosen. */
   function questionDetail(t, ctx) {
     const qa = questionAnswers(t.display);
+    // A question without an answer says how the call ended; one answered at the timeout says so under its answer.
+    const ending = questionEnding(t.decision), taken = questionEnding(t.decision, false);
+    const none = `<li class="qa-none">${esc(ending || 'No answer recorded')}</li>`;
     const secs = qa.map(x => {
       const a = x.a;
-      const words = !a ? `<li class="qa-none">No answer recorded</li>`
+      const given = a && !a.secret ? (a.answers || []).map(s => `<li>${esc(s)}</li>`).join('') : '';
+      const words = !a ? none
         : a.secret ? `<li class="qa-none">Hidden</li>`
-        : (a.answers || []).map(s => `<li>${esc(s)}</li>`).join('') || `<li class="qa-none">No answer recorded</li>`;
+        : given ? given + (taken ? `<li class="qa-none">${esc(taken)}</li>` : '') : none;
       return `<div class="sec qa"><div class="qa-q">${esc(x.q)}</div><ul class="qa-a">${words}</ul></div>`;
     }).join('');
     // Nothing recorded yet: what the call returned, as it is.
@@ -1551,7 +1572,7 @@
         return opened ? head + `<div class="nt-earlier">${run.slice(0, -1).map(n => taskNoticeLine(n, ctx, null, true)).join('')}</div>` : head;
       }
       case 'request_record': {
-        const words = { allowed: 'Allowed', denied: 'Denied', answered: 'Answered', skipped: 'Skipped', declined: 'Declined', cancelled: 'Cancelled', replaced: 'Replaced', timed_out: 'Timed out', auto_selected: 'Chosen automatically', answered_with_message: 'Answered with a message', completed: 'Completed', expired: 'Expired' };
+        const words = OUTCOME_WORDS;
         const d = it.decision || {};
         // An answer to a question (Codex's asynchronous question, answered in the terminal or from the
         // card): "Answered", the question dimmed, the answer.
@@ -1774,7 +1795,7 @@
   /** A diff in a request card: its first `lines` lines, Show N more lines for the rest. */
   function diffPreview(f, ctx, key, lines) { return diffHtml(f, ctx, key, lines); }
 
-  const api = { renderRow, patchChanges, fitRecap, subagentEmpty, diagnosisHtml, imageRef, toolImages, imageList, answerBlocks, answerFooter, looksLikeMarkdown, copyHtml, USER_PREVIEW_LINES, USER_LONG_LINES, esc, fmtBytes, fmtTime, fmtDate, fmtClock, limitWords, fmtTokens, usageFacts, fmtNum, stepList, planNote, questionAnswers, toolFacts, mdBlocks, tierOf, lineCount, firstLine, bodyText, diffPreview, rel, linkTarget, linkHtml, linkifyText, herdrAddresses, quoteText };
+  const api = { renderRow, patchChanges, fitRecap, subagentEmpty, diagnosisHtml, imageRef, toolImages, imageList, answerBlocks, answerFooter, looksLikeMarkdown, copyHtml, USER_PREVIEW_LINES, USER_LONG_LINES, esc, fmtBytes, fmtTime, fmtDate, fmtClock, limitWords, fmtTokens, usageFacts, fmtNum, stepList, planNote, questionAnswers, questionEnding, toolFacts, mdBlocks, tierOf, lineCount, firstLine, bodyText, diffPreview, rel, linkTarget, linkHtml, linkifyText, herdrAddresses, quoteText };
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.YahuiChatRender = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

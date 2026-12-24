@@ -1819,7 +1819,7 @@
     const pg = n > 1 ? `<span class="pg">${i + 1} of ${n}</span>` : '';
     const live = `<span class="yx-steps" title="Read from the terminal now; not in the history">live</span>`;
     // The time left (`deadline`): on the option chosen then, when the card draws it as a control; else here.
-    const onOption = !c.flat && c.options.some(o => o.deflt);
+    const onOption = !c.flat && (c.options.some(o => o.deflt) || (c.questions || []).some(q => q.options.some(o => o.deflt)));
     const due = c.deadline && !onOption ? deadlineHtml(c.deadline, null) : '';
     // A request the agent does not wait on (`blocking: false`): the quiet dot.
     const kicker = ln
@@ -1864,7 +1864,7 @@
   /** The time left until `deadline` (it counts down in place, chat.js tickElapsed); `then`: the option chosen at it. */
   function deadlineHtml(deadline, then) {
     const at = R.fmtTime(deadline);
-    const tip = then ? `Chosen at ${at} unless you answer` : `Until ${at}`;
+    const tip = then ? `${then} at ${at} unless you answer` : `Until ${at}`;
     return `<span class="rq-due" title="${R.esc(tip)}" aria-label="${R.esc(tip)}"><span class="ki g-clock" aria-hidden="true"></span><span data-until="${R.esc(deadline)}"></span></span>`;
   }
   function optButton(r, o) {
@@ -1934,7 +1934,7 @@
         const firstOn = q.options.find(o => o.on);
         const stop = firstOn ? firstOn.id : en && (en.on || !q.options.length) ? null : q.options[0].id;
         const rows = q.options.map(o =>
-          `<div class="yx-choice${multi}${o.on ? ' on' : ''}${o.disabled ? ' off' : ''}" data-act="qpick" data-target="${id}" data-q="${e(q.id)}" data-opt="${e(o.id)}" data-fk="q:${e(q.id)}:${e(o.id)}" role="${q.multi ? 'checkbox' : 'radio'}" aria-checked="${o.on}"${o.disabled ? ' aria-disabled="true"' : ''} tabindex="${!o.disabled && o.id === stop ? 0 : -1}"><i></i><span>${e(o.label)}</span>${o.description ? `<small>${e(o.description)}</small>` : ''}</div>`).join('');
+          `<div class="yx-choice${multi}${o.on ? ' on' : ''}${o.disabled ? ' off' : ''}" data-act="qpick" data-target="${id}" data-q="${e(q.id)}" data-opt="${e(o.id)}" data-fk="q:${e(q.id)}:${e(o.id)}" role="${q.multi ? 'checkbox' : 'radio'}" aria-checked="${o.on}"${o.disabled ? ' aria-disabled="true"' : ''} tabindex="${!o.disabled && o.id === stop ? 0 : -1}"><i></i><span>${e(o.label)}${o.deflt ? deadlineHtml(r.deadline, o.label) : ''}</span>${o.description ? `<small>${e(o.description)}</small>` : ''}</div>`).join('');
         const typed = en ? `<label class="yx-choice yq-other${multi}${en.on ? ' on' : ''}${en.disabled ? ' off' : ''}"><i data-act="qtext" data-target="${id}" data-q="${e(q.id)}" aria-hidden="true"></i>` +
             `<textarea class="yq-text" rows="1" data-target="${id}" data-q="${e(q.id)}" data-fk="t:${e(q.id)}" placeholder="Other…" aria-label="Other answer"${en.disabled ? ' disabled' : ''} tabindex="${!en.disabled && stop === null ? 0 : -1}"></textarea></label>`
           : q.typed ? `<p class="term-note yq-typed">Or type your own answer in the terminal</p>` : '';

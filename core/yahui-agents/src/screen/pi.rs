@@ -258,7 +258,8 @@ pub fn read_omp(s: &Screen) -> ScreenState {
 /// A dialog box omp draws above its input box (the `Ask` form, 19.4.9:
 /// the input box and its status line stay drawn under it): `(top, end)`.
 /// The box ends right above the status row, with only blank rows and omp's
-/// working row (`⎋ …`) between; its title is one of omp's dialogs'; a row
+/// working row (`⎋ …`) between; its title is one of omp's dialogs' (with
+/// or without the seconds a counting form shows, [`omp_title`]); a row
 /// in it has omp's cursor `❯`, or the status row is asking (it starts with
 /// `❓`: Esc takes the focus out of the form and leaves it open, without
 /// the cursor, observed 19.4.9). A box the transcript keeps (a tool's row,
@@ -276,7 +277,7 @@ fn omp_box_above(s: &Screen, b: usize) -> Option<(usize, usize)> {
     let framed = (top + 1..end).all(|i| s.text(i).starts_with('│') || s.text(i).starts_with('├'));
     let cursor = (top + 1..end).any(|i| box_inner(s.text(i)).trim_start().starts_with('❯'));
     let asking = s.text(status).trim_start().starts_with('❓');
-    (framed && (cursor || asking) && omp_dialog_kind(&box_title(s.text(top))).is_some()).then_some((top, end))
+    (framed && (cursor || asking) && omp_dialog_kind(&omp_title(s, top).0).is_some()).then_some((top, end))
 }
 
 /// The kind of omp dialog a box's title names, if it is one.
@@ -313,7 +314,7 @@ fn omp_ask_count(title: &str) -> Option<Option<(usize, usize)>> {
 /// drawn as a summary), another field kind, a form without the cursor and
 /// the other dialogs are answered in the terminal.
 fn omp_dialog_above(s: &Screen, top: usize, end: usize) -> ScreenState {
-    let title = box_title(s.text(top));
+    let (title, left) = omp_title(s, top);
     let kind = omp_dialog_kind(&title).unwrap_or(DialogKind::Other);
     let mut st = match kind {
         DialogKind::Question => omp_ask(s, top, end, EscMeaning::Unknown, None),
@@ -340,6 +341,30 @@ fn omp_dialog_above(s: &Screen, top: usize, end: usize) -> ScreenState {
         if kind != DialogKind::Question {
             d.answer_in_terminal.get_or_insert("unknown_dialog");
         }
+    }
+    with_countdown(st, left)
+}
+
+/// A box's title, and the seconds left that omp draws after it while a
+/// form counts down (`ask.timeout`, 19.8.12, observed: `Ask (14s)` down to
+/// `Ask (1s)`; the title is `Ask` again in the record's ending).
+fn omp_title(s: &Screen, top: usize) -> (String, Option<u32>) {
+    let t = box_title(s.text(top));
+    let left = t.strip_suffix("s)").and_then(|r| r.rsplit_once(" (")).and_then(|(head, n)| Some((head.to_owned(), n.parse::<u32>().ok()?)));
+    match left {
+        Some((head, n)) => (head, Some(n)),
+        None => (t, None),
+    }
+}
+
+/// A form that counts down: when the time runs out, omp submits it with
+/// the values it holds ("auto-selected after timeout"), so a form of one
+/// field takes its chosen radio option (omp marks the recommended one
+/// first).
+fn with_countdown(mut st: ScreenState, left: Option<u32>) -> ScreenState {
+    if let (ScreenState::Dialog { dialog: d }, Some(in_secs)) = (&mut st, left) {
+        let one = d.form.as_ref().is_some_and(|f| f.fields.len() == 1);
+        d.ends = Some(super::Ends { in_secs, with: d.chosen.filter(|_| one) });
     }
     st
 }
@@ -471,7 +496,7 @@ fn omp_box(s: &Screen, end: usize) -> ScreenState {
     if (top + 1..end).any(|i| !(s.text(i).starts_with('│') || s.text(i).starts_with('├'))) {
         return ScreenState::Unknown { why: "box_broken" };
     }
-    let title = box_title(s.text(top));
+    let (title, left) = omp_title(s, top);
     let hint = box_hint(s, top, end).to_owned();
     let keys = hint.contains('⏎') || hint.contains("↑/↓");
     // A selector the user opened for a command is a picker, never a
@@ -503,7 +528,7 @@ fn omp_box(s: &Screen, end: usize) -> ScreenState {
     }
     let esc = if hint.contains("⎋ cancel") { EscMeaning::Cancel } else { EscMeaning::Unknown };
     if title == "Ask" {
-        return omp_ask(s, top, end, esc, Some(&hint));
+        return with_countdown(omp_ask(s, top, end, esc, Some(&hint)), left);
     }
     match omp_dialog_kind(&title) {
         Some(kind @ (DialogKind::PlanApproval | DialogKind::ModeExit)) => omp_choice(s, top, end, kind, title, esc),
@@ -535,6 +560,7 @@ fn blank_dialog(kind: DialogKind, title: String, esc: EscMeaning) -> Dialog {
         input_below: None,
         pages: None,
         form: None,
+        ends: None,
     }
 }
 

@@ -327,7 +327,7 @@ struct LiveInputs {
     status: Option<Option<TerminalStatus>>,
     /// The dialog its screen shows, read under that status (or under
     /// none): the request's id and since when it shows.
-    dialog: Option<(yahui_agents::screen::Dialog, RequestId, String)>,
+    dialog: Option<(yahui_agents::screen::Dialog, RequestId, String, Option<std::time::SystemTime>)>,
     /// The question only the record shows (03.03 §6): the terminal waits
     /// at a prompt its screen shows as no dialog the reader knows, and the
     /// bound process's turn has one open question call. It takes the place
@@ -1568,7 +1568,11 @@ impl AgentService {
         // with neither, Codex's queued questions whose turn ended.
         let mut requests: Vec<Request> = match &i.asked {
             Some(q) => vec![q.clone()],
-            None => i.dialog.iter().map(|(d, id, since)| screen::request_of(id.clone(), since, d, r.follower.as_ref().map(|f| f.projection()))).collect(),
+            None => i
+                .dialog
+                .iter()
+                .map(|(d, id, since, due)| Request { deadline: due.map(crate::time::format_rfc3339), ..screen::request_of(id.clone(), since, d, r.follower.as_ref().map(|f| f.projection())) })
+                .collect(),
         };
         if let Some(l) = &i.lapsed {
             // The record read after the turn ended, the screen not yet: the
@@ -2242,8 +2246,8 @@ impl AgentService {
             // under the status the terminal has now.
             dialog: obs
                 .filter(|o| o.status == state || o.status.is_none())
-                .and_then(|o| Some((o.state.dialog()?.clone(), o.request?)))
-                .map(|(d, (id, since))| (d, id, since)),
+                .and_then(|o| Some((o.state.dialog()?.clone(), o.request?, o.deadline)))
+                .map(|(d, (id, since), due)| (d, id, since, due)),
             asked,
             lapsed,
             shown,
@@ -4071,7 +4075,7 @@ mod prompt_capability_tests {
             capabilities: vec![AGENT_INPUT_CAPABILITY.into()],
             reverse: Default::default(),
         };
-        let obs = ScreenObs { state: screen, status: Some(state.into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: None, answered: None };
+        let obs = ScreenObs { state: screen, status: Some(state.into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: None, deadline: None, answered: None };
         let caps = AgentService::capabilities_of(&c, Some(&terminal(state, reason)), Some(&rt), None, Some(&obs), None, false, false, None);
         match caps.unavailable.get(PROMPT_SUBMIT) {
             Some(r) => Err(*r),
@@ -4133,6 +4137,15 @@ mod prompt_capability_tests {
         assert_eq!(prompt("blocked", None, ScreenState::Unknown { why: "no_input_box" }), Err(UnavailableReason::AtTerminalPrompt));
     }
 
+    /// A message is refused while omp's form counts down, as for any open
+    /// form (no Send anyway into it). Before: `at_terminal_prompt`.
+    #[test]
+    fn a_message_is_refused_while_omps_form_counts_down() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yahui-agents/tests/fixtures/screens/omp/ask-timeout-14s.txt");
+        let form = yahui_agents::screen::pi::read_omp(&Screen::from_text(&std::fs::read_to_string(p).unwrap()));
+        assert_eq!(prompt("blocked", None, form), Err(UnavailableReason::RequestPending));
+    }
+
     #[test]
     fn without_a_status_stop_stays_off_while_the_box_is_shown() {
         let c = Conv {
@@ -4147,7 +4160,7 @@ mod prompt_capability_tests {
             signed_out: false,
         };
         let rt = RuntimeView { runtime_id: "rt-1".into(), session: "main".into(), epoch: "e1".into(), live: true, capabilities: vec![AGENT_INPUT_CAPABILITY.into()], reverse: Default::default() };
-        let obs = ScreenObs { state: claude_screen("❯\u{a0}"), status: Some("unknown".into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: None, answered: None };
+        let obs = ScreenObs { state: claude_screen("❯\u{a0}"), status: Some("unknown".into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: None, deadline: None, answered: None };
         let caps = AgentService::capabilities_of(&c, Some(&terminal("unknown", None)), Some(&rt), None, Some(&obs), None, false, false, None);
         assert_eq!(caps.unavailable.get(AGENT_INTERRUPT), Some(&UnavailableReason::StatusUnknown));
     }
@@ -5877,6 +5890,7 @@ mod delivery_tests {
             input_below: None,
             pages: None,
             form: None,
+            ends: None,
         };
         r.svc.observe(&r.id, Some(&token), ScreenState::Dialog { dialog: other(true) }, screen::WriteMark::default(), Some("blocked".into()), 0);
         let (live, caps) = r.poll();
@@ -5887,6 +5901,85 @@ mod delivery_tests {
         let (live, _) = r.poll();
         let [req] = live.requests.as_slice() else { panic!("one request: {:?}", live.requests) };
         assert_eq!((req.kind.clone(), req.unavailable), (RequestKind::Other, None));
+    }
+
+    /// A form's countdown gives its request one deadline: the same over
+    /// reads of 19, 18 and 17 s, moved when it starts again, the id the
+    /// same before the countdown shows and while it runs. Before: no
+    /// deadline at all.
+    #[tokio::test]
+    async fn a_counting_forms_request_has_one_steady_deadline() {
+        let r = rig("blocked", true).await;
+        let form = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yahui-agents/tests/fixtures/screens/claude/question-timeout.txt")).unwrap();
+        let read = |secs: Option<u32>| {
+            let text = match secs {
+                Some(n) => form.replace("auto-continue in 5s", &format!("auto-continue in {n}s")),
+                None => form.lines().filter(|l| !l.contains("auto-continue")).collect::<Vec<_>>().join("\n"),
+            };
+            r.set_screen(json!({"text": text}));
+        };
+        let (w, _q) = r.watch().await;
+        let _ = w;
+        let mut seen = Vec::new();
+        for secs in [None, Some(19), Some(18), Some(17), Some(30)] {
+            read(secs);
+            Rig::screen_rpc(r.svc.clone(), r.id.clone()).await;
+            let (live, _) = r.poll();
+            let [req] = live.requests.as_slice() else { panic!("one request: {:?}", live.requests) };
+            seen.push((req.id.clone(), req.deadline.clone(), req.default_option.clone()));
+        }
+        assert!(seen.iter().all(|(id, _, _)| *id == seen[0].0), "{seen:?}");
+        assert!(seen.iter().all(|(_, _, d)| d.is_none()), "nothing is chosen at the end: {seen:?}");
+        assert_eq!(seen[0].1, None);
+        assert!(seen[1].1.is_some());
+        assert_eq!((seen[2].1.clone(), seen[3].1.clone()), (seen[1].1.clone(), seen[1].1.clone()));
+        assert_ne!(seen[4].1, seen[1].1, "a countdown that starts again moves it");
+    }
+
+    /// omp's form counting down, its ask call open in a record that is read
+    /// again between the screen reads (as every poll reads it): one request,
+    /// about the call, its id the same before the countdown shows and while
+    /// it runs, one deadline over reads of 19, 18 and 17 s, moved by a
+    /// restart, the recommended option as what is taken then, and a message
+    /// refused throughout. Before the reader took the countdown: no
+    /// deadline. Reading the record again between the reads keeps it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn omps_counting_form_keeps_one_deadline_while_its_record_is_read() {
+        let r = rig_for("omp", "blocked", true).await;
+        let fixture = |name: &str| std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yahui-agents/tests/fixtures/screens/omp").join(format!("{name}.txt"))).unwrap();
+        let (plain, counting) = (fixture("ask-timeout-none"), fixture("ask-timeout-14s"));
+        let form = "<form><fieldset><legend>Pick a shape</legend><label><input type=\"radio\" name=\"shape\" value=\"Circle\"> Circle</label><label><input type=\"radio\" name=\"shape\" value=\"Square\" checked> Square (recommended)</label></fieldset></form>";
+        let path = r.record(&[
+            json!({"type": "session", "version": 3, "id": "s1", "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "/w"}),
+            json!({"type": "message", "id": "u1", "parentId": null, "timestamp": "2026-01-01T00:00:01.000Z",
+                   "message": {"role": "user", "content": [{"type": "text", "text": "Ask me to pick a shape."}], "timestamp": 1}}),
+            json!({"type": "message", "id": "a1", "parentId": "u1", "timestamp": "2026-01-01T00:00:02.000Z",
+                   "message": {"role": "assistant", "content": [{"type": "toolCall", "id": "c1", "name": "ask", "arguments": {"html": form}}],
+                               "provider": "p", "model": "m", "usage": {"input": 1, "output": 1, "totalTokens": 2}, "stopReason": "toolUse", "timestamp": 2}}),
+        ]);
+        let (_w, _q) = r.watch().await;
+        let mut seen = Vec::new();
+        for (k, secs) in [None, Some(19), Some(18), Some(17), Some(30)].into_iter().enumerate() {
+            let text = match secs {
+                Some(n) => counting.replace("Ask (14s)", &format!("Ask ({n}s)")),
+                None => plain.clone(),
+            };
+            r.set_screen(json!({"text": text}));
+            Rig::screen_rpc(r.svc.clone(), r.id.clone()).await;
+            // A line the agent adds: the record read again before the build.
+            let parent = if k == 0 { "a1".to_owned() } else { format!("t{}", k - 1) };
+            super::sub_agent_tests::append(&path, &[json!({"type": "thinking_level_change", "id": format!("t{k}"), "parentId": parent, "timestamp": "2026-01-01T00:00:03.000Z", "thinkingLevel": if k % 2 == 0 { "high" } else { "low" }})]);
+            let (live, caps) = r.poll();
+            let [req] = live.requests.as_slice() else { panic!("one request: {:?}", live.requests) };
+            assert_eq!(caps.unavailable.get(PROMPT_SUBMIT), Some(&UnavailableReason::RequestPending), "{secs:?}");
+            seen.push((req.id.clone(), req.deadline.clone(), req.default_option.as_ref().map(|o| o.as_str().to_owned()), req.tool_call.as_ref().map(|t| t.as_str().to_owned())));
+        }
+        assert!(seen.iter().all(|(id, _, _, call)| *id == seen[0].0 && call.as_deref() == Some("t:c1")), "{seen:?}");
+        assert_eq!((seen[0].1.clone(), seen[0].2.clone()), (None, None), "no countdown shown yet");
+        assert!(seen[1].1.is_some(), "{seen:?}");
+        assert_eq!((seen[2].1.clone(), seen[3].1.clone()), (seen[1].1.clone(), seen[1].1.clone()), "{seen:?}");
+        assert_ne!(seen[4].1, seen[1].1, "a countdown that starts again moves it");
+        assert!(seen[1..].iter().all(|(_, _, d, _)| d.as_deref() == Some("q1.o2")), "{seen:?}");
     }
 
     /// No card while the terminal does not wait at a prompt, once the

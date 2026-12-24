@@ -1012,6 +1012,21 @@ impl Agy {
         } else {
             Vec::new()
         };
+        // A question the user skipped (Esc: "A1: User Skipped", the turn goes
+        // on) or whose step was cancelled (quit with it open: "Step was
+        // canceled"), in agy's own words (1.6.3, observed). A skipped
+        // question has no answer.
+        const SKIPPED: &str = "User Skipped";
+        let ending = (name == "ask_question" && st == ToolState::Succeeded)
+            .then(|| {
+                if body.trim_start().starts_with("Step was canceled") {
+                    Some(RequestOutcome::Cancelled)
+                } else {
+                    (!answers.is_empty() && answers.iter().all(|a| a.answers == [SKIPPED])).then_some(RequestOutcome::Skipped)
+                }
+            })
+            .flatten();
+        let answers: Vec<RecordedAnswer> = answers.into_iter().filter(|a| a.answers != [SKIPPED]).collect();
         let ended_at = ended.map(crate::agents::rfc3339_from_unix).or_else(|| at.map(str::to_owned));
         // The images the result returned (a `read_file` of an image: the
         // text says "Showing binary file of type …", the image is `media`).
@@ -1035,6 +1050,9 @@ impl Agy {
             }
             if declined {
                 tc.decision = Some(Decision { outcome: RequestOutcome::Denied, label: None, text: None });
+            }
+            if let Some(outcome) = &ending {
+                tc.decision = Some(Decision { outcome: outcome.clone(), label: None, text: None });
             }
             if let Some(d) = &replaced {
                 tc.display = Some(d.clone());

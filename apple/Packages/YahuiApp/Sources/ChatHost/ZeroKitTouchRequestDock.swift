@@ -52,7 +52,7 @@ public struct ZeroKitTouchRequestDock: View {
             VStack(spacing: 6) {
                 Capsule().fill(theme.color(.secondary).opacity(0.35)).frame(width: 36, height: 5)
                 HStack(spacing: 4) {
-                    ZeroKitRequestKicker(request: r, agentName: requests.agentName, index: 0, total: requests.pending.count,
+                    ZeroKitRequestKicker(request: r, mode: mode, optionsDrawn: !sheet, agentName: requests.agentName, index: 0, total: requests.pending.count,
                                          theme: theme, metrics: metrics)
                     Button { fold() } label: {
                         Image(systemName: "chevron.down").font(.subheadline.weight(.semibold))

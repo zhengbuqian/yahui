@@ -369,6 +369,7 @@ fn permission(s: &Screen, first: usize, end: usize) -> Option<Dialog> {
         input_below: None,
         pages: None,
         form: None,
+        ends: None,
     })
 }
 
@@ -509,6 +510,7 @@ fn question(s: &Screen, first: usize, end: usize, hint: &str) -> Option<Dialog> 
         input_below: None,
         pages: None,
         form: Some(f),
+        ends: None,
     })
 }
 
@@ -555,6 +557,7 @@ fn review(s: &Screen, title: String, tabs: &[String], body: usize, end: usize, c
         input_below: None,
         pages: None,
         form: Some(f),
+        ends: None,
     }
 }
 

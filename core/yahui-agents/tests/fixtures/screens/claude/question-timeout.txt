@@ -1,0 +1,40 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+❯ Ask me with AskUserQuestion: Pick a fruit, with the options Apple and Pear.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Fruit
+
+Pick a fruit
+
+❯ 1. Apple
+     Choose apple.
+  2. Pear
+     Choose pear.
+  3. Type something.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+                                                                                  auto-continue in 5s · any key to stay

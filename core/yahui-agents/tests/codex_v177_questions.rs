@@ -389,3 +389,17 @@ fn the_dismissed_question_ends_with_its_call() {
     assert_eq!(f.projection().current_turn().map(|t| t.state.clone()), Some(TurnState::Ended));
     ends(&f);
 }
+
+/// The direct blocking question resolved with no answer (`{"answers":{}}`):
+/// its countdown ran out. Before: `succeeded` with no ending.
+#[test]
+fn a_direct_question_resolved_with_no_answer_timed_out() {
+    let args = json!({"questions": [{"id": "water", "header": "Water", "question": "Water the plants now?", "options": [
+        {"label": "Yes", "description": "d"}, {"label": "No", "description": "d"}]}]})
+    .to_string();
+    let call = rec(10, "response_item", json!({"type": "function_call", "name": "request_user_input", "arguments": args, "call_id": "call_direct", "internal_chat_message_metadata_passthrough": meta_of(10)}));
+    let out = |answers: &str| rec(11, "response_item", json!({"type": "function_call_output", "id": "fco_d", "call_id": "call_direct", "output": answers}));
+    let ending = |f: &Follower| f.projection().items_in_order().iter().find_map(|i| match &i.body { ItemBody::ToolCall(t) if i.id.as_str().contains("call_direct") => Some(t.decision.clone()), _ => None }).unwrap();
+    assert_eq!(ending(&record(vec![call.clone(), out(r#"{"answers":{}}"#)])).map(|d| d.outcome), Some(RequestOutcome::TimedOut));
+    assert_eq!(ending(&record(vec![call, out(r#"{"answers":{"water":{"answers":["Yes"]}}}"#)])), None);
+}

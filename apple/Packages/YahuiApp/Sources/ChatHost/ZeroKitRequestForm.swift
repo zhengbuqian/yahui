@@ -392,14 +392,35 @@ public enum ZeroKitRequestForm {
     public static func deadlineTip(_ r: Request) -> String? {
         guard let at = r.deadline else { return nil }
         let t = at.formatted(date: .omitted, time: .shortened)
-        if let id = r.defaultOption, let o = r.options.first(where: { $0.id == id }) { return "\(o.label) at \(t) unless you answer" }
+        let all = r.options.map { ($0.id, $0.label) } + r.questions.flatMap { $0.options.map { ($0.id, $0.label) } }
+        if let id = r.defaultOption, let o = all.first(where: { $0.0 == id }) { return "\(o.1) at \(t) unless you answer" }
         return "Until \(t)"
     }
 
-    /// The option the source chooses by itself at the deadline (the countdown is drawn on it), if it is drawn.
-    public static func deadlineOption(_ r: Request) -> String? {
-        guard r.deadline != nil, let id = r.defaultOption, r.options.contains(where: { $0.id == id }) else { return nil }
-        return id
+    /// The option the source takes by itself at the deadline, where the card draws it as a control: one of the
+    /// request's options (`question` nil), or a choice of a question of a form answered whole (`question` names the
+    /// first that lists it). The countdown is drawn on it; nil: in the kicker. A card read only draws no control.
+    public struct DeadlineOption: Equatable, Sendable {
+        public let question: String?
+        public let option: String
+    }
+
+    public static func deadlineOption(_ r: Request, _ mode: Mode) -> DeadlineOption? {
+        guard r.deadline != nil, let id = r.defaultOption else { return nil }
+        switch mode {
+        case .read: return nil
+        case .options, .question:
+            return r.options.contains { $0.id == id } ? DeadlineOption(question: nil, option: id) : nil
+        case .questions:
+            if r.options.contains(where: { $0.id == id }) { return DeadlineOption(question: nil, option: id) }
+            return r.questions.first { $0.options.contains { $0.id == id } }.map { DeadlineOption(question: $0.id, option: id) }
+        }
+    }
+
+    /// The kicker counts down: the request has a deadline and no control of the card carries it (`optionsDrawn`:
+    /// the card draws its options and choices; the touch dock's summary of a form in a sheet does not).
+    public static func kickerCounts(_ r: Request, _ mode: Mode, optionsDrawn: Bool) -> Bool {
+        r.deadline != nil && (!optionsDrawn || deadlineOption(r, mode) == nil)
     }
 
     /// Steps of a plan: its numbered lines.

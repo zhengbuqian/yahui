@@ -271,9 +271,27 @@ pub fn read(s: &Screen) -> ScreenState {
         if kind == Hint::Picker {
             return ScreenState::Menu { menu: MenuKind::Picker, dismiss: None };
         }
-        return dialog(s, h, kind);
+        return match dialog(s, h, kind) {
+            ScreenState::Dialog { mut dialog } => {
+                dialog.ends = auto_continue(s, h);
+                ScreenState::Dialog { dialog }
+            }
+            st => st,
+        };
     }
     input(s)
+}
+
+/// The countdown a question form shows under its hint row `h` for its last
+/// seconds when `askUserQuestionTimeout` is set (2.1.332, observed:
+/// "auto-continue in 5s · any key to stay", right-aligned): the form then
+/// closes without an answer, so no option is taken.
+fn auto_continue(s: &Screen, h: usize) -> Option<super::Ends> {
+    (h + 1..(h + 3).min(s.rows.len())).find_map(|i| {
+        let t = s.text(i).trim();
+        let (left, _) = t.strip_prefix("auto-continue in ")?.split_once(" · ")?;
+        Some(super::Ends { in_secs: super::countdown_secs(left)?, with: None })
+    })
 }
 
 /// One option as read: (selected, digit, label, description rows).
@@ -550,6 +568,7 @@ fn dialog(s: &Screen, h: usize, kind: Hint) -> ScreenState {
             input_below: None,
             pages,
             form: None,
+            ends: None,
         },
     }
 }
@@ -868,6 +887,7 @@ fn confirm_dialog(b: &ConfirmBlock, title: String, question: Option<String>, sub
         input_below: None,
         pages: None,
         form: None,
+        ends: None,
         selected,
         chosen: None,
         on_submit: false,
@@ -1005,6 +1025,7 @@ fn limit_menu(s: &Screen, h: usize) -> Option<Dialog> {
         input_below: None,
         pages: None,
         form: None,
+        ends: None,
     })
 }
 

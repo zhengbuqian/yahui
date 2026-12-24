@@ -477,6 +477,7 @@ fn dialog(s: &Screen, h: usize, hint_text: &str, entry: Option<String>) -> Scree
             input_below: None,
             pages: None,
             form,
+            ends: None,
         },
     }
 }
@@ -541,6 +542,7 @@ fn trust(s: &Screen, h: usize) -> ScreenState {
             input_below: None,
             pages: None,
             form: None,
+            ends: None,
             selected,
             chosen: None,
             on_submit: false,

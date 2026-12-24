@@ -1,0 +1,39 @@
+
+  >_ OpenAI Codex (v0.177.3)
+     /Users/example/work/garden
+
+
+› Ask me one question with the blocking question tool: "Water the plants now?", options Yes and No. Then tell me
+  exactly what it returned.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Question 1/1 (1 unanswered) · auto-resolves in 1m 00s
+  Water the plants now?
+
+  › 1. Yes                Water the plants now.
+    2. No                 Do not water them now.
+    3. None of the above  Optionally, add details in notes (tab)
+
+  tab to add notes | enter to submit answer | esc to interrupt

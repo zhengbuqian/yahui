@@ -521,6 +521,15 @@ impl Pi {
                         questions.push(Question { id: QuestionId::from(id.clone()), text: text.clone(), header: None, options: vec![], multi_select: None, allows_text: None, secret: None, secret_unknown: None, value_type: None, required: None });
                         answers.push(RecordedAnswer { question_id: Some(QuestionId::from(id)), question: Some(text), answers: given, secret: None });
                     }
+                    // `ask.timeout` ran out (19.8.12, observed): omp submits
+                    // the form's current values and says so ("No answer
+                    // before the timeout; submitted the form's current
+                    // values: …"): chosen automatically, with what it took.
+                    if text.trim_start().starts_with("No answer before the timeout") {
+                        let taken: Vec<String> = answers.iter().flat_map(|a| a.answers.iter().cloned()).collect();
+                        let outcome = if taken.is_empty() { RequestOutcome::TimedOut } else { RequestOutcome::AutoSelected };
+                        tc.decision = Some(Decision { outcome, label: (!taken.is_empty()).then(|| taken.join(", ")), text: None });
+                    }
                     if !questions.is_empty() {
                         tc.display = Some(ToolDisplay::Question { questions, answers });
                     }

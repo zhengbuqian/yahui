@@ -835,6 +835,7 @@ html[data-input="touch"] .cbd-retry { min-height: max(44px, calc(44px / var(--vi
 /* A question tool call (`display.question.answers`): the answer at the row's end, each question with
  * its chosen answers when open. */
 .wk-r .end .qa-end { display: inline-block; max-width: min(16em, 40vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.wk-r .end .qa-end.none { color: var(--secondary); }
 .gb .sec.qa .qa-q { color: var(--secondary); }
 .gb .sec.qa .qa-a { margin: 2px 0 0; padding-left: 16px; color: var(--text); }
 .gb .sec.qa .qa-a li + li { margin-top: 2px; }

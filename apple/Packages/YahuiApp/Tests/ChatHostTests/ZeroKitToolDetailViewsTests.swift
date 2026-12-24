@@ -73,6 +73,57 @@ struct ZeroKitToolDetailViewsTests {
         #expect(secret.rows == [Row(kind: .question, text: "Token?"), Row(kind: .note, text: "Hidden")], "a secret answer is never shown")
     }
 
+    /// A question call that ended without an answer from the user, as the record tells it (`decision.outcome`).
+    static func ended(_ id: String, _ pos: Int, _ decision: String, answers: String = "[]") -> (String, String) {
+        with(F.tool(id, pos, name: "ask", kind: "other", summary: "Which shape?",
+                    display: #"{"type":"question","questions":[{"id":"q1","text":"Which shape should the badge have?","options":[{"label":"Circle"},{"label":"Square"}]}],"answers":\#(answers)}"#),
+             #""decision":\#(decision)"#)
+    }
+    static let endings = [
+        ended("e1", 210, #"{"outcome":"timed_out"}"#),
+        ended("e2", 220, #"{"outcome":"auto_selected","label":"Square"}"#, answers: #"[{"question_id":"q1","answers":["Square"]}]"#),
+        ended("e3", 230, #"{"outcome":"skipped"}"#),
+        ended("e4", 240, #"{"outcome":"cancelled"}"#),
+    ]
+
+    /// A question call's ending stands where its answer would: timed out, skipped and cancelled in place of "No answer
+    /// recorded"; one chosen at the timeout has the choice taken picked and says so under it, or with the label where
+    /// no answer is recorded. Another outcome changes nothing. Before: "No answer recorded" for all four, and nothing
+    /// under the choice taken at the timeout.
+    @Test func questionRowsSayHowTheCallEnded() throws {
+        let q = Row(kind: .question, text: "Which shape should the badge have?")
+        let circle = Row(kind: .choice, text: "Circle"), square = Row(kind: .choice, text: "Square")
+        let rows = try Self.endings.map { try #require(try F.toolCall($0).view).rows }
+        #expect(rows[0] == [q, circle, square, Row(kind: .note, text: "Timed out")])
+        #expect(rows[1] == [q, circle, Row(kind: .choice, text: "Square", picked: true), Row(kind: .note, text: "Chosen automatically")])
+        #expect(rows[2] == [q, circle, square, Row(kind: .note, text: "Skipped")])
+        #expect(rows[3] == [q, circle, square, Row(kind: .note, text: "Cancelled")])
+        let unrecorded = try #require(try F.toolCall(Self.ended("e5", 250, #"{"outcome":"auto_selected","label":"Square"}"#)).view)
+        #expect(unrecorded.rows.last == Row(kind: .note, text: "Chosen automatically · Square"))
+        let bare = try #require(try F.toolCall(Self.ended("e6", 260, #"{"outcome":"auto_selected"}"#)).view)
+        #expect(bare.rows.last == Row(kind: .note, text: "Chosen automatically"))
+        let other = try #require(try F.toolCall(Self.ended("e7", 270, #"{"outcome":"answered"}"#)).view)
+        #expect(other.rows.last == Row(kind: .note, text: "No answer recorded"))
+    }
+
+    /// A question call that got no answer (timed out, skipped, cancelled) ends its collapsed row in the ending's word in
+    /// the quiet colour, not the success tick; one chosen at the timeout keeps the tick. Before: the tick for all four.
+    @Test func unansweredQuestionRowsEndInTheirWordNotTheTick() throws {
+        let marks = try Self.endings.map { try F.toolCall($0).endMark }
+        #expect(marks == [.word("Timed out", danger: false), .tick, .word("Skipped", danger: false), .word("Cancelled", danger: false)])
+        #expect(try F.toolCall(Self.ended("e7", 270, #"{"outcome":"answered"}"#)).endMark == .tick)
+    }
+
+    /// The four endings opened, light and dark: each row laid out at its measured height.
+    @Test func questionEndingPictures() throws {
+        for mode in F.modes.prefix(2) {
+            let f = try F.Fixture(items: Self.endings, light: mode.light, width: mode.width, height: 1200)
+            for (id, _) in Self.endings { f.click("tool:\(id)") }
+            _ = try f.settle(shot: "question-endings-\(mode.name)")
+            f.expectLaidOut("\(mode.name) endings")
+        }
+    }
+
     /// A plan's document is Markdown with its outcome; a skill its name and its arguments as JSON code; a sub-agent
     /// its type and its result; any call its locations as links and a dropped output in one line. Before: generic
     /// INPUT / OUTPUT boxes, locations and the dropped output not drawn.

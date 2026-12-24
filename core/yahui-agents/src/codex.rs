@@ -1405,9 +1405,11 @@ impl Codex {
                     }
                     // request_user_input's output: {"answers": {<question id>:
                     // {"answers": [label or note, ...]}}} (Codex 0.170).
+                    let mut unanswered = false;
                     if let Some(ToolDisplay::Question { questions, answers }) = &mut tc.display {
                         if let Some(map) = serde_json::from_str::<Value>(&text).ok().as_ref().and_then(|v| v.get("answers")).and_then(Value::as_object) {
                             answers.clear();
+                            unanswered = map.is_empty();
                             for (qid, a) in map {
                                 let list = a
                                     .get("answers")
@@ -1425,6 +1427,12 @@ impl Codex {
                                 });
                             }
                         }
+                    }
+                    // The question resolved itself with no answer: its countdown
+                    // ran out ("auto-resolves in", `{"answers":{}}`; an answer
+                    // given in the form names at least one question).
+                    if unanswered {
+                        tc.decision = Some(Decision { outcome: RequestOutcome::TimedOut, label: None, text: None });
                     }
                 });
                 if let Some(sid) = &still {

@@ -257,10 +257,29 @@ extension ZeroKitChatTimeline {
         return (rows, formatted.isJSON ? "json" : nil)
     }
 
+    /// How a question call ended where no answer says it (`decision.outcome`), in the words of a request's ending;
+    /// `label`: what was taken at the timeout. Nil for any other outcome.
+    static func questionEnding(_ decision: [String: Any]?, label withLabel: Bool = true) -> String? {
+        let words: String? = switch decision?["outcome"] as? String {
+        case "timed_out": "Timed out"
+        case "auto_selected": "Chosen automatically"
+        case "skipped": "Skipped"
+        case "cancelled": "Cancelled"
+        default: nil
+        }
+        guard let words else { return nil }
+        guard withLabel, decision?["outcome"] as? String == "auto_selected",
+              let label = decision?["label"] as? String, !label.isEmpty else { return words }
+        return "\(words) · \(label)"
+    }
+
     /// A question call's history: each question, its choices with the chosen ones picked, an answer given in words
-    /// as a picked choice of its own; a question without an answer says why (`state`: the call's). Answers pair with
-    /// questions by `question_id`, else by the question's text, else by place; one left over is a question of its own.
-    static func questionView(questions: [[String: Any]], answers: [[String: Any]], state: String) -> ToolView? {
+    /// as a picked choice of its own; a question without an answer says why (`state`: the call's) or how the call
+    /// ended (`decision`: timed out, skipped, cancelled), and one answered at the timeout says so under its choice.
+    /// Answers pair with questions by `question_id`, else by the question's text, else by place; one left over is a
+    /// question of its own.
+    static func questionView(questions: [[String: Any]], answers: [[String: Any]], state: String,
+                             decision: [String: Any]? = nil) -> ToolView? {
         var used = Set<Int>()
         func find(_ match: (Int, [String: Any]) -> Bool) -> Int? {
             answers.indices.first { !used.contains($0) && match($0, answers[$0]) }
@@ -302,7 +321,12 @@ extension ZeroKitChatTimeline {
                 rows.append(ToolViewRow(kind: .choice, text: words, picked: true))
             }
             if secret { rows.append(ToolViewRow(kind: .note, text: "Hidden")) }
-            else if chosen.isEmpty { rows.append(ToolViewRow(kind: .note, text: a == nil ? unanswered : "No answer recorded")) }
+            else if chosen.isEmpty {
+                rows.append(ToolViewRow(kind: .note, text: Self.questionEnding(decision) ?? (a == nil ? unanswered : "No answer recorded")))
+            } else if let ending = Self.questionEnding(decision, label: false) {
+                // The choice taken is picked above: the ending without it.
+                rows.append(ToolViewRow(kind: .note, text: ending))
+            }
         }
         let answered = pairs.filter { $0.a != nil }.count
         return ToolView(kind: .question, count: pairs.count > 1 ? "\(answered) of \(pairs.count) answered" : nil, rows: rows)

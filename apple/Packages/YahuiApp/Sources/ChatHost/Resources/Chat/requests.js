@@ -190,6 +190,10 @@
   function together(r, a, off, given) {
     const mine = (a.ok && given) || {};
     const types = r.types_text === true;
+    // `deflt`: the choice the source takes by itself at the deadline (`default_option` naming one of a question's
+    // options, on the first question that lists it; one of the request's options is drawn on its button instead).
+    const due = r.deadline && r.default_option && !(r.options || []).some(o => o.id === r.default_option)
+      ? ((r.questions || []).find(q => (q.options || []).some(o => o.id === r.default_option)) || {}).id : null;
     const questions = (r.questions || []).map(q => {
       const multi = q.multi_select === true;
       const g = mine[q.id] || {};
@@ -199,7 +203,8 @@
       const chosen = multi ? valid : entry && entry.on ? [] : valid.slice(0, 1);
       // The text the answer carries, as typed: only where it is the answer (or part of it) and not blank.
       const said = entry && entry.on && value.trim() ? value : null;
-      const options = (q.options || []).map(o => ({ id: o.id, label: o.label, description: o.description || null, disabled: off, on: chosen.includes(o.id) }));
+      const options = (q.options || []).map(o => ({ id: o.id, label: o.label, description: o.description || null, disabled: off, on: chosen.includes(o.id),
+        deflt: due != null && due === q.id && o.id === r.default_option }));
       return { id: q.id, header: q.header || null, text: q.text || '', multi, typed: q.allows_text === true, entry, options, chosen, said, answered: chosen.length > 0 || said != null,
                hidden: q.secret_unknown === true };
     });

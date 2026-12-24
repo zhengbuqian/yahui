@@ -1,0 +1,26 @@
+
+                                            ████████████
+                                               ██  ██       ▄▀▀▄ █▀▄▀▄ █▀▀▄
+                                               ██  ██       ▀▄▄▀ █ █ █ █▄▄▀
+                                               ▒▒  ██                  █
+                                                   ██       v19.8.12
+
+                                Tip: Press ⇧⇥ to cycle through reasoning effort levels
+
+
+ Ask me once: Pick a shape, Circle or Square, with Square as the recommended option.
+ Then reply with my answer only.
+
+╭─ Ask ───────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Pick a shape                                                                                                        │
+│   ○ Circle                                                                                                          │
+│ ❯ ◉ Square (recommended)                                                                                            │
+│   ○ Other: type your own                                                                                            │
+│                                                                                                                     │
+│   Submit                                                                                                            │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+  ⎋ Choosing a shape                                                                          🎨 SHAPE: Pick a shape
+ ❓ 20s > ◔ GPT-6-Luna · Codex > 📁 …/machine-a/real-agents/work/omp-shapes > ⑂ master > $0.00 ▶─7%───────────┃──272K─
+╰─
+

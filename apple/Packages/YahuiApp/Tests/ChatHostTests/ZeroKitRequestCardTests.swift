@@ -559,14 +559,16 @@ struct ZeroKitRequestCardPictureTests {
     static func touchCard(_ c: ZeroKitChatController, theme: Theme, maxHeight: CGFloat = .infinity, compact: Bool = false) -> some View {
         let m = ZeroKitRequestMetrics(touch: true)
         let r = c.requests.pending[0]
+        let summary = compact && Form.wantsSheet(r, c.requests.mode(r))
         return VStack(alignment: .leading, spacing: 10) {
-            ZeroKitRequestKicker(request: r, agentName: c.requests.agentName, index: 0, total: 1, theme: theme, metrics: m)
+            ZeroKitRequestKicker(request: r, mode: c.requests.mode(r), optionsDrawn: !summary, agentName: c.requests.agentName,
+                                 index: 0, total: 1, theme: theme, metrics: m)
             ZeroKitRequestScrollArea {
                 VStack(alignment: .leading, spacing: 10) {
                     if ZeroKitRequestSubject.shows(r, c.requests, plan: true) {
                         ZeroKitRequestSubject(request: r, requests: c.requests, theme: theme, metrics: m, messageLines: 3, onOpenPlan: {})
                     }
-                    if compact && Form.wantsSheet(r, c.requests.mode(r)) {
+                    if summary {
                         ZeroKitRequestSummary(request: r, requests: c.requests, theme: theme)
                     } else {
                         ZeroKitRequestControls(request: r, requests: c.requests, theme: theme, metrics: m)

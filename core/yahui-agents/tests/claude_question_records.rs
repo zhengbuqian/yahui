@@ -376,3 +376,29 @@ fn a_bordered_review_is_submitted_only_when_every_answer_is_the_one_chosen() {
         assert!(matches!(walk.next(&ScreenState::Dialog { dialog: changed }), Move::Stop(NotSentReason::AnswerInTerminal, _)), "{to}");
     }
 }
+
+/// `askUserQuestionTimeout` ran out (2.1.332, the result line as a test
+/// session wrote it, made-up question): `toolUseResult` holds the timeout
+/// waited (`afkTimeoutMs`) and no answers, beside a text for the model.
+/// Timed out by those fields, whatever the text says. Before: by the text
+/// alone, so reworded text read `succeeded` with no ending. An answered
+/// call keeps no ending.
+#[test]
+fn a_question_left_unanswered_until_its_timeout_timed_out() {
+    let qs = three();
+    let call = |f: &Follower| f.projection().items_in_order().iter().find_map(|i| match &i.body { yahui_protocol::agent::ItemBody::ToolCall(t) if i.id.as_str().contains("toolu_ask") => Some(t.clone()), _ => None }).unwrap();
+    let timed_out = json!({"questions": input(&qs)["questions"], "answers": {}, "annotations": {}, "afkTimeoutMs": 60000});
+    for text in [
+        "No response after 60s — the user may be away from keyboard. Proceed using your best judgment based on the context so far; you can re-ask this question later if it's still relevant.",
+        "The question went unanswered.",
+    ] {
+        let mut recs = asking(&qs, 0);
+        recs.push(result("r9", "a0", "toolu_ask", text, false, timed_out.clone()));
+        let (_d, f) = follow(&recs);
+        assert_eq!(call(&f).decision.map(|d| d.outcome), Some(yahui_protocol::agent::RequestOutcome::TimedOut), "{text}");
+    }
+    let mut recs = asking(&qs, 0);
+    recs.push(result("r9", "a0", "toolu_ask", "User has answered your questions.", false, answered(&qs)));
+    let (_d, f) = follow(&recs);
+    assert_eq!(call(&f).decision, None);
+}

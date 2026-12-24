@@ -14,9 +14,12 @@ struct ZeroKitRequestMetrics {
 }
 
 /// A request's kicker: the dot (quiet when the agent does not wait), what it waits on, the title, the time left
-/// (when no option carries it) and "1 of 2".
+/// (when no option drawn on the card carries it) and "1 of 2".
 struct ZeroKitRequestKicker: View {
     let request: ZeroKitRequestForm.Request
+    let mode: ZeroKitRequestForm.Mode
+    /// The card draws the request's options and choices under the kicker (not a summary of them).
+    var optionsDrawn = true
     let agentName: String
     let index: Int
     let total: Int
@@ -30,7 +33,7 @@ struct ZeroKitRequestKicker: View {
                 .frame(width: 7, height: 7)
             ZeroKitRequestHeading(request: request, agentName: agentName, theme: theme, font: metrics.small)
             Spacer(minLength: 4)
-            if let at = request.deadline, ZeroKitRequestForm.deadlineOption(request) == nil {
+            if let at = request.deadline, ZeroKitRequestForm.kickerCounts(request, mode, optionsDrawn: optionsDrawn) {
                 ZeroKitRequestCountdown(deadline: at, tip: ZeroKitRequestForm.deadlineTip(request), theme: theme, font: metrics.tiny)
             }
             if total > 1 {
@@ -420,9 +423,11 @@ struct ZeroKitRequestControls: View {
             .padding(.bottom, metrics.touch ? 0 : 3)
             let chosen = Form.chosen(request, q, draft)
             let keyed = !metrics.touch && Form.keyedQuestion(request, draft)?.id == q.id && request.questions.count > 1
+            let due = Form.deadlineOption(request, mode).flatMap { $0.question == q.id ? $0.option : nil }
             ForEach(Array(q.options.enumerated()), id: \.element.id) { i, choice in
                 choiceRow(label: choice.label, description: choice.description, on: chosen.contains(choice.id), multi: q.multiSelect,
-                          number: keyed ? i + 1 : nil, id: "request.q.\(q.id).\(choice.id)") {
+                          number: keyed ? i + 1 : nil, deadline: due == choice.id ? request.deadline : nil,
+                          id: "request.q.\(q.id).\(choice.id)") {
                     requests.edit(request.id) { Form.toggle(q, choice.id, &$0) }
                 }
             }
@@ -445,7 +450,7 @@ struct ZeroKitRequestControls: View {
 
     @ViewBuilder private var questionBody: some View {
         let q = request.questions[0]
-        let due = Form.deadlineOption(request)
+        let due = Form.deadlineOption(request, mode)?.option
         VStack(alignment: .leading, spacing: 0) {
             if !q.text.isEmpty {
                 Text(q.text).font(metrics.body.weight(.medium)).foregroundStyle(theme.color(.text)).fixedSize(horizontal: false, vertical: true)
@@ -545,7 +550,7 @@ struct ZeroKitRequestControls: View {
         // Pressed, its answer on its way: a spinner in place of its label, in the same size.
         let sends = requests.sending(request) == .option(o.id)
         let marked = draft.keyed == o.id || draft.typing == o.id || sends
-        let due = Form.deadlineOption(request) == o.id ? request.deadline : nil
+        let due = Form.deadlineOption(request, mode) == Form.DeadlineOption(question: nil, option: o.id) ? request.deadline : nil
         let label = HStack(spacing: 5) {
             if terminal { Image(systemName: "terminal") }
             if let number { Text("\(number)").font(metrics.tiny.monospacedDigit()).opacity(0.6) }
@@ -608,6 +613,8 @@ struct ZeroKitRequestControls: View {
         .buttonStyle(.plain)
         .disabled(busy)
         .accessibilityLabel(label)
+        // The row is one element: its countdown says when it is taken.
+        .accessibilityValue(deadline == nil ? "" : ZeroKitRequestForm.deadlineTip(request) ?? "")
         .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityIdentifier(id)
     }

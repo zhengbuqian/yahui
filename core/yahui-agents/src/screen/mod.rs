@@ -605,6 +605,41 @@ pub struct Dialog {
     /// with every question at once ([`ask`]): what the screen shows of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub form: Option<ask::Form>,
+    /// The countdown the dialog shows, after which the agent ends it by
+    /// itself (omp's `Ask (14s)`, Claude Code's "auto-continue in 5s",
+    /// Codex's "auto-resolves in 59s"). Not part of the request's identity:
+    /// the source turns it into one steady deadline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends: Option<Ends>,
+}
+
+/// A dialog's countdown ([`Dialog::ends`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Ends {
+    /// Seconds left, as shown.
+    pub in_secs: u32,
+    /// The option (index into [`Dialog::options`]) the agent takes when it
+    /// runs out, where the dialog shows which.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with: Option<usize>,
+}
+
+/// The seconds a countdown shows: "59s", "1m 00s", "1m", "2h 3m".
+pub fn countdown_secs(s: &str) -> Option<u32> {
+    let mut total = 0u32;
+    let mut any = false;
+    for w in s.split_whitespace() {
+        let (n, unit) = w.split_at(w.find(|c: char| !c.is_ascii_digit())?);
+        let n: u32 = n.parse().ok()?;
+        total += n * match unit {
+            "h" => 3600,
+            "m" => 60,
+            "s" => 1,
+            _ => return None,
+        };
+        any = true;
+    }
+    any.then_some(total)
 }
 
 /// Every [`Dialog::answer_in_terminal`] reason a reader or the source sets

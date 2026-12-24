@@ -618,3 +618,21 @@ fn retries_keep_the_turn_running_until_the_final_error() {
         assert_eq!(p.turns_in_order().len(), 1, "{code}");
     }
 }
+
+/// A question skipped with Esc ("A1: User Skipped") or whose step was
+/// cancelled by quitting ("Step was canceled") ends so, in agy's words
+/// (1.6.3). Before: both `succeeded`, "User Skipped" read as the answer.
+#[test]
+fn skipped_and_cancelled_questions_end_so() {
+    let ask = |step: u64| response(step, None, serde_json::json!([{"name": "ask_question", "args": {"questions": [{"options": ["Plum", "Fig"], "question": "Which fruit?"}]}}]));
+    let lines = vec![prompt(1, "ask me"), ask(2), result(3, "DONE", "A1: User Skipped", None), response(4, Some("Skipped."), serde_json::json!([])),
+        prompt(5, "ask again"), ask(6), result(7, "DONE", "Step was canceled", None)];
+    let (_home, path) = transcript(&lines);
+    let f = read_all(&path, agy::factory).unwrap();
+    let p = f.projection();
+    let items = p.items_in_order();
+    let q = tool(&items, "ask_question");
+    assert_eq!(q[0].decision.as_ref().map(|d| d.outcome.clone()), Some(RequestOutcome::Skipped));
+    assert!(matches!(&q[0].display, Some(ToolDisplay::Question { answers, .. }) if answers.is_empty()), "{:?}", q[0].display);
+    assert_eq!(q[1].decision.as_ref().map(|d| d.outcome.clone()), Some(RequestOutcome::Cancelled));
+}

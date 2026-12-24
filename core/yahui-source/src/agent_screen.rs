@@ -42,6 +42,7 @@
 //! a [`READ_TIMEOUT`].
 
 use super::*;
+use std::time::SystemTime;
 use yahui_agents::screen::{self as scr, AnswerStep, Dialog, DialogKind, EscMeaning, InputBox, ScreenState};
 
 pub(super) const FOLLOW_UP: Duration = Duration::from_millis(700);
@@ -156,6 +157,9 @@ pub(super) struct ScreenObs {
     pub follow_ups: u8,
     /// The request this dialog is (id), and when it was first seen.
     pub request: Option<(RequestId, String)>,
+    /// When the dialog's countdown ends ([`Dialog::ends`]), kept steady from
+    /// read to read of the same request ([`steady_deadline`]).
+    pub deadline: Option<SystemTime>,
     /// The backend's status report (the terminal's whole published status)
     /// as Yahui's own answer ended, when the read after its keys showed the
     /// input box: the dialog the backend reported went by that answer.
@@ -170,6 +174,23 @@ impl ScreenObs {
     /// `blocked` in it is that dialog's, not a prompt the agent waits at.
     pub(super) fn answered_under(&self, now: Option<&TerminalStatus>) -> bool {
         self.answered.is_some() && self.answered.as_ref() == now
+    }
+}
+
+/// How far a countdown read again may differ from the deadline kept for it
+/// and still be the same countdown: a read lands anywhere within the second
+/// the agent shows, and comes some time after the screen was drawn.
+const DEADLINE_SLACK: Duration = Duration::from_secs(2);
+
+/// The deadline of a dialog that shows `left` seconds at `now`: the one
+/// `kept` from the last read of the same request while the two lie within
+/// [`DEADLINE_SLACK`] (reads of 29, 28, 27 s do not move it by their own
+/// jitter), else a new one (a countdown that starts again).
+pub(super) fn steady_deadline(kept: Option<SystemTime>, left: u32, now: SystemTime) -> SystemTime {
+    let read = now + Duration::from_secs(u64::from(left));
+    match kept {
+        Some(k) if k.duration_since(read).or_else(|_| read.duration_since(k)).is_ok_and(|d| d <= DEADLINE_SLACK) => k,
+        _ => read,
     }
 }
 
@@ -354,6 +375,15 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
     } else {
         Vec::new()
     };
+    // What the agent takes when its countdown runs out, where it says: a
+    // question's option on a form answered whole, else one of the dialog's.
+    let default_option = d.ends.and_then(|e| e.with).and_then(|row| {
+        let shown = d.options.get(row)?;
+        match paged {
+            Some(_) => questions.iter().flat_map(|q| &q.options).find(|o| o.label == shown.label).map(|o| o.id.clone()),
+            None => options.iter().find(|o| o.id.as_str() == shown.id(row)).map(|o| o.id.clone()),
+        }
+    });
     let (unavailable, detail) = if (scr::pages::answered_together(d) || d.form.is_some()) && d.answerable() && paged.is_none() {
         (Some(UnavailableReason::AnswerInTerminal), Some("question_not_in_record".to_owned()))
     } else if d.answerable() {
@@ -381,8 +411,10 @@ pub(super) fn request_of(id: RequestId, since: &str, d: &Dialog, record: Option<
         questions,
         requester: None,
         created_at: Some(since.to_owned()),
+        // The source's steady deadline ([`steady_deadline`]), set where the
+        // request is published.
         deadline: None,
-        default_option: None,
+        default_option,
         // A queued question (Codex 0.172's asynchronous one): the agent keeps working meanwhile.
         blocking: Some(d.opens_with.is_none()),
         unavailable,
@@ -874,7 +906,8 @@ pub(super) fn recheck(state: &mut ScreenState, record: Option<&yahui_agents::Pro
 /// The request a stored read is, after [`recheck`] (a form whose
 /// questions are the screen's is another request once they are asked for
 /// a call: [`scr::ask::Form::origin`] is part of its identity): its id
-/// again, seen from now when it changed.
+/// again, seen from now when it changed. Its deadline stays: the screen
+/// read, and so its countdown, is the same.
 pub(super) fn renew_request(o: &mut ScreenObs, token: Option<&BindingToken>) {
     let (Some(d), Some(tok)) = (o.state.dialog(), token) else { return };
     let id = request_id(tok.as_str(), d);
@@ -1243,13 +1276,18 @@ impl AgentService {
             }
             _ => None,
         };
+        // The countdown's end, steady while the request stays the same.
+        let deadline = state.dialog().and_then(|d| d.ends).filter(|_| request.is_some()).map(|e| {
+            let kept = prev.as_ref().filter(|p| p.request.as_ref().map(|(id, _)| id) == request.as_ref().map(|(id, _)| id)).and_then(|p| p.deadline);
+            steady_deadline(kept, e.in_secs, SystemTime::now())
+        });
         if prev.as_ref().map(|p| p.state.word()) != Some(state.word()) {
             debug!(terminal = %t, screen = state.word(), "agent screen");
         }
         let answered = answered
             .or_else(|| prev.as_ref().and_then(|p| p.answered.clone()))
             .filter(|a| reported.as_ref() == Some(a) && matches!(state, ScreenState::Input { .. }));
-        inner.screens.insert(t.clone(), ScreenObs { state, status, at: Instant::now(), record_rev, follow_ups, request, answered });
+        inner.screens.insert(t.clone(), ScreenObs { state, status, at: Instant::now(), record_rev, follow_ups, request, deadline, answered });
     }
 
     /// Background reads (see the module docs for when).
@@ -2329,10 +2367,55 @@ mod tests {
     use super::*;
 
     fn obs(state: ScreenState, status: &str, ago: Duration) -> ScreenObs {
-        ScreenObs { state, status: Some(status.into()), at: Instant::now() - ago, record_rev: 1, follow_ups: 0, request: None, answered: None }
+        ScreenObs { state, status: Some(status.into()), at: Instant::now() - ago, record_rev: 1, follow_ups: 0, request: None, deadline: None, answered: None }
     }
     const DRAFT: ScreenState = ScreenState::Input { input: InputBox::Draft };
     const EMPTY: ScreenState = ScreenState::Input { input: InputBox::Empty };
+
+    /// Reads of 29, 28 and 27 s, each a little late, keep the first
+    /// deadline; a countdown that starts again (a key in the terminal)
+    /// moves it.
+    #[test]
+    fn a_countdowns_deadline_is_steady_over_jittering_reads_and_moved_by_a_restart() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let first = steady_deadline(None, 29, t0);
+        assert_eq!(first, t0 + Duration::from_secs(29));
+        let ms = Duration::from_millis;
+        assert_eq!(steady_deadline(Some(first), 28, t0 + ms(1_900)), first);
+        assert_eq!(steady_deadline(Some(first), 27, t0 + ms(2_400)), first);
+        assert_eq!(steady_deadline(Some(first), 29, t0 + ms(300)), first);
+        let restarted = steady_deadline(Some(first), 30, t0 + ms(5_000));
+        assert_eq!(restarted, t0 + ms(35_000));
+        assert_eq!(steady_deadline(Some(restarted), 29, t0 + ms(6_200)), restarted);
+    }
+
+    fn omp_countdown(name: &str) -> Dialog {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yahui-agents/tests/fixtures/screens/omp").join(format!("{name}.txt"));
+        match scr::pi::read_omp(&scr::Screen::from_text(&std::fs::read_to_string(p).unwrap())) {
+            ScreenState::Dialog { dialog } => dialog,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// omp's form that counts down is the request the form is without it,
+    /// with the option it takes at the end as `default_option` (one of its
+    /// question's options); its id does not move with the seconds.
+    #[test]
+    fn omps_counting_form_is_its_request_with_a_default_option() {
+        let plain = omp_countdown("ask-timeout-none");
+        let at14 = omp_countdown("ask-timeout-14s");
+        let at11 = omp_countdown("ask-timeout-11s");
+        assert_eq!(request_id("tok", &at14), request_id("tok", &plain));
+        assert_eq!(request_id("tok", &at11), request_id("tok", &plain));
+        let without = request_of(RequestId::from("rq_1"), "now", &plain, None);
+        let with = request_of(RequestId::from("rq_1"), "now", &at14, None);
+        assert_eq!(without.answer_by, Some(AnswerBy::Questions));
+        assert_eq!(without.default_option, None);
+        let square = with.questions[0].options.iter().find(|o| o.label == "Square (recommended)").map(|o| o.id.clone());
+        assert_eq!(with.default_option, square);
+        assert!(square.is_some());
+        assert_eq!(Request { default_option: None, ..with }, without);
+    }
 
     #[test]
     fn a_draft_is_read_again_until_it_is_gone() {
@@ -3494,8 +3577,10 @@ mod tests {
 
     /// The form read before the record had the call: once checked again
     /// with the record it is answered from the card under its new identity
-    /// (the call's), seen from then. Before: the old id stayed until the
-    /// next screen read, and an answer to it was `request_changed`.
+    /// (the call's), seen from then, with the deadline of the countdown it
+    /// shows. Before: the old id stayed until the next screen read, and an
+    /// answer to it was `request_changed`; then the new id came without
+    /// the deadline.
     #[test]
     fn a_screen_question_checked_again_is_the_request_of_its_call() {
         let (_e, early) = codex_exec_record(&[]);
@@ -3505,9 +3590,11 @@ mod tests {
         scr::ask::check(&mut d, Some(early.projection()));
         assert_eq!(d.answer_in_terminal, Some("question_not_in_record"));
         let first = request_id(token.as_str(), &d);
-        let mut o = ScreenObs { state: ScreenState::Dialog { dialog: d }, status: Some("blocked".into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: Some((first.clone(), "then".into())), answered: None };
+        let due = SystemTime::now() + Duration::from_secs(30);
+        let mut o = ScreenObs { state: ScreenState::Dialog { dialog: d }, status: Some("blocked".into()), at: Instant::now(), record_rev: 1, follow_ups: 0, request: Some((first.clone(), "then".into())), deadline: Some(due), answered: None };
         recheck(&mut o.state, Some(f.projection()), &[]);
         renew_request(&mut o, Some(&token));
+        assert_eq!(o.deadline, Some(due));
         let d = o.state.dialog().unwrap();
         assert_eq!(d.answer_in_terminal, None);
         let (id, since) = o.request.clone().unwrap();

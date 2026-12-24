@@ -501,6 +501,7 @@ fn queued_questions(s: &Screen) -> Option<Dialog> {
         input_below,
         pages: None,
         form: None,
+        ends: None,
     })
 }
 
@@ -627,6 +628,7 @@ fn question_editor(s: &Screen, h: usize) -> ScreenState {
             input_below: None,
             pages: None,
             form: None,
+            ends: None,
         },
     }
 }
@@ -779,6 +781,7 @@ fn dialog(s: &Screen, h: usize, hint: &str) -> ScreenState {
         input_below: None,
         pages: None,
         form: None,
+        ends: None,
     };
     if hint.contains(HINT_APPROVAL) {
         // "Would you like to run the following command?" / "… make the
@@ -796,10 +799,14 @@ fn dialog(s: &Screen, h: usize, hint: &str) -> ScreenState {
         d.esc = if hint.contains("esc to interrupt") { EscMeaning::AbortTurn } else { EscMeaning::Unknown };
         let p = block.iter().position(|(_, l)| l.starts_with("Question "));
         let Some(p) = p else { return ScreenState::Unknown { why: "question_without_header" } };
-        // A request that resolves itself shows "auto-resolves in 59s" on the
-        // same row (Codex 0.172 `request_user_input`): not part of the
-        // dialog's identity, or the request would change every second.
-        let progress = block[p].1.split("auto-resolves").next().unwrap_or_default().trim_end().to_owned();
+        // A request that resolves itself shows " · auto-resolves in 59s" on
+        // the same row (`request_user_input`, Codex 0.172; 0.177.3 in Default
+        // mode from 60 s before its end, then resolved with no answer): the
+        // countdown, not part of the dialog's identity (its `·` neither), or
+        // the request would change when it starts.
+        let (head, left) = block[p].1.split_once("auto-resolves").unwrap_or((block[p].1.as_str(), ""));
+        let progress = head.trim_end().trim_end_matches('·').trim_end().to_owned();
+        let ends = left.trim().strip_prefix("in ").and_then(super::countdown_secs).map(|in_secs| super::Ends { in_secs, with: None });
         d.title = "Question".into();
         let q = join_wrapped(&block[p + 1..]).join(" ");
         d.question = (!q.is_empty()).then_some(q);
@@ -823,6 +830,7 @@ fn dialog(s: &Screen, h: usize, hint: &str) -> ScreenState {
             d.form = Some(f);
         }
         d.progress = Some(progress);
+        d.ends = ends;
     } else {
         // "enter select · esc back": the plan approval, or a picker the user
         // opened (model, effort, permissions).
@@ -948,6 +956,7 @@ fn keyed_dialog(kind: DialogKind, title: String, question: Option<String>, subje
         input_below: None,
         pages: None,
         form: None,
+        ends: None,
     }
 }
 
@@ -1128,6 +1137,7 @@ fn unknown_legend(s: &Screen, h: usize) -> ScreenState {
             input_below: None,
             pages: None,
             form: None,
+            ends: None,
         },
     }
 }

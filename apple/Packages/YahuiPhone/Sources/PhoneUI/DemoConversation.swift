@@ -79,7 +79,8 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
     /// (comma separated: `permission`, `text`, `questions`, `plan`, `url`; `planref`, a plan read by reference that
     /// never arrives, `planfail`, one whose read fails; `sticky`, a sub-agent's permission that stays after its answer;
     /// `lapsed`, a question the agent dropped when its turn ended, and `lapsedform`, four of them, the last without
-    /// choices: each answered with Submit or put away with Dismiss)
+    /// choices: each answered with Submit or put away with Dismiss; `countform`, a form of one question that counts
+    /// down to one of its choices, and `countsheet`, the same with more choices than the dock shows)
     /// wait on the user. An answer is written to `answer.out` in `YAHUI_CTL` and its request leaves (`sticky` stays);
     /// an answer naming the option `refuse` is refused.
     static let requestKinds = (ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_REQUESTS"] ?? "")
@@ -105,6 +106,13 @@ final class DemoConversation: ConversationHandle, @unchecked Sendable {
             return #"{"id":"lapsed","kind":"question","answer_by":"questions","types_text":true,"blocking":false,"lapsed":"turn_ended","options":[{"id":"submit","label":"Submit","kind":"submit"},{"id":"dismiss","label":"Dismiss","kind":"dismiss"}],"questions":[{"id":"call_1/q1","header":"Colour","text":"Which colour should the banner use?","allows_text":true,"options":[{"id":"o1","label":"Red"},{"id":"o2","label":"Blue"},{"id":"o3","label":"Green"}]}]}"#
         case "lapsedform":
             return #"{"id":"lapsedform","kind":"question","answer_by":"questions","types_text":true,"blocking":false,"lapsed":"turn_ended","options":[{"id":"submit","label":"Submit","kind":"submit"},{"id":"dismiss","label":"Dismiss","kind":"dismiss"}],"questions":[{"id":"call_2/q1","header":"Colour","text":"Which colour should the banner use?","allows_text":true,"options":[{"id":"o1","label":"Red"},{"id":"o2","label":"Blue"}]},{"id":"call_2/q2","header":"Shape","text":"Which shape should the badge have?","allows_text":true,"options":[{"id":"o1","label":"Circle"},{"id":"o2","label":"Square"}]},{"id":"call_2/q3","header":"Border","text":"How wide should the border be?","allows_text":true,"options":[{"id":"o1","label":"Thin"},{"id":"o2","label":"Wide"}]},{"id":"call_2/q4","header":"Note","text":"Anything to add?","allows_text":true}]}"#
+        case "countform", "countsheet":
+            let due = ISO8601DateFormatter().string(from: Date().addingTimeInterval(600))
+            let labels = ["Circle", "Square", "Triangle"] + (kind == "countsheet" ? ["Hexagon", "Star"] : [])
+            let opts = labels.enumerated().map { #"{"id":"call_3/q1.o\#($0.offset + 1)","label":"\#($0.element)"}"# }.joined(separator: ",")
+            return #"{"id":""# + kind + #"","kind":"question","answer_by":"questions","types_text":true,"deadline":""# + due
+                + #"","default_option":"call_3/q1.o2","options":[{"id":"submit","label":"Submit","kind":"submit"}],"questions":[{"id":"call_3/q1","header":"Shape","text":"Which shape should the badge have?","options":["#
+                + opts + "]}]}"
         case "sticky":
             return #"{"id":"sticky","kind":"permission","title":"Run a command","requester":{"name":"reviewer"},"subject":{"command":"cargo bench"},"options":[{"id":"o1","label":"Yes","kind":"allow_once"},{"id":"o2","label":"Always","kind":"allow_always"},{"id":"o3","label":"No","kind":"reject_once"}]}"#
         case "url":

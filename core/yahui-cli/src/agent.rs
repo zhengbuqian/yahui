@@ -8,7 +8,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use yahui_client::{AgentWatch, AgentWatchEvent, Client};
-use yahui_protocol::agent::{AnswerItem, Block, Body, ChatBinding, ConversationState, Item, ItemBody, Receipt, SettingCategory, ToolDisplay, AGENT_SCREEN, PROMPT_SUBMIT, REQUEST_ANSWER, SETTING_SET};
+use yahui_protocol::agent::{AnswerItem, Block, Body, ChatBinding, ConversationState, Item, ItemBody, Receipt, Request, SettingCategory, ToolDisplay, AGENT_SCREEN, PROMPT_SUBMIT, REQUEST_ANSWER, SETTING_SET};
 use yahui_protocol::methods::COMMAND_RESOLVE;
 use yahui_protocol::{CommandId, ConversationId, MachineId};
 
@@ -641,11 +641,7 @@ pub async fn run_cmd(client: &Client, m: &MachineId, cmd: AgentCmd, timeout: Dur
             let caps = st.capabilities().clone();
             let reqs = st.live().map(|l| l.requests.clone()).unwrap_or_default();
             for r in &reqs {
-                print(&json!({"type": "request", "id": r.id, "kind": r.kind, "title": r.title, "subject": r.subject,
-                              "question": r.questions.first().map(|q| q.text.clone()),
-                              "questions": r.questions, "answer_by": r.answer_by, "types_text": r.types_text,
-                              "options": r.options.iter().map(|o| json!({"id": o.id, "label": o.label, "kind": o.kind, "description": o.description})).collect::<Vec<_>>(),
-                              "tool_call": r.tool_call, "unavailable": r.unavailable, "unavailable_detail": r.unavailable_detail, "lapsed": r.lapsed}));
+                print(&request_json(r));
             }
             print(&json!({"type": "summary", "requests": reqs.len(), "answer": caps.reason(REQUEST_ANSWER).map(|r| r.word()).unwrap_or_else(|| "available".into()),
                           "prompt": caps.reason(PROMPT_SUBMIT).map(|r| r.word()).unwrap_or_else(|| "available".into()),
@@ -748,6 +744,17 @@ pub async fn run_cmd(client: &Client, m: &MachineId, cmd: AgentCmd, timeout: Dur
     }
 }
 
+/// One line of `agent requests`: what a request offers and until when
+/// (`deadline`, `default_option`: what the agent takes when it runs out).
+fn request_json(r: &Request) -> serde_json::Value {
+    json!({"type": "request", "id": r.id, "kind": r.kind, "title": r.title, "subject": r.subject,
+           "question": r.questions.first().map(|q| q.text.clone()),
+           "questions": r.questions, "answer_by": r.answer_by, "types_text": r.types_text,
+           "options": r.options.iter().map(|o| json!({"id": o.id, "label": o.label, "kind": o.kind, "description": o.description})).collect::<Vec<_>>(),
+           "tool_call": r.tool_call, "deadline": r.deadline, "default_option": r.default_option, "blocking": r.blocking,
+           "unavailable": r.unavailable, "unavailable_detail": r.unavailable_detail, "lapsed": r.lapsed})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,5 +795,15 @@ mod tests {
         let r = Receipt::Refused { reason: "binding_changed".into(), message: "m".into(), overridable: false, diagnosis: None };
         assert_eq!(receipt_json(&r)["overridable"], false);
         assert!(receipt_json(&r)["diagnosis"].is_null());
+    }
+
+    /// A request's line says until when it is open and what the agent then
+    /// takes. Before: neither, so a request counting down read as one that
+    /// waits for ever.
+    #[test]
+    fn a_requests_line_carries_its_deadline_and_default() {
+        let r: Request = serde_json::from_value(json!({"id": "rq_1", "kind": "question", "deadline": "2026-01-01T00:00:30Z", "default_option": "q1.o2", "blocking": true})).unwrap();
+        let line = request_json(&r);
+        assert_eq!((&line["deadline"], &line["default_option"], &line["blocking"]), (&json!("2026-01-01T00:00:30Z"), &json!("q1.o2"), &json!(true)));
     }
 }

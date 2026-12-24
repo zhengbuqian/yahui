@@ -470,6 +470,36 @@ extension ZeroKitTouchChatTests {
         XCTAssertLessThan(under, drawn / 10, "no trace of the dock's Dismiss under the sheet: \(under) of \(drawn)")
     }
 
+    /// A form that counts down to one of its question's choices: the time left stands on that choice in the dock's
+    /// card and in the sheet, and nowhere else on the card; the dock's summary of a form in a sheet has the time
+    /// left in its kicker. Light and dark.
+    func testRequestCountingChoiceInTheDockAndTheSheet() {
+        let choice = "request.q.call_3/q1.call_3/q1.o2"
+        func countsOn(_ row: XCUIElement, _ what: String) {
+            let value = row.value as? String ?? ""
+            XCTAssertTrue(value.hasPrefix("Square at ") && value.hasSuffix("unless you answer"), "\(what): the time left on the choice: \(value)")
+        }
+        openRequests("countform")
+        countsOn(wait(el(choice), 5, "the choice taken at the deadline"), "dock")
+        let row = el(choice).frame
+        for d in el("request.dock").descendants(matching: .any).matching(identifier: "request.deadline").allElementsBoundByIndex {
+            XCTAssertTrue(row.insetBy(dx: -1, dy: -1).contains(d.frame), "no countdown but the choice's on the card: \(d.frame) outside \(row)")
+        }
+        shot("request-countform-dock-light")
+        for theme in ["light", "dark"] {
+            openRequests("countsheet", theme: theme)
+            XCTAssertTrue(el("request.dock").descendants(matching: .any).matching(identifier: "request.deadline").firstMatch.exists,
+                          "the dock's summary: the kicker counts down")
+            shot("request-countsheet-dock-\(theme)")
+            el("request.open").tap()
+            wait(el("request.sheet"), 5, "the sheet")
+            countsOn(wait(sheetEl(choice), 5, "the choice in the sheet"), "sheet")
+            // At rest a second: what still shows above the sheet's top edge.
+            Thread.sleep(forTimeInterval: 1.2)
+            shot("request-countsheet-sheet-\(theme)")
+        }
+    }
+
     /// The older form of several questions: with the keyboard up for the last question's Other, its last button
     /// (Submit, beside Chat about this) is reached by scrolling.
     func testRequestQuestionsSheetEndWithTheKeyboardUp() {

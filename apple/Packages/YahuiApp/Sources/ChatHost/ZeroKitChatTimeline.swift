@@ -259,6 +259,25 @@ public final class ZeroKitChatTimeline {
         public var planBlocks: [ZeroKitMarkdown.Block] = []
         /// The call's input and output held by reference, each a view of its own (`ToolView.content`).
         public var contentViews: [ToolView] = []
+        /// How a question call ended without an answer (timed out, skipped, cancelled): it stands where the success
+        /// tick would, since the call got nothing from the user.
+        public var noAnswer: String? = nil
+
+        /// What closes the collapsed row on the right: the success tick, or the words of a call that did not succeed
+        /// or got no answer (`danger`: in the failure colour, else the row's quiet one). Nil: nothing.
+        public enum EndMark: Equatable, Sendable {
+            case tick
+            case word(String, danger: Bool)
+        }
+
+        public var endMark: EndMark? {
+            switch state {
+            case "succeeded": noAnswer.map { .word($0, danger: false) } ?? .tick
+            case "failed": .word(exitCode.map { "Failed · exit \($0)" } ?? "Failed", danger: true)
+            case "rejected": .word("Rejected", danger: true)
+            default: nil
+            }
+        }
     }
 
     public static let userLongLines = 20
@@ -419,6 +438,7 @@ public final class ZeroKitChatTimeline {
                 h.combine(tc.state)
                 h.combine(tc.summary)
                 h.combine(tc.endFact)
+                h.combine(tc.noAnswer)
                 h.combine(tc.sections.count)
                 for sec in tc.sections {
                     h.combine(sec.key)
@@ -2493,6 +2513,7 @@ public final class ZeroKitChatTimeline {
         var images: [ZeroKitMarkdown.ImageSource] = []
         var view: ToolView?
         var planBlocks: [ZeroKitMarkdown.Block] = []
+        var noAnswer: String?
 
         if let rawImages = obj["images"] as? [[String: Any]] {
             images = rawImages.compactMap { parseImageSource($0) }
@@ -2613,7 +2634,12 @@ public final class ZeroKitChatTimeline {
 
         case "question":
             view = Self.questionView(questions: disp?["questions"] as? [[String: Any]] ?? [],
-                                     answers: disp?["answers"] as? [[String: Any]] ?? [], state: state)
+                                     answers: disp?["answers"] as? [[String: Any]] ?? [], state: state,
+                                     decision: obj["decision"] as? [String: Any])
+            // Chosen at the timeout is an answer; the other endings are not.
+            if (obj["decision"] as? [String: Any])?["outcome"] as? String != "auto_selected" {
+                noAnswer = Self.questionEnding(obj["decision"] as? [String: Any])
+            }
             if let v = view, !v.rows.contains(where: { $0.picked }), let outRaw, !outRaw.isEmpty {
                 // Nothing chosen recorded: what the call returned, as it is.
                 sections.append(ToolSection(key: "out", style: .generic, title: "OUTPUT", copyText: outRaw, bodyCopyText: outRaw,
@@ -2749,7 +2775,8 @@ public final class ZeroKitChatTimeline {
             view: view,
             extraView: extra.isEmpty ? nil : ToolView(kind: .other, rows: extra),
             planBlocks: planBlocks,
-            contentViews: contentViews
+            contentViews: contentViews,
+            noAnswer: noAnswer
         ))
     }
 

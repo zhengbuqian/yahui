@@ -1568,6 +1568,15 @@ impl Claude {
                 t.duration_ms = Some(ms);
             }
             enrich(t, tur, name.as_deref(), &mut child);
+            // A question left unanswered until `askUserQuestionTimeout` ran
+            // out (2.1.332, observed in a test session: the result's
+            // `toolUseResult` holds the timeout it waited, `afkTimeoutMs`,
+            // and no answers; its text, "No response after 60s — …", is
+            // written for the model): it timed out.
+            let afk = tur.get("afkTimeoutMs").is_some_and(|v| !v.is_null()) && tur.get("answers").and_then(Value::as_object).is_some_and(|a| a.is_empty());
+            if name.as_deref() == Some("AskUserQuestion") && afk {
+                t.decision = Some(Decision { outcome: RequestOutcome::TimedOut, label: None, text: None });
+            }
         });
         // A command moved to the background (`Bash` `run_in_background`, or
         // backgrounded by the user): the call returned at once with its
