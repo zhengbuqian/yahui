@@ -53,7 +53,7 @@ struct ZeroKitHoverTipTests {
             controller.contentInsetBottom = 90
             session.refresh()
             controller.attach(session: session, launchJSON: nil)
-            controller.clock = { [unowned self] in self.t }
+            controller.clock = { [weak self] in self?.t ?? Date() }
             canvas.layoutSubtreeIfNeeded()
             _ = try canvas.captureHeadlessSnapshot(scaleOverride: 2.0)
             for _ in 0..<90 {

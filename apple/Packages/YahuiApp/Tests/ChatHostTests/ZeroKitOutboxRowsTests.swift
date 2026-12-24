@@ -213,7 +213,7 @@ struct ZeroKitOutboxRowsTests {
             canvas.controller = c
             c.canvasView = canvas
             canvas.layoutSubtreeIfNeeded()
-            c.clock = { [unowned self] in self.time }
+            c.clock = { [weak self] in self?.time ?? Date() }
             c.snapToLatest()
         }
 

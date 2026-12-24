@@ -71,7 +71,7 @@ struct ZeroKitMetaLineTests {
             canvas.isLightMode = light
             canvas.controller = controller
             controller.canvasView = canvas
-            controller.clock = { [unowned self] in self.t }
+            controller.clock = { [weak self] in self?.t ?? Date() }
             session.refresh()
             controller.attach(session: session, launchJSON: nil)
             canvas.layoutSubtreeIfNeeded()
