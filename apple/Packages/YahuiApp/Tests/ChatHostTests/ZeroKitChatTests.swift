@@ -1987,7 +1987,7 @@ struct ZeroKitChatTests {
         // Part of a nested list
         c = try copies(from: ("item one", 5), to: ("nested two", 6))
         #expect(c.plain == "one\nnested")
-        #expect(c.markdown == "one\nnested")
+        #expect(c.markdown == "- one\n  - nested")
         // A whole list
         c = try copies(from: ("item one", 0), to: ("item three", 10))
         #expect(c.plain == "item one\nnested two\nitem three")

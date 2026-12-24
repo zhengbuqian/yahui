@@ -514,11 +514,11 @@ import simd
         }
 
         /// Markdown for `range` of `text`: the whole row gives `wholeMarkdown`, part of a message keeps its
-        /// marks, part of any other row is its plain text.
-        func markdown(in range: NSRange) -> String {
+        /// marks, part of any other row is its plain text. `beyondRow`: the selection goes on into other rows.
+        func markdown(in range: NSRange, beyondRow: Bool) -> String {
             let ns = text as NSString
             if range.location == 0 && range.length >= ns.length { return wholeMarkdown }
-            return blocks?.markdown(in: range) ?? ns.substring(with: range)
+            return blocks?.markdown(in: range, beyondText: beyondRow) ?? ns.substring(with: range)
         }
     }
     private var selectionTextCache: [String: (version: String, text: RowSelectionText)] = [:]
@@ -2297,7 +2297,7 @@ import simd
             let s = (bIdx == lo.blockIndex) ? max(0, min(plain.length, lo.utf16Offset)) : 0
             let e = (bIdx == hi.blockIndex) ? max(0, min(plain.length, hi.utf16Offset)) : plain.length
             guard e > s else { continue }
-            pieces.append(selText.markdown(in: NSRange(location: s, length: e - s)))
+            pieces.append(selText.markdown(in: NSRange(location: s, length: e - s), beyondRow: lo.blockIndex != hi.blockIndex))
         }
         let markdown = pieces.joined(separator: "\n\n")
         let text: String

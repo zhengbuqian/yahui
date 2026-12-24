@@ -140,18 +140,32 @@ public enum ZeroKitMarkdown {
             }
         }
 
+        /// The Markdown a text block writes before its text: a heading's `#`s, a quote's `> `s, a list item's indent
+        /// and marker; empty for a paragraph and for blocks that are not text. A bullet is drawn as "•" but written
+        /// as "-"; an ordered item keeps its number. A nested item is indented by the width of each parent level's
+        /// marker and its space, so it stays nested under an ordered parent too.
+        public var markdownLead: String {
+            switch self {
+            case .heading(let level, _):
+                return String(repeating: "#", count: max(1, min(6, level))) + " "
+            case .quote(let depth, _):
+                return String(repeating: "> ", count: max(1, depth))
+            case .listItem(let indent, let marker, let task, _, let column):
+                let pad = (0..<max(0, indent)).map { level in
+                    let width = level < column.count && !column[level].isEmpty ? (column[level] as NSString).length + 1 : 2
+                    return String(repeating: " ", count: width)
+                }.joined()
+                let written = task.map { $0 == .checked ? "- [x] " : "- [ ] " } ?? (marker.first?.isNumber == true ? "\(marker) " : "- ")
+                return pad + written
+            default:
+                return ""
+            }
+        }
+
         public var markdownText: String {
             switch self {
-            case .heading(let level, let inlines):
-                return String(repeating: "#", count: max(1, min(6, level))) + " " + inlines.map(\.markdownText).joined()
-            case .paragraph(let inlines):
-                return inlines.map(\.markdownText).joined()
-            case .listItem(let indent, let marker, let task, let inlines, _):
-                let pad = String(repeating: "  ", count: max(0, indent))
-                let prefix = task.map { $0 == .checked ? "- [x] " : "- [ ] " } ?? "\(marker) "
-                return pad + prefix + inlines.map(\.markdownText).joined()
-            case .quote(let depth, let inlines):
-                return String(repeating: "> ", count: max(1, depth)) + inlines.map(\.markdownText).joined()
+            case .heading(_, let inlines), .paragraph(let inlines), .listItem(_, _, _, let inlines, _), .quote(_, let inlines):
+                return markdownLead + inlines.map(\.markdownText).joined()
             case .codeBlock(let language, let lines, _):
                 let fence = lines.contains(where: { $0.contains("```") }) ? "````" : "```"
                 return "\(fence)\(language ?? "")\n" + lines.joined(separator: "\n") + "\n\(fence)"
@@ -276,8 +290,12 @@ public enum ZeroKitMarkdown {
 
         /// Markdown for the part of `text` in `selection`: a block held whole gives its Markdown; part of a
         /// text block gives that text with its inline marks; whole rows of a table give a table of those rows;
-        /// any other part of a table gives the cell texts (tab and newline separated).
-        public func markdown(in selection: NSRange) -> String {
+        /// any other part of a table gives the cell texts (tab and newline separated). A block the selection
+        /// starts or ends in while reaching past it keeps its form: a heading, quote or list item gets its lead
+        /// (`markdownLead`), part of a code block or diagram source its fence. Inside one block the part is
+        /// inline text, so a word copied from a heading or a list item pastes as a word. `beyondText`: the
+        /// selection goes on outside `text` (into other rows), so no block holds all of it.
+        public func markdown(in selection: NSRange, beyondText: Bool) -> String {
             let ns = text as NSString
             let selLo = max(0, selection.location)
             let selHi = min(ns.length, NSMaxRange(selection))
@@ -292,14 +310,20 @@ public enum ZeroKitMarkdown {
                     part = piece.block.markdownText
                 } else {
                     let local = NSRange(location: lo - piece.range.location, length: hi - lo)
+                    let reachesPast = beyondText || selLo < piece.range.location || selHi > NSMaxRange(piece.range)
+                    let sub = ns.substring(with: NSRange(location: lo, length: hi - lo))
                     switch piece.block {
                     case .heading(_, let inlines), .paragraph(let inlines), .listItem(_, _, _, let inlines, _), .quote(_, let inlines):
-                        part = Self.markdown(of: inlines, in: local)
+                        part = (reachesPast ? piece.block.markdownLead : "") + Self.markdown(of: inlines, in: local)
+                    case .codeBlock(let language, _, _) where reachesPast:
+                        part = Block.codeBlock(language: language, lines: sub.components(separatedBy: "\n"), isClosed: true).markdownText
+                    case .mermaid where reachesPast:
+                        part = Block.mermaid(source: sub).markdownText
                     case .table(let headers, let alignments, let rows):
                         part = Self.tableMarkdown(rows: [headers] + rows, alignments: alignments, cellRanges: piece.cellRanges,
-                                                  lo: lo, hi: hi) ?? ns.substring(with: NSRange(location: lo, length: hi - lo))
+                                                  lo: lo, hi: hi) ?? sub
                     default:
-                        part = ns.substring(with: NSRange(location: lo, length: hi - lo))
+                        part = sub
                     }
                 }
                 if let previous {

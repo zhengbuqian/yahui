@@ -91,5 +91,74 @@ struct ZeroKitRichCopyTests {
         let plain = copied { run("Copy Message as Plain Text") }
         #expect(plain.html == nil && plain.text?.contains("## ") == false)
     }
+
+    /// An answer whose text is `markdown`, as a timeline item.
+    private static func answer(_ markdown: String) throws -> (String, String) {
+        let item: [String: Any] = ["id": "a1", "position": "1", "revision": "2", "turn_id": "t1", "kind": "assistant_message",
+                                   "blocks": [["type": "text", "body": ["text": markdown]]]]
+        return ("a1", try #require(String(data: JSONSerialization.data(withJSONObject: item), encoding: .utf8)))
+    }
+
+    /// Copy as Markdown of the answer `markdown` selected from the first `from` in its selectable text through the
+    /// end of the first `through` after that.
+    private func markdownCopy(_ markdown: String, from: String, through: String) throws -> String {
+        let f = try ZeroKitLinkMenuTests.Fixture(items: [try Self.answer(markdown)])
+        let text = try #require(f.controller.rowSelectionText(at: 0)).text as NSString
+        let start = text.range(of: from)
+        try #require(start.location != NSNotFound, "\(from) in \(text)")
+        let end = text.range(of: through, range: NSRange(location: start.location, length: text.length - start.location))
+        try #require(end.location != NSNotFound, "\(through) in \(text)")
+        f.controller.textSelection.anchor = TextSelectionAnchor(blockIndex: 0, utf16Offset: start.location)
+        f.controller.textSelection.head = TextSelectionAnchor(blockIndex: 0, utf16Offset: NSMaxRange(end))
+        return try #require(copied { #expect(f.controller.copySelection(markdown: true)) }.text)
+    }
+
+    static let shapes = "Pick a **teal** shape:\n\n- circle\n- square\n\nThen draw it."
+
+    @Test func listItemsSelectedAloneGetTheirMarkdownBullet() throws {
+        #expect(try markdownCopy(Self.shapes, from: "circle", through: "square") == "- circle\n- square")
+    }
+
+    @Test func aSelectionEndingAtTheListsEndGivesBulletsAndMarks() throws {
+        #expect(try markdownCopy(Self.shapes, from: "teal", through: "square") == "**teal** shape:\n\n- circle\n- square")
+    }
+
+    @Test func aSelectionRunningPastTheListGivesBullets() throws {
+        #expect(try markdownCopy(Self.shapes, from: "teal", through: "Then") == "**teal** shape:\n\n- circle\n- square\n\nThen")
+    }
+
+    @Test func anItemTheSelectionStartsInsideKeepsItsMarker() throws {
+        #expect(try markdownCopy(Self.shapes, from: "rcle", through: "square") == "- rcle\n- square")
+        // Inside one item the part is a word, not an item.
+        #expect(try markdownCopy(Self.shapes, from: "squ", through: "squ") == "squ")
+    }
+
+    @Test func anOrderedListFromItsSecondItemKeepsTheNumbers() throws {
+        let list = "1. one\n2. two\n3. three"
+        #expect(try markdownCopy(list, from: "two", through: "three") == "2. two\n3. three")
+        #expect(try markdownCopy(list, from: "wo", through: "three") == "2. wo\n3. three")
+    }
+
+    @Test func nestedItemsStayNestedUnderTheirParent() throws {
+        let list = "1. top\n   - inner\n   - [x] done\n2. next\n\nAfter"
+        #expect(try markdownCopy(list, from: "op", through: "next") == "1. op\n   - inner\n   - [x] done\n2. next")
+        #expect(try markdownCopy("- a\n  - b\n\nAfter", from: "a", through: "b") == "- a\n  - b")
+    }
+
+    @Test func headingsQuotesAndCodeTheSelectionReachesPastKeepTheirForm() throws {
+        let doc = "## Plan\n\n> keep it short\n\n```sh\nmake app\nmake test\n```\n\nDone."
+        #expect(try markdownCopy(doc, from: "lan", through: "keep") == "## lan\n\n> keep")
+        #expect(try markdownCopy(doc, from: "short", through: "make app") == "> short\n\n```sh\nmake app\n```")
+        #expect(try markdownCopy(doc, from: "test", through: "Done") == "```sh\ntest\n```\n\nDone")
+        // Inside one block: its text only.
+        #expect(try markdownCopy(doc, from: "la", through: "la") == "la")
+        #expect(try markdownCopy(doc, from: "app", through: "make") == "app\nmake")
+    }
+
+    @Test func aSelectionGoingOnIntoAnotherRowKeepsTheFormOfItsEdgeBlock() {
+        let list = ZeroKitMarkdown.SelectionText(blocks: ZeroKitMarkdown.parse("- circle\n- square"))
+        #expect(list.markdown(in: NSRange(location: 0, length: 3), beyondText: true) == "- cir")
+        #expect(list.markdown(in: NSRange(location: 0, length: 3), beyondText: false) == "cir")
+    }
 }
 #endif
