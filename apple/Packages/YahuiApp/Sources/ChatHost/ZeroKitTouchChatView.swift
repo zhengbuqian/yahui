@@ -114,6 +114,7 @@ public final class ZeroKitTouchChatHostView: UIView {
         fingerWatch.onDown = { [weak textView] in textView?.fingerCameDown() }
         fingerWatch.onLift = { [weak textView] in textView?.fingersLifted() }
         fingerWatch.onEnd = { [weak adapter] touches in adapter?.liftSeen(touches) }
+        adapter.fingers = fingerWatch
         addGestureRecognizer(fingerWatch)
         #if DEBUG
         probe.adapter = adapter
@@ -810,7 +811,7 @@ final class ZeroKitChatScrollView: UIScrollView {
             #if DEBUG
             noteFlick("F")
             #endif
-            if conversationMoves && !sv.isTracking { stopMotion() }
+            if conversationMoves && !fingerHolds { stopMotion() }
         }
         #if DEBUG
         if decelerating && change.shift != 0 {
@@ -822,11 +823,22 @@ final class ZeroKitChatScrollView: UIScrollView {
             shiftedTo = y
         }
         #endif
-        if let target = change.animateTo, abs(sv.contentOffset.y - CGFloat(target)) > 0.5, !sv.isTracking {
+        if let target = change.animateTo, abs(sv.contentOffset.y - CGFloat(target)) > 0.5, !fingerHolds {
             animating = true
             sv.setContentOffset(CGPoint(x: 0, y: CGFloat(target)), animated: true)
             noteMotion()
         }
+    }
+
+    /// The fingers on the chat (`ZeroKitTouchFingerWatch`).
+    weak var fingers: ZeroKitTouchFingerWatch?
+
+    /// A finger holds the conversation: its scroll view tracks a finger that is still down. A lift taken from the view
+    /// by a tap recognised around the chat (the window's plate takes the taps on its content to focus it) reaches the
+    /// scroll view as a cancel, and while that cancel is delivered (where the tap acts) the scroll view still says it
+    /// tracks; the finger watch has seen the finger lift before any view did.
+    private var fingerHolds: Bool {
+        scrollView?.isTracking == true && (fingers?.fingersDown ?? 1) > 0
     }
 
     /// The text view covers the content (at least the view), in the content's coordinates.
@@ -1238,6 +1250,8 @@ final class ZeroKitTouchFingerWatch: UIGestureRecognizer {
     weak var adapter: ZeroKitTouchChatAdapter?
     #endif
     private var down = 0
+    /// The fingers on the chat now: it counts a lift before the view it was on sees it.
+    var fingersDown: Int { down }
 
     init() {
         super.init(target: nil, action: nil)
