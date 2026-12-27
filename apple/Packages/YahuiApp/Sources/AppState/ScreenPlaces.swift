@@ -45,6 +45,47 @@ public struct ScreenPlaces: Equatable, Sendable {
                   Double(frame.height) >= first + Double(count - 1) * Self.pitch + Self.buttonSize / 2 else { return nil }
             return (0..<count).map { CGPoint(x: Double(frame.midX), y: Double(frame.minY) + first + Double($0) * Self.pitch) }
         }
+
+        /// `count` buttons up from the bar's bottom end, by the same rule as `middles` from its top: their middles,
+        /// the first in a square of the bar's width at its bottom. Nil when the room does not take that many.
+        public func bottomMiddles(_ count: Int) -> [CGPoint]? {
+            middles(count).map { $0.map { CGPoint(x: $0.x, y: frame.minY + frame.maxY - $0.y) } }
+        }
+    }
+
+    /// The window's own controls that stand in the system's bar on a side (the inner screen held wide): one group down
+    /// from the bar's top, one up from its bottom. Each item keeps its slot while it is not offered (New Tab where the
+    /// workspace takes none), so the others never move under a finger.
+    public enum WindowBar {
+        public enum Item: String, CaseIterable, Sendable {
+            case sidebar, inspector, newTab, newWorkspace, settings
+        }
+
+        /// Down from the bar's top.
+        public static let top: [Item] = [.sidebar, .inspector, .newTab]
+        /// Up from the bar's bottom.
+        public static let bottom: [Item] = [.settings, .newWorkspace]
+
+        /// Each item's middle in `bar`. A group the bar has no room for has none (its items stay where they are
+        /// without a bar); the bottom group stands only clear of the top one, a pitch or more below its last button.
+        public static func places(in bar: SideBar, top: [Item] = top, bottom: [Item] = bottom) -> [Item: CGPoint] {
+            var out: [Item: CGPoint] = [:]
+            let t = bar.middles(top.count)
+            for (item, p) in zip(top, t ?? []) { out[item] = p }
+            if let b = bar.bottomMiddles(bottom.count),
+               t?.last.map({ Double(b.last?.y ?? 0) - Double($0.y) >= SideBar.pitch }) ?? true {
+                for (item, p) in zip(bottom, b) { out[item] = p }
+            }
+            return out
+        }
+
+        /// The top group's middles in the system's bar on the window's right, none without one. The bar's buttons
+        /// and the inspector's header (which leaves out its Hide Inspector while the bar holds the inspector's
+        /// button) both ask this, so that control is never missing or doubled.
+        public static func topPlaces(_ places: ScreenPlaces) -> [Item: CGPoint] {
+            guard let bar = places.sideBar, bar.onRight else { return [:] }
+            return Self.places(in: bar).filter { top.contains($0.key) }
+        }
     }
 
     /// The fold: the strip of the window the system reserves around it (its margins included), and whether the device

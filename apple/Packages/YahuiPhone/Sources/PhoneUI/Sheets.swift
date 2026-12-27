@@ -146,11 +146,20 @@ struct SettingsView: View {
 /// root's reading, in the window's coordinates: a sheet over the root has its bar buttons in the same place.
 struct SettingsDone: ViewModifier {
     let done: () -> Void
+    /// The window's Settings (a split view): its sidebar's button, in the bar's second place under Done where the bar
+    /// has room for both (the system keeps it in the sidebar's top bar, `SettingsSidebarButton`).
+    var sidebar: Binding<NavigationSplitViewVisibility>? = nil
     @Environment(\.screenPlaces) private var places
     @Environment(\.theme) private var theme
 
+    /// Done's place and the sidebar button's in the system's bar on a side: both or neither for the window's Settings.
+    static func places(_ places: ScreenPlaces, sidebar: Bool) -> [CGPoint]? {
+        places.sideBar?.middles(sidebar ? 2 : 1)
+    }
+
     func body(content: Content) -> some View {
-        let at = places.sideBar?.middles(1)?.first
+        let inBar = Self.places(places, sidebar: sidebar != nil)
+        let at = inBar?.first
         content
             .toolbar {
                 if at == nil {
@@ -172,10 +181,37 @@ struct SettingsDone: ViewModifier {
                         .accessibilityLabel(PL10n.t("pane.done"))
                         .accessibilityIdentifier("settings.done")
                         .position(x: at.x - o.x, y: at.y - o.y)
+                        if let sidebar, let second = inBar?.dropFirst().first {
+                            let hidden = sidebar.wrappedValue == .detailOnly
+                            Button {
+                                withAnimation { sidebar.wrappedValue = hidden ? .all : .detailOnly }
+                            } label: {
+                                GlassCircle {
+                                    Image(systemName: "sidebar.left").font(.system(size: 17, weight: .regular)).foregroundStyle(theme.color(.text))
+                                }
+                            }
+                            .accessibilityLabel(L10n.t(hidden ? "menu.showSidebar" : "menu.hideSidebar"))
+                            .accessibilityIdentifier("settings.sidebar")
+                            .position(x: second.x - o.x, y: second.y - o.y)
+                        }
                     }
                     .ignoresSafeArea()
                 }
             }
+    }
+}
+
+/// The window's Settings: the system's own sidebar button stays in the sidebar's top bar, also with the system's bar on
+/// a side; where `SettingsDone` stands one in that bar, the system's is taken away.
+private struct SettingsSidebarButton: ViewModifier {
+    @Environment(\.screenPlaces) private var places
+
+    func body(content: Content) -> some View {
+        if SettingsDone.places(places, sidebar: true) != nil {
+            content.toolbar(removing: .sidebarToggle)
+        } else {
+            content
+        }
     }
 }
 
@@ -185,11 +221,12 @@ struct SettingsDone: ViewModifier {
 struct PadSettingsView: View {
     let env: PhoneEnvironment
     let done: () -> Void
+    @State private var columns = NavigationSplitViewVisibility.all
 
     var body: some View {
         // The chosen page is the environment's: Settings taken over from the iPhone's sheet opens on its page.
         let page = env.settingsPage
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             List(SettingsPage.shown(debug: env.model.debug.unlocked, window: env.showsWindow, tailnet: env.tailnet.offered),
                  selection: Binding(get: { env.settingsPage }, set: { env.settingsPage = $0 })) { p in
                 NavigationLink(value: p) { Label(p.title, systemImage: p.symbol) }
@@ -197,10 +234,11 @@ struct PadSettingsView: View {
             }
             .listStyle(.sidebar)
             .navigationTitle(PL10n.t("settings.title"))
+            .modifier(SettingsSidebarButton())
         } detail: {
             NavigationStack {
                 (page ?? .machines).page(env: env)
-                    .modifier(SettingsDone(done: done))
+                    .modifier(SettingsDone(done: done, sidebar: $columns))
             }
             // A new page starts at its top, not inside the last page's pushed screen.
             .id(page)

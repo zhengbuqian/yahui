@@ -6,6 +6,7 @@ import PaneLayout
 #if os(iOS)
 import QuartzCore
 #endif
+import SharedUI
 import SwiftUI
 import TerminalSession
 
@@ -18,7 +19,8 @@ import TerminalSession
 /// (`InspectorPanelOverlay`), the same as a column and sliding over the plates. Its header is one
 /// row on the tab row's line: Info · Files · Changes in a Liquid Glass tab group, then Hide
 /// Inspector, the round glass button the tab bar shows as Show Inspector at the same place while
-/// the inspector is hidden. The tab content sits under the header.
+/// the inspector is hidden; none where the system's bar on a side holds the inspector's button, which
+/// reads Hide Inspector there (`ScreenPlaces.WindowBar.topPlaces`). The tab content sits under the header.
 ///
 /// On the Mac the panel reaches under the titlebar and the header is its top strip, which also
 /// moves the window (`PanelTopStrip`). On touch there is no titlebar: the header is the first row
@@ -29,6 +31,7 @@ struct InspectorView: View {
     #if os(iOS)
     /// Counts the moments Info's account usage changes its words (`PaneAccountUsage.nextTick`), so it draws again then.
     @State private var usageTick = 0
+    @Environment(\.screenPlaces) private var places
     #endif
 
     private var model: AppModel { shell.model }
@@ -66,15 +69,23 @@ struct InspectorView: View {
         // The Changes tab's count: the uncommitted files (none shown at 0, even when the branch has changes).
         let count = shell.changes?.status.map { Int($0.counts.uncommitted) } ?? 0
         let hide = L10n.t("menu.hideInspector")
+        // The system's bar on a side holds the inspector's button: it is the way to hide it then.
+        #if os(iOS)
+        let inBar = ScreenPlaces.WindowBar.topPlaces(places)[.inspector] != nil
+        #else
+        let inBar = false
+        #endif
         return GlassEffectContainer(spacing: DesignTokens.Layout.macTabbarSpacing) {
             HStack(spacing: DesignTokens.Layout.macTabbarSpacing) {
                 InspectorTabGroup(selected: model.filePanel.sidebarTab, changes: count) {
                     model.filePanel.sidebarTab = $0; shell.syncFiles()
                 }
-                RoundGlassButton(systemImage: "sidebar.right", label: hide, id: "inspector-hide") {
-                    model.window.inspectorVisible = false
+                if !inBar {
+                    RoundGlassButton(systemImage: "sidebar.right", label: hide, id: "inspector-hide") {
+                        model.window.inspectorVisible = false
+                    }
+                    .help([hide, model.shortcuts.chord(.toggleInspector)?.display].compactMap { $0 }.joined(separator: " "))
                 }
-                .help([hide, model.shortcuts.chord(.toggleInspector)?.display].compactMap { $0 }.joined(separator: " "))
             }
         }
         // The row's frame is the tab group and Hide Inspector, not the insets around them.
@@ -414,8 +425,20 @@ private struct HitSquare: Shape {
     private(set) var shown: CGFloat = 0
     /// The panel is in the window: some of it shows, a finger moves it, or the spring runs.
     private(set) var present = false
+    /// How far the panel slides between hidden and in place: `travel` and the window's room past the panel's
+    /// side (the system's bar on that side), so hidden it lies wholly beyond the window's edge.
+    private(set) var distance = InspectorSlide.travel
 
     @ObservationIgnored private var motion = PanelMotion(travel: Double(InspectorSlide.travel))
+
+    /// The window reaches `beyond` points past the side the panel rests against (its safe area there).
+    func reaches(beyond: CGFloat) {
+        let d = InspectorSlide.travel + max(0, beyond)
+        guard d != distance else { return }
+        distance = d
+        motion.travels(Double(d))
+        publish()
+    }
     #if os(iOS)
     @ObservationIgnored private var link: CADisplayLink?
     @ObservationIgnored private var lastFrame: CFTimeInterval = 0
@@ -467,8 +490,10 @@ private struct HitSquare: Shape {
 
     private func publish() {
         let s = CGFloat(motion.shown)
-        if shown != s { shown = s }
         let p = motion.shown > 0 || motion.dragging || motion.settling
+        // The panel leaves the window: how far past its place it was last drawn (the UI tests read it).
+        if present && !p { DebugFrames.shared.event("inspector left \(Int(motion.reduceMotion ? 0 : ((1 - shown) * distance).rounded()))") }
+        if shown != s { shown = s }
         if present != p { present = p }
     }
 
@@ -534,6 +559,14 @@ struct InspectorPanelOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        // The room past the panel's side to the window's edge: the system's bar on a side (a foldable iPhone held
+        // wide) lies there, and the panel slides past it, not to rest over it.
+        // (A view inside the safe area is told the inset past it; one that ignores it is told none.)
+        .background {
+            Color.clear
+                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.trailing } action: { slide.reaches(beyond: $0) }
+                .accessibilityHidden(true)
+        }
         .onChange(of: reduceMotion, initial: true) { _, r in slide.reduceMotion = r }
         .onChange(of: shell.model.window.inspectorVisible, initial: true) { old, v in slide.set(open: v, animated: old != v) }
         #endif
@@ -586,7 +619,7 @@ private struct PanelSlot: ViewModifier {
     func body(content: Content) -> some View {
         let s = slide.shown
         content
-            .offset(x: reduceMotion ? 0 : (1 - s) * InspectorSlide.travel)
+            .offset(x: reduceMotion ? 0 : (1 - s) * slide.distance)
             .opacity(reduceMotion ? min(1, s) : 1)
     }
 }

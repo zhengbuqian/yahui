@@ -3,6 +3,7 @@ import AppState
 import DesignSystem
 import PhoneState
 import ProviderMarks
+import SharedUI
 import ShellUI
 import SwiftUI
 
@@ -211,6 +212,7 @@ struct PadSidebarFoot: View {
     @State private var numberWidth: CGFloat = 0
     @Environment(\.theme) private var theme
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.screenPlaces) private var places
 
     /// The provider's disc in a meter.
     static let mark: CGFloat = 20
@@ -227,10 +229,13 @@ struct PadSidebarFoot: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
             }
-            if !model.canNewWorkspace.isHidden {
-                roundButton("plus", label: ShortcutCommand.newWorkspace.title, id: "home.newWorkspace") { model.openNewWorkspace() }
+            // In the system's bar on a side instead, where it has room for them (`WindowBarFoot`).
+            if !WindowBarFoot.inBar(places) {
+                if !model.canNewWorkspace.isHidden {
+                    roundButton("plus", label: ShortcutCommand.newWorkspace.title, id: "home.newWorkspace") { model.openNewWorkspace() }
+                }
+                roundButton("gearshape", label: PL10n.t("settings.title"), id: "sidebar.settings", action: openSettings)
             }
-            roundButton("gearshape", label: PL10n.t("settings.title"), id: "sidebar.settings", action: openSettings)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -289,6 +294,45 @@ struct PadSidebarFoot: View {
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)
+    }
+}
+
+/// The window held wide with the system's bar on a side (`ScreenPlaces.WindowBar.bottom`): Settings at the bar's
+/// bottom and New Workspace over it, the bar's round glass buttons, in place of the sidebar foot's (same labels and
+/// identifiers), reachable with the sidebar hidden too. Over the whole window, in the window's coordinates.
+struct WindowBarFoot: View {
+    let env: PhoneEnvironment
+    @Environment(\.screenPlaces) private var places
+
+    /// The bottom group stands in the bar.
+    static func inBar(_ places: ScreenPlaces) -> Bool {
+        guard let bar = places.sideBar, bar.onRight else { return false }
+        return ScreenPlaces.WindowBar.places(in: bar)[.settings] != nil
+    }
+
+    var body: some View {
+        if Self.inBar(places), let bar = places.sideBar {
+            let at = ScreenPlaces.WindowBar.places(in: bar)
+            let model = env.model
+            GeometryReader { g in
+                let o = g.frame(in: .global).origin
+                if let p = at[.newWorkspace], !model.canNewWorkspace.isHidden {
+                    RoundGlassButton(systemImage: "plus", label: ShortcutCommand.newWorkspace.title, id: "home.newWorkspace") {
+                        model.openNewWorkspace()
+                    }
+                    .accessibilityIdentifier("home.newWorkspace")
+                    .position(x: p.x - o.x, y: p.y - o.y)
+                }
+                if let p = at[.settings] {
+                    RoundGlassButton(systemImage: "gearshape", label: PL10n.t("settings.title"), id: "sidebar.settings") {
+                        env.settingsShown = true
+                    }
+                    .accessibilityIdentifier("sidebar.settings")
+                    .position(x: p.x - o.x, y: p.y - o.y)
+                }
+            }
+            .ignoresSafeArea()
+        }
     }
 }
 

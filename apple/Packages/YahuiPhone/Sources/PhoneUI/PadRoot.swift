@@ -44,6 +44,8 @@ struct PadRoot: View {
             } notice: {
                 NoticeBanner(center: env.model.commands.toasts)
             }
+                // New Workspace and Settings in the system's bar on a side, the sidebar shown or not.
+                .overlay { WindowBarFoot(env: env) }
                 .environment(\.openSettings, OpenSettingsShim { env.settingsShown = true })
                 // The menu bar (a hardware keyboard: holding ⌘ lists it) acts on this window.
                 .focusedSceneValue(\.shellMenuTarget, ShellMenuTarget(shell: shell, openSettings: { env.settingsShown = true }))

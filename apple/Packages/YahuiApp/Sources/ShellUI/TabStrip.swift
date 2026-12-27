@@ -15,8 +15,8 @@ import SwiftUI
 /// and, while the inspector is hidden, Show Inspector buttons, all in one glass container.
 ///
 /// Where the system keeps its bar on the window's side beside this row (a foldable iPhone's inner screen held
-/// wide), New Tab and Show Inspector stand in that bar's room, one under the other from its top, and the capsule
-/// has their place in the row (`sideBar`).
+/// wide), Toggle Sidebar, the inspector's button (Show or Hide Inspector) and New Tab stand in that bar's room, one
+/// under the other from its top (`ScreenPlaces.WindowBar`), and the capsule has the row's whole width (`sideBar`).
 struct TabStrip: View {
     let shell: Shell
     @Binding var sidebarVisibility: NavigationSplitViewVisibility
@@ -26,20 +26,52 @@ struct TabStrip: View {
     #if os(iOS)
     @Environment(\.screenPlaces) private var places
     #endif
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private typealias Layout = DesignTokens.Layout
     private var model: AppModel { shell.model }
 
-    /// The system's bar on the side this row ends at, when it lies beside the row (past the end of `row`, the
-    /// row's own space) and has the room for the row's `count` end buttons: their middles there, in the window's
-    /// coordinates.
-    private func sideBar(row: GeometryProxy, count: Int) -> [CGPoint]? {
+    /// The system's bar on the window's right, beside this row: the middles of the row's buttons that stand there
+    /// (`WindowBar.topPlaces`, the rule the inspector's header follows too), in the window's coordinates; empty
+    /// where there is none or it has no room for them.
+    private var sideBar: [ScreenPlaces.WindowBar.Item: CGPoint] {
         #if os(iOS)
-        guard let bar = places.sideBar, bar.onRight, bar.frame.minX >= row.frame(in: .global).maxX - 1 else { return nil }
-        return bar.middles(count)
+        ScreenPlaces.WindowBar.topPlaces(places)
         #else
-        return nil
+        [:]
         #endif
+    }
+
+    /// The inspector's button in the system's bar: always in its slot, Show Inspector while the inspector is hidden
+    /// and Hide Inspector while it shows (the panel's header then has none). By the model's visibility: the panel is
+    /// still present while it slides out, and a tap then shows it again.
+    private var barInspectorToggle: some View {
+        let label = L10n.t(model.window.inspectorVisible ? "menu.hideInspector" : "menu.showInspector")
+        return RoundGlassButton(systemImage: "sidebar.right", label: label, id: "inspector-show") {
+            model.window.inspectorVisible.toggle()
+        }
+        .help([label, model.shortcuts.chord(.toggleInspector)?.display].compactMap { $0 }.joined(separator: " "))
+    }
+
+    /// Toggle Sidebar in the system's bar: the bar's round glass button, with the row's toggle's label and shortcut.
+    private var barSidebarToggle: some View {
+        let hidden = sidebarVisibility == .detailOnly
+        let label = L10n.t(hidden ? "menu.showSidebar" : "menu.hideSidebar")
+        return RoundGlassButton(systemImage: "sidebar.left", label: label, id: "toggle-sidebar") {
+            withAnimation(reduceMotion ? nil : .timingCurve(DesignTokens.Easing.easeStandard, duration: DesignTokens.Motion.durBase)) {
+                sidebarVisibility = hidden ? .all : .detailOnly
+            }
+        }
+        .help([label, model.shortcuts.chord(.toggleSidebar)?.display].compactMap { $0 }.joined(separator: " "))
+    }
+
+    @ViewBuilder private func barButton(_ item: ScreenPlaces.WindowBar.Item) -> some View {
+        switch item {
+        case .sidebar: barSidebarToggle
+        case .inspector: barInspectorToggle
+        case .newTab: newTab
+        default: EmptyView()
+        }
     }
 
     /// New Tab, where the workspace takes one.
@@ -72,14 +104,15 @@ struct TabStrip: View {
         let _ = PerfProbe.count("TabStrip")
         GeometryReader { geometry in
             let detailX = geometry.frame(in: .named(MainWindow.space)).minX
-            // Touch: always (the sidebar has no button of its own; no navigation bar above the row).
-            let toggleShown = !Platform.isMac || sidebarVisibility == .detailOnly
+            // The row's buttons' places in the system's bar on the side, if it has one here with room for them.
+            let side = sideBar
+            let inBar = !side.isEmpty
+            // Touch: always (the sidebar has no button of its own; no navigation bar above the row), in the row
+            // unless it stands in the bar.
+            let toggleShown = (!Platform.isMac || sidebarVisibility == .detailOnly) && !inBar
             // The traffic lights: in a window always, in full screen while the menu bar is revealed.
             let leading = TopRow.tabStripLeading(lightsShown: Platform.isMac && (!shell.windowFullScreen || shell.fullScreenLights != nil),
                                                  detailX: detailX, toggleShown: toggleShown)
-            // The end buttons the row has now, and their places in the system's bar on the side, if it has one here.
-            let ends = (model.window.selectedWorkspace.map { !model.canNewTab($0).isHidden } == true ? 1 : 0) + (inspectorPresented ? 0 : 1)
-            let side = sideBar(row: geometry, count: ends)
             GlassEffectContainer(spacing: Layout.macTabbarSpacing) {
                 HStack(spacing: Layout.macTabbarSpacing) {
                     if toggleShown {
@@ -95,23 +128,22 @@ struct TabStrip: View {
                         TabCapsule(model: model, tabs: model.tabs, selectedID: model.displayedTab?.id, width: .fill, motion: motion)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if side == nil {
+                    if !inBar {
                         newTab
                         showInspector
                     }
                 }
-                // In the system's bar on the side: down from its top, as the system stacks a bar's own buttons.
+                // In the system's bar on the side: down from its top, as the system stacks a bar's own buttons, each
+                // in its slot (one not offered leaves it empty).
                 .overlay(alignment: .topLeading) {
-                    if let side, let top = side.first {
+                    if inBar {
                         GeometryReader { g in
                             let o = g.frame(in: .global).origin
-                            let size = ScreenPlaces.SideBar.buttonSize
-                            VStack(spacing: ScreenPlaces.SideBar.pitch - size) {
-                                newTab
-                                showInspector
+                            ForEach(ScreenPlaces.WindowBar.top, id: \.self) { item in
+                                if let p = side[item] {
+                                    barButton(item).position(x: p.x - o.x, y: p.y - o.y)
+                                }
                             }
-                            .frame(width: size)
-                            .offset(x: top.x - size / 2 - o.x, y: top.y - size / 2 - o.y)
                         }
                     }
                 }
@@ -153,18 +185,23 @@ private struct NewTabSpot: SwiftUI.PreferenceKey {
     }
 }
 
-/// A 40pt round glass button after the tab capsule; tinted `link` while active.
-struct RoundGlassButton: View {
+/// A 40pt round glass button after the tab capsule (44 pt by touch, as in the system's bar on a side); tinted `link`
+/// while active.
+public struct RoundGlassButton: View {
     let systemImage: String
     let label: String
     var active = false
     var busy = false
     var id: String
     let action: () -> Void
+
+    public init(systemImage: String, label: String, active: Bool = false, busy: Bool = false, id: String, action: @escaping () -> Void) {
+        self.systemImage = systemImage; self.label = label; self.active = active; self.busy = busy; self.id = id; self.action = action
+    }
     @Environment(\.theme) private var theme
     @Environment(\.isEnabled) private var isEnabled
 
-    var body: some View {
+    public var body: some View {
         Button(action: action) {
             Group {
                 if busy {

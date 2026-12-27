@@ -55,6 +55,40 @@ import Testing
         #expect(ScreenPlaces.SideBar(frame: CGRect(x: 879, y: 124, width: 30, height: 511), onRight: true).middles(1) == nil)
     }
 
+    /// Up from the bar's bottom end by the same rule as down from its top.
+    @Test func buttonsStackUpFromTheBarsBottom() {
+        let bar = ScreenPlaces.SideBar(frame: CGRect(x: 879, y: 124, width: 48, height: 511), onRight: true)
+        #expect(bar.bottomMiddles(2) == [CGPoint(x: 903, y: 611), CGPoint(x: 903, y: 559)])
+        #expect(bar.bottomMiddles(0) == nil)
+        #expect(ScreenPlaces.SideBar(frame: CGRect(x: 879, y: 124, width: 48, height: 90), onRight: true).bottomMiddles(2) == nil)
+    }
+
+    /// The window held wide: the sidebar button, Show Inspector and New Tab down from the bar's top, Settings at its
+    /// bottom and New Workspace over it; a bar too short for both groups keeps the top one, too short for any keeps none.
+    @Test func theWindowsGroupsInTheBar() {
+        typealias W = ScreenPlaces.WindowBar
+        let bar = ScreenPlaces.SideBar(frame: CGRect(x: 879, y: 124, width: 48, height: 511), onRight: true)
+        #expect(W.places(in: bar) == [.sidebar: CGPoint(x: 903, y: 148), .inspector: CGPoint(x: 903, y: 200),
+                                      .newTab: CGPoint(x: 903, y: 252),
+                                      .settings: CGPoint(x: 903, y: 611), .newWorkspace: CGPoint(x: 903, y: 559)])
+        // A fourth button in the top group takes the next slot.
+        #expect(W.places(in: bar, top: [.sidebar, .inspector, .newTab, .settings], bottom: [])[.settings] == CGPoint(x: 903, y: 304))
+        // Room for the top three (24 + 2 × 52 + 22 = 150) and not for the bottom two a pitch below them.
+        let short = ScreenPlaces.SideBar(frame: CGRect(x: 879, y: 124, width: 48, height: 250), onRight: true)
+        #expect(Set(W.places(in: short).keys) == [.sidebar, .inspector, .newTab])
+        // Room for the bottom two (24 + 52 + 22 = 98) and not the top three: the bottom group alone.
+        let low = ScreenPlaces.SideBar(frame: CGRect(x: 879, y: 124, width: 48, height: 100), onRight: true)
+        #expect(Set(W.places(in: low).keys) == [.settings, .newWorkspace])
+        let tiny = ScreenPlaces.SideBar(frame: CGRect(x: 879, y: 124, width: 48, height: 90), onRight: true)
+        #expect(W.places(in: tiny).isEmpty)
+        // The top group, which the bar's buttons and the inspector's header both ask: a bar on the right only.
+        #expect(W.topPlaces(ScreenPlaces(sideBar: bar)) == [.sidebar: CGPoint(x: 903, y: 148), .inspector: CGPoint(x: 903, y: 200),
+                                                            .newTab: CGPoint(x: 903, y: 252)])
+        #expect(W.topPlaces(ScreenPlaces(sideBar: ScreenPlaces.SideBar(frame: bar.frame, onRight: false))).isEmpty)
+        #expect(W.topPlaces(.none).isEmpty)
+        #expect(W.topPlaces(ScreenPlaces(sideBar: tiny)).isEmpty)
+    }
+
     /// Held as a book the fold runs from top to bottom; turned, it runs across.
     @Test func theFoldsDirection() {
         #expect(Fold(frame: CGRect(x: 455.5, y: 0, width: 40, height: 669), active: true).upright)
