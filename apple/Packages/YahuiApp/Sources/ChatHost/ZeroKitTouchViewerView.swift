@@ -3,6 +3,7 @@ import AppState
 import AVKit
 import DesignSystem
 import QuartzCore
+import SharedUI
 import SwiftUI
 import UIKit
 import ZeroKitCore
@@ -190,7 +191,7 @@ public final class ZeroKitTouchViewerHostController: UIViewController {
 /// above the keyboard while it is up and above the safe area's bottom while it is down. Both reach to the bottom of
 /// what holds them, under the keyboard and the safe area alike (the canvas keeps its size as the keyboard comes and
 /// goes, and no container's keyboard avoidance moves the bar): the bar stands on the keyboard's edge the viewer
-/// measures in its own frame (`ZeroKitTouchViewerHostView.keyboardLift`), with the keyboard's motion. What the bar and
+/// measures in its own frame (`ZeroKitTouchViewerHostView.keyboardLift`), told in the keyboard's own transaction. What the bar and
 /// what is under it cover, from the top of the bar's glass down, is room past the end of the content. The text
 /// follows the chat's text size.
 public struct ZeroKitTouchViewerBody: View {
@@ -216,7 +217,7 @@ public struct ZeroKitTouchViewerBody: View {
                 ZeroKitTouchFindBar(viewer: controller)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { findBarHeight = $0 }
                     // Outside the measured height: the viewer counts what is under the bar itself.
-                    .animation(ZeroKitTouchChatPane.keyboardMotion) { $0.padding(.bottom, keyboardLift) }
+                    .padding(.bottom, keyboardLift)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -314,10 +315,13 @@ public final class ZeroKitTouchViewerHostView: UIView {
                 let screen = self.window?.windowScene?.screen.bounds
                 let rect = PaneGeometry.Rect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height)
                 self.keyboardFrame = screen.map { KeyboardForm.covering(rect, screenWidth: $0.width, screenHeight: $0.height) == nil } == true ? nil : frame
-                UIView.animate(withDuration: duration, delay: 0, options: UIView.AnimationOptions(rawValue: curve << 16)) {
-                    self.placeKeyboardEdge()
-                } completion: { [weak self] _ in
-                    MainActor.assumeIsolated { self?.keyboardSettled() }
+                // What holds the viewer moves the bar on the edge (`onKeyboardLift`) in the same motion.
+                withAnimation(KeyboardMotion.animation(duration: duration, curve: Int(curve))) {
+                    UIView.animate(withDuration: duration, delay: 0, options: UIView.AnimationOptions(rawValue: curve << 16)) {
+                        self.placeKeyboardEdge()
+                    } completion: { [weak self] _ in
+                        MainActor.assumeIsolated { self?.keyboardSettled() }
+                    }
                 }
                 self.adapter.viewer?.canvasController.requestRender(immediateWake: true)
             }

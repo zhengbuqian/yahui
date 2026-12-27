@@ -5,6 +5,7 @@ import AppState
 import DesignSystem
 import Foundation
 import Observation
+import SharedUI
 import SwiftUI
 import TerminalKit
 
@@ -67,7 +68,10 @@ extension EnvironmentValues {
 /// The software keyboard as the plates see it: docked at the bottom edge
 /// (its frame in the key window's space; the key bar alone with a hardware
 /// keyboard), or up in any form (`KeyboardForm`). A floating or split keyboard
-/// changes no layout.
+/// changes no layout. The docked frame is the one source of what is laid out
+/// over the keyboard (the plates fitted above it, a chat's box on its edge):
+/// it changes in a transaction with the keyboard's own motion (`KeyboardMotion`),
+/// so all of it travels with the keyboard's top edge.
 @MainActor @Observable public final class SoftwareKeyboard {
     public static let shared = SoftwareKeyboard()
 
@@ -87,28 +91,38 @@ extension EnvironmentValues {
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { n in
             let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-            MainActor.assumeIsolated { SoftwareKeyboard.shared.changed(end) }
+            let duration = n.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
+            let curve = n.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int ?? 0
+            MainActor.assumeIsolated {
+                SoftwareKeyboard.shared.changed(end, motion: (duration, curve))
+            }
         })
-        observers.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { SoftwareKeyboard.shared.changed(nil) }
+        observers.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { n in
+            let duration = n.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
+            let curve = n.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int ?? 0
+            MainActor.assumeIsolated {
+                SoftwareKeyboard.shared.changed(nil, motion: (duration, curve))
+            }
         })
     }
 
-    private func changed(_ end: CGRect?) {
+    private func changed(_ end: CGRect?, motion: (duration: Double, curve: Int)) {
         let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow)
-        guard let end, let window else { set(.hidden, docked: nil); return }
+        guard let end, let window else { set(.hidden, docked: nil, motion: motion); return }
         let screen = window.screen.bounds
         let f = KeyboardForm.of(frame: PaneGeometry.Rect(x: end.minX, y: end.minY, width: end.width, height: end.height),
                                 screenWidth: screen.width, screenHeight: screen.height,
                                 accessory: TerminalKeyBarLayout.rowHeight)
-        set(f, docked: f.atBottom ? window.convert(end, from: window.screen.coordinateSpace) : nil)
+        set(f, docked: f.atBottom ? window.convert(end, from: window.screen.coordinateSpace) : nil, motion: motion)
     }
 
-    private func set(_ form: KeyboardForm, docked: CGRect?) {
+    private func set(_ form: KeyboardForm, docked: CGRect?, motion: (duration: Double, curve: Int)) {
         hardware = form.hardwareKeyboard(was: hardware)
         if self.form != form { self.form = form }
-        if self.docked != docked { self.docked = docked }
+        if self.docked != docked {
+            withAnimation(KeyboardMotion.animation(duration: motion.duration, curve: motion.curve)) { self.docked = docked }
+        }
         if up != form.up { up = form.up }
     }
 }

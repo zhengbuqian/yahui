@@ -10,8 +10,9 @@ import SwiftUI
 /// Chat) puts its bar where the box is; the box stays laid out under it, hidden, so its draft and its state are as they
 /// were when find closes.
 /// Where the container keeps the keyboard from pushing its content (the iPad's grid), `keyboardLift` is the part of a
-/// docked keyboard over the pane's bottom: the box and the find bar ride on the keyboard's edge with its motion, and
-/// the conversation, which follows the keyboard itself, keeps its size.
+/// docked keyboard over the pane's bottom: the box and the find bar ride on the keyboard's edge, moved by the container
+/// in the keyboard's own transaction (`SoftwareKeyboard`), and the conversation, which follows the keyboard itself,
+/// keeps its size.
 public struct ZeroKitTouchChatPane: View {
     let model: AppModel
     let controller: ZeroKitChatController
@@ -33,9 +34,6 @@ public struct ZeroKitTouchChatPane: View {
     /// A text entry of the request dock holds the keyboard: the message box steps aside.
     @State private var requestEditing = false
     @Environment(\.theme) private var theme
-
-    /// The keyboard's own motion: the spring UIKit moves a docked keyboard with.
-    static let keyboardMotion = Animation.interpolatingSpring(mass: 3, stiffness: 1000, damping: 500)
 
     public init(model: AppModel, machineId: String, paneId: String, interactive: Bool = true, focused: Bool = true,
                 keyboardLift: CGFloat = 0, automaticallyHideComposer: Bool = false) {
@@ -68,7 +66,7 @@ public struct ZeroKitTouchChatPane: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             // Outside the measured height: the conversation counts the keyboard itself.
-            .animation(Self.keyboardMotion) { $0.padding(.bottom, keyboardLift) }
+            .padding(.bottom, keyboardLift)
             .opacity(finding ? 0 : 1)
             .allowsHitTesting(!finding)
             .accessibilityHidden(finding)
@@ -76,7 +74,7 @@ public struct ZeroKitTouchChatPane: View {
                 ZeroKitTouchFindBar(controller: controller)
                     .frame(maxWidth: column)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { findBarHeight = $0 }
-                    .animation(Self.keyboardMotion) { $0.padding(.bottom, keyboardLift) }
+                    .padding(.bottom, keyboardLift)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             // ⌘F on a keyboard: find in the focused chat, as its menu's Find in Chat.

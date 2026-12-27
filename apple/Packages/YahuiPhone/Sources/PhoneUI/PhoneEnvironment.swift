@@ -324,6 +324,7 @@ public final class KeychainVault: InviteVault {
     public func startDebugBridge() {
         #if DEBUG
         PhoneDebugBridge.start(env: self)
+        KeyboardMotionProbe.startIfAsked()
         #endif
     }
 

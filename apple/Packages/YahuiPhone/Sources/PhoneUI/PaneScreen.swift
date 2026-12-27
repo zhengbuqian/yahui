@@ -944,20 +944,22 @@ struct PaneBody: View {
 /// A chat's bottom where the system keeps its bar on a side: no home indicator is drawn at the screen's bottom
 /// edge there, so the message box's glass keeps the distance from that edge that it keeps from the screen's side
 /// (`ComposerMetrics.sideInset`) instead of standing over the bottom safe area. A docked keyboard's inset stays as
-/// it is: the box rides on the keyboard. A terminal is not given this: its background already reaches the edge.
+/// it is: the box rides on the keyboard. The keyboard's part of the bottom safe area is read in the same layout as
+/// the inset it takes the place of, so both change in the keyboard's transaction. A terminal is not given this: its
+/// background already reaches the edge.
 struct BoxBottomAsSide: ViewModifier {
     let on: Bool
-    /// The docked keyboard's part of the bottom safe area (0 while none is shown).
-    @State private var keyboard: CGFloat = 0
 
     func body(content: Content) -> some View {
         if on {
-            content
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    Color.clear.frame(height: max(0, ComposerMetrics.sideInset - ComposerMetrics.bottomInset - keyboard))
-                }
-                .background { Color.clear.onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { keyboard = $0 } }
-                .ignoresSafeArea(.container, edges: .bottom)
+            GeometryReader { proxy in
+                // The container's bottom is ignored below: what is left of the bottom safe area is the keyboard's.
+                content
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        Color.clear.frame(height: max(0, ComposerMetrics.sideInset - ComposerMetrics.bottomInset - proxy.safeAreaInsets.bottom))
+                    }
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
         } else {
             content
         }
