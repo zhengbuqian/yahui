@@ -215,6 +215,33 @@ final class SideBarWindowTests: XCTestCase {
         _ = inspectorBothWays(bar)
     }
 
+    /// The window held tall on the inner screen, where the status items stand at the top's right end and leave a band
+    /// to their left: the app reads that band, and the sidebar card's search field stands in it, level with the status
+    /// items (its middle on the band's middle), inside the band's ends. Skipped on a window held wide, an iPad and a
+    /// narrow window.
+    func test6HeldTallTheSidebarsSearchFieldIsInTheBandBesideTheStatusItems() throws {
+        guard let dir = env["YAHUI_CTL"] else { throw XCTSkip("no control directory (YAHUI_CTL)") }
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "iPhone only: the iPad's status items span the top")
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"]
+        app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
+        app.launchEnvironment["YAHUI_CTL"] = dir
+        app.launch()
+        XCTAssertTrue(el("home.row.meadow").waitForExistence(timeout: 20), "the demo workspace")
+        let card = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'sidebar.over' OR identifier == 'sidebar.beside'")).firstMatch
+        try XCTSkipUnless(card.exists, "a narrow window: the iPhone's screens")
+        let window = app.windows.firstMatch.frame
+        try XCTSkipUnless(window.height > window.width, "held wide")
+        let duo = geometry(dir)?["duo"] as? [String: Any]
+        guard let b = duo?["top_band"] as? [Double], b.count == 4 else { return XCTFail("the band beside the status items: \(duo ?? [:])") }
+        let band = CGRect(x: b[0], y: b[1], width: b[2], height: b[3])
+        let field = el("sidebar.search")
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "the sidebar's search field")
+        shot("sidebar-window-tall")
+        let f = field.frame
+        XCTAssertEqual(f.midY, band.midY, accuracy: 2, "level with the status items: \(f) in \(band)")
+        XCTAssertTrue(f.minX >= band.minX && f.maxX <= band.maxX, "inside the band's ends: \(f) in \(band)")
+    }
+
     /// The sidebar card on an iPhone wide enough for the window's layout: the search field is the first thing in the
     /// card, no empty row over it, and what is typed in it searches.
     func test2TheSidebarsSearchFieldIsAtTheCardsTop() throws {

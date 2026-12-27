@@ -149,6 +149,20 @@ enum TouchSidebar {
     static var travel: CGFloat { width + DesignTokens.Layout.macSidebarInset }
 }
 
+/// The card's first row, the search field (PhoneUI's `SidebarSearchField`): its height and the gap over it. The card
+/// lines that row up with the band beside the system's status items (`ScreenPlaces.TopBand.raise`).
+public enum SidebarSearchRow {
+    public static let height = 44.0
+    public static let above = 12.0
+}
+
+extension EnvironmentValues {
+    /// How far above the safe area's top the card's content begins (the band beside the status items,
+    /// `SidebarCard.contentRaise`): its first screen begins that far above the safe area's top. Nil: it keeps the safe
+    /// area.
+    @Entry public var sidebarContentRaise: Double?
+}
+
 /// Touch: the window's detail (tab row, plates, inspector) and the sidebar card at its left edge.
 ///
 /// The card is the plates' glass at their radius, `touch-sidebar-width` wide, the gap from the
@@ -221,13 +235,25 @@ private struct SidebarCard: View {
     let over: Bool
     let width: CGFloat
 
+    @Environment(\.screenPlaces) private var places
+
     private typealias Layout = DesignTokens.Layout
     private var model: AppModel { shell.model }
+
+    /// Where the system leaves a band beside its status items at the top (the inner screen held tall): how far above
+    /// the safe area's top the content begins, so that its search field stands in that band, level with the status
+    /// items, instead of under the band's empty room. Only while the card ends left of the band's end; the band starts
+    /// clear of the display's rounded corner, and the field is further in. Nil: the content keeps the safe area.
+    private var contentRaise: Double? {
+        guard let band = places.topBand, Layout.macSidebarInset + width <= band.frame.maxX else { return nil }
+        return band.raise(row: SidebarSearchRow.height, above: SidebarSearchRow.above)
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.plate, style: .continuous)
         sidebar
             .environment(\.sidebarOverlays, over)
+            .environment(\.sidebarContentRaise, contentRaise)
             .frame(width: width)
             .frame(maxHeight: .infinity)
             .clipShape(shape)
@@ -250,7 +276,8 @@ private struct SidebarCard: View {
             .debugFrame("sidebar-card")
             .padding([.leading, .top, .bottom], Layout.macSidebarInset)
             // The card's frame from the window's edges; its content keeps the safe area (the window
-            // controls and the status bar at the top, the home indicator at the bottom).
+            // controls and the status bar at the top, the home indicator at the bottom), save the band beside the status
+            // items (`contentRaise`).
             .ignoresSafeArea(.container, edges: [.top, .bottom, .leading])
             .modifier(CardSlot(slide: slide))
     }

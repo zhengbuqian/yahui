@@ -234,14 +234,14 @@ private struct SidebarSearchField: View {
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 44)
+        .frame(height: SidebarSearchRow.height)
         .background(Color(.tertiarySystemFill), in: Capsule())
         .contentShape(Capsule())
         .onTapGesture { focused.wrappedValue = true }
         // iPadOS's window controls (top leading): the field starts after them while they are in that corner.
         .containerCornerOffset(.leading, sizeToFit: true)
         .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .padding(.top, SidebarSearchRow.above)
         .padding(.bottom, 4)
     }
 }
@@ -256,10 +256,14 @@ private struct ListFoot: ViewModifier {
 }
 
 /// In the iPad's sidebar (`on`): `top` (the search field and the chips) stacked above the list, which takes the room
-/// under it.
+/// under it. Where the card raises its content above the safe area's top (`sidebarContentRaise`, the band beside the
+/// status items), the stack begins that far above it: past the safe area, padded by the safe area's top inset there
+/// (read outside the padding) less the raise. The same structure in every pose, so a pose change keeps the list's state.
 private struct SidebarTop<Top: View>: ViewModifier {
     let on: Bool
     @ViewBuilder let top: () -> Top
+    @Environment(\.sidebarContentRaise) private var raise
+    @State private var safeTop = 0.0
 
     func body(content: Content) -> some View {
         if on {
@@ -267,6 +271,9 @@ private struct SidebarTop<Top: View>: ViewModifier {
                 top()
                 content
             }
+            .padding(.top, raise.map { max(0, safeTop - $0) } ?? 0)
+            .ignoresSafeArea(.container, edges: raise == nil ? [] : .top)
+            .onGeometryChange(for: Double.self) { Double($0.safeAreaInsets.top) } action: { safeTop = $0 }
         } else {
             content
         }

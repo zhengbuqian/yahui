@@ -145,6 +145,7 @@ import UsageWidget
         let places = ScreenPlacesLog.last
         var duo: [String: Any] = ["changes": ScreenPlacesLog.changes]
         if let b = places.sideBar { duo["side_bar"] = ["frame": [b.frame.minX, b.frame.minY, b.frame.width, b.frame.height], "right": b.onRight] as [String: Any] }
+        if let t = places.topBand?.frame { duo["top_band"] = [t.minX, t.minY, t.width, t.height] }
         if let f = places.fold { duo["fold"] = ["frame": [f.frame.minX, f.frame.minY, f.frame.width, f.frame.height], "active": f.active] as [String: Any] }
         if let h = places.hinge { duo["hinge"] = h.rawValue }
         if let r = ScreenPlacesLog.systemBarOnRight { duo["system_bar_right"] = r }

@@ -7,16 +7,43 @@ public struct ScreenPlaces: Equatable, Sendable {
     /// The bar the system stands on a side of the window (its toolbars, tab bar and navigation controls, in place of
     /// the bars along the top and bottom): nil where it never does.
     public var sideBar: SideBar?
+    /// The room the system gives a bar along the window's top where that room lies beside its status items, not
+    /// under them (the inner screen held tall, the status items at the top's right end): `TopBand.beside`.
+    /// Nil where none was read and where the status items span the top (an iPad, an iPhone, a screen held wide).
+    public var topBand: TopBand?
     /// The fold across the window: nil on a screen without one.
     public var fold: Fold?
     /// How far the device is open: nil on a device without a hinge.
     public var hinge: Hinge?
 
-    public init(sideBar: SideBar? = nil, fold: Fold? = nil, hinge: Hinge? = nil) {
-        self.sideBar = sideBar; self.fold = fold; self.hinge = hinge
+    public init(sideBar: SideBar? = nil, topBand: TopBand? = nil, fold: Fold? = nil, hinge: Hinge? = nil) {
+        self.sideBar = sideBar; self.topBand = topBand; self.fold = fold; self.hinge = hinge
     }
 
     public static let none = ScreenPlaces()
+
+    /// The band beside the status items at the window's top.
+    public struct TopBand: Equatable, Sendable {
+        /// The system's room for a bar there.
+        public var frame: CGRect
+        /// The safe area's top under the band (the status items' bottom).
+        public var safeTop: Double
+
+        public init(frame: CGRect, safeTop: Double) { self.frame = frame; self.safeTop = safeTop }
+
+        /// The system's room for a bar along the top (`region`) as a band: only where it ends inside the safe area's
+        /// top inset (`safeTop`), so beside the status items. Where the safe area's top is the status items' bottom, a
+        /// bar along the top stands under them and there is no band.
+        public static func beside(_ region: CGRect, safeTop: Double) -> TopBand? {
+            region.width > 0 && region.height > 0 && Double(region.maxY) <= safeTop ? .init(frame: region, safeTop: safeTop) : nil
+        }
+
+        /// How far above the safe area's top content begins whose first row (`row` tall, `above` of its own gap over
+        /// it) stands with its middle on the band's middle, level with the status items: the sidebar card's search field.
+        public func raise(row: Double, above: Double) -> Double {
+            max(0, safeTop - (Double(frame.midY) - row / 2 - above))
+        }
+    }
 
     /// The system's bar on a side.
     public struct SideBar: Equatable, Sendable {
@@ -27,8 +54,9 @@ public struct ScreenPlaces: Equatable, Sendable {
 
         public init(frame: CGRect, onRight: Bool) { self.frame = frame; self.onRight = onRight }
 
-        /// The system's own width for a bar on a side: the room is read as a bar region of this extent (the region
-        /// without an extent, from iOS 27.2 on, gives the same frame on the outer screen and on the inner one).
+        /// The system's own width for a bar on a side, and its height for one along the top: the rooms are read as bar
+        /// regions of this extent (the regions without an extent, from iOS 27.2 on, give the same frames on the outer
+        /// screen and on the inner one).
         public static let width = 48.0
 
         /// A round button's side, and from one button's middle to the next one's down the bar, as the system
@@ -105,13 +133,15 @@ public struct ScreenPlaces: Equatable, Sendable {
         case closed, partlyOpen, open
     }
 
-    /// What was read, as short text (Settings › Debug › Screen places): the bar's side and frame, the fold's frame and
-    /// whether it divides, the hinge; "none" where nothing was read. Frames as `x,y width×height` in points.
+    /// What was read, as short text (Settings › Debug › Screen places): the bar's side and frame, the band beside the
+    /// status items, the fold's frame and whether it divides, the hinge; "none" where nothing was read. Frames as
+    /// `x,y width×height` in points.
     /// `systemBarOnRight`: the side the system says it stands its bar on, named even where no room was read for it.
     public func summary(systemBarOnRight: Bool? = nil) -> String {
         var parts: [String] = []
         if let b = sideBar { parts.append("bar \(b.onRight ? "right" : "left") \(Self.text(b.frame))") }
         else if let r = systemBarOnRight { parts.append("bar \(r ? "right" : "left"), no room") }
+        if let t = topBand { parts.append("top band \(Self.text(t.frame))") }
         if let f = fold { parts.append("fold \(Self.text(f.frame)) \(f.active ? "divides" : "does not divide")") }
         if let h = hinge { parts.append("hinge " + (h == .partlyOpen ? "partly open" : h.rawValue)) }
         return parts.isEmpty ? "none" : parts.joined(separator: " · ")

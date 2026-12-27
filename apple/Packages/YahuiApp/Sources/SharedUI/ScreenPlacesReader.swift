@@ -3,7 +3,8 @@ import AppState
 import SwiftUI
 import UIKit
 
-// The one place that asks the system where it stands its bar on a side and where the fold is (`ScreenPlaces`).
+// The one place that asks the system where it stands its bar on a side, where it leaves room for a bar beside its status
+// items at the top, and where the fold is (`ScreenPlaces`).
 // Those questions exist from the iOS 27.1 SDK on: everything that names them is in this file, inside
 // `#if compiler(>=6.4)` (false for a toolchain whose SDK is older) and `if #available`. Built with an older SDK, or
 // run on an older system, the places are `ScreenPlaces.none` and nothing else in the app differs.
@@ -172,6 +173,10 @@ final class ScreenPlacesView: UIView {
             let frame = layoutGuide(for: region).layoutFrame
             if frame.width > 0, frame.height > 0 { places.sideBar = .init(frame: frame, onRight: onRight) }
         }
+        // The room for a bar along the top, at the system's height for a bar: beside the status items where it ends
+        // inside the safe area's top inset (the view is as large as the window, its insets are the window's).
+        let top = layoutGuide(for: UIView.LayoutRegion.bar(onEdge: NSDirectionalRectEdge.top, extent: ScreenPlaces.SideBar.width)).layoutFrame
+        places.topBand = ScreenPlaces.TopBand.beside(top, safeTop: Double(safeAreaInsets.top))
         ScreenPlacesLog.systemBarOnRight = systemBarOnRight
         return places
     }

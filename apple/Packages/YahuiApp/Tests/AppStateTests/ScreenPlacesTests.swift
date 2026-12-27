@@ -89,6 +89,21 @@ import Testing
         #expect(W.topPlaces(ScreenPlaces(sideBar: tiny)).isEmpty)
     }
 
+    /// The system's room for a bar along the top is a band beside the status items only where it ends inside the safe
+    /// area's top inset (the inner screen held tall); where the safe area's top is under the status items (held wide,
+    /// an iPad) there is none. Content whose first row is 44 tall under 12 of its own gap begins 68 above the safe
+    /// area's top of 82, at 14, so that row's middle is the band's (48).
+    @Test func theBandBesideTheStatusItems() {
+        typealias Band = ScreenPlaces.TopBand
+        let tall = CGRect(x: 16, y: 24, width: 509, height: 48)
+        #expect(Band.beside(tall, safeTop: 82) == Band(frame: tall, safeTop: 82))
+        #expect(Band.beside(CGRect(x: 16, y: 24, width: 851, height: 48), safeTop: 0) == nil)
+        #expect(Band.beside(CGRect(x: 0, y: 24, width: 1032, height: 48), safeTop: 24) == nil)
+        #expect(Band.beside(CGRect(x: 16, y: 48, width: 509, height: 0), safeTop: 82) == nil)
+        #expect(Band(frame: tall, safeTop: 82).raise(row: 44, above: 12) == 68)
+        #expect(ScreenPlaces(topBand: Band(frame: tall, safeTop: 82)).summary() == "top band 16,24 509×48")
+    }
+
     /// Held as a book the fold runs from top to bottom; turned, it runs across.
     @Test func theFoldsDirection() {
         #expect(Fold(frame: CGRect(x: 455.5, y: 0, width: 40, height: 669), active: true).upright)
