@@ -368,6 +368,7 @@ struct TabCapsule: View {
         guard motion != nil, PlateMetrics.current.touch, let id = selectedID, let f = frames[id], room > 0 else { return }
         let x = TabStripScroll.reveal(x: f.minX, width: f.width, scroll: stripX, room: room, content: contentWidth)
         guard x != stripX else { return }
+        origin.coast.stop()
         withAnimation(animated && !reduceMotion ? .spring(duration: 0.35, bounce: 0) : nil) { stripX = x }
     }
 
@@ -389,6 +390,8 @@ struct TabCapsule: View {
         origin.last = v
         let dx = v.translation.width, dy = v.translation.height
         if drive == nil {
+            // A touch catches a strip still moving from a release: it stays where it is.
+            origin.coast.stop()
             if motion.overview.settling {
                 drive = .pull
                 motion.overview.begin(picks: !motion.overview.isOpen)
@@ -446,9 +449,7 @@ struct TabCapsule: View {
                 motion.hover = nil
             }
         case .scroll(let from)?:
-            let x = TabStripScroll.dragged(from + v.translation.width, room: room, content: contentWidth)
-            let rest = TabStripScroll.fling(x, velocity: v.velocity.width, room: room, content: contentWidth)
-            withAnimation(reduceMotion ? nil : .spring(duration: 0.5, bounce: 0)) { stripX = rest }
+            coast(from: TabStripScroll.dragged(from + v.translation.width, room: room, content: contentWidth), velocity: v.velocity.width)
         default:
             break
         }
@@ -466,10 +467,21 @@ struct TabCapsule: View {
             motion.overview.end(velocity: 0)
             motion.hover = nil
         case .scroll?:
-            let rest = TabStripScroll.fling(stripX, velocity: 0, room: room, content: contentWidth)
-            withAnimation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0)) { stripX = rest }
+            coast(from: stripX, velocity: 0)
         default:
             break
+        }
+    }
+
+    /// The strip let go at `x` with `velocity`: it goes on and slows as a scroll view does, a frame at a time,
+    /// and rests where it stops; past an end it springs back to the end. A touch stops it where it is.
+    private func coast(from x: CGFloat, velocity: CGFloat) {
+        stripX = x
+        var c = TabStripScroll.Coast(x: x, velocity: velocity)
+        origin.coast.start { dt in
+            let done = c.step(dt, room: room, content: contentWidth)
+            stripX = c.x
+            return done
         }
     }
 
@@ -606,13 +618,15 @@ private enum CapsuleDrive: Equatable {
     case ignored
 }
 
-/// Where the tab row starts in the window, not scrolled, the finger's last place, and the frames that
-/// scroll the strip under a carried tab (read and written by the gesture; a write redraws nothing).
+/// Where the tab row starts in the window, not scrolled, the finger's last place, the frames that
+/// scroll the strip under a carried tab, and those that move it on after a release (read and written by
+/// the gesture; a write redraws nothing).
 @MainActor private final class StripOrigin {
     var point: CGPoint = .zero
     var last: DragGesture.Value?
     let link = FrameLink()
     var scrolling = false
+    let coast = FrameLink()
 }
 
 /// Touch: the tab row as wide as the capsule's inside, cut there (it scrolls under the capsule's
@@ -662,8 +676,13 @@ enum TabStripScroll {
     /// Where the tabs fit, the farthest the strip gives however far the finger goes: a light bounce that
     /// says there is nothing to scroll.
     static let fitGive: CGFloat = 48
-    /// A release at `v` points per second carries the strip about `v` × this, as a scroll view's deceleration.
-    static let carry: CGFloat = 0.4
+    /// After a release the strip's speed falls to this share each millisecond: a scroll view's normal
+    /// deceleration rate. A release at `v` points per second goes on about `v` / 2 points.
+    static let deceleration: Double = 0.998
+    /// Below this speed (points per second) the strip has stopped.
+    static let restSpeed: Double = 5
+    /// How fast the strip springs back to an end it went past (per second; critically damped).
+    static let springBack: Double = 14
     /// An edge with tabs past it fades them out over this width.
     static let fadeWidth: CGFloat = 16
 
@@ -689,10 +708,40 @@ enum TabStripScroll {
         return (share(-scroll), share(content + scroll - room))
     }
 
-    /// Where a release at `x` with `velocity` comes to rest, inside the range.
-    static func fling(_ x: CGFloat, velocity: CGFloat, room: CGFloat, content: CGFloat) -> CGFloat {
-        let r = range(room: room, content: content)
-        return min(max(x + velocity * carry, r.lowerBound), r.upperBound)
+    /// The strip after a release, moved a frame at a time: inside the range it keeps its speed and slows by
+    /// `deceleration` until it stops, wherever that is; past an end (a rubber band let go, or a release that
+    /// reaches the end) it springs back to that end and rests there.
+    struct Coast: Equatable {
+        var x: CGFloat
+        var velocity: CGFloat
+
+        /// One frame of `dt` seconds; true once the strip rests at `x`.
+        mutating func step(_ dt: Double, room: CGFloat, content: CGFloat) -> Bool {
+            let r = range(room: room, content: content)
+            let end = min(max(x, r.lowerBound), r.upperBound)
+            let v = Double(velocity)
+            if x == end {
+                guard abs(v) >= restSpeed, dt > 0 else { velocity = 0; return true }
+                // v(t) = v · d^(1000 t), so the way gone is v · (d^(1000 dt) − 1) / (1000 ln d).
+                let k = pow(deceleration, dt * 1000)
+                x += CGFloat(v * (k - 1) / (1000 * log(deceleration)))
+                velocity = CGFloat(v * k)
+                return false
+            }
+            // Past the end by e: e(t) = (e + (v + ω e) t) e^(−ω t), v(t) = (v − ω (v + ω e) t) e^(−ω t).
+            let e = Double(x - end), w = springBack, decay = exp(-w * dt)
+            let e1 = (e + (v + w * e) * dt) * decay
+            let v1 = (v - w * (v + w * e) * dt) * decay
+            // Back at the end (or across it): there it rests.
+            if (abs(e1) < 0.5 && abs(v1) < restSpeed) || (e1 > 0) != (e > 0) {
+                x = end
+                velocity = 0
+                return true
+            }
+            x = end + CGFloat(e1)
+            velocity = CGFloat(v1)
+            return false
+        }
     }
 
     /// The offset that shows the tab at `x` (`width` wide) whole with `margin` beside it, moving the

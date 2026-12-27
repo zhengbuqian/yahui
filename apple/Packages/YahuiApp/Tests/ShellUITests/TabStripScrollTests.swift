@@ -99,9 +99,54 @@ struct TabStripScrollTests {
         #expect(TabStripScroll.dragged(-100, room: 600, content: 888) == -100)
         #expect(TabStripScroll.dragged(40, room: 600, content: 888) == 40 * TabStripScroll.rubber, "past the start: rubber band")
         #expect(TabStripScroll.dragged(-388, room: 600, content: 888) == -288 - 100 * TabStripScroll.rubber)
-        #expect(TabStripScroll.fling(-100, velocity: -1000, room: 600, content: 888) == -288, "carried to the end, not past it")
-        #expect(TabStripScroll.fling(-100, velocity: 200, room: 600, content: 888) == -100 + 200 * TabStripScroll.carry)
-        #expect(TabStripScroll.fling(30, velocity: 0, room: 600, content: 888) == 0, "a rubber band comes back")
+    }
+
+    /// The release's coast, frame by frame at 120 Hz until it rests: where, after how long, and each frame's place.
+    func coast(from x: CGFloat, velocity: CGFloat, room: CGFloat = 600, content: CGFloat = 2000) -> (rest: CGFloat, seconds: Double, path: [CGFloat]) {
+        var c = TabStripScroll.Coast(x: x, velocity: velocity)
+        var path: [CGFloat] = [x], frames = 0
+        while !c.step(1.0 / 120, room: room, content: content), frames < 2400 {
+            path.append(c.x)
+            frames += 1
+        }
+        return (c.x, Double(frames) / 120, path)
+    }
+
+    /// Let go with speed, the strip keeps it and slows as a scroll view does (its normal deceleration rate): it goes
+    /// on about v / 2 points, for well over a second, each frame less far, and rests where it stops, wherever that is
+    /// (no tab's edge, no page). Let go still, it rests at once where it is.
+    @Test func aReleaseGoesOnAndSlowsLikeAScrollView() {
+        #expect(TabStripScroll.deceleration == 0.998)
+        let fast = coast(from: -300, velocity: -1000)
+        #expect(abs(fast.rest - (-300 - 500)) < 5, "about v / 2 further: \(fast.rest)")
+        #expect(fast.seconds > 2 && fast.seconds < 4, "it slows for seconds: \(fast.seconds)")
+        let steps = zip(fast.path, fast.path.dropFirst()).map { $0 - $1 }
+        #expect(steps.allSatisfy { $0 >= 0 }, "always the same way")
+        #expect(zip(steps, steps.dropFirst()).allSatisfy { $0 >= $1 }, "each frame less far")
+        let after = coast(from: -300, velocity: -1000).path
+        #expect(after.count > 120 && abs(after[120] - after[108]) > 1, "still moving a second after the release")
+        // Two releases end at places that differ by what the finger gave them, to the point.
+        let slow = coast(from: -300, velocity: -400)
+        #expect(abs(slow.rest - (-300 - 200)) < 3, "\(slow.rest)")
+        #expect(abs(coast(from: -300, velocity: -401).rest - slow.rest) > 0.3, "a little faster goes a little further")
+        let still = coast(from: -123.4, velocity: 0)
+        #expect(still.rest == -123.4 && still.seconds == 0, "let go still: rests where it is")
+        #expect(coast(from: -123.4, velocity: 3).rest == -123.4, "below the rest speed: rests where it is")
+        #expect(coast(from: -300, velocity: 1000).rest > -300, "the other way too")
+    }
+
+    /// A release that reaches an end goes past it and springs back to it; a rubber band let go comes back to its
+    /// end; where the tabs fit, the strip comes back to its start. It rests exactly at the end.
+    @Test func pastAnEndItSpringsBack() {
+        let toEnd = coast(from: -1300, velocity: -1000, room: 600, content: 2000)
+        #expect(toEnd.rest == -1400, "rests at the end: \(toEnd.rest)")
+        #expect((toEnd.path.min() ?? 0) < -1400, "it went past the end first")
+        #expect(toEnd.seconds < 2, "and came back within a second or so: \(toEnd.seconds)")
+        let band = coast(from: 30, velocity: 0, room: 600, content: 888)
+        #expect(band.rest == 0 && band.path.allSatisfy { $0 >= 0 }, "a rubber band comes back to the start, not past it")
+        #expect(coast(from: -320, velocity: 0, room: 600, content: 888).rest == -288, "and to the end")
+        #expect(coast(from: 20, velocity: 0, room: 600, content: 400).rest == 0, "the tabs fit: back to the start")
+        #expect(coast(from: 0, velocity: 800, room: 600, content: 400).rest == 0, "a fling where they fit comes back")
     }
 
     /// Where the tabs fit, a drag gives at the rubber band's rate at first, slows, and never passes `fitGive`,
@@ -120,7 +165,7 @@ struct TabStripScrollTests {
         #expect(at200 > 25 && at200 < 40, "a 200 pt drag gives about 30: \(at200)")
         #expect(abs(TabStripScroll.dragged(1, room: 600, content: 400) - TabStripScroll.rubber) < 0.02, "at first the rubber band's rate")
         #expect(TabStripScroll.dragged(200, room: 600, content: 600) == at200, "just fits")
-        #expect(TabStripScroll.fling(at200, velocity: 0, room: 600, content: 400) == 0, "the release springs back")
+        #expect(coast(from: at200, velocity: 0, room: 600, content: 400).rest == 0, "the release springs back")
         // One point too wide: it scrolls, and past either end the rubber band has no limit.
         #expect(TabStripScroll.dragged(200, room: 600, content: 601) == 200 * TabStripScroll.rubber)
         #expect(TabStripScroll.dragged(-201, room: 600, content: 601) == -1 - 200 * TabStripScroll.rubber)
