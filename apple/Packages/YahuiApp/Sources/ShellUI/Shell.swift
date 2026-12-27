@@ -280,8 +280,9 @@ import TerminalSession
         PaneGrid.size(s, tab: tab, model: model, ratioDrag: ratioDrag, area: area, cell: runtime.cellSize)
     }
 
-    /// The displayed session and the terminal of the window's focused pane.
+    /// The displayed tab (`machine/tab`), its session and the terminal of the window's focused pane.
     struct FocusKey: Equatable {
+        var tab: String?
         var session: ObjectIdentifier?
         var terminal: String?
     }
@@ -290,7 +291,8 @@ import TerminalSession
         // In a tab zoomed in Herdr, the zoomed pane: focusing another there
         // would move Herdr's zoom for every client.
         let pane = model.displayedTab.flatMap { model.terminalFocusPane(in: $0) }
-        return FocusKey(session: sessions.current(for: self).map { ObjectIdentifier($0) },
+        let tab = model.displayedTab.flatMap { t in model.window.selectedWorkspace.map { "\($0.machineId)/\(t.id)" } }
+        return FocusKey(tab: tab, session: sessions.current(for: self).map { ObjectIdentifier($0) },
                         terminal: pane.flatMap { model.displayedCatalog?.pane($0)?.terminalId })
     }
 
@@ -298,7 +300,13 @@ import TerminalSession
     /// closed neighbour, a restored window), is the view's focused terminal:
     /// Herdr focuses its pane and draws the tab's cursor there.
     func syncFocusedTerminal() {
-        sessions.current(for: self)?.focusTerminal(focusKey.terminal)
+        let key = focusKey
+        sessions.current(for: self)?.focusTerminal(key.terminal)
+        #if os(iOS)
+        // Another tab shown: the software keyboard goes down with the old tab's views and is not raised for the new
+        // tab's (`KeyboardHandoff.tabSwitched`).
+        KeyboardHandoff.showsTab(key.tab)
+        #endif
         // A chat pane the focus moved to takes the keyboard if it was in use (a terminal's view claims it
         // itself: `TerminalPaneContent`); not when a click or tap in that pane's content moved the focus: the view
         // under it took the keyboard or put it away (`WindowState.FocusMove`). Each move counts once.

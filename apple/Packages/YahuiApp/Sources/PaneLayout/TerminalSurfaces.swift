@@ -208,8 +208,13 @@ struct TerminalPaneContent: View {
 /// the window's first responder, seen from the pane's own view.
 @MainActor public enum PaneKeyboard {
     /// What holds the keyboard, seen from `own` (the pane's terminal or chat page; `paneKey`, `machine/pane`,
-    /// names its chat for the native message box, which says when it holds the keyboard).
+    /// names its chat for the native message box, which says when it holds the keyboard). After a tab switch another
+    /// pane's view is the previous tab's (`KeyboardHandoff.afterTabSwitch`).
     public static func holder(own: UIView?, paneKey: String? = nil, now: Date = Date()) -> KeyboardHandoff.Holder {
+        KeyboardHandoff.afterTabSwitch(viewHolder(own: own, paneKey: paneKey, now: now))
+    }
+
+    private static func viewHolder(own: UIView?, paneKey: String?, now: Date) -> KeyboardHandoff.Holder {
         guard let r = FirstResponder.find() else {
             // A message box says itself when it holds the keyboard; its field is not always found as the window's
             // first responder.

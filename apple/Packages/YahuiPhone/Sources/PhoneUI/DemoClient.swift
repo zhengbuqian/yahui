@@ -60,7 +60,8 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
                       Work(label: "scratch", home: true, tabs: [("1", Pane())], hue: 20)] : [])),
         Machine(id: "m-build", label: long ? "build-box-in-the-north-rack-beside-the-window" : "build-box", reachable: true, route: .viaHub, work: [
             Work(label: "carousel", repo: "carousel", tabs: [("index", Pane(title: "Index build", agent: "codex", status: "blocked"))], hue: 55),
-            Work(label: "kingfish", repo: "kingfish", tabs: [("1", Pane(agent: "claude", status: done ? "done" : "idle", chat: true))],
+            Work(label: "kingfish", repo: "kingfish", tabs: [("1", Pane(agent: "claude", status: done ? "done" : "idle", chat: true))]
+                     + (secondTab ? [("2", Pane(title: "Plan", agent: "claude", status: "idle", chat: true, conversation: DemoConversation.id + "-plan"))] : []),
                  split: chats ? ["1"] : [], second: Pane(title: "Review", agent: "claude", status: "idle", chat: true,
                                                         conversation: DemoConversation.id + "-review"),
                  third: !threeChats ? nil : ticker ? Pane(title: "Ticker")
@@ -108,6 +109,9 @@ final class DemoClient: ClientAPI, @unchecked Sendable {
     private static let ticker = threeChats && ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_TICKER"] != nil
     /// The ticker's tab and terminal (kingfish's first tab, its third pane).
     private static let tickerTab = "m-build-w1-t0", tickerTerminal = "m-build-w1-t0-x3"
+    /// With `YAHUI_UITEST_DEMO_SECOND_TAB` (PadTabKeyboardTests): kingfish has a second tab, `2`, one chat pane (Plan) on
+    /// its own demo conversation.
+    private static let secondTab = ProcessInfo.processInfo.environment["YAHUI_UITEST_DEMO_SECOND_TAB"] != nil
 
     /// With `YAHUI_UITEST_DEMO_MUTED` (PhoneTabsTests): meadow's bench tab muted, so its waiting agent (Compaction)
     /// is in no Needs you row, badge or dot, and its capsule, tab row and tile draw the muted glyph.

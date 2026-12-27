@@ -32,6 +32,7 @@ import Foundation
     public static func terminalFocus(_ terminalId: String, _ focused: Bool, now: Date = Date()) {
         terminal = Mark(id: terminalId, held: focused, at: now)
         if focused, chat?.held == true { chat?.held = false }
+        if focused { tabSwitched = false }
     }
 
     public static func chatFocus(_ paneKey: String, _ focused: Bool, now: Date = Date()) {
@@ -40,6 +41,7 @@ import Foundation
         if !focused, let c = chat, c.id != paneKey, c.held { return }
         chat = Mark(id: paneKey, held: focused, at: now)
         if focused, terminal?.held == true { terminal?.held = false }
+        if focused { tabSwitched = false }
     }
 
     /// After the pane switched to its chat: whether the keyboard goes to its composer. `terminalId`: the
@@ -63,7 +65,7 @@ import Foundation
     }
 
     /// For tests.
-    public static func reset() { terminal = nil; chat = nil; paneViewLeft = nil }
+    public static func reset() { terminal = nil; chat = nil; paneViewLeft = nil; shownTab = nil; tabSwitched = false }
 }
 
 // The keyboard follows the focused pane (after a split by shortcut the new pane was
@@ -71,7 +73,10 @@ import Foundation
 // tab, Back / Forward, ⌥⌘arrows, a closed neighbour), its view takes the keyboard as soon as it is in the
 // window: from nothing, or from another pane's view. Never from a text field, the sidebar or the viewer.
 // iPad: from nothing only with a hardware keyboard; the software keyboard is never raised by a focus change,
-// only kept up for the pane the focus moved to.
+// only kept up for the pane the focus moved to within the shown tab. A tab switch (a tap on a tab, the tab
+// overview, a sidebar pick, the shown tab closed) takes it down with the old tab's views and leaves it down: the
+// new tab's views take it from the old tab's only with a hardware keyboard; by touch the user taps a box or a
+// terminal to bring it up.
 
 /// A view that holds a pane's keyboard: its terminal, its chat page, or its native chat's message box or conversation.
 @MainActor public protocol PaneKeyboardView: AnyObject {}
@@ -85,28 +90,51 @@ extension KeyboardHandoff {
         case thisPane
         /// Another pane's terminal or chat page.
         case otherPane
+        /// A pane's view of the tab shown before the last tab switch: it holds the keyboard as it leaves the window,
+        /// or left with it (iPad: `tabSwitched`).
+        case previousTab
         /// A text field, the sidebar, the viewer, another window's view.
         case elsewhere
     }
 
-    /// Whether the focused pane's view takes the keyboard from `holder`. From another pane always: the
-    /// keyboard is in use and goes with the focus. From nothing only with a hardware keyboard (always on the
-    /// Mac): taking it there would raise the software keyboard by itself. From a text field, the sidebar or the
-    /// viewer only when the user moved the focus there on purpose (`explicit`: Back / Forward, a workspace or
-    /// pane picked in a list).
+    /// Whether the focused pane's view takes the keyboard from `holder`. From another pane of the shown tab always:
+    /// the keyboard is in use and goes with the focus. From nothing, or from a pane of the tab switched away from,
+    /// only with a hardware keyboard (always on the Mac): taking it there would raise the software keyboard by
+    /// itself. From a text field, the sidebar or the viewer only when the user moved the focus there on purpose
+    /// (`explicit`: Back / Forward, a workspace or pane picked in a list).
     public nonisolated static func focusedPaneTakes(from holder: Holder, hardwareKeyboard: Bool = true,
                                                     explicit: Bool = false) -> Bool {
         switch holder {
         case .thisPane: false
         case .otherPane: true
-        case .nothing: hardwareKeyboard
+        case .nothing, .previousTab: hardwareKeyboard
         case .elsewhere: explicit
         }
     }
 
-    /// iPad: when a pane's view last left the window while it held the keyboard (its tab or workspace was
-    /// switched away, the pane closed). The software keyboard goes down with it; the focused pane's view
-    /// that comes in just after takes it up again (`holderOfNothing`).
+    /// iPad: the window's shown tab (`machine/tab`), the last one the shell saw (none shown for a moment counts nothing).
+    public private(set) static var shownTab: String?
+    /// iPad: the shown tab changed and no pane's view has taken the keyboard since. Whatever pane's view holds it
+    /// meanwhile is the previous tab's (`Holder.previousTab`): the new tab's views take it only by a tap, or from
+    /// the previous tab's with a hardware keyboard.
+    public private(set) static var tabSwitched = false
+
+    /// The shell shows tab `key` (`machine/tab`); a change from another tab is a tab switch.
+    public static func showsTab(_ key: String?) {
+        guard let key, key != shownTab else { return }
+        if shownTab != nil { tabSwitched = true }
+        shownTab = key
+    }
+
+    /// What holds the keyboard as the focused pane's view sees it, once a tab switch is counted: another pane's view
+    /// is the previous tab's until a pane's view of the new tab takes the keyboard.
+    public static func afterTabSwitch(_ holder: Holder) -> Holder {
+        holder == .otherPane && tabSwitched ? .previousTab : holder
+    }
+
+    /// iPad: when a pane's view last left the window while it held the keyboard (the pane closed, its tab or workspace
+    /// switched away). The software keyboard goes down with it; the focused pane's view of the same tab that comes in
+    /// just after takes it up again (`holderOfNothing`); after a tab switch it is the previous tab's (`afterTabSwitch`).
     public private(set) static var paneViewLeft: Date?
 
     public static func paneViewLeftHolding(now: Date = Date()) { paneViewLeft = now }

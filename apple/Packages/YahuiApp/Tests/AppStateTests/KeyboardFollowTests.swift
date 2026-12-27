@@ -41,12 +41,46 @@ import Testing
     @Test func aPaneViewThatLeftHoldingTheKeyboardCountsForAMoment() {
         KeyboardHandoff.reset()
         #expect(KeyboardHandoff.holderOfNothing(left: KeyboardHandoff.paneViewLeft, now: t0) == .nothing)
-        // The tab switched away with the keyboard in its terminal: the new tab's focused pane takes it up again.
+        // The pane closed with the keyboard in its terminal: the focused pane of the same tab takes it up again.
         KeyboardHandoff.paneViewLeftHolding(now: t0)
         #expect(KeyboardHandoff.holderOfNothing(left: KeyboardHandoff.paneViewLeft, now: t0.addingTimeInterval(0.3)) == .otherPane)
         #expect(KeyboardHandoff.focusedPaneTakes(from: .otherPane, hardwareKeyboard: false))
         // Long after, nothing: the software keyboard stays down.
         #expect(KeyboardHandoff.holderOfNothing(left: KeyboardHandoff.paneViewLeft, now: t0.addingTimeInterval(5)) == .nothing)
+        KeyboardHandoff.reset()
+    }
+
+    /// A tab switch takes the software keyboard down with the old tab's views and leaves it down: what of the old tab
+    /// still holds it (or left with it) is the previous tab's, which the new tab's views take from only with a hardware
+    /// keyboard, until a pane's view of the new tab takes the keyboard (a tap on its box or its terminal).
+    @Test func aTabSwitchLeavesTheSoftwareKeyboardDown() {
+        KeyboardHandoff.reset()
+        KeyboardHandoff.showsTab("m/t1")
+        #expect(!KeyboardHandoff.tabSwitched, "the first tab shown is no switch")
+        #expect(KeyboardHandoff.afterTabSwitch(.otherPane) == .otherPane, "within the shown tab the keyboard follows the focus")
+        KeyboardHandoff.chatFocus("m/a", true, now: t0)
+        KeyboardHandoff.showsTab("m/t2")
+        #expect(KeyboardHandoff.tabSwitched)
+        #expect(KeyboardHandoff.afterTabSwitch(.otherPane) == .previousTab, "the old tab's box, leaving with the keyboard")
+        #expect(!KeyboardHandoff.focusedPaneTakes(from: .previousTab, hardwareKeyboard: false), "the software keyboard stays down")
+        #expect(KeyboardHandoff.focusedPaneTakes(from: .previousTab, hardwareKeyboard: true), "a hardware keyboard types into the new tab's pane")
+        for h: KeyboardHandoff.Holder in [.nothing, .thisPane, .elsewhere] { #expect(KeyboardHandoff.afterTabSwitch(h) == h) }
+        // A tap on the new tab's box: the keyboard follows the focus within that tab again.
+        KeyboardHandoff.chatFocus("m/b", true, now: t0)
+        #expect(!KeyboardHandoff.tabSwitched)
+        #expect(KeyboardHandoff.afterTabSwitch(.otherPane) == .otherPane)
+        // A terminal taking it does the same; the same tab shown again is no switch.
+        KeyboardHandoff.showsTab("m/t1")
+        #expect(KeyboardHandoff.tabSwitched)
+        KeyboardHandoff.terminalFocus("x1", true, now: t0)
+        #expect(!KeyboardHandoff.tabSwitched)
+        KeyboardHandoff.showsTab("m/t1")
+        #expect(!KeyboardHandoff.tabSwitched)
+        // No tab shown for a moment (a workspace switch on its way), then another tab: a switch from the last one.
+        KeyboardHandoff.showsTab(nil)
+        #expect(!KeyboardHandoff.tabSwitched)
+        KeyboardHandoff.showsTab("m/t3")
+        #expect(KeyboardHandoff.tabSwitched)
         KeyboardHandoff.reset()
     }
 
