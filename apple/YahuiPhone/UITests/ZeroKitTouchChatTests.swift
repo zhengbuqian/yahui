@@ -105,11 +105,14 @@ final class ZeroKitTouchChatTests: XCTestCase {
         XCTAssertFalse(app.webViews.firstMatch.exists, "no chat page")
     }
 
-    /// The chat as drawn, without the strip at its right edge where the scrollbar fades on its own.
+    /// The chat as drawn, without the strip at its right edge where the scrollbar fades on its own, and down to the
+    /// find bar where that is open (the caret blinks in its field).
     func content(_ chat: XCUIElement) -> Data {
         let image = XCUIScreen.main.screenshot().image
         let f = chat.frame, s = image.scale
-        let rect = CGRect(x: f.minX * s, y: f.minY * s, width: max(1, f.width - 24) * s, height: f.height * s)
+        let bar = el("find.bar")
+        let bottom = bar.exists && bar.frame.minY > f.minY ? min(f.maxY, bar.frame.minY) : f.maxY
+        let rect = CGRect(x: f.minX * s, y: f.minY * s, width: max(1, f.width - 24) * s, height: max(1, bottom - f.minY) * s)
         guard let cg = image.cgImage?.cropping(to: rect) else { return Data() }
         return UIImage(cgImage: cg).pngData() ?? Data()
     }
