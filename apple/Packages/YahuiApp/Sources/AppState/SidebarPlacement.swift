@@ -59,6 +59,18 @@ public struct SidebarFit: Equatable, Sendable {
     public static func inset(room: Double, shown: Double) -> Double { room * max(0, min(1, shown)) }
 }
 
+/// The sidebar card's width on touch, from the window's width alone: `share` of it in whole points, no narrower than
+/// `least` and no wider than `most` (`touch-sidebar-min-width`, `touch-sidebar-width`). A window too narrow for the
+/// widest card keeps more of its width for the plates; what the card holds never widens it (its foot's meters take
+/// the room it leaves them).
+public enum TouchSidebarWidth {
+    public static let share = 0.3
+
+    public static func card(window: Double, least: Double, most: Double) -> Double {
+        min(most, max(least, (window * share).rounded()))
+    }
+}
+
 /// The sidebar and the detail on the two sides of a fold that divides the window left and right (the device held
 /// as a book, partly open): the card takes the leading side up to the fold's strip, the detail starts where the
 /// strip ends, and nothing lies in the strip.

@@ -55,6 +55,21 @@ struct SidebarPlacementTests {
         #expect(small.halves(window: 867, fold: .init(frame: CGRect(x: 200, y: 0, width: 40, height: 669), active: true)) == nil)
     }
 
+    /// The card's width is 0.3 of the window's, 260 to 320 pt: an iPhone Duo held wide (867 pt beside the system's
+    /// bar) gets 260 and leaves the plates 68 pt more than the widest card did; every iPad held wide keeps 320.
+    @Test func theCardsWidthFromTheWindows() {
+        func card(_ w: Double) -> Double { TouchSidebarWidth.card(window: w, least: 260, most: 320) }
+        #expect(card(867) == 260, "iPhone Duo held wide")
+        #expect(card(951) == 285, "the Duo's whole width, were the bar not there")
+        #expect(card(669) == 260, "the Duo held tall")
+        #expect(card(834) == 260, "11-inch portrait")
+        #expect(card(1032) == 310, "13-inch portrait")
+        for w in [1133.0, 1180, 1194, 1210, 1366, 1376] { #expect(card(w) == 320, "held wide: \(w)") }
+        // The Duo held wide: one plate at the threshold still fits beside the narrower card.
+        let duo = SidebarFit(cellWidth: 10.5, plateInset: 6, gap: 8, sidebarWidth: card(867) + 8)
+        #expect(duo.placement(window: 867) == .beside && duo.room(.beside) == 268)
+    }
+
     /// The pane area beside the card follows it: its inset is the room times how much of the card is in.
     @Test func theAreaFollowsTheCard() {
         #expect(SidebarFit.inset(room: 328, shown: 0) == 0)

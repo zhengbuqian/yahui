@@ -144,9 +144,15 @@ extension EnvironmentValues {
 
 /// Touch: the sidebar card's size.
 enum TouchSidebar {
-    static var width: CGFloat { DesignTokens.Layout.touchSidebarWidth }
-    /// The room the card takes beside the plates: its width and its gap to the window's edge.
-    static var travel: CGFloat { width + DesignTokens.Layout.macSidebarInset }
+    /// The card's width in a window `window` points wide (`TouchSidebarWidth`).
+    static func width(window: CGFloat) -> CGFloat {
+        CGFloat(TouchSidebarWidth.card(window: Double(window), least: Double(DesignTokens.Layout.touchSidebarMinWidth),
+                                       most: Double(DesignTokens.Layout.touchSidebarWidth)))
+    }
+    /// The widest card, until the window's width is known.
+    static var widest: CGFloat { DesignTokens.Layout.touchSidebarWidth }
+    /// The room a card `width` wide takes beside the plates: its width and its gap to the window's edge.
+    static func travel(_ width: CGFloat) -> CGFloat { width + DesignTokens.Layout.macSidebarInset }
 }
 
 /// The card's first row, the search field (PhoneUI's `SidebarSearchField`): its height and the gap over it. The card
@@ -165,7 +171,7 @@ extension EnvironmentValues {
 
 /// Touch: the window's detail (tab row, plates, inspector) and the sidebar card at its left edge.
 ///
-/// The card is the plates' glass at their radius, `touch-sidebar-width` wide, the gap from the
+/// The card is the plates' glass at their radius, as wide as the window's width gives (`TouchSidebarWidth`), the gap from the
 /// window's top, left and bottom edges, so it ends where the plates and the inspector end. Beside
 /// the plates (`SidebarPlacement.beside`) the detail gives up its room and follows the card as it
 /// comes and goes; its size is reported once the card rests (`SidebarRoom`). Over the
@@ -178,10 +184,10 @@ struct TouchSidebarColumns<Detail: View>: View {
     let sidebar: AnyView
     let slide: EdgePanelSlide
     let placement: SidebarPlacement?
-    /// The card's width and the room it takes beside the plates: the usual ones, or a half of a window its fold
-    /// divides (`SidebarHalves`).
-    var cardWidth = TouchSidebar.width
-    var room = TouchSidebar.travel
+    /// The card's width and the room it takes beside the plates: the window's (`TouchSidebarWidth`), or a half of a
+    /// window its fold divides (`SidebarHalves`).
+    var cardWidth = TouchSidebar.widest
+    var room = TouchSidebar.travel(TouchSidebar.widest)
     @ViewBuilder let detail: () -> Detail
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -208,7 +214,7 @@ struct TouchSidebarColumns<Detail: View>: View {
                 SidebarCard(shell: shell, sidebar: sidebar, slide: slide, over: over, width: cardWidth)
             }
         }
-        .onChange(of: cardWidth, initial: true) { _, w in slide.travels(w + DesignTokens.Layout.macSidebarInset) }
+        .onChange(of: cardWidth, initial: true) { _, w in slide.travels(TouchSidebar.travel(w)) }
         .onChange(of: reduceMotion, initial: true) { _, r in slide.reduceMotion = r }
         .onChange(of: model.window.sidebarVisible, initial: true) { old, v in slide.set(open: v, animated: old != v) }
     }

@@ -75,7 +75,9 @@ struct MainWindowContent: View {
     @State private var windowWidth = MeasuredWidth()
     #if os(iOS)
     /// Touch: where the sidebar card is on screen.
-    @State private var sidebarSlide = EdgePanelSlide(edge: .leading, travel: TouchSidebar.travel)
+    @State private var sidebarSlide = EdgePanelSlide(edge: .leading, travel: TouchSidebar.travel(TouchSidebar.widest))
+    /// Touch: the card's width from the window's (`TouchSidebarWidth`).
+    @State private var sidebarCardWidth = TouchSidebar.widest
     /// Touch: the card's half of a window its fold divides left and right (`SidebarHalves`); nil: the usual card.
     @State private var sidebarHalves: SidebarHalves?
     /// The system's fold (a foldable iPhone partly open): the sidebar and the plates divide at it.
@@ -137,14 +139,16 @@ struct MainWindowContent: View {
         ColumnDebug.note("w=\(Int(w)) narrow=\(narrow)")
     }
 
-    /// Touch: the sidebar's placement from the window's width and the pane font's cell width, and the
-    /// room it takes (the inspector's rule reads it). A sidebar beside the plates when the window
+    /// Touch: the card's width and the sidebar's placement from the window's width and the pane font's cell
+    /// width, and the room it takes (the inspector's rule reads it). A sidebar beside the plates when the window
     /// turns or narrows past the line goes away rather than lying over them.
     private func placeSidebar() {
         #if os(iOS)
         guard touchSidebar != nil, let w = windowWidth.value else { return }
+        let card = TouchSidebar.width(window: CGFloat(w))
+        if card != sidebarCardWidth { sidebarCardWidth = card }
         let fit = SidebarFit(cellWidth: Double(shell.runtime.cellSize.width), plateInset: PaneGrid.terminalInset,
-                             gap: Double(Layout.macSidebarInset), sidebarWidth: Double(TouchSidebar.travel))
+                             gap: Double(Layout.macSidebarInset), sidebarWidth: Double(TouchSidebar.travel(card)))
         // A fold that divides the window left and right: the card on one side of it, the detail on the other.
         let halves = fit.halves(window: w, fold: places.division)
         if halves != sidebarHalves { sidebarHalves = halves }
@@ -256,8 +260,8 @@ struct MainWindowContent: View {
         #if os(iOS)
         if let touchSidebar {
             TouchSidebarColumns(shell: shell, sidebar: touchSidebar, slide: sidebarSlide, placement: sidebarPlacement,
-                                cardWidth: sidebarHalves.map { CGFloat($0.cardWidth) } ?? TouchSidebar.width,
-                                room: sidebarHalves.map { CGFloat($0.room) } ?? TouchSidebar.travel) {
+                                cardWidth: sidebarHalves.map { CGFloat($0.cardWidth) } ?? sidebarCardWidth,
+                                room: sidebarHalves.map { CGFloat($0.room) } ?? TouchSidebar.travel(sidebarCardWidth)) {
                 detail(toggle)
             }
             .background(BehindWindowBackdrop().ignoresSafeArea())

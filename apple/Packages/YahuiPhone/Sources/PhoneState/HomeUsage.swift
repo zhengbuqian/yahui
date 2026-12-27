@@ -78,6 +78,15 @@ public enum HomeUsageRow {
         meters > 0 && numberWidth > 0 && width >= needed(meters: meters, mark: mark, numberWidth: numberWidth)
     }
 
+    /// How many of `meters` meters a row `width` wide holds at the bars' least width with no numbers: all that fit
+    /// (the first ones), at least one. The room decides, never what the meters hold.
+    public static func fitting(width: CGFloat, meters: Int, mark: CGFloat) -> Int {
+        guard meters > 0 else { return 0 }
+        var n = meters
+        while n > 1, width < CGFloat(n) * least(mark: mark, numberWidth: nil) + CGFloat(n - 1) * spacing { n -= 1 }
+        return n
+    }
+
     /// The widest a meter gets: its bars at their greatest width, with its number column while the row holds numbers.
     public static func greatest(mark: CGFloat, numberWidth: CGFloat?) -> CGFloat {
         meter(mark: mark, bar: barMaxWidth, number: numberWidth)

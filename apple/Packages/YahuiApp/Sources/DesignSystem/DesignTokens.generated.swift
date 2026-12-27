@@ -619,7 +619,9 @@ public enum DesignTokens {
         public static let touchRowStandard: CGFloat = 38
         /// Touch: top and bottom inset of a Home list row at Row density Standard.
         public static let touchRowInsetStandard: CGFloat = 4
-        /// Touch: width of the sidebar card (beside the plates it takes this and the gap to the window's edge).
+        /// Touch: the narrowest sidebar card (its width is 0.3 of the window's, between this and `touch-sidebar-width`).
+        public static let touchSidebarMinWidth: CGFloat = 260
+        /// Touch: the widest sidebar card (beside the plates it takes its width and the gap to the window's edge).
         public static let touchSidebarWidth: CGFloat = 320
     }
 

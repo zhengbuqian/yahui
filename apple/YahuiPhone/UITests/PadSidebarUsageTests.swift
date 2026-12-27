@@ -116,4 +116,33 @@ final class PadSidebarUsageTests: XCTestCase {
         sleep(1)
         shot("usage-popover-ax")
     }
+
+    /// The card's width is the window's rule (`TouchSidebarWidth`: 0.3 of the window's width, 260 to 320 pt), whatever
+    /// its foot holds: the same with three providers and with one, upright and turned; the meters fit between the
+    /// card's edge and New Workspace (fewer of them where three do not), and Settings stays inside the card.
+    /// Pictures: usage-width-portrait-3, -1, usage-width-landscape-3.
+    func test3TheCardsWidthIsTheWindowsNotTheFoots() {
+        for (orientation, tag) in [(UIDeviceOrientation.portrait, "portrait"), (.landscapeLeft, "landscape")] {
+            XCUIDevice.shared.orientation = orientation
+            var widths: [CGFloat] = []
+            for (usage, n) in [(nil, "3"), ("claude", "1")] where tag == "portrait" || n == "3" {
+                launch(usage: usage)
+                let card = wait(app.descendants(matching: .any).matching(NSPredicate(
+                    format: "identifier == 'sidebar.beside' OR identifier == 'sidebar.over'")).firstMatch, 10, "the card")
+                oneRow("\(tag)-\(n)")
+                let window = app.windows.firstMatch.frame.width
+                let expected = min(320, max(260, (window * 0.3).rounded()))
+                let usageFrame = el("sidebar.usage").frame, gear = el("sidebar.settings").frame
+                print("USAGEWIDTH \(tag)-\(n) window=\(window) card=\(card.frame) meters=\(usageFrame) gear=\(gear)")
+                XCTAssertEqual(card.frame.width, expected, accuracy: 1, "\(tag)-\(n): the card's width from the window's")
+                XCTAssertGreaterThanOrEqual(usageFrame.minX, card.frame.minX, "\(tag)-\(n): the meters inside the card")
+                XCTAssertLessThanOrEqual(gear.maxX, card.frame.maxX, "\(tag)-\(n): Settings inside the card")
+                widths.append(card.frame.width)
+                sleep(1)
+                shot("usage-width-\(tag)-\(n)")
+                app.terminate()
+            }
+            XCTAssertEqual(Set(widths).count, 1, "\(tag): one width for every foot: \(widths)")
+        }
+    }
 }

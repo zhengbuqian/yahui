@@ -70,4 +70,18 @@ import Testing
         #expect(HomeUsageRow.greatest(mark: mark, numberWidth: nil) == 81)
         #expect(HomeUsageRow.least(mark: mark, numberWidth: nil) == 53)
     }
+
+    /// The meters the room holds at their least width (53 pt, 8 apart): all that fit, the first ones, at least one. A
+    /// 260 pt card's foot: 232 pt beside the system's bar (three), 128 pt beside New Workspace and Settings (two).
+    @Test func fewerMetersInALittleRoom() {
+        let mark: CGFloat = 20
+        #expect(HomeUsageRow.fitting(width: 175, meters: 3, mark: mark) == 3)
+        #expect(HomeUsageRow.fitting(width: 174, meters: 3, mark: mark) == 2)
+        #expect(HomeUsageRow.fitting(width: 232, meters: 3, mark: mark) == 3)
+        #expect(HomeUsageRow.fitting(width: 128, meters: 3, mark: mark) == 2)
+        #expect(HomeUsageRow.fitting(width: 113, meters: 3, mark: mark) == 1)
+        #expect(HomeUsageRow.fitting(width: 20, meters: 2, mark: mark) == 1, "one at least")
+        #expect(HomeUsageRow.fitting(width: 400, meters: 2, mark: mark) == 2, "no more than there are")
+        #expect(HomeUsageRow.fitting(width: 400, meters: 0, mark: mark) == 0)
+    }
 }

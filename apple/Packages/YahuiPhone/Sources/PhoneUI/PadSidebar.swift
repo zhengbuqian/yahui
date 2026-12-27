@@ -198,7 +198,8 @@ private struct HomeChipButton: View {
 
 /// The sidebar's foot, under a hairline: one row. The connection's state (the status slot's) while something is not
 /// well; the usage meters while all is well (`UsageMeters.slot`, `HomeUsage.meters`), side by side at equal widths in
-/// the room the row leaves them (`HomeUsageRow`), one touch target; New Workspace; Settings. A tap on the meters shows
+/// the room the row leaves them (`HomeUsageRow`), as many as it holds at their least width (`HomeUsageRow.fitting`;
+/// the card's width is the window's, never theirs), one touch target; New Workspace; Settings. A tap on the meters shows
 /// every shown provider's readings in a popover anchored on them (`PadUsagePopover`). The keyboard and the home
 /// indicator keep clear of it (the sidebar's safe area).
 struct PadSidebarFoot: View {
@@ -220,13 +221,16 @@ struct PadSidebarFoot: View {
     var body: some View {
         let model = env.model
         let shown = usage == .meters ? Array(model.usage.shown.prefix(UsageMeters.maxProviders)) : []
+        // As many as the room holds, the first ones kept (all until the room is measured).
+        let drawn = room > 0 ? Array(shown.prefix(HomeUsageRow.fitting(width: room, meters: shown.count, mark: Self.mark))) : shown
         HStack(spacing: HomeUsageRow.spacing) {
             if status.shows { status }
             if shown.isEmpty {
                 Spacer(minLength: 4)
             } else {
-                meters(shown)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                // The room the row leaves, whatever the meters need (minimum 0): they never widen the row.
+                meters(drawn)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
             }
             // In the system's bar on a side instead, where it has room for them (`WindowBarFoot`).
