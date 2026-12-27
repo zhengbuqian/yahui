@@ -73,6 +73,8 @@ struct MainWindowContent: View {
     @State private var sidebarPlacement: SidebarPlacement?
     /// Touch: the window's latest width (read when another input changes; not observed).
     @State private var windowWidth = MeasuredWidth()
+    /// Where the window's content ends, observed by the tab row alone (the Mac's Show Inspector stands there).
+    @State private var windowEnd = WindowEnd()
     #if os(iOS)
     /// Touch: where the sidebar card is on screen.
     @State private var sidebarSlide = EdgePanelSlide(edge: .leading, travel: TouchSidebar.travel(TouchSidebar.widest))
@@ -218,7 +220,10 @@ struct MainWindowContent: View {
         // The Mac only; touch places its sidebar by the same width (`placeSidebar`).
         // The window's own width decides (the split view's stays at its columns' sum while they do not
         // fit, and does not change while the window shrinks further): its resizes, and the view's.
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowResized($0) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+            if windowEnd.x != w { windowEnd.x = w }
+            windowResized(w)
+        }
         #if os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification)) { n in
             if let w = n.object as? NSWindow, w === shell.window { windowResized(w.contentLayoutRect.width) }
@@ -315,13 +320,7 @@ struct MainWindowContent: View {
         let inspector = Binding(get: { model.window.inspectorVisible && inspectorColumn },
                                 set: { if $0 || inspectorColumn { model.window.inspectorVisible = $0 } })
         return VStack(spacing: 0) {
-            // The model's visibility, not the column's: Show Inspector is in the tab row only while the
-            // inspector is hidden, whether it shows as a column or slides over (or a finger brings it in).
-            TabStrip(shell: shell, sidebarVisibility: toggle,
-                     inspectorPresented: Binding(get: { model.window.inspectorVisible || inspectorSlide.present },
-                                                 set: { model.window.inspectorVisible = $0 }),
-                     motion: tabMotion)
-            .modifier(InspectorTabRowRoom(slide: inspectorSlide))
+            TabStrip(shell: shell, sidebarVisibility: toggle, inspector: inspectorSlide, windowEnd: windowEnd, motion: tabMotion)
             #if os(iOS)
             // Touch, the floating card: the row starts where it ends.
             .modifier(SidebarTabRowRoom(slide: touch ? sidebarSlide : nil, room: CGFloat(sidebarForm.tabRowRoom(Double(sidebarRoom)))))

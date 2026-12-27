@@ -313,7 +313,7 @@ final class PadWindowTests: XCTestCase {
         print("PADWINDOW inspector column=\(el("inspector.column").exists) slideOver=\(el("inspector.slideOver").exists) window=\(win)")
         shot("window-feet-inspector")
         app.buttons["Hide Inspector"].tap()
-        XCTAssertTrue(app.buttons["Show Inspector"].waitForExistence(timeout: 5), "the inspector hidden")
+        XCTAssertTrue(waitFor(5) { !self.el("inspector.column").exists && !self.el("inspector.slideOver").exists }, "the inspector hidden")
         sleep(1)
         try checkFeet("landscape-no-sidebar", sidebar: false, inspector: false)
         XCUIDevice.shared.orientation = .portrait

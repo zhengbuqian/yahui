@@ -337,7 +337,8 @@ final class PadFlowTests: XCTestCase {
         app.launch()
         openRich()
         let show = app.buttons["Show Inspector"]
-        if show.waitForExistence(timeout: 10) { show.tap() }
+        // Under the panel while the inspector already shows.
+        if waitFor(10, { show.exists && show.isHittable }) { show.tap() }
         let changes = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Changes'")).firstMatch
         XCTAssertTrue(changes.waitForExistence(timeout: 10), "the right sidebar's Changes tab")
         app.buttons["Files"].firstMatch.tap()
@@ -351,7 +352,7 @@ final class PadFlowTests: XCTestCase {
         XCTAssertTrue(viewer.waitForExistence(timeout: 15), "the viewer beside the panes")
         if over {
             XCTAssertTrue(waitFor(5) { !slideOver.exists }, "the slide-over closed as the file opened")
-            XCTAssertTrue(show.waitForExistence(timeout: 5), "Show Inspector after the slide-over closed")
+            XCTAssertTrue(waitFor(5) { show.isHittable }, "Show Inspector uncovered after the slide-over closed")
             show.tap()
             XCTAssertTrue(changes.waitForExistence(timeout: 10), "the inspector shown again")
         } else {

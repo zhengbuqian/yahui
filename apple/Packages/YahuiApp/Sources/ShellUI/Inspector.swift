@@ -18,8 +18,8 @@ import TerminalSession
 /// it (a plate inside it showed a second edge). On touch it is the content of Yahui's own panel
 /// (`InspectorPanelOverlay`), the same as a column and sliding over the plates. Its header is one
 /// row on the tab row's line: Info · Files · Changes in a Liquid Glass tab group, then Hide
-/// Inspector, the round glass button the tab bar shows as Show Inspector at the same place while
-/// the inspector is hidden; none where the system's bar on a side holds the inspector's button, which
+/// Inspector, the round glass button over the tab bar's Show Inspector, which stays at the same
+/// place under the panel; none where the system's bar on a side holds the inspector's button, which
 /// reads Hide Inspector there (`ScreenPlaces.WindowBar.topPlaces`). The tab content sits under the header.
 ///
 /// On the Mac the panel reaches under the titlebar and the header is its top strip, which also
@@ -672,17 +672,60 @@ private struct PanelSwipe: ViewModifier {
 }
 #endif
 
-/// Touch: the tab row ends where the inspector panel starts and follows it as it comes and goes, so
-/// the New Tab button and the last tabs stay in reach while the panel slides over the plates, and
-/// the top of the window looks the same with a column.
+/// The tab row's tabs and New Tab end where the inspector starts and follow it as it comes and goes, until
+/// they reach the room kept for Show Inspector at the line's right end, where they stop: one motion with the
+/// panel, the button never moving. Touch: the panel's place (`InspectorSlide`), so New Tab and the last tabs
+/// stay in reach while the panel slides over the plates, and the top of the window looks the same with a
+/// column. The Mac: the row already ends at the inspector column, which covers the line's end (`past`).
 struct InspectorTabRowRoom: ViewModifier {
     let slide: InspectorSlide
+    /// How far the line's right end lies beyond the row (the Mac's inspector column).
+    var past: CGFloat = 0
+    /// The room kept at the line's end for Show Inspector and its gap (0 where it is not in the row).
+    var button: CGFloat = 0
 
     func body(content: Content) -> some View {
-        #if os(iOS)
-        content.padding(.trailing, max(0, min(1, slide.shown)) * InspectorSlide.travel)
-        #else
+        content.padding(.trailing, Self.room(cover: slide.cover(past: past), past: past, button: button))
+    }
+
+    /// How far the tabs and New Tab end before the row's end, the inspector covering `cover` of the line's end, which
+    /// lies `past` beyond the row: at the inspector's left edge or before `button`, whichever is further left (pure).
+    static func room(cover: CGFloat, past: CGFloat, button: CGFloat) -> CGFloat {
+        max(0, max(cover, button) - past)
+    }
+}
+
+/// Show Inspector under the inspector: drawn only where the inspector has not reached, cut at its left edge as under
+/// an opaque panel (the panel is glass, and the button would show through it). With Reduce Motion the panel fades in
+/// place, and the button fades the other way.
+struct UnderInspector: ViewModifier {
+    let slide: InspectorSlide
+    /// How far the line's right end lies beyond the row (the Mac's inspector column).
+    let past: CGFloat
+    /// How far the button's right edge lies before the line's right end.
+    let inset: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let fades = !Platform.isMac && reduceMotion
+        let hidden: CGFloat = fades ? 0 : max(0, slide.cover(past: past) - inset)
+        let shown: CGFloat = max(0, min(1, slide.shown))
         content
+            .mask(alignment: .leading) {
+                GeometryReader { g in Rectangle().frame(width: max(0, g.size.width - hidden)) }
+            }
+            .opacity(fades ? Double(1 - shown) : 1)
+    }
+}
+
+extension InspectorSlide {
+    /// How much of the tab row's line, from its right end, the inspector covers: touch, the panel's place; the Mac,
+    /// its column, `past` (how far the line runs on beyond the row).
+    func cover(past: CGFloat) -> CGFloat {
+        #if os(iOS)
+        max(0, min(1, shown)) * InspectorSlide.travel
+        #else
+        past
         #endif
     }
 }

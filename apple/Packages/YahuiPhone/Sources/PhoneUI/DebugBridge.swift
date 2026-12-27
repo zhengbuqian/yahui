@@ -22,6 +22,10 @@ import UsageWidget
         guard let dir = ProcessInfo.processInfo.environment["YAHUI_CTL"], !dir.isEmpty else { return }
         // With `YAHUI_UITEST_FRAMES` (PadWindowTests): every `debugFrame` (the window's columns and plates), for `geometry`.
         if ProcessInfo.processInfo.environment["YAHUI_UITEST_FRAMES"] != nil { DebugFrames.recordsAll = true }
+        // With `YAHUI_UITEST_TRAIL` (comma-separated `debugFrame` ids): every change of their frames, for `geometry`'s `trail`.
+        if let ids = ProcessInfo.processInfo.environment["YAHUI_UITEST_TRAIL"] {
+            DebugFrames.trailed = Set(ids.split(separator: ",").map(String.init))
+        }
         Task { @MainActor in
             var mediaAsked = ""
             while true {
@@ -205,6 +209,11 @@ import UsageWidget
         }
         // The views' frames by `debugFrame` id, in the window's coordinates.
         out["frames"] = DebugFrames.shared.frames.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
+        // Each change of the trailed ids' frames, in order: [number, id, x, y, width, height], or [number, id] when it went.
+        out["trail"] = DebugFrames.shared.trail.map { s -> [Any] in
+            [s.number, s.id] + (s.frame.map { [$0.minX, $0.minY, $0.width, $0.height] } ?? [])
+        }
+        out["trail_total"] = DebugFrames.shared.trailTotal
         // The last events (the shortcuts ShellUI `PadKeyMonitor` ran among them).
         out["events"] = Array(DebugFrames.shared.events.suffix(12))
         let data = (try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])) ?? Data()

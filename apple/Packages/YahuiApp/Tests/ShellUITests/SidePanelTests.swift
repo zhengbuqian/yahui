@@ -187,29 +187,53 @@ struct SidePanelTests {
         }
     }
 
-    /// Hide Inspector and the tab bar's Show Inspector are two frames, and only the one on the screen
-    /// has one: the hidden inspector column keeps its views (nothing disappears), so its frames are
-    /// taken away as it hides and come back as it shows.
-    @Test func onlyTheShownToggleHasAFrame() throws {
+    /// The tab bar's Show Inspector never leaves the line's right end: with the inspector shown it lies under the
+    /// column, where Hide Inspector stands; hidden, the column's views report no frames (the hidden column keeps
+    /// them) and the button is where it was. (No workspace here: New Tab and the tabs are the real-click check's.)
+    @Test func showInspectorKeepsItsPlace() throws {
         let (window, _, model, _) = try host()
         defer { window.close() }
         func settle() { RunLoop.main.run(until: Date().addingTimeInterval(1.0)) }
         var f = DebugFrames.shared.frames
         let hide = try #require(f["inspector-hide"], "Hide Inspector while the inspector shows")
-        #expect(f["inspector-show"] == nil, "no Show Inspector while the inspector shows")
+        let inspector = try #require(f["inspector"], "the inspector")
+        let under = try #require(f["inspector-show"], "Show Inspector under the inspector")
+        #expect(near(under.minX, hide.minX) && near(under.maxX, hide.maxX) && near(under.midY, hide.midY),
+                "Show Inspector \(under) under Hide Inspector \(hide)")
+        #expect(under.minX > inspector.minX, "Show Inspector \(under) inside the inspector \(inspector)")
         model.window.inspectorVisible = false
         settle()
         f = DebugFrames.shared.frames
         let show = try #require(f["inspector-show"], "Show Inspector while the inspector is hidden")
         #expect(f["inspector-hide"] == nil && f["inspector"] == nil && f["inspector-tabs"] == nil,
                 "the hidden inspector reports no frames: \(String(describing: f["inspector-hide"]))")
-        #expect(near(show.midY, rowMid) && show.maxX <= CGFloat(window.contentLayoutRect.width), "Show Inspector \(show)")
+        func same(_ a: CGRect?, _ b: CGRect) -> Bool {
+            a.map { near($0.minX, b.minX) && near($0.minY, b.minY) && near($0.maxX, b.maxX) && near($0.maxY, b.maxY) } ?? false
+        }
+        #expect(same(show, under), "Show Inspector where it was: \(show), before \(under)")
+        #expect(near(show.midY, rowMid) && near(show.maxX, CGFloat(window.contentLayoutRect.width) - Layout.macSidebarInset), "Show Inspector \(show)")
         model.window.inspectorVisible = true
         settle()
         f = DebugFrames.shared.frames
-        #expect(f["inspector-show"] == nil, "Show Inspector went with the tab bar's button")
+        #expect(same(f["inspector-show"], under), "Show Inspector still there, under the inspector: \(String(describing: f["inspector-show"]))")
         let again = try #require(f["inspector-hide"], "Hide Inspector once the inspector shows again")
         #expect(near(again.midX, hide.midX) && near(again.midY, hide.midY), "at its place: \(again), before \(hide)")
+    }
+
+    /// The row's tabs and New Tab end at the inspector's left edge or before the room kept for Show Inspector,
+    /// whichever is further left, the line's end lying `past` beyond the row (the Mac's column).
+    @Test func theRowsRoomBesideTheInspector() {
+        // Touch, the panel coming in over the row: the button's room until the panel passes it, then the panel's.
+        #expect(InspectorTabRowRoom.room(cover: 0, past: 0, button: 52) == 52)
+        #expect(InspectorTabRowRoom.room(cover: 30, past: 0, button: 52) == 52)
+        #expect(InspectorTabRowRoom.room(cover: 120, past: 0, button: 52) == 120)
+        #expect(InspectorTabRowRoom.room(cover: 298, past: 0, button: 52) == 298)
+        // The Mac: the row ends at the column; past the button's room, nothing more.
+        #expect(InspectorTabRowRoom.room(cover: 290, past: 290, button: 48) == 0)
+        #expect(InspectorTabRowRoom.room(cover: 30, past: 30, button: 48) == 18)
+        #expect(InspectorTabRowRoom.room(cover: 0, past: 0, button: 48) == 48)
+        // The buttons in the system's bar on a side: the panel's room alone.
+        #expect(InspectorTabRowRoom.room(cover: 120, past: 0, button: 0) == 120)
     }
 }
 }

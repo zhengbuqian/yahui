@@ -19,11 +19,23 @@ import TerminalSession
     /// the frames the app itself reads (`tab:` and `new-tab`, dropping a pane on a tab or ＋;
     /// `plate:`, dropping an unplaced terminal beside a plate). Set before the window's views are made.
     public nonisolated(unsafe) static var recordsAll = false
+    /// Ids whose every change of frame is kept in `trail` (a UI test reading a motion frame by frame afterwards: its
+    /// taps return only once the app is idle). Set before the window's views are made.
+    public nonisolated(unsafe) static var trailed: Set<String> = []
     static func records(_ id: String, all: Bool = recordsAll) -> Bool {
-        all || id.hasPrefix("tab:") || id.hasPrefix("plate:") || id == "new-tab"
+        all || trailed.contains(id) || id.hasPrefix("tab:") || id.hasPrefix("plate:") || id == "new-tab"
     }
     /// Each id's frame: that of the view that showed last under it among those still shown.
     public private(set) var frames: [String: CGRect] = [:]
+    /// A `trailed` id's frame changed (nil: it went), the `number`th change since launch.
+    public struct TrailStep: Sendable {
+        public let number: Int
+        public let id: String
+        public let frame: CGRect?
+    }
+    /// The last 2000 changes of the `trailed` ids' frames, and how many there were since launch.
+    public private(set) var trail: [TrailStep] = []
+    public private(set) var trailTotal = 0
 
     /// One `debugFrame`'s last frame, kept in its view's state: a view shown again where it was (a lazy stack's row
     /// after its parent closed and opened) gets no geometry callback, and its frame is still here.
@@ -41,20 +53,29 @@ import TerminalSession
 
     func moved(_ id: String, _ r: Record, to rect: CGRect) {
         r.rect = rect
-        if shown[id]?.last === r { frames[id] = rect }
+        if shown[id]?.last === r { set(id, rect) }
     }
 
     func appeared(_ id: String, _ r: Record) {
         shown[id, default: []].removeAll { $0 === r }
         shown[id, default: []].append(r)
-        if let rect = r.rect { frames[id] = rect }
+        if let rect = r.rect { set(id, rect) }
     }
 
     func left(_ id: String, _ r: Record) {
         guard var views = shown[id], let i = views.lastIndex(where: { $0 === r }) else { return }
-        if i == views.count - 1 { frames[id] = nil }
+        if i == views.count - 1 { set(id, nil) }
         views.remove(at: i)
         shown[id] = views.isEmpty ? nil : views
+    }
+
+    private func set(_ id: String, _ rect: CGRect?) {
+        guard frames[id] != rect else { return }
+        frames[id] = rect
+        guard Self.trailed.contains(id) else { return }
+        trailTotal += 1
+        trail.append(TrailStep(number: trailTotal, id: id, frame: rect))
+        if trail.count > 2000 { trail.removeFirst(trail.count - 2000) }
     }
 
     /// Interaction events the walkthrough reads back (drag sessions, drops).

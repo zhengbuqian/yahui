@@ -1,5 +1,6 @@
 import AppState
 import DesignSystem
+import Observation
 import PaneLayout
 import SharedUI
 import SwiftUI
@@ -11,8 +12,10 @@ import SwiftUI
 // the new order until the catalog brings it).
 
 /// The tab bar: Toggle Sidebar while the sidebar is hidden (always by touch), the selected
-/// workspace's tabs in one Liquid Glass capsule, then round glass New Tab
-/// and, while the inspector is hidden, Show Inspector buttons, all in one glass container.
+/// workspace's tabs in one Liquid Glass capsule, then round glass New Tab and Show Inspector
+/// buttons, all in one glass container. Show Inspector never leaves its place at the right end of
+/// the row's line: the inspector, shown, lies over it (`showInspector`), and the tabs and New Tab end
+/// at the inspector's left edge or beside the button, whichever is further left (`InspectorTabRowRoom`).
 ///
 /// Where the system keeps its bar on the window's side beside this row (a foldable iPhone's inner screen held
 /// wide), Toggle Sidebar, the inspector's button (Show or Hide Inspector) and New Tab stand in that bar's room, one
@@ -20,7 +23,10 @@ import SwiftUI
 struct TabStrip: View {
     let shell: Shell
     @Binding var sidebarVisibility: NavigationSplitViewVisibility
-    @Binding var inspectorPresented: Bool
+    /// Touch: where the inspector's panel is on screen (the room it takes from the row's end).
+    let inspector: InspectorSlide
+    /// The Mac: where the window's content ends, beyond the inspector column.
+    let windowEnd: WindowEnd
     /// Touch: the window's tab overview (`TabMotion`).
     var motion: TabMotion? = nil
     #if os(iOS)
@@ -90,20 +96,29 @@ struct TabStrip: View {
         }
     }
 
-    /// Show Inspector: while the inspector shows, its toggle is in the inspector's own top strip.
-    @ViewBuilder private var showInspector: some View {
-        if !inspectorPresented {
-            RoundGlassButton(systemImage: "sidebar.right", label: L10n.t("menu.showInspector"), id: "inspector-show") {
-                inspectorPresented = true
-            }
-            .help([L10n.t("menu.showInspector"), model.shortcuts.chord(.toggleInspector)?.display].compactMap { $0 }.joined(separator: " "))
+    /// Show Inspector at the right end of the row's line, `past` beyond this view (the Mac: the inspector column lies
+    /// between them). Always there: while the inspector shows, its panel lies over the button and its header's Hide
+    /// Inspector stands at the same place; covered, the button takes no clicks or touches and is not announced.
+    private func showInspector(past: CGFloat) -> some View {
+        let covered = model.window.inspectorVisible
+        return RoundGlassButton(systemImage: "sidebar.right", label: L10n.t("menu.showInspector"), id: "inspector-show") {
+            model.window.inspectorVisible = true
         }
+        .help([L10n.t("menu.showInspector"), model.shortcuts.chord(.toggleInspector)?.display].compactMap { $0 }.joined(separator: " "))
+        .modifier(UnderInspector(slide: inspector, past: past, inset: Layout.macSidebarInset))
+        .offset(x: past)
+        .allowsHitTesting(!covered)
+        .accessibilityHidden(covered)
     }
 
     var body: some View {
         let _ = PerfProbe.count("TabStrip")
         GeometryReader { geometry in
-            let detailX = geometry.frame(in: .named(MainWindow.space)).minX
+            let frame = geometry.frame(in: .named(MainWindow.space))
+            let detailX = frame.minX
+            // The Mac: the row's line runs on past this view, over the inspector column, to the window's right end.
+            // Touch: the row reaches that end, and the inspector's panel lies over it.
+            let past = Platform.isMac ? max(0, windowEnd.x - frame.maxX) : 0
             // The row's buttons' places in the system's bar on the side, if it has one here with room for them.
             let side = sideBar
             let inBar = !side.isEmpty
@@ -129,10 +144,14 @@ struct TabStrip: View {
                         TabCapsule(model: model, tabs: model.tabs, selectedID: model.displayedTab?.id, width: .fill, motion: motion)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if !inBar {
-                        newTab
-                        showInspector
-                    }
+                    if !inBar { newTab }
+                }
+                // The row's height with no tabs too: Show Inspector stands on its middle line.
+                .frame(height: Platform.touch(Layout.macTabCapsuleHeight))
+                .modifier(InspectorTabRowRoom(slide: inspector, past: past,
+                                              button: inBar ? 0 : Platform.touch(Layout.macRoundButton) + Layout.macTabbarSpacing))
+                .overlay(alignment: .trailing) {
+                    if !inBar { showInspector(past: past) }
                 }
                 // In the system's bar on the side: down from its top, as the system stacks a bar's own buttons, each
                 // in its slot (one not offered leaves it empty).
@@ -176,6 +195,12 @@ struct TabStrip: View {
         // Touch: a tab or pane is renamed in the iPhone's alert (with a pointer, in place).
         .modifier(RenameAlert(model: model, enabled: PlateMetrics.current.touch))
     }
+}
+
+/// Where the window's content ends (its width, in `MainWindow.space`): the Mac's tab row stands its Show Inspector
+/// there, beyond the detail column. Written as the window is laid out; only the row reads it.
+@MainActor @Observable final class WindowEnd {
+    var x: CGFloat = 0
 }
 
 /// Where ＋ is in the tab bar, for its drop target.

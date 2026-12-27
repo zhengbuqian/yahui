@@ -117,7 +117,8 @@ final class PadMediaTests: XCTestCase {
             XCTAssertTrue(waitFor(5) { !self.viewer.exists }, "the file viewer closed")
         }
         let show = app.buttons["Show Inspector"]
-        if show.waitForExistence(timeout: 10) { show.tap() }
+        // Under the panel while the inspector already shows.
+        if waitFor(10, { show.exists && show.isHittable }) { show.tap() }
         let files = app.buttons.matching(NSPredicate(format: "label == 'Files'")).firstMatch
         XCTAssertTrue(files.waitForExistence(timeout: 10), "the inspector's Files tab")
         files.tap()

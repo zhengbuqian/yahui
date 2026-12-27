@@ -36,7 +36,10 @@ final class PadInspectorTests: XCTestCase {
 
     func el(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
     var win: CGRect { app.windows.firstMatch.frame }
+    /// The tab row's Show Inspector: always there, under the panel while the inspector shows.
     var showButton: XCUIElement { app.buttons["Show Inspector"] }
+    /// Show Inspector takes a tap (the panel does not lie over it).
+    var showUncovered: Bool { showButton.exists && showButton.isHittable }
     /// The panel's own Hide Inspector.
     var hideButton: XCUIElement {
         app.buttons.matching(NSPredicate(format: "label == 'Hide Inspector' AND identifier == 'sidebar.right'")).firstMatch
@@ -122,8 +125,10 @@ final class PadInspectorTests: XCTestCase {
         assertInside(infoTab, "Info", tag)
         XCTAssertTrue(hideButton.exists, "\(tag): Hide Inspector")
         assertInside(hideButton, "Hide Inspector", tag)
-        // Its toggle is the panel's own while it shows, in either placement (not a second one under a slide-over).
-        XCTAssertFalse(showButton.exists, "\(tag): no Show Inspector in the tab row while it shows")
+        // Its toggle is the panel's own while it shows, in either placement: the row's Show Inspector stays where it
+        // was, under the panel, and a tap there reaches Hide Inspector.
+        XCTAssertEqual(showButton.frame, row, "\(tag): Show Inspector where it was, under the panel")
+        XCTAssertFalse(showUncovered, "\(tag): Show Inspector covered while the inspector shows")
         // On the tab row's line: Hide Inspector where the row's Show Inspector was, vertically.
         XCTAssertEqual(hideButton.frame.minY, row.minY, accuracy: 2, "\(tag): the header on the tab row's line: \(hideButton.frame) vs \(row)")
         // Below the status bar (the screen's top 20 pt): the header is not drawn under the clock. A window
@@ -140,7 +145,7 @@ final class PadInspectorTests: XCTestCase {
         }
         close(tag)
         XCTAssertTrue(waitFor(5) { !self.tabs.exists }, "\(tag): the inspector closes")
-        XCTAssertTrue(showButton.waitForExistence(timeout: 5), "\(tag): Show Inspector again")
+        XCTAssertTrue(waitFor(5) { self.showUncovered }, "\(tag): Show Inspector uncovered again")
     }
 
     func hide(_ tag: String) { hideButton.tap() }
@@ -212,7 +217,7 @@ final class PadInspectorTests: XCTestCase {
 
     func assertClosed(_ tag: String) {
         XCTAssertTrue(waitFor(5) { !self.tabs.exists }, "\(tag): the inspector closes")
-        XCTAssertTrue(showButton.waitForExistence(timeout: 5), "\(tag): Show Inspector again")
+        XCTAssertTrue(waitFor(5) { self.showUncovered }, "\(tag): Show Inspector uncovered again")
     }
 
     /// The layouts of the screenshots: landscape with the sidebar, landscape without it, portrait.
@@ -289,6 +294,95 @@ final class PadInspectorTests: XCTestCase {
         XCTAssertLessThanOrEqual(newTab.frame.maxX, panel.minX + 1, "the tab row ends before the panel: \(newTab.frame), panel \(panel)")
         newTab.tap()
         XCTAssertTrue(slideOver.exists, "the tap went to New Tab, not to the plates behind")
+    }
+
+    /// The app's state as the debug bridge reports it (`geometry`), asked now: its answer is newer than the ask.
+    func geometry() -> [String: Any] {
+        guard let dir = env["YAHUI_CTL"] else { return [:] }
+        let fm = FileManager.default
+        let asked = Date()
+        fm.createFile(atPath: dir + "/geometry", contents: Data())
+        var answer: Data?
+        _ = waitFor(10) {
+            guard !fm.fileExists(atPath: dir + "/geometry"),
+                  let at = (try? fm.attributesOfItem(atPath: dir + "/geometry.out"))?[.modificationDate] as? Date, at > asked
+            else { return false }
+            answer = fm.contents(atPath: dir + "/geometry.out")
+            return answer != nil
+        }
+        return answer.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+    }
+
+    /// A frame of the bridge's (`[x, y, width, height]`).
+    func rect(_ v: Any?) -> CGRect? {
+        guard let a = v as? [Double], a.count == 4 else { return nil }
+        return CGRect(x: a[0], y: a[1], width: a[2], height: a[3])
+    }
+
+    func same(_ a: CGRect?, _ b: CGRect) -> Bool {
+        a.map { abs($0.minX - b.minX) <= 0.5 && abs($0.minY - b.minY) <= 0.5 && abs($0.width - b.width) <= 0.5 && abs($0.height - b.height) <= 0.5 } ?? false
+    }
+
+    /// The changes of the trailed frames (YAHUI_UITEST_TRAIL) after change `after`, in order; a nil frame: the view went.
+    func trail(_ g: [String: Any], after: Int) -> [(id: String, frame: CGRect?)] {
+        ((g["trail"] as? [[Any]]) ?? []).compactMap { s in
+            guard let n = (s.first as? NSNumber)?.intValue, n > after, s.count >= 2, let id = s[1] as? String else { return nil }
+            return (id, rect(s.dropFirst(2).compactMap { ($0 as? NSNumber)?.doubleValue }))
+        }
+    }
+
+    // Show Inspector keeps its place at the tab row's right end while the inspector comes and goes, as a column and
+    // sliding over: the panel lies over it, and New Tab follows the panel's edge and stops beside the button, never
+    // past it, in one motion (no step to the far right and back). Read frame by frame from the app (YAHUI_UITEST_TRAIL:
+    // a tap returns only once the slide has ended).
+    func test18ShowInspectorKeepsItsPlace() throws {
+        guard env["YAHUI_CTL"] != nil else { return XCTFail("no control directory (YAHUI_CTL): the frames come from the debug bridge") }
+        // Every rule broken is reported, not the first alone.
+        continueAfterFailure = true
+        app.launchEnvironment["YAHUI_UITEST_TRAIL"] = "new-tab,inspector-show"
+        launch()
+        var placements: Set<String> = []
+        for sidebarShown in [true, false] {
+            sidebar(sidebarShown)
+            let tag = sidebarShown ? "sidebar shown" : "sidebar hidden"
+            let start = geometry()
+            let frames = start["frames"] as? [String: Any] ?? [:]
+            guard let button = rect(frames["inspector-show"]), let newTab = rect(frames["new-tab"]) else {
+                return XCTFail("\(tag): Show Inspector and New Tab in the row: \(frames.keys.sorted())")
+            }
+            let before = start["trail_total"] as? Int ?? 0
+            open(tag)
+            let shown = geometry()
+            let placement = slideOver.exists ? "slide-over" : "column"
+            placements.insert(placement)
+            shot("inspector-keeps-place-\(placement)")
+            XCTAssertTrue(same(rect((shown["frames"] as? [String: Any])?["inspector-show"]), button),
+                          "\(tag): Show Inspector where it was, under the panel: \((shown["frames"] as? [String: Any])?["inspector-show"] ?? "none"), before \(button)")
+            // Covered: a tap there reaches the panel. (XCUITest's tree also lists views hidden from accessibility, so
+            // the button's being left out of VoiceOver is not read here.)
+            XCTAssertFalse(showUncovered, "\(tag): Show Inspector covered by the panel")
+            let atRest = shown["trail_total"] as? Int ?? 0
+            hide(tag)
+            assertClosed(tag)
+            let end = geometry()
+            let steps = trail(end, after: before)
+            let hiding = trail(end, after: atRest)
+            shot("inspector-keeps-place-\(placement)-hidden")
+            let newTabRight = steps.filter { $0.id == "new-tab" }.map { $0.frame.map { Int($0.maxX) } ?? -1 }
+            print("PADINSPECTOR keeps-place \(tag) \(placement) button=\(button) steps=\(steps.count) hiding=\(hiding.count) newTab.maxX=\(newTabRight)")
+            for s in steps where s.id == "new-tab" {
+                XCTAssertLessThanOrEqual(s.frame?.maxX ?? 0, button.minX + 0.5, "\(tag): New Tab \(String(describing: s.frame)) never past Show Inspector \(button)")
+            }
+            for s in steps where s.id == "inspector-show" {
+                XCTAssertTrue(same(s.frame, button), "\(tag): Show Inspector never moves or goes: \(String(describing: s.frame)), before \(button)")
+            }
+            // Several readings between the tap and rest: New Tab moved frame by frame with the panel.
+            XCTAssertGreaterThanOrEqual(hiding.filter { $0.id == "new-tab" }.count, 3, "\(tag): New Tab followed the panel out: \(hiding.count) steps")
+            let after = end["frames"] as? [String: Any] ?? [:]
+            XCTAssertTrue(same(rect(after["inspector-show"]), button), "\(tag): Show Inspector where it was: \(after["inspector-show"] ?? "none")")
+            XCTAssertTrue(same(rect(after["new-tab"]), newTab), "\(tag): New Tab back beside it: \(after["new-tab"] ?? "none"), before \(newTab)")
+        }
+        print("PADINSPECTOR keeps-place placements \(placements.sorted())")
     }
 
     // Files: rows at the Standard density's height; one tap on the picked file's pin keeps its tab open;
@@ -587,7 +681,7 @@ final class PadInspectorTests: XCTestCase {
         assertGroupRows(["claude-and-gpt-models": "Claude and GPT models"])
         shot("inspector-info-usage-group-off")
         hide("usage-group-off")
-        XCTAssertTrue(showButton.waitForExistence(timeout: 5), "the inspector hidden")
+        XCTAssertTrue(waitFor(5) { self.showUncovered }, "the inspector hidden")
 
         usageSettings()
         XCTAssertTrue(other.waitForExistence(timeout: 5), "Claude and GPT models' switch")
@@ -607,14 +701,14 @@ final class PadInspectorTests: XCTestCase {
         }
         noAgy("usage-groups-off")
         hide("usage-groups-off")
-        XCTAssertTrue(showButton.waitForExistence(timeout: 5), "the inspector hidden")
+        XCTAssertTrue(waitFor(5) { self.showUncovered }, "the inspector hidden")
 
         // Relaunched without a reset: kept on this device.
         app.terminate()
         launch(reset: false)
         noAgy("usage-groups-relaunch")
         hide("usage-groups-relaunch")
-        XCTAssertTrue(showButton.waitForExistence(timeout: 5), "the inspector hidden")
+        XCTAssertTrue(waitFor(5) { self.showUncovered }, "the inspector hidden")
         usageSettings()
         XCTAssertTrue(other.waitForExistence(timeout: 5), "the switches after the relaunch")
         XCTAssertEqual(gemini.value as? String, "0", "kept after a relaunch")
