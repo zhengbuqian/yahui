@@ -134,6 +134,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         var messageWidth = MessageWidth.standard
         var reducedPreloadOnCellular = true
         var rowDensity = RowDensity.standard
+        var floatingSidebar = false
         /// The composed pane drops switched off (every one is on until switched off).
         var paneDropsOff: Set<PaneDropSetting> = []
         var hiddenUsageAgents: Set<String> = []
@@ -144,8 +145,8 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
              showMessageTimes: Bool = false, keepInnerScroll: Bool = false, scrollToBottomOnSend: Bool = false, showCopyFinal: Bool = false,
              copyMarkdown: Bool = true, dimCompacted: Bool = true, autoDismissTasks: Bool = false, projectIconsFromGitHub: Bool = true, showSidebarOnHover: Bool = true, showHomeFirst: Bool = true,
              showBackends: Bool = true, groupProjects: Bool = true, markdownTheme: MarkdownTheme = .standard, messageWidth: MessageWidth = .standard, reducedPreloadOnCellular: Bool = true,
-             rowDensity: RowDensity = .standard, paneDropsOff: Set<PaneDropSetting> = [], hiddenUsageAgents: Set<String> = [],
-             hiddenUsageGroups: Set<String> = []) {
+             rowDensity: RowDensity = .standard, floatingSidebar: Bool = false, paneDropsOff: Set<PaneDropSetting> = [],
+             hiddenUsageAgents: Set<String> = [], hiddenUsageGroups: Set<String> = []) {
             self.showMachineResources = showMachineResources
             self.showAgentStatus = showAgentStatus
             self.showInspectorOnLaunch = showInspectorOnLaunch
@@ -169,6 +170,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
             self.messageWidth = messageWidth
             self.reducedPreloadOnCellular = reducedPreloadOnCellular
             self.rowDensity = rowDensity
+            self.floatingSidebar = floatingSidebar
             self.paneDropsOff = paneDropsOff
             self.hiddenUsageAgents = hiddenUsageAgents
             self.hiddenUsageGroups = hiddenUsageGroups
@@ -202,6 +204,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
             messageWidth = (try? c.decodeIfPresent(MessageWidth.self, forKey: .messageWidth)) ?? .standard
             reducedPreloadOnCellular = try c.decodeIfPresent(Bool.self, forKey: .reducedPreloadOnCellular) ?? true
             rowDensity = (try? c.decodeIfPresent(RowDensity.self, forKey: .rowDensity)) ?? .standard
+            floatingSidebar = try c.decodeIfPresent(Bool.self, forKey: .floatingSidebar) ?? false
             // Settings this build does not know (a later build's) are dropped, the rest kept.
             paneDropsOff = Set(((try? c.decodeIfPresent([String].self, forKey: .paneDropsOff)) ?? []).compactMap(PaneDropSetting.init(rawValue:)))
             hiddenUsageAgents = (try? c.decodeIfPresent(Set<String>.self, forKey: .hiddenUsageAgents)) ?? []
@@ -312,6 +315,10 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
     public var reducedPreloadOnCellular: Bool { didSet { save(); onReducedPreload?() } }
     /// Row density of the Home lists and the inspector's rows on touch (Standard by default).
     public var rowDensity: RowDensity { didSet { save() } }
+    /// "Floating sidebar" (Settings › Appearance › Sidebar where the touch window exists: iPad, the iPhone app at regular
+    /// width): the window's sidebar card lies over the plates and hides when the user acts on them (`SidebarForm.floating`).
+    /// Off by default: beside the plates or over them by the window's width.
+    public var floatingSidebar: Bool { didSet { save() } }
     /// The composed pane drops offered (Mac and iPad: Settings › Dragging Panes; PaneDrops.swift). All by default: the
     /// ones switched off are kept, so a drop added later is on.
     public var paneDrops: Set<PaneDropSetting> { didSet { save() } }
@@ -359,6 +366,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         messageWidth = s.messageWidth
         reducedPreloadOnCellular = s.reducedPreloadOnCellular
         rowDensity = s.rowDensity
+        floatingSidebar = s.floatingSidebar
         paneDrops = Set(PaneDropSetting.allCases).subtracting(s.paneDropsOff)
         hiddenUsageAgents = s.hiddenUsageAgents
         hiddenUsageGroups = s.hiddenUsageGroups
@@ -372,7 +380,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
                            autoDismissTasks: autoDismissTasks,
                            projectIconsFromGitHub: projectIconsFromGitHub, showSidebarOnHover: showSidebarOnHover,
                            showHomeFirst: showHomeFirst, showBackends: showBackends, groupProjects: groupProjects, markdownTheme: markdownTheme, messageWidth: messageWidth,
-                           reducedPreloadOnCellular: reducedPreloadOnCellular, rowDensity: rowDensity,
+                           reducedPreloadOnCellular: reducedPreloadOnCellular, rowDensity: rowDensity, floatingSidebar: floatingSidebar,
                            paneDropsOff: Set(PaneDropSetting.allCases).subtracting(paneDrops),
                            hiddenUsageAgents: hiddenUsageAgents, hiddenUsageGroups: hiddenUsageGroups),
                      forKey: PreferenceKey.appearance)

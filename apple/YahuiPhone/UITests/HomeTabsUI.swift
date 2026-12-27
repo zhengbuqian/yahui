@@ -66,12 +66,14 @@ extension XCUIApplication {
     static let webRenderer = ["-yahui.renderingEngine", "<2277656222>"]
 
     /// Launch arguments setting appearance toggles for the run: the argument domain's `yahui.appearance`, their JSON as
-    /// plist data; a toggle left nil takes its default (on for both). Changes in Settings after launch still win for the
-    /// run; a relaunch that passes these again reads these again.
-    static func appearance(groupProjects: Bool? = nil, hideInputOfMutedPanes: Bool? = nil) -> [String] {
+    /// plist data; a toggle left nil takes its default (on for the first two, off for the floating sidebar). Changes in
+    /// Settings after launch still win for the run; a relaunch that passes these again reads these again.
+    static func appearance(groupProjects: Bool? = nil, hideInputOfMutedPanes: Bool? = nil,
+                           floatingSidebar: Bool? = nil) -> [String] {
         var json: [String] = []
         if let groupProjects { json.append("\"groupProjects\":\(groupProjects)") }
         if let hideInputOfMutedPanes { json.append("\"hideInputOfMutedPanes\":\(hideInputOfMutedPanes)") }
+        if let floatingSidebar { json.append("\"floatingSidebar\":\(floatingSidebar)") }
         let bytes = Data("{\(json.joined(separator: ","))}".utf8)
         return ["-yahui.appearance", "<" + bytes.map { String(format: "%02x", $0) }.joined() + ">"]
     }

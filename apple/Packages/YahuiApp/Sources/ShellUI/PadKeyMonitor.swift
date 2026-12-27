@@ -39,6 +39,10 @@ import UIKit
     }
     fileprivate static var appKeyCommands: [UIKeyCommand] { fieldKeys == nil || composing ? [] : fieldCommands }
 
+    /// Told of each key press that goes on to the view with the keyboard (no shortcut and no field key took it): the
+    /// floating sidebar hides on a key typed into a pane (`FloatingSidebarWatch`).
+    public static var passedOn: (@MainActor (UIKey) -> Void)?
+
     fileprivate static func fieldCommand(_ c: UIKeyCommand) {
         guard let take = fieldKeys, !composing else { return }
         _ = take(c.input == "\r" ? .enter : .escape)
@@ -57,7 +61,7 @@ import UIKit
                     took = true
                     continue
                 }
-                guard let c = command(key) else { continue }
+                guard let c = command(key) else { passedOn?(key); continue }
                 run(c)
                 taken.insert(usage)
                 took = true

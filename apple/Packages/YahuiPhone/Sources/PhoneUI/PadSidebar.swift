@@ -16,6 +16,10 @@ struct PadSidebar: View {
     let env: PhoneEnvironment
     let openSettings: () -> Void
     @Environment(\.sidebarOverlays) private var overlays
+    @Environment(\.sidebarFloats) private var floats
+
+    /// A pick closes the sidebar: one lying over the window for a moment (a floating one stays).
+    private var closes: Bool { overlays && !floats }
 
     var body: some View {
         let nav = env.nav
@@ -42,40 +46,40 @@ struct PadSidebar: View {
 
     private var pick: HomeSidebarPick {
         let model = env.model
-        return HomeSidebarPick(open: { [env, overlays] ref in
-            Self.show(ref, agent: nil, env: env, overlays: overlays)
-        }, openAgent: { [env, overlays] agent, ref in
-            Self.show(ref, agent: agent, env: env, overlays: overlays)
+        return HomeSidebarPick(open: { [env, closes] ref in
+            Self.show(ref, agent: nil, env: env, closes: closes)
+        }, openAgent: { [env, closes] agent, ref in
+            Self.show(ref, agent: agent, env: env, closes: closes)
         }, isPicked: { row in
             guard case .workspace(let ref) = row.kind else { return false }
             if let agent = HomeModel.needsAgent(row.id) { return model.window[selected: agent] }
             return model.window[picked: ref]
-        }, openHit: { [env, overlays] hit in
-            Self.open(hit, env: env, overlays: overlays)
-        }, submit: { [env, overlays] in
-            _ = Self.key(.enter, env: env, overlays: overlays)
+        }, openHit: { [env, closes] hit in
+            Self.open(hit, env: env, closes: closes)
+        }, submit: { [env, closes] in
+            _ = Self.key(.enter, env: env, closes: closes)
         })
     }
 
     private func listKeys(_ focused: Bool) {
         guard focused else { PadKeyMonitor.fieldKeys = nil; return }
-        let env = env, overlays = overlays
-        PadKeyMonitor.fieldKeys = { key in Self.key(key, env: env, overlays: overlays) }
+        let env = env, closes = closes
+        PadKeyMonitor.fieldKeys = { key in Self.key(key, env: env, closes: closes) }
     }
 
     /// A hit picked: a workspace, tab or pane shows in the window (`AppModel.open`, into Back / Forward as any jump)
     /// as a row picked here does; a terminal in no pane opens in the peek; a machine, project or group shows its
     /// list here (`PhoneNavigation.open`).
-    private static func open(_ hit: SearchHit, env: PhoneEnvironment, overlays: Bool) {
+    private static func open(_ hit: SearchHit, env: PhoneEnvironment, closes: Bool) {
         let model = env.model
         guard env.nav.open(hit, model: model, opensPanes: false)?.workspace != nil else { return }
         model.open(hit)
         env.followWindow()
-        if overlays { model.window.sidebarVisible = false }
+        if closes { model.window.sidebarVisible = false }
     }
 
     /// A list key in the search field (`PhoneNavigation.searchKey`): a hit opened takes the keyboard out of the field.
-    private static func key(_ k: PadKeyMonitor.FieldKey, env: PhoneEnvironment, overlays: Bool) -> Bool {
+    private static func key(_ k: PadKeyMonitor.FieldKey, env: PhoneEnvironment, closes: Bool) -> Bool {
         let nav = env.nav
         let hits = HomeContent.searches(nav.search) ? env.model.search(nav.search) : []
         let key: HomeSearchKey = switch k {
@@ -87,15 +91,16 @@ struct PadSidebar: View {
         let r = nav.searchKey(key, ids: hits.map(\.id))
         if let id = r.open, let hit = hits.first(where: { $0.id == id }) {
             nav.searchFocused = false
-            open(hit, env: env, overlays: overlays)
+            open(hit, env: env, closes: closes)
         }
         return r.taken
     }
 
     /// A workspace row picked: the window shows it. An agent (a Needs-you row, a pick of a row's coin,
     /// `PhoneEnvironment.openAgent`: its Agents row) goes to its pane: its tab, the pane unfolded and
-    /// focused (`AppModel.select(rowId:)`), as on iPhone. The sidebar hides where it lies over the window.
-    private static func show(_ ref: WorkspaceRef, agent: String?, env: PhoneEnvironment, overlays: Bool) {
+    /// focused (`AppModel.select(rowId:)`), as on iPhone. The sidebar hides where it lies over the window for a moment
+    /// (`closes`); floating, it stays.
+    private static func show(_ ref: WorkspaceRef, agent: String?, env: PhoneEnvironment, closes: Bool) {
         let model = env.model
         if let agent, model.sidebar.tree.row(agent) != nil {
             model.select(rowId: agent)
@@ -104,7 +109,7 @@ struct PadSidebar: View {
         // The iPhone's screens open on it after a fold, the one shown already picked again too.
         env.followWindow()
         model.focusArea = .panes
-        if overlays { model.window.sidebarVisible = false }
+        if closes { model.window.sidebarVisible = false }
     }
 }
 

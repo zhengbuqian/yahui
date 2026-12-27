@@ -1063,6 +1063,7 @@ public enum L10n {
         "settings.showMachineResourcesDetail": "Show CPU history and memory usage below each online machine.",
         "settings.showAgentStatus": "Show agent status",
         "settings.showInspectorOnLaunch": "Show right sidebar on launch",
+        "settings.floatingSidebar": "Floating sidebar",
         "settings.showSidebarOnHover": "Show sidebar on hover at the left edge",
         "settings.showHomeFirst": "Show Home first",
         "settings.showBackends": "Show backends",

@@ -105,11 +105,14 @@ struct MainWindowContent: View {
     /// How long a side column slides (`splitColumn`, or the toggle's `durBase`), and a little more.
     private static var columnSlide: Double { max(DesignTokens.Motion.splitColumn, DesignTokens.Motion.durBase) + 0.1 }
 
+    /// Touch: the sidebar card floats over the plates (Settings › Appearance › Sidebar › Floating sidebar).
+    private var floating: Bool { touchSidebar != nil && model.preferences.floatingSidebar }
+
     /// The column slides: the layout is held meanwhile (`LayoutRest`: the pane area's size is
-    /// reported once, at rest), and its width is measured again after.
+    /// reported once, at rest), and its width is measured again after. A floating card moves no plate: nothing to hold.
     private func sidebarToggled(_ visible: Bool) {
         let settle = { sidebarColumn.settle(visible: visible) }
-        if reduceMotion { settle(); return }
+        if reduceMotion || floating { settle(); return }
         let wait = Self.columnSlide
         LayoutRest.shared.hold(.sidebar, for: .seconds(wait))
         Task { @MainActor in
@@ -140,8 +143,9 @@ struct MainWindowContent: View {
     }
 
     /// Touch: the card's width and the sidebar's placement from the window's width and the pane font's cell
-    /// width, and the room it takes (the inspector's rule reads it). A sidebar beside the plates when the window
-    /// turns or narrows past the line goes away rather than lying over them.
+    /// width, and the room it takes from the plates (the inspector's rule reads it; none while it floats). A sidebar
+    /// beside the plates when the window turns or narrows past the line goes away rather than lying over them; a
+    /// floating one keeps its form.
     private func placeSidebar() {
         #if os(iOS)
         guard touchSidebar != nil, let w = windowWidth.value else { return }
@@ -156,17 +160,24 @@ struct MainWindowContent: View {
         let old = sidebarPlacement
         if p != old {
             sidebarPlacement = p
-            if old == .beside, p == .over, model.window.sidebarVisible {
+            if old == .beside, p == .over, model.window.sidebarVisible, !floating {
                 var t = Transaction()
                 t.disablesAnimations = true
                 withTransaction(t) { model.window.sidebarVisible = false }
             }
         }
         var c = sidebarColumn
-        c.takes(halves?.room ?? fit.room(p))
+        c.takes(SidebarForm(placement: p, floating: floating).platesRoom(halves?.room ?? fit.sidebarWidth))
         if c != sidebarColumn { sidebarColumn = c }
         #endif
     }
+
+    #if os(iOS)
+    /// Touch: the room the card takes at the window's leading edge (the card and its gap, or its half of a fold).
+    private var sidebarRoom: CGFloat { sidebarHalves.map { CGFloat($0.room) } ?? TouchSidebar.travel(sidebarCardWidth) }
+    /// Touch: the card's form (`SidebarForm`).
+    private var sidebarForm: SidebarForm { SidebarForm(placement: sidebarPlacement, floating: floating) }
+    #endif
 
     /// Touch: a live resize of the window began or ended (one terminal resize when it ends).
     private func interactiveResize(_ resizing: Bool) {
@@ -215,6 +226,8 @@ struct MainWindowContent: View {
         #else
         .onChange(of: model.terminalSettings.value.fontSize) { _, _ in placeSidebar() }
         .onChange(of: places.division) { _, _ in placeSidebar() }
+        // Switched while the card shows: the other form at once, at rest (the plates' size reported once).
+        .onChange(of: model.preferences.floatingSidebar) { _, _ in placeSidebar() }
         .environment(\.paneCrease, places.crease)
         .onInteractiveResizeChange { interactiveResize($0) }
         #endif
@@ -259,9 +272,8 @@ struct MainWindowContent: View {
     @ViewBuilder private func columns(_ toggle: Binding<NavigationSplitViewVisibility>) -> some View {
         #if os(iOS)
         if let touchSidebar {
-            TouchSidebarColumns(shell: shell, sidebar: touchSidebar, slide: sidebarSlide, placement: sidebarPlacement,
-                                cardWidth: sidebarHalves.map { CGFloat($0.cardWidth) } ?? sidebarCardWidth,
-                                room: sidebarHalves.map { CGFloat($0.room) } ?? TouchSidebar.travel(sidebarCardWidth)) {
+            TouchSidebarColumns(shell: shell, sidebar: touchSidebar, slide: sidebarSlide, form: sidebarForm,
+                                cardWidth: sidebarHalves.map { CGFloat($0.cardWidth) } ?? sidebarCardWidth, room: sidebarRoom) {
                 detail(toggle)
             }
             .background(BehindWindowBackdrop().ignoresSafeArea())
@@ -310,6 +322,11 @@ struct MainWindowContent: View {
                                                  set: { model.window.inspectorVisible = $0 }),
                      motion: tabMotion)
             .modifier(InspectorTabRowRoom(slide: inspectorSlide))
+            #if os(iOS)
+            // Touch, the floating card: the row starts where it ends.
+            .modifier(SidebarTabRowRoom(slide: touch ? sidebarSlide : nil, room: CGFloat(sidebarForm.tabRowRoom(Double(sidebarRoom)))))
+            .floatingSidebarRow()
+            #endif
             // Touch, over the pane area: the row's end buttons may stand outside the row (`TabStrip.sideBar`).
             .zIndex(touch ? 1 : 0)
             // The file viewer beside the panes or over them (docs/01-overview/01.04).

@@ -559,7 +559,7 @@ struct DeviceNameRow: View {
 struct AppearanceView: View {
     let preferences: AppPreferences
     let herdrLinks: HerdrLinkPreference
-    /// The iPad's window (and the Duo laid flat): it has an inspector.
+    /// The iPad's window (and the Duo laid flat): it has an inspector and a sidebar card.
     var window = false
     @AppStorage(ThemePreference.storageKey) private var preference = ThemePreference.system
 
@@ -610,6 +610,10 @@ struct AppearanceView: View {
                     Toggle(L10n.t("settings.showInspectorOnLaunch"), isOn: Binding(get: { preferences.showInspectorOnLaunch },
                                                                                  set: { preferences.showInspectorOnLaunch = $0 }))
                         .accessibilityIdentifier("settings.showInspectorOnLaunch")
+                    // The sidebar card lies over the plates and stays until the content is touched (`SidebarForm.floating`).
+                    Toggle(L10n.t("settings.floatingSidebar"), isOn: Binding(get: { preferences.floatingSidebar },
+                                                                           set: { preferences.floatingSidebar = $0 }))
+                        .accessibilityIdentifier("settings.floatingSidebar")
                 }
             }
             Section(L10n.t("settings.sectionChat")) {

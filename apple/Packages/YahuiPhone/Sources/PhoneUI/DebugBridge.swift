@@ -73,7 +73,9 @@ import UsageWidget
     }
 
     /// The switches `pref.set` can name.
-    static let preferences: [String: ReferenceWritableKeyPath<AppPreferences, Bool>] = ["showMessageTimes": \.showMessageTimes]
+    static let preferences: [String: ReferenceWritableKeyPath<AppPreferences, Bool>] = [
+        "showMessageTimes": \.showMessageTimes, "floatingSidebar": \.floatingSidebar,
+    ]
 
     static func setPreference(_ line: String, _ p: AppPreferences) {
         let kv = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "=", maxSplits: 1).map(String.init)

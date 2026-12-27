@@ -118,6 +118,7 @@ struct TabStrip: View {
                     if toggleShown {
                         SidebarToggle(placement: .tabBar, visibility: $sidebarVisibility,
                                       chord: model.shortcuts.chord(.toggleSidebar)?.display)
+                            .keepsFloatingSidebar("toggle")
                     }
                     if model.tabs.isEmpty {
                         Spacer(minLength: 0)
