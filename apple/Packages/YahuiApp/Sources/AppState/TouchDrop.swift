@@ -691,20 +691,24 @@ public enum TabOverviewGrid {
         return hits.first { if case .tile = $0 { true } else { false } } ?? hits.first
     }
 
-    public static func columns(width: Double, minCard: Double, spacing: Double, cards: Int) -> Int {
-        guard width > 0, minCard > 0 else { return 1 }
-        let n = Int((width + spacing) / (minCard + spacing))
-        return max(1, min(n, max(cards, 1)))
+    /// The columns for cards at least `minCard` wide in `width` (the overview's own area less its side margins, not
+    /// the window): as many as fit, and two at least, so an area as narrow as an iPhone Duo's held wide with the
+    /// sidebar shown still has two whole cards side by side and the next row's top under them; a larger area has
+    /// more. The number of tabs does not change it, so a few tabs do not make their cards wider.
+    public static func columns(width: Double, minCard: Double, spacing: Double) -> Int {
+        guard width > 0, minCard > 0 else { return 2 }
+        return max(2, Int((width + spacing) / (minCard + spacing)))
     }
 
-    /// The card's size for `columns` in `width`, the shape of an `area`
-    /// (the pane area), its height clamped to `maxAspect` × its width.
-    public static func card(width: Double, columns: Int, spacing: Double, area: (width: Double, height: Double),
-                            maxAspect: Double = 1.0) -> (width: Double, height: Double) {
+    /// A card for `columns` in `width`: its width, and the height of its map of the tab's panes, `inset` narrower than
+    /// the card, at the shape of `area` (the overview's area, which the tab's plates fill), so the map keeps the tab's
+    /// aspect.
+    public static func card(width: Double, columns: Int, spacing: Double, inset: Double,
+                            area: (width: Double, height: Double)) -> (width: Double, mapHeight: Double) {
         let c = Double(max(columns, 1))
         let w = max(0, (width - spacing * (c - 1)) / c)
-        let aspect = area.width > 0 ? min(maxAspect, area.height / area.width) : 0.62
-        return (w, w * aspect)
+        let aspect = area.width > 0 ? area.height / area.width : 0.62
+        return (w, max(0, w - inset) * aspect)
     }
 }
 

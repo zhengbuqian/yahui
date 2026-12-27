@@ -35,18 +35,21 @@ struct TabOverview: View {
     var body: some View {
         let tabs = model.tabs
         GeometryReader { g in
+            // Sized from the overview's own area (the pane area beside the sidebar and the inspector), at its shape.
             let inner = max(0, g.size.width - 2 * Self.spacing)
-            let n = TabOverviewGrid.columns(width: inner, minCard: Self.minCard, spacing: Self.spacing, cards: tabs.count + 1)
-            let card = TabOverviewGrid.card(width: inner, columns: n, spacing: Self.spacing, area: (g.size.width, g.size.height))
+            let n = TabOverviewGrid.columns(width: inner, minCard: Self.minCard, spacing: Self.spacing)
+            let card = TabOverviewGrid.card(width: inner, columns: n, spacing: Self.spacing, inset: 2 * OverviewCard.mapInset,
+                                            area: (g.size.width, g.size.height))
             ScrollView {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(card.width), spacing: Self.spacing), count: n),
                           spacing: Self.spacing) {
                     ForEach(tabs) { tab in
                         OverviewCard(model: model, motion: motion, tab: tab, ids: tabs.map(\.id),
-                                     current: tab.id == model.displayedTab?.id, mapHeight: card.height)
+                                     current: tab.id == model.displayedTab?.id, mapHeight: card.mapHeight)
                     }
                     if let ws = model.window.selectedWorkspace, !model.canNewTab(ws).isHidden {
-                        NewTabCard(model: model, motion: motion, ws: ws, height: card.height + OverviewCard.headerHeight)
+                        NewTabCard(model: model, motion: motion, ws: ws,
+                                   height: OverviewCard.headerHeight + card.mapHeight + OverviewCard.mapInset)
                     }
                 }
                 .padding(.horizontal, Self.spacing)
@@ -189,6 +192,8 @@ private struct OverviewCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let headerHeight: Double = 44
+    /// The map's inset from the card's sides and bottom.
+    static let mapInset: Double = 8
     private static let action: CGFloat = 80
     private var machineId: String { model.window.selectedWorkspace?.machineId ?? "" }
 
@@ -212,7 +217,7 @@ private struct OverviewCard: View {
             .frame(height: Self.headerHeight)
             PaneTiles(model: model, motion: motion, tab: tab, current: current)
                 .frame(height: mapHeight)
-                .padding([.horizontal, .bottom], 8)
+                .padding([.horizontal, .bottom], Self.mapInset)
         }
         .background(shape.fill(theme.color(.nativeCanvas)))
         .overlay(shape.strokeBorder(current || hovered ? theme.color(.link) : theme.color(.nativeSeparator),

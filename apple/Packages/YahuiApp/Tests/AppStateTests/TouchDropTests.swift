@@ -325,12 +325,38 @@ struct TouchDropTests {
     }
 
     @Test func overviewGrid() {
-        #expect(TabOverviewGrid.columns(width: 1000, minCard: 300, spacing: 16, cards: 6) == 3)
-        #expect(TabOverviewGrid.columns(width: 1000, minCard: 300, spacing: 16, cards: 2) == 2, "no empty columns")
-        #expect(TabOverviewGrid.columns(width: 200, minCard: 300, spacing: 16, cards: 6) == 1)
-        let card = TabOverviewGrid.card(width: 1000, columns: 3, spacing: 20, area: (1000, 500))
-        #expect(card.width == 320 && card.height == 160)
-        #expect(TabOverviewGrid.card(width: 400, columns: 1, spacing: 20, area: (300, 900)).height == 400, "clamped to square")
+        #expect(TabOverviewGrid.columns(width: 1000, minCard: 300, spacing: 16) == 3)
+        #expect(TabOverviewGrid.columns(width: 200, minCard: 300, spacing: 16) == 2, "two at least")
+        let card = TabOverviewGrid.card(width: 1000, columns: 3, spacing: 20, inset: 16, area: (1000, 500))
+        #expect(card.width == 320 && card.mapHeight == 152, "the map 16 pt narrower than the card, at the area's shape")
+        #expect(TabOverviewGrid.card(width: 400, columns: 2, spacing: 20, inset: 16, area: (300, 900)).mapHeight == 3 * 174,
+                "a tall area: tall cards")
+    }
+
+    /// The overview's own area on an iPhone Duo held wide with the sidebar shown, about 600 × 669 pt (the cards begin
+    /// under its 44 pt top edge, 16 pt apart, a card's header 44 pt and its map 8 pt in): two whole cards side by side
+    /// and the next row's top on screen; the iPad held wide beside the sidebar has three in a row.
+    @Test func overviewCardsInTheDuosArea() {
+        let (spacing, minCard, edge) = (16.0, 260.0, 44.0)
+        func rows(_ area: (width: Double, height: Double)) -> (columns: Int, card: Double, next: Double, aspect: Double) {
+            let inner = area.width - 2 * spacing
+            let n = TabOverviewGrid.columns(width: inner, minCard: minCard, spacing: spacing)
+            let c = TabOverviewGrid.card(width: inner, columns: n, spacing: spacing, inset: 16, area: area)
+            let height = 44 + c.mapHeight + 8
+            // How much of the second row is on screen.
+            return (n, height, area.height - (edge + height + spacing), c.mapHeight / (c.width - 16))
+        }
+        let duo = rows((600, 669))
+        #expect(duo.columns == 2)
+        #expect(edge + duo.card <= 669, "the first row whole: \(duo.card)")
+        #expect(duo.next >= 100, "the second row's top on screen: \(duo.next)")
+        #expect(abs(duo.aspect - 669.0 / 600) < 0.001, "the tab's shape")
+        let duoTall = rows((669, 860))
+        #expect(duoTall.columns == 2 && duoTall.next > 0)
+        let pad = rows((882, 760))
+        #expect(pad.columns == 3 && pad.next > 0)
+        let wide = rows((1360, 760))
+        #expect(wide.columns == 4, "a larger area: more cards")
     }
 
     // MARK: Carrying

@@ -518,4 +518,27 @@ final class PadTabTests: XCTestCase {
         shot("overview-thumbnail")
         XCTAssertTrue(tile("m-build-w1-t0-p").exists, "the chat pane's tile")
     }
+
+    /// Upright with the sidebar beside the plates, the overview has an area about as narrow as an iPhone Duo's held
+    /// wide with its sidebar shown: at least two whole cards and part of a third are on screen, and each card's map
+    /// has the shape of the area the tab's plates fill. Pictures: overview-beside-sidebar-light, -dark (YAHUI_THEME).
+    func testTheOverviewShowsTwoWholeCardsBesideTheSidebar() {
+        XCUIDevice.shared.orientation = .portrait
+        launch()
+        XCTAssertTrue(el("sidebar.beside").waitForExistence(timeout: 5), "the sidebar beside the plates")
+        open()
+        let area = el("tabOverview").frame
+        let names = ["bench", "logs", "notes", "deploy", "docs"]
+        let frames = names.map { card($0).frame }
+        let whole = frames.filter { area.insetBy(dx: -1, dy: -1).contains($0) }.count
+        let seen = frames.filter { $0.intersection(area).height >= 20 }.count
+        print("PADOVERVIEW area=\(area) cards=\(zip(names, frames).map { "\($0)=\($1)" }) whole=\(whole) seen=\(seen)")
+        shot("overview-beside-sidebar-\(env["YAHUI_THEME"] ?? "light")")
+        XCTAssertGreaterThanOrEqual(whole, 2, "two whole cards on screen")
+        XCTAssertGreaterThanOrEqual(seen, 3, "and part of a third")
+        // A card: its header (44 pt) and its map, 8 pt in from its sides and bottom, at the area's shape.
+        let c = frames[0]
+        let aspect = (c.height - 52) / (c.width - 16)
+        XCTAssertEqual(aspect, area.height / area.width, accuracy: 0.03 * area.height / area.width, "the card has the tab's shape")
+    }
 }
