@@ -22,6 +22,7 @@ final class PhoneMediaTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchEnvironment["YAHUI_CTL"] = env["YAHUI_CTL"]
+        app.launchArguments = XCUIApplication.webRenderer
         app.launch()
     }
 

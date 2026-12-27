@@ -59,10 +59,10 @@ final class PadZeroKitChatTests: XCTestCase {
         try? out.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
     }
 
-    /// Settings › Appearance › Renderer set to ZeroKit (left at Web, the default, without `zeroKit`), then kingfish's
+    /// Settings › Appearance › Renderer set to ZeroKit (Web chosen at launch without `zeroKit`), then kingfish's
     /// tab with `n` chat plates (1, 2 or 3).
     func open(dark: Bool, plates n: Int, zeroKit: Bool = true) {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", dark ? "dark" : "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", dark ? "dark" : "light"] + (zeroKit ? [] : XCUIApplication.webRenderer)
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_DEMO_CHATS"] = n == 1 ? nil : String(n)
         app.launch()

@@ -73,7 +73,7 @@ final class PadInspectorTests: XCTestCase {
 
     /// `reset`: fresh preferences (false: a relaunch keeps them).
     func launch(theme: String = "light", workspace: String = "meadow", reset: Bool = true) {
-        app.launchArguments = (reset ? ["-YahuiReset"] : []) + ["-appearanceTheme", theme]
+        app.launchArguments = (reset ? ["-YahuiReset"] : []) + ["-appearanceTheme", theme] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         // The chat page's script bridge (PhoneDebugBridge): a reading put into the page.
         if let ctl = env["YAHUI_CTL"] { app.launchEnvironment["YAHUI_CTL"] = ctl }

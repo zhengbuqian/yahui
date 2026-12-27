@@ -40,9 +40,9 @@ extension ZeroKitTouchChatTests {
         print("mem after \(what): \(state()["mem"] ?? "-")")
     }
 
-    /// The long demo with the chat page (the renderer iOS starts with), kingfish's chat open.
+    /// The long demo with the chat page (Web chosen at launch), kingfish's chat open.
     func openWebChat(_ extra: [String: String] = [:]) -> XCUIElement {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_DEMO_LONG"] = "1"
         for (k, v) in extra { app.launchEnvironment[k] = v }

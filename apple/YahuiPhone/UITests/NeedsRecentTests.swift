@@ -26,7 +26,7 @@ final class NeedsRecentTests: XCTestCase {
     var theme: String { env["YAHUI_THEME"] ?? "light" }
 
     func launch(reset: Bool = true) {
-        app.launchArguments = (reset ? ["-YahuiReset"] : []) + ["-appearanceTheme", theme]
+        app.launchArguments = (reset ? ["-YahuiReset"] : []) + ["-appearanceTheme", theme] + XCUIApplication.ungrouped
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launch()
     }

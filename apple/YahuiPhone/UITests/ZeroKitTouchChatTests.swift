@@ -89,6 +89,22 @@ final class ZeroKitTouchChatTests: XCTestCase {
         return chat
     }
 
+    /// Without a renderer chosen (a reset app), the chat is ZeroKit's, and Settings › Appearance › Renderer says so.
+    func testWithoutAChoiceTheChatIsZeroKits() {
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"]
+        app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
+        app.launch()
+        app.showHomeTab("Settings")
+        wait(el("settings.appearance"), 10, "Settings › Appearance").tap()
+        XCTAssertTrue(wait(app.buttons["ZeroKit"], 5, "the ZeroKit segment").isSelected, "ZeroKit chosen")
+        wait(el("settings.showFrameRate"), 5, "Show frame rate, offered while ZeroKit is chosen")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.showHomeTab("All")
+        wait(el("home.row.kingfish"), 15, "kingfish on build-box").tap()
+        wait(el("pane.chat.zerokit"), 15, "the ZeroKit chat")
+        XCTAssertFalse(app.webViews.firstMatch.exists, "no chat page")
+    }
+
     /// The chat as drawn, without the strip at its right edge where the scrollbar fades on its own.
     func content(_ chat: XCUIElement) -> Data {
         let image = XCUIScreen.main.screenshot().image

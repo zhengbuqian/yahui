@@ -22,7 +22,7 @@ final class HerdrLinkTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         if pad { XCUIDevice.shared.orientation = .landscapeLeft }
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", theme]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", theme] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_DEMO_LINKS"] = "1"
     }

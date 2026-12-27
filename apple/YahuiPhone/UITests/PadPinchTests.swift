@@ -41,7 +41,7 @@ final class PadPinchTests: XCTestCase {
 
     /// meadow's `tab` shown, the sidebar hidden.
     func open(_ tab: String) {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launch()
         let allChip = el("sidebar.tab.all")

@@ -16,7 +16,7 @@ final class HomeManagementTests: XCTestCase {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "iPhone only")
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"] + XCUIApplication.ungrouped
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launch()
     }

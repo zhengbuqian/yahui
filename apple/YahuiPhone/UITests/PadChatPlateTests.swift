@@ -109,7 +109,7 @@ final class PadChatPlateTests: XCTestCase {
 
     /// kingfish's tab in the window: its chat plates (one, or two with `two`), each page loaded.
     func open(dark: Bool, two: Bool) {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", dark ? "dark" : "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", dark ? "dark" : "light"] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_DEMO_CHATS"] = two ? "1" : nil
         if let ctl = env["YAHUI_CTL"] { app.launchEnvironment["YAHUI_CTL"] = ctl }

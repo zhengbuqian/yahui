@@ -94,7 +94,7 @@ final class PadDropTests: XCTestCase {
     /// meadow's notes shown with the sidebar hidden: its chat plate (the second pane, on the right) and the grid's
     /// frame.
     func notes(on: [String] = [], off: [String] = [], demo: [String: String] = [:]) -> (web: XCUIElement, grid: CGRect) {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         for (k, v) in demo { app.launchEnvironment[k] = v }
         app.launch()

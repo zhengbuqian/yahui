@@ -95,7 +95,7 @@ final class PadWindowTests: XCTestCase {
     }
 
     func launch(theme: String = "light", long: Bool = false) {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", theme]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", theme] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_FRAMES"] = "1"
         if long { app.launchEnvironment["YAHUI_UITEST_DEMO_LONG"] = "1" }

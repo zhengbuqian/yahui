@@ -24,6 +24,7 @@ final class PhoneComposerTests: XCTestCase {
     /// `size`: the text size (a content size category's name); nil: the default.
     func launch(dark: Bool = false, size: String? = nil) {
         app.launchArguments = ["-YahuiReset", "-appearanceTheme", dark ? "dark" : "light"] + (size.map { ["-UIPreferredContentSizeCategoryName", $0] } ?? [])
+            + XCUIApplication.webRenderer + XCUIApplication.ungrouped
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_PICK"] = "1"
         // The page's state on a failure (PhoneDebugBridge; ui.sh makes the directory).
@@ -604,7 +605,7 @@ final class PhoneComposerTests: XCTestCase {
 
         // Relaunched without a reset: the switches are kept on this device.
         app.terminate()
-        app.launchArguments = ["-appearanceTheme", "light"]
+        app.launchArguments = ["-appearanceTheme", "light"] + XCUIApplication.webRenderer
         app.launch()
         // The pane open at the quit comes back: back to Home.
         if el("pane.back").waitForExistence(timeout: 5) { el("pane.back").tap() }

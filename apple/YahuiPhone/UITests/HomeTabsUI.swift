@@ -61,8 +61,26 @@ extension XCUIApplication {
     /// The tab bar is on screen (Home, not a pane screen).
     var onHome: Bool { homeTabButton("All").exists }
 
+    /// Launch arguments choosing the web renderer (Settings › Appearance › Renderer) for the run: the argument domain's
+    /// `yahui.renderingEngine`, the JSON `"web"` as plist data. A choice made in Settings after launch still wins.
+    static let webRenderer = ["-yahui.renderingEngine", "<2277656222>"]
+
+    /// Launch arguments setting appearance toggles for the run: the argument domain's `yahui.appearance`, their JSON as
+    /// plist data; a toggle left nil takes its default (on for both). Changes in Settings after launch still win for the
+    /// run; a relaunch that passes these again reads these again.
+    static func appearance(groupProjects: Bool? = nil, hideInputOfMutedPanes: Bool? = nil) -> [String] {
+        var json: [String] = []
+        if let groupProjects { json.append("\"groupProjects\":\(groupProjects)") }
+        if let hideInputOfMutedPanes { json.append("\"hideInputOfMutedPanes\":\(hideInputOfMutedPanes)") }
+        let bytes = Data("{\(json.joined(separator: ","))}".utf8)
+        return ["-yahui.appearance", "<" + bytes.map { String(format: "%02x", $0) }.joined() + ">"]
+    }
+
+    /// Group matching projects across machines off for the run: every workspace under its machine, no Projects.
+    static let ungrouped = appearance(groupProjects: false)
+
     /// Settings › Appearance › Group matching projects across machines set to `on`, then back on the Settings list.
-    /// All lists the Projects section only while it is on (off in a reset app).
+    /// All lists the Projects section only while it is on (on in a reset app).
     func setGroupProjects(_ on: Bool) {
         let el = { (id: String) in self.descendants(matching: .any).matching(identifier: id).firstMatch }
         showHomeTab("Settings")

@@ -7,9 +7,10 @@ import Testing
 @Suite("Rendering engine setting")
 struct RenderingEngineTests {
     /// Nothing but the setting picks the renderer: without a saved choice, chat panes and the viewer
-    /// are ZeroKit on the Mac, whatever the build or its environment; a store built without a model agrees.
+    /// are ZeroKit on every platform, whatever the build or its environment; a store built without a model agrees.
     @Test func defaultIsZeroKitForChatAndViewer() {
         #expect(RenderingEngine.standard == .zerokit)
+        #expect(AppPreferences(storage: MemoryStorage()).renderingEngine == .zerokit)
         #expect(ChatStore(storage: MemoryStorage()).renderer(machineId: "m1", paneId: "p1") == .zerokit)
         #expect(FilePanelStore(storage: MemoryStorage()).viewerRenderer == .zerokit)
         let m = AppModel(storage: MemoryStorage())
@@ -18,8 +19,12 @@ struct RenderingEngineTests {
         #expect(m.preferences.renderingEngine == .zerokit)
     }
 
-    /// A saved choice stays what was saved; a saved value this build does not know is the default (the Mac's).
+    /// A saved choice stays what was saved; a saved value this build does not know is the default.
     @Test func savedChoiceStaysAndUnknownIsTheDefault() {
+        let saved = MemoryStorage()
+        saved.set(Data(#""web""#.utf8), forKey: PreferenceKey.renderingEngine)
+        #expect(AppPreferences(storage: saved).renderingEngine == .web)
+
         let storage = MemoryStorage()
         let m = AppModel(storage: storage)
         m.preferences.renderingEngine = .web

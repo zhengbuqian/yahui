@@ -79,7 +79,7 @@ final class PadPlateTests: XCTestCase {
 
     /// meadow's `tab` shown, the sidebar hidden.
     func open(_ tab: String) {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_FRAMES"] = "1"
         if let ctl = env["YAHUI_CTL"] { app.launchEnvironment["YAHUI_CTL"] = ctl }
@@ -516,7 +516,7 @@ final class PadPlateTests: XCTestCase {
     /// keyboard there; then the same the other way round. (Before: the plates moved up together, the upper
     /// header out of the window, or the lower one under the keyboard.)
     func testStackedPlatesKeepBothHeadersOverTheKeyboard() throws {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_DEMO_CHATS"] = "1"
         app.launchEnvironment["YAHUI_UITEST_FRAMES"] = "1"

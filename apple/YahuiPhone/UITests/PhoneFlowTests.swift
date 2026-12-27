@@ -22,7 +22,7 @@ final class PhoneFlowTests: XCTestCase {
     }
 
     func launch(reset: Bool = false, _ extra: [String] = []) {
-        app.launchArguments = (reset ? ["-YahuiReset"] : []) + extra
+        app.launchArguments = (reset ? ["-YahuiReset"] : []) + extra + XCUIApplication.webRenderer
         if let ctl = env["YAHUI_CTL"] { app.launchEnvironment["YAHUI_CTL"] = ctl }
         app.launch()
     }

@@ -64,7 +64,7 @@ final class PadInViewTests: XCTestCase {
     /// `chats`), or no machine at all.
     func launch(demo: Bool = true, chats: Bool = false) {
         pairAfter = true
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = demo ? "1" : nil
         app.launchEnvironment["YAHUI_UITEST_DEMO_CHATS"] = chats ? "1" : nil
         app.launchEnvironment["YAHUI_UITEST_FRAMES"] = "1"

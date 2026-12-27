@@ -24,7 +24,7 @@ final class PadSidebarListTests: XCTestCase {
     }
 
     func launch(long: Bool = false, extra: [String] = []) {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"] + extra
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"] + extra + XCUIApplication.ungrouped
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         // build-box with a second Herdr, and two more workspaces under studio's Home: more rows.
         if long {

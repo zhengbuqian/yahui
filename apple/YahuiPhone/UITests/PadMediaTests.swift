@@ -21,6 +21,7 @@ final class PadMediaTests: XCTestCase {
         app = XCUIApplication()
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launchEnvironment["YAHUI_CTL"] = env["YAHUI_CTL"]
+        app.launchArguments = XCUIApplication.webRenderer
         // The rich tab as the stack set it up (PadFlowTests.setUp): its answer is a new `pad-reset.done`.
         if let dir = env["YAHUI_CTL"] {
             let before = stamp(dir + "/pad-reset.done")

@@ -31,7 +31,7 @@ final class PairingFlowTests: XCTestCase {
     }
 
     func launch() {
-        app.launchArguments = ["-YahuiReset"]
+        app.launchArguments = ["-YahuiReset"] + XCUIApplication.webRenderer + XCUIApplication.ungrouped
         if let ctl = env["YAHUI_CTL"] { app.launchEnvironment["YAHUI_CTL"] = ctl }
         app.launch()
     }
@@ -278,7 +278,7 @@ final class PairingFlowTests: XCTestCase {
         el("pair.submit").tap()
         wait(el("pairing.done"), 40, "paired")
         el("pairing.close").tap()
-        // All's Projects section is there only while projects are grouped across machines (off in a reset app).
+        // All's Projects section is there only while projects are grouped across machines (off at this launch).
         app.setGroupProjects(true)
         app.showHomeTab("All")
         // The project row: on two machines (its line says so) once the second machine's catalog is in.
@@ -308,7 +308,7 @@ final class PairingFlowTests: XCTestCase {
         XCTAssertGreaterThan(rows.firstMatch.frame.minY, box.frame.maxY - 1, "listed under its machine")
         // Remembered: after a relaunch the project and the machine are still open.
         app.terminate()
-        app.launchArguments = []   // no reset: the pairing, Home's tab and its open groups stay
+        app.launchArguments = XCUIApplication.webRenderer   // no reset: the pairing, Home's tab and its open groups stay
         app.launch()
         let stillOpen = el("home.row.Fake box").waitForExistence(timeout: 60)
         if !stillOpen {
@@ -404,7 +404,7 @@ final class PairingFlowTests: XCTestCase {
         request("listen-off", "")
         XCTAssertNotNil(answer("listen-done", 30))
         app.terminate()
-        app.launchArguments = []   // no reset: the pairing, the names this device showed and the open pane stay
+        app.launchArguments = XCUIApplication.webRenderer   // no reset: the pairing, the names this device showed and the open pane stay
         app.launch()
         let capsule = wait(el("pane.tabCapsule"), 60, "the pane it showed, reopened")
         let state = app.descendants(matching: .any).matching(NSPredicate(format:

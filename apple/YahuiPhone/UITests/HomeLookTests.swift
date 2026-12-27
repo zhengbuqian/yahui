@@ -27,7 +27,7 @@ final class HomeLookTests: XCTestCase {
     }
 
     func launch(_ extra: [String] = [], usage: String? = nil) {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", theme] + extra
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", theme] + extra + XCUIApplication.ungrouped
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_DEMO_DONE"] = "1"
         app.launchEnvironment["YAHUI_UITEST_DEMO_USAGE"] = usage

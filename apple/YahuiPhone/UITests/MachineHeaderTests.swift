@@ -20,7 +20,8 @@ final class MachineHeaderTests: XCTestCase {
     }
 
     func launch(reset: Bool = true) {
-        app.launchArguments = (reset ? ["-YahuiReset"] : []) + ["-appearanceTheme", "light"]
+        // A reset launch starts with projects not grouped; a relaunch keeps what the run before saved.
+        app.launchArguments = (reset ? ["-YahuiReset"] + XCUIApplication.ungrouped : []) + ["-appearanceTheme", "light"]
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_DEMO_STILL"] = "1"
         app.launch()

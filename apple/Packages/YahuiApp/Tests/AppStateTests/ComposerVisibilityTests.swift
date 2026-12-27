@@ -4,16 +4,19 @@ import Testing
 
 @MainActor @Suite("Composer visibility")
 struct ComposerVisibilityTests {
-    @Test func appearancePreferencesPersistAndDefaultToOff() {
+    /// Hide input of muted panes is on by default, Show input only in focused pane off; both are kept
+    /// with the appearance toggles, a saved off included.
+    @Test func appearancePreferencesPersistAndTakeTheirDefaults() {
+        #expect(AppPreferences(storage: MemoryStorage()).hideInputOfMutedPanes)
         let storage = MemoryStorage()
         storage.set(Data(#"{"showHooks":true}"#.utf8), forKey: PreferenceKey.appearance)
         let preferences = AppPreferences(storage: storage)
-        #expect(!preferences.hideInputOfMutedPanes)
+        #expect(preferences.hideInputOfMutedPanes)
         #expect(!preferences.showInputOnlyInFocusedPane)
-        preferences.hideInputOfMutedPanes = true
+        preferences.hideInputOfMutedPanes = false
         preferences.showInputOnlyInFocusedPane = true
         let restored = AppPreferences(storage: storage)
-        #expect(restored.hideInputOfMutedPanes)
+        #expect(!restored.hideInputOfMutedPanes)
         #expect(restored.showInputOnlyInFocusedPane)
         #expect(restored.showHooks)
     }
@@ -36,6 +39,8 @@ struct ComposerVisibilityTests {
 
     @Test func muteAndFocusRulesComposeIndependently() {
         let preferences = AppPreferences(storage: MemoryStorage())
+        preferences.hideInputOfMutedPanes = false
+        preferences.showInputOnlyInFocusedPane = false
         func hidden(pane: Bool = false, tab: Bool = false, touch: Bool = false, focused: Bool = true) -> Bool {
             preferences.automaticallyHidesInput(paneMuted: pane, tabMuted: tab, multiPaneOnTouch: touch, focused: focused)
         }

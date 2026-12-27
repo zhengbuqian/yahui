@@ -25,7 +25,7 @@ final class PaneScreenTests: XCTestCase {
     }
 
     func launch() {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launch()
     }

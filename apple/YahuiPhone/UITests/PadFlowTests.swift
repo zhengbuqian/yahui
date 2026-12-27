@@ -17,6 +17,7 @@ final class PadFlowTests: XCTestCase {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "iPad only")
         continueAfterFailure = false
         app = XCUIApplication()
+        app.launchArguments = XCUIApplication.webRenderer
         XCUIDevice.shared.orientation = .landscapeLeft
         // The rich tab as the stack set it up: a check stopped by a failure leaves its panes behind.
         if let dir = env["YAHUI_CTL"] {
@@ -104,7 +105,7 @@ final class PadFlowTests: XCTestCase {
     // rich tab's two plates (a chat plate and a terminal plate), in landscape
     // and in portrait.
     func test1PairSidebarPlatesBothOrientations() throws {
-        app.launchArguments = ["-YahuiReset"]
+        app.launchArguments = ["-YahuiReset"] + XCUIApplication.webRenderer
         app.launch()
         let open = app.buttons["Open Invite…"]
         XCTAssertTrue(open.waitForExistence(timeout: 20), "the not-paired window offers the invite")
@@ -951,7 +952,7 @@ final class PadFlowTests: XCTestCase {
     // bar's pending modifier in the caption at the plate's bottom.
     func test9ccTerminalCaptionAndConnecting() throws {
         let theme = env["YAHUI_THEME"] ?? "light"
-        app.launchArguments = ["-appearanceTheme", theme]
+        app.launchArguments = ["-appearanceTheme", theme] + XCUIApplication.webRenderer
         app.launch()
         let allChip = el("sidebar.tab.all")
         if !allChip.waitForExistence(timeout: 20), app.buttons["Show Sidebar"].exists { app.buttons["Show Sidebar"].tap() }
@@ -994,7 +995,7 @@ final class PadFlowTests: XCTestCase {
     // fails to open; pi-lab is offline), YAHUI_THEME light or dark: ended with Try Again, and offline.
     func test9cdTerminalPlaceholders() throws {
         let theme = env["YAHUI_THEME"] ?? "light"
-        app.launchArguments = ["-appearanceTheme", theme]
+        app.launchArguments = ["-appearanceTheme", theme] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launch()
         let allChip = el("sidebar.tab.all")
@@ -1222,7 +1223,7 @@ final class PadFlowTests: XCTestCase {
     func test9ePaneDrag() throws {
         let film = env["YAHUI_FRAMES"] != nil
         pairAfter = true
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launch()
         let allChip = el("sidebar.tab.all")

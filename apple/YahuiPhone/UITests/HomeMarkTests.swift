@@ -31,7 +31,7 @@ final class HomeMarkTests: XCTestCase {
             let all = el("sidebar.tab.all")
             if !all.waitForExistence(timeout: 20), app.buttons["Show Sidebar"].exists { app.buttons["Show Sidebar"].tap() }
             wait(all, 10, "the sidebar's chips")
-            // Settings › Appearance › Group matching projects across machines (off in a reset app).
+            // Settings › Appearance › Group matching projects across machines, on.
             wait(el("sidebar.settings"), 5, "the sidebar's gear").tap()
             wait(el("settings.appearance"), 5, "Settings › Appearance").tap()
             let toggle = el("settings.groupProjects")

@@ -16,7 +16,7 @@ extension PadDropTests {
     /// plate second either way. `long`: a list longer than its room (a second Herdr on build-box, and studio's Home
     /// group open with two more workspaces, one of them named notes as meadow's tab is).
     func notesBesideTheSidebar(row: String = "tab-bar", long: Bool = false) -> (web: XCUIElement, grid: CGRect, shell: CGPoint) {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         if long {
             app.launchEnvironment["YAHUI_UITEST_DEMO_LONG"] = "1"
@@ -317,7 +317,7 @@ extension PadDropTests {
     /// sidebar stays closed; shown again, it has tab-bar's row picked. Pictures: portrait-sidebar-closed,
     /// portrait-held-on-tab, portrait-dropped.
     func testInPortraitARestOnARowClosesTheSidebarOverThePlatesAndTheDragGoesOn() throws {
-        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"]
+        app.launchArguments = ["-YahuiReset", "-appearanceTheme", env["YAHUI_THEME"] ?? "light"] + XCUIApplication.webRenderer
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launch()
         let allChip = el("sidebar.tab.all")

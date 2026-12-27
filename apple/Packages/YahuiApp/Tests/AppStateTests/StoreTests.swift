@@ -195,21 +195,23 @@ struct PreferenceTests {
         #expect(AppModel(storage: storage).sidebar.preferences.homeFirst)
     }
 
-    /// "Group matching projects across machines" (Settings › Appearance › Sidebar): off by default,
-    /// kept with the appearance toggles, and passed to the projection.
-    @Test func groupProjectsIsOffByDefaultPersistsAndReachesTheProjection() async {
+    /// "Group matching projects across machines" (Settings › Appearance › Sidebar): on by default,
+    /// kept with the appearance toggles, and passed to the projection; a saved off stays off.
+    @Test func groupProjectsIsOnByDefaultPersistsAndReachesTheProjection() async {
+        #expect(SidebarPreferences().groupProjects)
         let storage = MemoryStorage()
         let c = Fixture.client()
         let m = await started(c, storage: storage)
-        #expect(!m.preferences.groupProjects)
-        #expect(c.sidebarPrefs.last?.groupProjects == false)
-        m.preferences.groupProjects = true
+        #expect(m.preferences.groupProjects)
         #expect(m.sidebar.preferences.groupProjects)
-        #expect(c.sidebarPrefs.last?.groupProjects == true, "the toggle refreshes the sidebar at once")
+        #expect(c.sidebarPrefs.last?.groupProjects == true)
+        m.preferences.groupProjects = false
+        #expect(!m.sidebar.preferences.groupProjects)
+        #expect(c.sidebarPrefs.last?.groupProjects == false, "the toggle refreshes the sidebar at once")
         let again = AppModel(storage: storage)
-        #expect(again.preferences.groupProjects && again.sidebar.preferences.groupProjects)
-        again.preferences.groupProjects = false
-        #expect(!AppModel(storage: storage).sidebar.preferences.groupProjects)
+        #expect(!again.preferences.groupProjects && !again.sidebar.preferences.groupProjects, "a saved off stays off")
+        again.preferences.groupProjects = true
+        #expect(AppModel(storage: storage).sidebar.preferences.groupProjects)
     }
 
     @Test func sidebarPreferencesSavedBeforeHomeFirstStillLoad() {

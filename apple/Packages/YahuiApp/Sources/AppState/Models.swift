@@ -711,13 +711,13 @@ public struct SidebarPreferences: Equatable, Sendable, Codable {
     public var homeFirst = true
     /// A project on several machines is lifted to the shared projects. Mirrors
     /// `AppPreferences.groupProjects`, which stores it; not saved with the rest here.
-    public var groupProjects = false
+    public var groupProjects = true
     /// Settings › Sidebar › Keep New Groups On: a machine id; nil: Automatic.
     public var groupHome: String?
 
     private enum CodingKeys: String, CodingKey { case machineOrder, collapsed, groupHome }
 
-    public init(machineOrder: [String] = [], collapsed: [String] = [], homeFirst: Bool = true, groupProjects: Bool = false,
+    public init(machineOrder: [String] = [], collapsed: [String] = [], homeFirst: Bool = true, groupProjects: Bool = true,
                 groupHome: String? = nil) {
         self.machineOrder = machineOrder; self.collapsed = collapsed; self.homeFirst = homeFirst
         self.groupProjects = groupProjects; self.groupHome = groupHome

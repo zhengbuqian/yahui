@@ -81,18 +81,14 @@ public enum MessageWidth: String, Codable, CaseIterable, Identifiable, Sendable 
     public var name: String { L10n.t("settings.messageWidth.\(rawValue)") }
 }
 
-/// Settings › Appearance › Renderer (the Mac; the iPhone's chat pane): what draws chat panes and the file
+/// Settings › Appearance › Renderer (the Mac, the iPhone and the iPad): what draws chat panes and the file
 /// viewer, the web page or ZeroKit's Metal canvas. A pane or the viewer can switch for the running session
 /// (`ChatStore.renderers`, `FilePanelStore.viewerRenderer`); a change of the setting drops those choices.
 public enum RenderingEngine: String, Codable, CaseIterable, Identifiable, Sendable {
     case web, zerokit
     /// The renderer without a saved choice (a saved value this build does not know included): ZeroKit
-    /// on the Mac, the web page on the iPhone and the iPad, whose ZeroKit chat is not complete yet.
-    #if os(macOS)
+    /// on every platform.
     public static let standard: RenderingEngine = .zerokit
-    #else
-    public static let standard: RenderingEngine = .web
-    #endif
     public var id: String { rawValue }
     public var name: String { L10n.t("settings.renderer.\(rawValue)") }
     public var chatRenderer: ChatRenderer { self == .zerokit ? .zerokit : .web }
@@ -120,7 +116,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         var showInspectorOnLaunch = false
         var showUnrenderable = false
         var showHooks = false
-        var hideInputOfMutedPanes = false
+        var hideInputOfMutedPanes = true
         var showInputOnlyInFocusedPane = false
         var showMessageTimes = false
         var keepInnerScroll = false
@@ -133,7 +129,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         var showSidebarOnHover = true
         var showHomeFirst = true
         var showBackends = true
-        var groupProjects = false
+        var groupProjects = true
         var markdownTheme = MarkdownTheme.standard
         var messageWidth = MessageWidth.standard
         var reducedPreloadOnCellular = true
@@ -144,10 +140,10 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
         var hiddenUsageGroups: Set<String> = []
 
         init(showMachineResources: Bool = false, showAgentStatus: Bool = true, showInspectorOnLaunch: Bool = false, showUnrenderable: Bool = false, showHooks: Bool = false,
-             hideInputOfMutedPanes: Bool = false, showInputOnlyInFocusedPane: Bool = false,
+             hideInputOfMutedPanes: Bool = true, showInputOnlyInFocusedPane: Bool = false,
              showMessageTimes: Bool = false, keepInnerScroll: Bool = false, scrollToBottomOnSend: Bool = false, showCopyFinal: Bool = false,
              copyMarkdown: Bool = true, dimCompacted: Bool = true, autoDismissTasks: Bool = false, projectIconsFromGitHub: Bool = true, showSidebarOnHover: Bool = true, showHomeFirst: Bool = true,
-             showBackends: Bool = true, groupProjects: Bool = false, markdownTheme: MarkdownTheme = .standard, messageWidth: MessageWidth = .standard, reducedPreloadOnCellular: Bool = true,
+             showBackends: Bool = true, groupProjects: Bool = true, markdownTheme: MarkdownTheme = .standard, messageWidth: MessageWidth = .standard, reducedPreloadOnCellular: Bool = true,
              rowDensity: RowDensity = .standard, paneDropsOff: Set<PaneDropSetting> = [], hiddenUsageAgents: Set<String> = [],
              hiddenUsageGroups: Set<String> = []) {
             self.showMachineResources = showMachineResources
@@ -187,7 +183,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
             showInspectorOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .showInspectorOnLaunch) ?? false
             showUnrenderable = try c.decodeIfPresent(Bool.self, forKey: .showUnrenderable) ?? false
             showHooks = try c.decodeIfPresent(Bool.self, forKey: .showHooks) ?? false
-            hideInputOfMutedPanes = try c.decodeIfPresent(Bool.self, forKey: .hideInputOfMutedPanes) ?? false
+            hideInputOfMutedPanes = try c.decodeIfPresent(Bool.self, forKey: .hideInputOfMutedPanes) ?? true
             showInputOnlyInFocusedPane = try c.decodeIfPresent(Bool.self, forKey: .showInputOnlyInFocusedPane) ?? false
             showMessageTimes = try c.decodeIfPresent(Bool.self, forKey: .showMessageTimes) ?? false
             keepInnerScroll = try c.decodeIfPresent(Bool.self, forKey: .keepInnerScroll) ?? false
@@ -200,7 +196,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
             showSidebarOnHover = try c.decodeIfPresent(Bool.self, forKey: .showSidebarOnHover) ?? true
             showHomeFirst = try c.decodeIfPresent(Bool.self, forKey: .showHomeFirst) ?? true
             showBackends = try c.decodeIfPresent(Bool.self, forKey: .showBackends) ?? true
-            groupProjects = try c.decodeIfPresent(Bool.self, forKey: .groupProjects) ?? false
+            groupProjects = try c.decodeIfPresent(Bool.self, forKey: .groupProjects) ?? true
             // A preset this build does not know (a later build's) takes the default, the rest kept.
             markdownTheme = (try? c.decodeIfPresent(MarkdownTheme.self, forKey: .markdownTheme)) ?? .standard
             messageWidth = (try? c.decodeIfPresent(MessageWidth.self, forKey: .messageWidth)) ?? .standard
@@ -227,6 +223,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
     /// default: left out at display time (the page filters; the record and the hooks themselves
     /// are unchanged).
     public var showHooks: Bool { didSet { save() } }
+    /// "Hide input of muted panes": a muted pane, or a pane of a muted tab, shows no message box. On by default.
     public var hideInputOfMutedPanes: Bool { didSet { save() } }
     public var showInputOnlyInFocusedPane: Bool { didSet { save() } }
 
@@ -278,7 +275,7 @@ public enum RowDensity: String, Codable, CaseIterable, Identifiable, Sendable {
     /// "Group matching projects across machines": a project on several machines is one
     /// Projects entry (the sidebar's Projects filter and section, the iPhone's Projects
     /// tab). Off, every workspace stays under its machine and the Projects view is not
-    /// offered. Off by default.
+    /// offered. On by default.
     public var groupProjects: Bool { didSet { save(); onGroupProjects?(groupProjects) } }
     /// Set by AppModel: passes `groupProjects` on to the sidebar store.
     @ObservationIgnored public var onGroupProjects: ((Bool) -> Void)?

@@ -190,7 +190,7 @@ extension PaneScreenTests {
         openMeadow()
         sleep(2)
         app.terminate()
-        app.launchArguments = ["-appearanceTheme", "light"]
+        app.launchArguments = ["-appearanceTheme", "light"] + XCUIApplication.webRenderer
         app.launch()
         wait(el("pane.tabCapsule"), 15, "the pane screen at the start")
         shot("panescreen-18-started-on-the-pane")
