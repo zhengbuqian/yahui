@@ -31,17 +31,19 @@ final class SideBarWindowTests: XCTestCase {
         try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
     }
 
-    /// The system's bar on a side as the app read it, in the window's coordinates; nil where there is none.
-    func sideBar(_ dir: String) -> CGRect? {
+    /// The system's bar on a side as the app read it, in the window's coordinates (nil where it read none), and
+    /// whether the system says it stands its bar on a side at all.
+    func sideBar(_ dir: String) -> (frame: CGRect?, systemBar: Bool) {
         let out = dir + "/geometry.out"
         try? FileManager.default.removeItem(atPath: out)
         FileManager.default.createFile(atPath: dir + "/geometry", contents: Data())
         guard waitFor(10, { FileManager.default.fileExists(atPath: out) }),
               let data = FileManager.default.contents(atPath: out),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let duo = json["duo"] as? [String: Any], let bar = duo["side_bar"] as? [String: Any],
-              let f = bar["frame"] as? [Double], f.count == 4 else { return nil }
-        return CGRect(x: f[0], y: f[1], width: f[2], height: f[3])
+              let duo = json["duo"] as? [String: Any] else { return (nil, false) }
+        let systemBar = duo["system_bar_right"] != nil
+        guard let bar = duo["side_bar"] as? [String: Any], let f = bar["frame"] as? [Double], f.count == 4 else { return (nil, systemBar) }
+        return (CGRect(x: f[0], y: f[1], width: f[2], height: f[3]), systemBar)
     }
 
     func test1TheRowsEndButtonsStandInTheBarOnTheSide() throws {
@@ -53,7 +55,11 @@ final class SideBarWindowTests: XCTestCase {
         let row = el("home.row.meadow")
         XCTAssertTrue(row.waitForExistence(timeout: 20), "the demo workspace")
         try XCTSkipUnless(button("Hide Sidebar").exists || button("Show Sidebar").exists, "a narrow window: the iPhone's screens")
-        guard let bar = sideBar(dir) else { throw XCTSkip("the system has no bar on a side of this window") }
+        let read = sideBar(dir)
+        guard let bar = read.frame else {
+            XCTAssertFalse(read.systemBar, "the system stands its bar on a side of this window, and no room was read for it")
+            throw XCTSkip("the system has no bar on a side of this window")
+        }
         row.tap()
         let newTab = button("New Tab"), inspector = button("Show Inspector")
         XCTAssertTrue(newTab.waitForExistence(timeout: 15) && inspector.waitForExistence(timeout: 5), "New Tab and Show Inspector")

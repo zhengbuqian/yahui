@@ -67,6 +67,7 @@ public enum PL10n {
         "settings.requireAuth": "Require %@",
         "settings.requireAuthDetail": "Ask when Yahui opens, and when it comes back.",
         "settings.lockDelay": "Ask Again",
+        "settings.screenPlaces": "Screen places",
         "settings.terminal": "Terminal",
         "settings.appIcon": "App Icon",
         "settings.terminalFontSize": "Font Size",

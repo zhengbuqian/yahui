@@ -147,6 +147,7 @@ import UsageWidget
         if let b = places.sideBar { duo["side_bar"] = ["frame": [b.frame.minX, b.frame.minY, b.frame.width, b.frame.height], "right": b.onRight] as [String: Any] }
         if let f = places.fold { duo["fold"] = ["frame": [f.frame.minX, f.frame.minY, f.frame.width, f.frame.height], "active": f.active] as [String: Any] }
         if let h = places.hinge { duo["hinge"] = h.rawValue }
+        if let r = ScreenPlacesLog.systemBarOnRight { duo["system_bar_right"] = r }
         out["duo"] = duo
         // The layout's holds and the size reports waiting for its rest (`LayoutRest`).
         out["layout"] = ["holds": LayoutRest.shared.holdCount, "waiting": LayoutRest.shared.waitingReports]

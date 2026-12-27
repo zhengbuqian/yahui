@@ -319,9 +319,14 @@ struct SecuritySection: View {
 /// Settings › Debug (hidden until the version number is tapped five times in a row, DebugSwitches).
 struct DebugSwitchesSection: View {
     let env: PhoneEnvironment
+    @Environment(\.screenPlaces) private var places
 
     var body: some View {
         Section {
+            // What the window's root read of the system's bar on a side, the fold and the hinge (`readsScreenPlaces`).
+            LabeledContent(PL10n.t("settings.screenPlaces"), value: places.summary(systemBarOnRight: ScreenPlacesLog.systemBarOnRight))
+                .textSelection(.enabled)
+                .accessibilityIdentifier("settings.screenPlaces")
             Toggle(isOn: Binding(get: { env.netCapsule.enabled }, set: { env.netCapsule.enabled = $0 })) {
                 Text(L10n.t("settings.networkDebug"))
                 Text(L10n.t("settings.networkDebugDetail"))

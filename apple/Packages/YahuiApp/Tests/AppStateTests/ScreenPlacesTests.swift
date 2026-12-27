@@ -10,6 +10,21 @@ import Testing
     @Test func aScreenThatDoesNotFoldHasNone() {
         let p = ScreenPlaces.none
         #expect(p.sideBar == nil && p.fold == nil && p.hinge == nil && p.division == nil)
+        #expect(p.summary() == "none")
+    }
+
+    /// Settings › Debug's row: the bar's side and frame, the fold's frame and whether it divides, the hinge.
+    @Test func whatWasReadAsShortText() {
+        let closed = ScreenPlaces(sideBar: .init(frame: CGRect(x: 382, y: 0, width: 84, height: 678), onRight: true), hinge: .closed)
+        #expect(closed.summary() == "bar right 382,0 84×678 · hinge closed")
+        let open = ScreenPlaces(sideBar: .init(frame: CGRect(x: 0, y: 24.25, width: 76.04, height: 645), onRight: false),
+                                fold: Fold(frame: CGRect(x: 455.5, y: 0, width: 40, height: 669), active: false), hinge: .open)
+        #expect(open.summary() == "bar left 0,24.3 76×645 · fold 455.5,0 40×669 does not divide · hinge open")
+        #expect(ScreenPlaces(fold: Fold(frame: CGRect(x: -0.01, y: 455.5, width: 669, height: 40), active: true), hinge: .partlyOpen).summary()
+                == "fold 0,455.5 669×40 divides · hinge partly open")
+        // The system says it has its bar on a side, and no room was read for it.
+        #expect(ScreenPlaces(hinge: .closed).summary(systemBarOnRight: true) == "bar right, no room · hinge closed")
+        #expect(closed.summary(systemBarOnRight: true) == closed.summary())
     }
 
     /// Open flat the fold's strip is known, and nothing divides at it; partly open, content divides there.

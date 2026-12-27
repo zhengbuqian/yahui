@@ -27,6 +27,10 @@ public struct ScreenPlaces: Equatable, Sendable {
 
         public init(frame: CGRect, onRight: Bool) { self.frame = frame; self.onRight = onRight }
 
+        /// The system's own width for a bar on a side: the room is read as a bar region of this extent (the region
+        /// without an extent, from iOS 27.2 on, gives the same frame on the outer screen and on the inner one).
+        public static let width = 48.0
+
         /// A round button's side, and from one button's middle to the next one's down the bar, as the system
         /// stacks its own bar buttons there.
         public static let buttonSize = 44.0
@@ -58,6 +62,26 @@ public struct ScreenPlaces: Equatable, Sendable {
 
     public enum Hinge: String, Equatable, Sendable {
         case closed, partlyOpen, open
+    }
+
+    /// What was read, as short text (Settings › Debug › Screen places): the bar's side and frame, the fold's frame and
+    /// whether it divides, the hinge; "none" where nothing was read. Frames as `x,y width×height` in points.
+    /// `systemBarOnRight`: the side the system says it stands its bar on, named even where no room was read for it.
+    public func summary(systemBarOnRight: Bool? = nil) -> String {
+        var parts: [String] = []
+        if let b = sideBar { parts.append("bar \(b.onRight ? "right" : "left") \(Self.text(b.frame))") }
+        else if let r = systemBarOnRight { parts.append("bar \(r ? "right" : "left"), no room") }
+        if let f = fold { parts.append("fold \(Self.text(f.frame)) \(f.active ? "divides" : "does not divide")") }
+        if let h = hinge { parts.append("hinge " + (h == .partlyOpen ? "partly open" : h.rawValue)) }
+        return parts.isEmpty ? "none" : parts.joined(separator: " · ")
+    }
+
+    private static func text(_ r: CGRect) -> String { "\(text(r.minX)),\(text(r.minY)) \(text(r.width))×\(text(r.height))" }
+
+    /// A coordinate to a tenth of a point, without a trailing ".0".
+    private static func text(_ v: CGFloat) -> String {
+        let t = (Double(v) * 10).rounded() / 10 + 0  // + 0: no "-0"
+        return t == t.rounded() ? String(format: "%.0f", t) : String(format: "%.1f", t)
     }
 
     /// The fold while content divides at it (the device partly open).

@@ -74,6 +74,9 @@ private struct ScreenPlacesProbe: UIViewRepresentable {
     public private(set) static var last = ScreenPlaces.none
     /// How often they changed.
     public private(set) static var changes = 0
+    /// The side the system says it stands its bar on (the window's trait), whether or not a room was read for it:
+    /// on the right, on the left, or nil for none.
+    public internal(set) static var systemBarOnRight: Bool?
 
     static func record(_ p: ScreenPlaces) {
         last = p
@@ -158,19 +161,18 @@ final class ScreenPlacesView: UIView {
         guard #available(iOS 27.1, *) else { return .none }
         var places = ScreenPlaces(hinge: hinge)
         let edge = traitCollection.verticalBarEdge
+        var systemBarOnRight: Bool?
         if edge == .leading || edge == .trailing {
             let leading = edge == .leading
             let onRight = leading == (effectiveUserInterfaceLayoutDirection == .rightToLeft)
-            let side: NSDirectionalRectEdge = leading ? .leading : .trailing
-            // The form without an extent came with the iOS 27.2 SDK (Swift 6.4.2); the 27.1 SDK has only this one.
-            #if compiler(>=6.4.2)
-            let region: UIView.LayoutRegion = if #available(iOS 27.2, *) { .bar(onEdge: side) } else { .bar(onEdge: side, extent: 0) }
-            #else
-            let region: UIView.LayoutRegion = .bar(onEdge: side, extent: 0)
-            #endif
+            systemBarOnRight = onRight
+            // The region is as wide as the extent asked, centred where the system stands its bar: with the system's
+            // own width it is the room the form without an extent gives on iOS 27.2, a form iOS 27.1 does not have.
+            let region = UIView.LayoutRegion.bar(onEdge: leading ? .leading : .trailing, extent: ScreenPlaces.SideBar.width)
             let frame = layoutGuide(for: region).layoutFrame
             if frame.width > 0, frame.height > 0 { places.sideBar = .init(frame: frame, onRight: onRight) }
         }
+        ScreenPlacesLog.systemBarOnRight = systemBarOnRight
         return places
     }
     #else
