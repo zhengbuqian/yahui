@@ -47,33 +47,36 @@ struct PaneScreen: View {
         // of the dim is drawn, 0…1.
         let dim = (env.nav.tabListOpen && tab != nil) || (env.nav.paneSwitcherOpen && pane != nil) ? progress : 0
         ZStack(alignment: .top) {
-            ZStack(alignment: .top) {
-                Group {
-                    if let tab {
-                        PagerPages(env: env, machineId: ref.machineId, tabs: tabs, current: tab, pager: pager, reduceMotion: reduceMotion)
-                    } else {
-                        VStack { Spacer(); Text(ws == nil ? (model.catalog.catalog(ref.machineId) == nil ? PL10n.t("pane.loading") : PL10n.t("pane.gone")) : PL10n.t("pane.noTab")).foregroundStyle(.secondary); Spacer() }
-                            .frame(maxWidth: .infinity)
+            PaneContentBottom(on: places.sideBar != nil) { bottom in
+                ZStack(alignment: .top) {
+                    Group {
+                        if let tab {
+                            PagerPages(env: env, machineId: ref.machineId, tabs: tabs, current: tab, pager: pager, reduceMotion: reduceMotion)
+                        } else {
+                            VStack { Spacer(); Text(ws == nil ? (model.catalog.catalog(ref.machineId) == nil ? PL10n.t("pane.loading") : PL10n.t("pane.gone")) : PL10n.t("pane.noTab")).foregroundStyle(.secondary); Spacer() }
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 56) }
+                    TopBar(env: env, ref: ref, tabs: tabs, tab: tab, paneId: pane, pager: pager, stage: stage, buttonsOnSide: side != nil)
+                    if env.netCapsule.enabled {
+                        // Under the tab strip, over the content (nothing moves).
+                        NetCapsuleView(store: env.netCapsule, machineId: ref.machineId,
+                                       machines: model.connection.machines.filter { $0.id == ref.machineId })
+                            .padding(.top, 60)
                     }
                 }
-                .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 56) }
-                TopBar(env: env, ref: ref, tabs: tabs, tab: tab, paneId: pane, pager: pager, stage: stage, buttonsOnSide: side != nil)
-                if env.netCapsule.enabled {
-                    // Under the tab strip, over the content (nothing moves).
-                    NetCapsuleView(store: env.netCapsule, machineId: ref.machineId,
-                                   machines: model.connection.machines.filter { $0.id == ref.machineId })
-                        .padding(.top, 60)
+                .safeAreaPadding(.bottom, bottom)
+                // The content steps back a little while a popup is in front (the dim over it is the outside layer's).
+                .modifier(Recede(progress: progress, reduceMotion: rm))
+                .animation(motion, value: progress)
+                // Its spring and a finger dragging a popup hold the layout (`LayoutRest`): a tab picked in the
+                // list reports its size once the content is back.
+                .onChange(of: open) { _, _ in
+                    if !rm { LayoutRest.shared.hold(.popup, settling: Spring(duration: 0.38, bounce: 0.18)) }
                 }
+                .holdsLayout(stage.pull != nil)
             }
-            // The content steps back a little while a popup is in front (the dim over it is the outside layer's).
-            .modifier(Recede(progress: progress, reduceMotion: rm))
-            .animation(motion, value: progress)
-            // Its spring and a finger dragging a popup hold the layout (`LayoutRest`): a tab picked in the
-            // list reports its size once the content is back.
-            .onChange(of: open) { _, _ in
-                if !rm { LayoutRest.shared.hold(.popup, settling: Spring(duration: 0.38, bounce: 0.18)) }
-            }
-            .holdsLayout(stage.pull != nil)
             #if DEBUG
             // The UI tests read the pager's counters here, the dim behind a popup (how much of it is drawn), the
             // phase of a finger pulling a popup out (`none` without one), the kind of the last command asked for,
@@ -245,6 +248,9 @@ struct PaneScreen: View {
             present()
         }
         ticker.begin()
+        #if DEBUG
+        KeyboardMotionProbe.watch()
+        #endif
     }
 
     /// The pulling finger is `dx`, `dy` from where it came down, over `target` (what a release there would pick): a
@@ -255,6 +261,9 @@ struct PaneScreen: View {
         pull = p
         if hover != p.target { hover = p.target }
         ticker.over(p.target)
+        #if DEBUG
+        KeyboardMotionProbe.watch()
+        #endif
     }
 
     /// The pulling finger lifted, or its touch was taken away (`PopupPull.release`): in the start region `close`
@@ -264,6 +273,9 @@ struct PaneScreen: View {
         guard let p = pull else { return }
         ticker.end()
         hover = nil
+        #if DEBUG
+        KeyboardMotionProbe.watch()
+        #endif
         withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
             pull = nil
             switch p.release {
@@ -941,12 +953,36 @@ struct PaneBody: View {
     }
 }
 
+/// The pane screen's content where the system keeps its bar on a side (`on`): it reaches down to the screen's bottom
+/// edge, and the screen's bottom safe area is given again inside it (`content`'s argument, for its
+/// `safeAreaPadding`), under the content's step back. The step back (`Recede`) is a transform, and the system's safe
+/// area does not reach the views under a transform: a view in there that extends over it (`BoxBottomAsSide`, a
+/// terminal's background) would stop at its edge for as long as the content is stepped back and jump back once the
+/// transform is gone; a region given under the transform is kept. While a docked keyboard is up nothing is
+/// given again: the content avoids the keyboard's part of the safe area as before (read in the same layout, so it
+/// changes in the keyboard's transaction). Elsewhere `content` gets 0 and is laid out as it would be without this.
+struct PaneContentBottom<Content: View>: View {
+    let on: Bool
+    @ViewBuilder let content: (CGFloat) -> Content
+
+    var body: some View {
+        GeometryReader { screen in
+            GeometryReader { edge in
+                // The container's bottom is ignored here: what is left of the bottom safe area is the keyboard's.
+                content(on && edge.safeAreaInsets.bottom == 0 ? screen.safeAreaInsets.bottom : 0)
+            }
+            .ignoresSafeArea(.container, edges: on ? .bottom : [])
+        }
+    }
+}
+
 /// A chat's bottom where the system keeps its bar on a side: no home indicator is drawn at the screen's bottom
 /// edge there, so the message box's glass keeps the distance from that edge that it keeps from the screen's side
 /// (`ComposerMetrics.sideInset`) instead of standing over the bottom safe area. A docked keyboard's inset stays as
 /// it is: the box rides on the keyboard. The keyboard's part of the bottom safe area is read in the same layout as
-/// the inset it takes the place of, so both change in the keyboard's transaction. A terminal is not given this: its
-/// background already reaches the edge.
+/// the inset it takes the place of, so both change in the keyboard's transaction. On the pane screen the bottom safe
+/// area it ignores is given under the content's step back (`PaneContentBottom`), so the box steps back with the
+/// content. A terminal is not given this: its background already reaches the edge.
 struct BoxBottomAsSide: ViewModifier {
     let on: Bool
 

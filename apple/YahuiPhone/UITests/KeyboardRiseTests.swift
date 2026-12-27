@@ -10,6 +10,8 @@ import XCTest
 final class KeyboardRiseTests: XCTestCase {
     let env = ProcessInfo.processInfo.environment
     var app: XCUIApplication!
+    /// The chat is a plate in the window's layout (`open`).
+    var plates = false
 
     override func setUpWithError() throws {
         continueAfterFailure = true
@@ -41,13 +43,20 @@ final class KeyboardRiseTests: XCTestCase {
         add(a)
     }
 
-    /// The demo, kingfish's chat open (the iPhone's pane screen, or the iPad's plate), drawn by ZeroKit or by the page.
+    /// The demo, kingfish's chat open (the iPhone's pane screen, or a plate in the window's layout: an iPad, a
+    /// foldable iPhone's inner screen), drawn by ZeroKit or by the page.
     func open(web: Bool) {
         app.launchArguments = ["-YahuiReset", "-appearanceTheme", "light"] + (web ? XCUIApplication.webRenderer : [])
         app.launchEnvironment["YAHUI_UITEST_DEMO"] = "1"
         app.launchEnvironment["YAHUI_UITEST_KEYBOARD"] = "1"
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .pad {
+            plates = true
+        } else {
+            _ = el("home.row.meadow").waitForExistence(timeout: 20)
+            plates = app.buttons["Hide Sidebar"].exists || app.buttons["Show Sidebar"].exists
+        }
+        if plates {
             if !el("sidebar.settings").waitForExistence(timeout: 20), app.buttons["Show Sidebar"].exists { app.buttons["Show Sidebar"].tap() }
             let all = el("sidebar.tab.all")
             if all.waitForExistence(timeout: 10) { all.tap() }
@@ -64,9 +73,9 @@ final class KeyboardRiseTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
     }
 
-    /// One motion's samples: the frame change they belong to, ms, the field's bottom, the keyboard view's top and the
-    /// announced keyboard's top (nil where not read).
-    struct Sample { let change: Int; let ms: Int; let field: Double?; let view: Double?; let keyboard: Double? }
+    /// One motion's samples: the frame change they belong to, ms, the field's bottom, the keyboard view's top, the
+    /// announced keyboard's top and the shown chat's bottom (nil where not read).
+    struct Sample { let change: Int; let ms: Int; let field: Double?; let view: Double?; let keyboard: Double?; let chat: Double? }
 
     func motion() -> [Sample] {
         let value = wait(el("keyboard.motion"), 5, "the keyboard probe").value as? String ?? ""
@@ -75,10 +84,11 @@ final class KeyboardRiseTests: XCTestCase {
         for part in value.split(separator: " ") where part.hasPrefix("s=") {
             for s in part.dropFirst(2).split(separator: ";") {
                 let v = s.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-                guard v.count == 5, let change = Int(v[0]), let ms = Int(v[1]) else { continue }
+                guard v.count == 6, let change = Int(v[0]), let ms = Int(v[1]) else { continue }
                 // The keyboard as drawn where its view is on screen; the announced motion otherwise (the same, to 0.1 pt,
                 // except before the change's first commit, where the announced view's layer has no presentation yet).
-                samples.append(Sample(change: change, ms: ms, field: Double(v[2]), view: Double(v[3]), keyboard: Double(v[3]) ?? Double(v[4])))
+                samples.append(Sample(change: change, ms: ms, field: Double(v[2]), view: Double(v[3]), keyboard: Double(v[3]) ?? Double(v[4]),
+                                      chat: Double(v[5])))
             }
         }
         return samples
@@ -134,11 +144,17 @@ final class KeyboardRiseTests: XCTestCase {
         if !waitFor(3, { self.app.keyboardShown }) { field.tap() }
         XCTAssertTrue(waitFor(5) { self.app.keyboardShown }, "\(name): the keyboard")
         Thread.sleep(forTimeInterval: 1.5)
-        XCTAssertFalse(app.keyboardFloats, "\(name): the keyboard is docked")
+        // A phone's keyboard is always docked (held wide, the foldable's inner screen gives its keys a frame narrower
+        // than the window, which `keyboardFloats` reads as floating).
+        if UIDevice.current.userInterfaceIdiom == .pad { XCTAssertFalse(app.keyboardFloats, "\(name): the keyboard is docked") }
         shot("\(name)-up")
         assertRides("\(name) rising")
         if UIDevice.current.userInterfaceIdiom == .pad {
             XCTAssertTrue(app.putKeyboardAway(), "\(name): the keyboard put away")
+        } else if plates {
+            // A foldable's inner screen: its keyboard has no dismiss key; a tap on the conversation, as on the iPhone.
+            let chat = app.webViews.firstMatch.exists ? app.webViews.firstMatch : el("pane.chat.zerokit")
+            chat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
         } else {
             let top = app.windows.firstMatch.frame.minY
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 200, dy: top + 200)).tap()
@@ -159,12 +175,14 @@ final class KeyboardRiseTests: XCTestCase {
         riseAndFall(UIDevice.current.userInterfaceIdiom == .pad ? "pad-web" : "phone-web")
     }
 
-    /// An iPad turned with the keyboard up, and turned back: once each turn has ended the box is on the keyboard's edge
-    /// again, as far above the keyboard as before the turn (a turn announces a keyboard change with no motion of its
-    /// own).
+    /// A plate turned with the keyboard up (an iPad; a foldable's inner screen), and turned back: once each turn has
+    /// ended the box is on the keyboard's edge again, as far above the keyboard as before the turn (a turn announces a
+    /// keyboard change with no motion of its own).
     func testTheBoxStaysOnTheKeyboardThroughATurn() throws {
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "iPad only")
         open(web: false)
+        try XCTSkipUnless(plates, "the window's layout only")
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        defer { if !pad { XCUIDevice.shared.orientation = .portrait } }
         let field = el("composer.field")
         field.tap()
         if !waitFor(3, { self.app.keyboardShown }) { field.tap() }
@@ -173,11 +191,16 @@ final class KeyboardRiseTests: XCTestCase {
         let keys = app.keyboards.firstMatch
         let gap = { keys.frame.minY - field.frame.maxY }
         let before = gap()
+        let window = app.windows.firstMatch.frame.size
         shot("turn-landscape")
-        for (orientation, name) in [(UIDeviceOrientation.portrait, "portrait"), (.landscapeLeft, "landscape-again")] {
+        let turns: [(UIDeviceOrientation, String)] = pad ? [(.portrait, "portrait"), (.landscapeLeft, "landscape-again")]
+            : [(.landscapeLeft, "turned"), (.portrait, "back")]
+        for (orientation, name) in turns {
             XCUIDevice.shared.orientation = orientation
             Thread.sleep(forTimeInterval: 2)
             shot("turn-\(name)")
+            // The foldable's inner screen, held wide or tall, is not turned by the test's device orientation.
+            if !pad, name == "turned", app.windows.firstMatch.frame.size == window { throw XCTSkip("the screen did not turn") }
             XCTAssertTrue(app.keyboardShown, "\(name): the keyboard stays up")
             XCTAssertEqual(gap(), before, accuracy: 2, "\(name): the box's bottom \(field.frame.maxY), the keyboard's top \(keys.frame.minY)")
         }
